@@ -201,6 +201,16 @@ impl ClorusChannel {
             return false;
         }
 
+        if let Some(task) = state.parked_takers.pop_front() {
+            // Match `put`: a parked taker takes precedence over buffering,
+            // and receives its own reference to the producer's value.
+            unsafe { (*value).header().retain(); }
+            drop(state);
+            unsafe { task.resume(value); }
+            notify_alts_waiters();
+            return true;
+        }
+
         // Retain the value
         unsafe {
             (*value).header().retain();
@@ -231,6 +241,20 @@ impl ClorusChannel {
                 if let Some(task) = put_task {
                     unsafe { task.resume(Value::boolean(true)); }
                 }
+                return value;
+            }
+
+            // A parked put is already holding an owned value for this
+            // channel. A later taker must rendezvous with it directly,
+            // including on an unbuffered channel where there is no buffer in
+            // which to admit the value.
+            if let Some((task, value)) = self.take_one_parked_put(&mut state) {
+                if registered_rendezvous_take {
+                    state.waiting_takers -= 1;
+                }
+                drop(state);
+                unsafe { task.resume(Value::boolean(true)); }
+                notify_alts_waiters();
                 return value;
             }
 
@@ -270,6 +294,16 @@ impl ClorusChannel {
                 if let Some(task) = put_task {
                     unsafe { task.resume(Value::boolean(true)); }
                 }
+                return value;
+            }
+
+            if let Some((task, value)) = self.take_one_parked_put(&mut state) {
+                if registered_rendezvous_take {
+                    state.waiting_takers -= 1;
+                }
+                drop(state);
+                unsafe { task.resume(Value::boolean(true)); }
+                notify_alts_waiters();
                 return value;
             }
 
@@ -329,14 +363,29 @@ impl ClorusChannel {
             unsafe { task.resume(Value::nil()); }
         }
         for mut parked in parked_putters {
-            let (task, _) = parked.take_parts();
-            unsafe { task.resume(Value::boolean(false)); }
+            let (task, value) = parked.take_parts();
+            unsafe {
+                // The queued put retained this value because no receiver had
+                // accepted it. Closing rejects the put, so release that
+                // channel-owned reference before reporting false.
+                crate::value::clorus_release(value);
+                task.resume(Value::boolean(false));
+            }
         }
     }
 
     /// Check if channel is closed
     pub fn is_closed(&self) -> bool {
         self.state.lock().unwrap().closed
+    }
+
+    /// Whether a value can be placed in the buffer itself.
+    fn can_buffer_value(&self, state: &ChannelState) -> bool {
+        match self.capacity {
+            Some(0) => false,
+            Some(capacity) => state.buffer.len() < capacity,
+            None => true,
+        }
     }
 
     /// Whether a put can complete now. An unbuffered channel accepts exactly
@@ -347,8 +396,7 @@ impl ClorusChannel {
         }
         match self.capacity {
             Some(0) => state.buffer.is_empty() && state.waiting_takers > 0,
-            Some(capacity) => state.buffer.len() < capacity,
-            None => true,
+            _ => self.can_buffer_value(state),
         }
     }
 
@@ -363,7 +411,10 @@ impl ClorusChannel {
     }
 
     fn admit_one_parked_put(&self, state: &mut ChannelState) -> Option<ParkedTask> {
-        if !self.can_accept_value(state) {
+        // A queued put can only be admitted into actual buffer capacity. It
+        // must not consume the presence of a parked taker here: that would
+        // put a value into a zero-capacity channel instead of rendezvousing.
+        if !self.can_buffer_value(state) {
             return None;
         }
         let mut parked = state.parked_putters.pop_front()?;
@@ -371,6 +422,11 @@ impl ClorusChannel {
         state.buffer.push_back(value);
         self.not_empty.notify_one();
         Some(task)
+    }
+
+    fn take_one_parked_put(&self, state: &mut ChannelState) -> Option<(ParkedTask, *mut Value)> {
+        let mut parked = state.parked_putters.pop_front()?;
+        Some(parked.take_parts())
     }
 
     /// Get channel ID
@@ -392,6 +448,11 @@ impl ClorusChannel {
                 unsafe { task.resume(Value::boolean(true)); }
             }
             Some(value)
+        } else if let Some((task, value)) = self.take_one_parked_put(&mut state) {
+            drop(state);
+            unsafe { task.resume(Value::boolean(true)); }
+            notify_alts_waiters();
+            Some(value)
         } else if state.closed {
             // Closed and empty
             Some(Value::nil())
@@ -405,21 +466,26 @@ impl ClorusChannel {
     /// close can resume it. No worker thread waits in either case.
     pub fn park_take(&self, task: ParkedTask) {
         let mut task = Some(task);
-        let value = {
+        let (value, put_task) = {
             let mut state = self.state.lock().unwrap();
             if let Some(value) = state.buffer.pop_front() {
                 self.not_full.notify_one();
-                Some(value)
+                (Some(value), self.admit_one_parked_put(&mut state))
+            } else if let Some((put_task, value)) = self.take_one_parked_put(&mut state) {
+                (Some(value), Some(put_task))
             } else if state.closed {
-                Some(Value::nil())
+                (Some(Value::nil()), None)
             } else {
                 state.parked_takers.push_back(task.take().unwrap());
-                None
+                (None, None)
             }
         };
         if let (Some(task), Some(value)) = (task, value) {
             unsafe { task.resume(value); }
             notify_alts_waiters();
+        }
+        if let Some(task) = put_task {
+            unsafe { task.resume(Value::boolean(true)); }
         }
     }
 
@@ -534,6 +600,63 @@ pub extern "C" fn clorus_chan_take(chan_val: *mut Value) -> *mut Value {
     }
 }
 
+unsafe fn parked_task_from_ffi(
+    continuation: *mut Value,
+    captures: *mut Value,
+    result_channel: *mut Value,
+) -> Option<ParkedTask> {
+    if continuation.is_null() {
+        return None;
+    }
+    let continuation = std::mem::transmute(continuation);
+    Some(ParkedTask::new(continuation, captures, result_channel))
+}
+
+/// Register a compiled continuation for a parking take. `continuation` uses
+/// `ParkedTask`'s `(captures, resumed-value, result-channel)` ABI.
+#[no_mangle]
+pub extern "C" fn clorus_chan_park_take(
+    chan_val: *mut Value,
+    continuation: *mut Value,
+    captures: *mut Value,
+    result_channel: *mut Value,
+) -> *mut Value {
+    unsafe {
+        if chan_val.is_null() || (*chan_val).header().tag() != ValueTag::Channel {
+            if let Some(task) = parked_task_from_ffi(continuation, captures, result_channel) {
+                task.resume(Value::nil());
+            }
+            return Value::nil();
+        }
+        let channel = (*chan_val).as_ptr() as *mut ClorusChannel;
+        if let Some(task) = parked_task_from_ffi(continuation, captures, result_channel) {
+            (*channel).park_take(task);
+        }
+        Value::nil()
+    }
+}
+
+/// Register a compiled continuation for a parking put.
+#[no_mangle]
+pub extern "C" fn clorus_chan_park_put(
+    chan_val: *mut Value,
+    value: *mut Value,
+    continuation: *mut Value,
+    captures: *mut Value,
+    result_channel: *mut Value,
+) -> *mut Value {
+    unsafe {
+        let task = parked_task_from_ffi(continuation, captures, result_channel);
+        if chan_val.is_null() || value.is_null() || (*chan_val).header().tag() != ValueTag::Channel {
+            if let Some(task) = task { task.resume(Value::boolean(false)); }
+            return Value::nil();
+        }
+        let channel = (*chan_val).as_ptr() as *mut ClorusChannel;
+        if let Some(task) = task { (*channel).park_put(task, value); }
+        Value::nil()
+    }
+}
+
 /// Close a channel
 ///
 /// (close! chan) => nil
@@ -621,9 +744,23 @@ mod tests {
     use std::sync::mpsc;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::thread;
+    use std::time::Instant;
 
     static PARKED_VALUE: AtomicI64 = AtomicI64::new(-1);
     static PARKED_PUT_RESULT: AtomicI64 = AtomicI64::new(-1);
+    // The callback probes below intentionally share static atomics because a
+    // C-ABI continuation cannot borrow test-local Rust state. Serialize just
+    // these probes so Rust's parallel test runner cannot cross-deliver one
+    // continuation's observation into another test.
+    static PARKING_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn wait_for_atomic(value: &AtomicI64, expected: i64) {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while value.load(Ordering::SeqCst) != expected {
+            assert!(Instant::now() < deadline, "parked continuation was not resumed");
+            thread::yield_now();
+        }
+    }
 
     unsafe extern "C" fn record_parked_value(
         _captures: *mut Value,
@@ -769,6 +906,7 @@ mod tests {
 
     #[test]
     fn test_parked_take_resumes_on_put_without_waiting_thread() {
+        let _guard = PARKING_TEST_LOCK.lock().unwrap();
         unsafe {
             PARKED_VALUE.store(-1, Ordering::SeqCst);
             let channel = ClorusChannel::new(Some(1));
@@ -778,13 +916,14 @@ mod tests {
 
             let value = Value::long(73);
             assert!(channel.put(value));
-            assert_eq!(PARKED_VALUE.load(Ordering::SeqCst), 73);
+            wait_for_atomic(&PARKED_VALUE, 73);
             crate::value::clorus_release(value);
         }
     }
 
     #[test]
     fn test_parked_put_resumes_when_take_frees_capacity() {
+        let _guard = PARKING_TEST_LOCK.lock().unwrap();
         unsafe {
             PARKED_PUT_RESULT.store(-1, Ordering::SeqCst);
             let channel = ClorusChannel::new(Some(1));
@@ -798,13 +937,58 @@ mod tests {
             assert_eq!(PARKED_PUT_RESULT.load(Ordering::SeqCst), -1);
             let taken = channel.take();
             assert_eq!((*taken).as_long(), 1);
-            assert_eq!(PARKED_PUT_RESULT.load(Ordering::SeqCst), 1);
+            wait_for_atomic(&PARKED_PUT_RESULT, 1);
             let admitted = channel.take();
             assert_eq!((*admitted).as_long(), 2);
             crate::value::clorus_release(first);
             crate::value::clorus_release(second);
             crate::value::clorus_release(taken);
             crate::value::clorus_release(admitted);
+        }
+    }
+
+    #[test]
+    fn test_parked_put_rendezvouses_with_later_take_on_unbuffered_channel() {
+        let _guard = PARKING_TEST_LOCK.lock().unwrap();
+        unsafe {
+            PARKED_PUT_RESULT.store(-1, Ordering::SeqCst);
+            let channel = ClorusChannel::new(Some(0));
+            let value = Value::long(27);
+            channel.park_put(
+                ParkedTask::new(record_parked_put, std::ptr::null_mut(), std::ptr::null_mut()),
+                value,
+            );
+            assert_eq!(PARKED_PUT_RESULT.load(Ordering::SeqCst), -1);
+
+            let taken = channel.take();
+            assert_eq!((*taken).as_long(), 27);
+            wait_for_atomic(&PARKED_PUT_RESULT, 1);
+            crate::value::clorus_release(value);
+            crate::value::clorus_release(taken);
+        }
+    }
+
+    #[test]
+    fn test_parked_taker_and_putter_rendezvous_without_buffering() {
+        let _guard = PARKING_TEST_LOCK.lock().unwrap();
+        unsafe {
+            PARKED_VALUE.store(-1, Ordering::SeqCst);
+            PARKED_PUT_RESULT.store(-1, Ordering::SeqCst);
+            let channel = ClorusChannel::new(Some(0));
+            channel.park_take(ParkedTask::new(
+                record_parked_value,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ));
+
+            let value = Value::long(91);
+            channel.park_put(
+                ParkedTask::new(record_parked_put, std::ptr::null_mut(), std::ptr::null_mut()),
+                value,
+            );
+            wait_for_atomic(&PARKED_VALUE, 91);
+            wait_for_atomic(&PARKED_PUT_RESULT, 1);
+            crate::value::clorus_release(value);
         }
     }
 }

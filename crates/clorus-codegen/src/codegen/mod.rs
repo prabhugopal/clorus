@@ -319,6 +319,9 @@ impl<'ctx> CodeGen<'ctx> {
             "chan",
             ">!!",
             "<!!",
+            "<!",
+            ">!",
+            "alts!",
             "close!",
             "alts!!",
             // Go blocks

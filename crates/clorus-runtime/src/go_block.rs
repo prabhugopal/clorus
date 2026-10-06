@@ -28,6 +28,20 @@ fn get_go_pool() -> &'static ThreadPool {
     })
 }
 
+/// Resume a parked `go` continuation on the go scheduler.
+///
+/// Channel operations must never execute compiled user code while holding (or
+/// immediately after releasing) a channel lock: doing so makes wake-up chains
+/// recursive and lets a producer unexpectedly run arbitrary consumer code.
+/// Dispatching through the existing go pool keeps a parked task lightweight
+/// while preserving the normal go execution context on resumption.
+pub(crate) fn schedule_parked_resume(task: crate::parking::ParkedTask, value: *mut Value) {
+    let value_addr = value as usize;
+    get_go_pool().execute(move || unsafe {
+        task.resume_now(value_addr as *mut Value);
+    });
+}
+
 /// Execute a function in a go block with captured variables
 ///
 /// The function is executed asynchronously with access to captured variables.

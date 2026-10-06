@@ -1,6 +1,232 @@
 use super::*;
 
 impl<'ctx> CodeGen<'ctx> {
+    /// Compile one direct `<!` or `>!` parking point and an optional ordinary
+    /// suffix. The continuation carries the suffix's lexical captures across
+    /// the suspension boundary; later stages extend this to another parking
+    /// point in that suffix.
+    fn compile_direct_park_go(
+        &mut self,
+        operation: super::go_lowering::ParkingOperation,
+        args: &[Expr],
+        completion: Option<&Expr>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let expected_arity = match operation {
+            super::go_lowering::ParkingOperation::Take => 1,
+            super::go_lowering::ParkingOperation::Put => 2,
+            super::go_lowering::ParkingOperation::Alts => {
+                return Err("alts! parking lowering is not implemented yet".to_string())
+            }
+        };
+        if args.len() != expected_arity {
+            let name = match operation {
+                super::go_lowering::ParkingOperation::Take => "<!",
+                super::go_lowering::ParkingOperation::Put => ">!",
+                super::go_lowering::ParkingOperation::Alts => "alts!",
+            };
+            return Err(format!("{} requires {} argument{}", name, expected_arity, if expected_arity == 1 { "" } else { "s" }));
+        }
+
+        let completion_free_vars = completion
+            .map(|expr| self.find_free_variables(expr))
+            .unwrap_or_default();
+
+        let value_ptr_type = self
+            .context
+            .i8_type()
+            .ptr_type(inkwell::AddressSpace::default());
+        let continuation_name = self.next_generated_name("go_park_continuation");
+        let continuation_type = value_ptr_type.fn_type(
+            &[
+                value_ptr_type.into(), // captures (reserved for later states)
+                value_ptr_type.into(), // resumed channel result
+                value_ptr_type.into(), // go result channel
+            ],
+            false,
+        );
+        let continuation = self.module.add_function(&continuation_name, continuation_type, None);
+
+        let saved_block = self.builder.get_insert_block();
+        let saved_vars = self.variables.clone();
+        let entry = self.context.append_basic_block(continuation, "entry");
+        self.builder.position_at_end(entry);
+
+        // A continuation must never reference caller stack allocas: its
+        // original go frame is gone while it is parked. Recreate every free
+        // variable from the heap-owned capture vector before compiling the
+        // suffix that follows the parking operation.
+        self.variables.clear();
+        let captures_param = continuation.get_nth_param(0).unwrap().into_pointer_value();
+        if !completion_free_vars.is_empty() {
+            let nth_fn = self
+                .module
+                .get_function("clorus_vector_nth")
+                .ok_or("clorus_vector_nth not declared")?;
+            for (index, var_name) in completion_free_vars.iter().enumerate() {
+                let captured = self
+                    .builder
+                    .build_call(
+                        nth_fn,
+                        &[
+                            captures_param.into(),
+                            self.context.i64_type().const_int(index as u64, false).into(),
+                        ],
+                        &format!("go_park_capture_{}", var_name),
+                    )
+                    .unwrap()
+                    .try_as_basic_value()
+                    .left()
+                    .unwrap()
+                    .into_pointer_value();
+                let alloca = self.create_entry_block_alloca(var_name);
+                self.builder.build_store(alloca, captured).unwrap();
+                self.variables.insert(var_name.clone(), alloca);
+            }
+        }
+
+        let resumed_value = continuation.get_nth_param(1).unwrap().into_pointer_value();
+        let result_channel = continuation.get_nth_param(2).unwrap().into_pointer_value();
+        let chan_put_fn = self
+            .module
+            .get_function("clorus_chan_put")
+            .ok_or("clorus_chan_put not declared")?;
+        let completion_value = if let Some(completion) = completion {
+            self.compile_expr(completion)?
+        } else {
+            resumed_value
+        };
+        self.builder
+            .build_call(
+                chan_put_fn,
+                &[result_channel.into(), completion_value.into()],
+                "go_park_complete",
+            )
+            .unwrap();
+        let nil_fn = self
+            .module
+            .get_function("clorus_value_nil")
+            .ok_or("clorus_value_nil not declared")?;
+        let nil = self
+            .builder
+            .build_call(nil_fn, &[], "go_park_nil")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .unwrap()
+            .into_pointer_value();
+        self.builder.build_return(Some(&nil)).unwrap();
+
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
+        self.variables = saved_vars;
+        self.functions.insert(continuation_name, continuation);
+
+        // Register the operation first. There is no worker waiting at this
+        // point: the runtime retains the continuation only if the channel
+        // cannot complete immediately.
+        let channel = self.compile_expr(&args[0])?;
+        let result_chan_fn = self
+            .module
+            .get_function("clorus_chan")
+            .ok_or("clorus_chan not declared")?;
+        let result_channel = self
+            .builder
+            .build_call(
+                result_chan_fn,
+                &[self.context.i64_type().const_int(1, false).into()],
+                "go_park_result_channel",
+            )
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .unwrap()
+            .into_pointer_value();
+        let continuation_ptr = self
+            .builder
+            .build_pointer_cast(
+                continuation.as_global_value().as_pointer_value(),
+                value_ptr_type,
+                "go_park_continuation_ptr",
+            )
+            .unwrap();
+        let vector_empty_fn = self
+            .module
+            .get_function("clorus_vector_empty")
+            .ok_or("clorus_vector_empty not declared")?;
+        let mut captures = self
+            .builder
+            .build_call(vector_empty_fn, &[], "go_park_captures")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .unwrap()
+            .into_pointer_value();
+        if !completion_free_vars.is_empty() {
+            let vector_conj_fn = self
+                .module
+                .get_function("clorus_vector_conj")
+                .ok_or("clorus_vector_conj not declared")?;
+            for var_name in &completion_free_vars {
+                let alloca = self
+                    .variables
+                    .get(var_name)
+                    .ok_or_else(|| format!("Variable not found: {}", var_name))?;
+                let value = self
+                    .builder
+                    .build_load(value_ptr_type, *alloca, &format!("go_park_capture_{}", var_name))
+                    .unwrap()
+                    .into_pointer_value();
+                captures = self
+                    .builder
+                    .build_call(
+                        vector_conj_fn,
+                        &[captures.into(), value.into()],
+                        "go_park_capture_conj",
+                    )
+                    .unwrap()
+                    .try_as_basic_value()
+                    .left()
+                    .unwrap()
+                    .into_pointer_value();
+            }
+        }
+
+        let (park_fn_name, park_args): (&str, Vec<BasicMetadataValueEnum<'ctx>>) = match operation {
+            super::go_lowering::ParkingOperation::Take => (
+                "clorus_chan_park_take",
+                vec![
+                    channel.into(),
+                    continuation_ptr.into(),
+                    captures.into(),
+                    result_channel.into(),
+                ],
+            ),
+            super::go_lowering::ParkingOperation::Put => {
+                let value = self.compile_expr(&args[1])?;
+                (
+                    "clorus_chan_park_put",
+                    vec![
+                        channel.into(),
+                        value.into(),
+                        continuation_ptr.into(),
+                        captures.into(),
+                        result_channel.into(),
+                    ],
+                )
+            }
+            super::go_lowering::ParkingOperation::Alts => unreachable!(),
+        };
+        let park_fn = self
+            .module
+            .get_function(park_fn_name)
+            .ok_or_else(|| format!("{} not declared", park_fn_name))?;
+        self.builder
+            .build_call(park_fn, &park_args, "go_park_register")
+            .unwrap();
+        Ok(result_channel)
+    }
+
     /// Extracts an instance's runtime type name (the same `:__type__` map
     /// key real protocol method dispatch reads -- see the `Defprotocol`
     /// dispatch codegen) as a C string pointer, for `satisfies?`/
@@ -2633,6 +2859,11 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
+            "<!" | ">!" | "alts!" => Err(format!(
+                "{} is only valid as a parking operation inside a go block",
+                func
+            )),
+
             "close!" => {
                 // close! takes 1 arg: channel
                 if args.len() != 1 {
@@ -2691,10 +2922,45 @@ impl<'ctx> CodeGen<'ctx> {
                 // will replace only the execution strategy, not this syntax.
                 let go_plan = super::go_lowering::GoBodyPlan::from_forms(args);
                 let body = go_plan.body;
-                // The continuation emitter will consume these sites. Keeping
-                // the plan here prevents the new parking syntax from becoming
-                // another ad-hoc runtime-name check.
-                let _parking_sites = go_plan.parking_sites;
+                // Consult the normalized body directly for the one-state
+                // lowering. The plan still records all sites for later
+                // multi-state lowering, but this check keeps the currently
+                // supported leaf form independent of plan representation.
+                if let Expr::Call { func, args } = &body {
+                    let operation = match func.as_str() {
+                        "<!" => Some(super::go_lowering::ParkingOperation::Take),
+                        ">!" => Some(super::go_lowering::ParkingOperation::Put),
+                        "alts!" => Some(super::go_lowering::ParkingOperation::Alts),
+                        _ => None,
+                    };
+                    if let Some(operation) = operation {
+                        return self.compile_direct_park_go(operation, args, None);
+                    }
+                }
+                if let Expr::Do { exprs } = &body {
+                    if let Some(Expr::Call { func, args }) = exprs.first() {
+                        let operation = match func.as_str() {
+                            "<!" => Some(super::go_lowering::ParkingOperation::Take),
+                            ">!" => Some(super::go_lowering::ParkingOperation::Put),
+                            "alts!" => Some(super::go_lowering::ParkingOperation::Alts),
+                            _ => None,
+                        };
+                        if let Some(operation) = operation {
+                            let suffix = match &exprs[1..] {
+                                [] => None,
+                                [expr] => Some(expr.clone()),
+                                exprs => Some(Expr::Do { exprs: exprs.to_vec() }),
+                            };
+                            return self.compile_direct_park_go(operation, args, suffix.as_ref());
+                        }
+                    }
+                }
+                if !go_plan.parking_sites.is_empty() {
+                    return Err(
+                        "parking go bodies currently support one direct <! or >! form followed by ordinary forms; continuation chaining is not implemented yet"
+                            .to_string(),
+                    );
+                }
 
                 // Find free variables in the body (variables accessed but not defined locally)
                 let free_vars = self.find_free_variables(&body);

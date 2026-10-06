@@ -32,9 +32,17 @@ impl ParkedTask {
         Self { continuation, captures, result_channel }
     }
 
-    /// Resume exactly once. The caller transfers ownership of `value`; it is
-    /// released after the compiled continuation has consumed it.
+    /// Resume exactly once on the go scheduler. The caller transfers ownership
+    /// of `value`; it is released after the compiled continuation has consumed
+    /// it. Scheduling rather than invoking inline prevents channel wakeups
+    /// from recursively running arbitrary compiled code.
     pub unsafe fn resume(self, value: *mut Value) {
+        crate::go_block::schedule_parked_resume(self, value);
+    }
+
+    /// Execute a scheduled resume. This is deliberately crate-private: only
+    /// the go scheduler may invoke compiled continuations.
+    pub(crate) unsafe fn resume_now(self, value: *mut Value) {
         (self.continuation)(self.captures, value, self.result_channel);
         if !value.is_null() {
             clorus_release(value);
