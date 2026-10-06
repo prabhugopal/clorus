@@ -28,6 +28,28 @@
     (>!! ch 99)
     (assert-eq "parked continuation suffix" (<!! task) 9))
 
+  ;; The normal core.async shape binds a parked take in a nested let.  Both
+  ;; the resumed value and the enclosing lexical capture must be valid after
+  ;; the original go frame has been discarded.
+  (let [ch (chan 0)
+        offset 7
+        task (go
+               (let [value (<! ch)]
+                 (+ value offset)))]
+    (>!! ch 5)
+    (assert-eq "nested let parked take" (<!! task) 12))
+
+  (let [input (chan 0)
+        output (chan 0)
+        offset 7
+        task (go
+               (let [value (<! input)]
+                 (>! output (+ value offset))
+                 (+ value 1)))]
+    (>!! input 5)
+    (assert-eq "nested let chained put" (<!! output) 12)
+    (assert-eq "nested let chained result" (<!! task) 6))
+
   (let [input (chan 0)
         output (chan 0)
         task (go

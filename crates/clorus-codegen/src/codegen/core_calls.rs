@@ -10,6 +10,7 @@ impl<'ctx> CodeGen<'ctx> {
         operation: super::go_lowering::ParkingOperation,
         args: &[Expr],
         completion: Option<&Expr>,
+        resumed_binding: Option<&str>,
     ) -> Result<PointerValue<'ctx>, String> {
         let expected_arity = match operation {
             super::go_lowering::ParkingOperation::Take => 1,
@@ -86,22 +87,46 @@ impl<'ctx> CodeGen<'ctx> {
 
         let resumed_value = continuation.get_nth_param(1).unwrap().into_pointer_value();
         let result_channel = continuation.get_nth_param(2).unwrap().into_pointer_value();
+        if let Some(binding) = resumed_binding {
+            // `(let [value (<! ch)] ...)` is the idiomatic shape for a
+            // parking take.  The original frame no longer exists when the
+            // channel wakes us, so bind the resumed value in the continuation
+            // frame before compiling the suffix.
+            let alloca = self.create_entry_block_alloca(binding);
+            self.builder.build_store(alloca, resumed_value).unwrap();
+            self.variables.insert(binding.to_string(), alloca);
+        }
         let chan_put_fn = self
             .module
             .get_function("clorus_chan_put")
             .ok_or("clorus_chan_put not declared")?;
-        let completion_value = if let Some(completion) = completion {
-            self.compile_expr(completion)?
+        let chained_completion = completion.and_then(|completion| match completion {
+            Expr::Do { exprs } => Self::leading_parking_form(exprs),
+            _ => None,
+        });
+        if let Some((next_operation, next_args, next_tail)) = chained_completion {
+            // The resumed binding is now present in `self.variables`, so the
+            // next state captures it just like any other lexical value.
+            self.emit_chained_park_state(
+                next_operation,
+                next_args,
+                next_tail,
+                result_channel,
+            )?;
         } else {
-            resumed_value
-        };
-        self.builder
-            .build_call(
-                chan_put_fn,
-                &[result_channel.into(), completion_value.into()],
-                "go_park_complete",
-            )
-            .unwrap();
+            let completion_value = if let Some(completion) = completion {
+                self.compile_expr(completion)?
+            } else {
+                resumed_value
+            };
+            self.builder
+                .build_call(
+                    chan_put_fn,
+                    &[result_channel.into(), completion_value.into()],
+                    "go_park_complete",
+                )
+                .unwrap();
+        }
         let nil_fn = self
             .module
             .get_function("clorus_value_nil")
@@ -3111,7 +3136,7 @@ impl<'ctx> CodeGen<'ctx> {
                         _ => None,
                     };
                     if let Some(operation) = operation {
-                        return self.compile_direct_park_go(operation, args, None);
+                        return self.compile_direct_park_go(operation, args, None, None);
                     }
                 }
                 if let Expr::Do { exprs } = &body {
@@ -3131,7 +3156,35 @@ impl<'ctx> CodeGen<'ctx> {
                                 [expr] => Some(expr.clone()),
                                 exprs => Some(Expr::Do { exprs: exprs.to_vec() }),
                             };
-                            return self.compile_direct_park_go(operation, args, suffix.as_ref());
+                            return self.compile_direct_park_go(operation, args, suffix.as_ref(), None);
+                        }
+                    }
+                }
+                if let Expr::Let { bindings, body } = &body {
+                    if let Some((clorus_syntax::Pattern::Symbol(binding), value_expr)) = bindings.first() {
+                        if let Expr::Call { func, args } = value_expr.as_ref() {
+                            let operation = match func.as_str() {
+                                "<!" => Some(super::go_lowering::ParkingOperation::Take),
+                                ">!" => Some(super::go_lowering::ParkingOperation::Put),
+                                "alts!" => Some(super::go_lowering::ParkingOperation::Alts),
+                                _ => None,
+                            };
+                            if let Some(operation) = operation {
+                                let completion = if bindings.len() == 1 {
+                                    (**body).clone()
+                                } else {
+                                    Expr::Let {
+                                        bindings: bindings[1..].to_vec(),
+                                        body: body.clone(),
+                                    }
+                                };
+                                return self.compile_direct_park_go(
+                                    operation,
+                                    args,
+                                    Some(&completion),
+                                    Some(binding),
+                                );
+                            }
                         }
                     }
                 }

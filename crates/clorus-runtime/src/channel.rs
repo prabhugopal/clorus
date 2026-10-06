@@ -742,12 +742,13 @@ pub extern "C" fn clorus_alts(channels_vec: *mut Value) -> *mut Value {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
     use std::thread;
     use std::time::Instant;
 
     static PARKED_VALUE: AtomicI64 = AtomicI64::new(-1);
     static PARKED_PUT_RESULT: AtomicI64 = AtomicI64::new(-1);
+    static PARKED_RESUME_COUNT: AtomicUsize = AtomicUsize::new(0);
     // The callback probes below intentionally share static atomics because a
     // C-ABI continuation cannot borrow test-local Rust state. Serialize just
     // these probes so Rust's parallel test runner cannot cross-deliver one
@@ -758,6 +759,17 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(1);
         while value.load(Ordering::SeqCst) != expected {
             assert!(Instant::now() < deadline, "parked continuation was not resumed");
+            thread::yield_now();
+        }
+    }
+
+    fn wait_for_count(expected: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while PARKED_RESUME_COUNT.load(Ordering::SeqCst) != expected {
+            assert!(
+                Instant::now() < deadline,
+                "not every parked continuation was resumed"
+            );
             thread::yield_now();
         }
     }
@@ -777,6 +789,15 @@ mod tests {
         _result_channel: *mut Value,
     ) -> *mut Value {
         PARKED_PUT_RESULT.store(if (*value).as_bool() { 1 } else { 0 }, Ordering::SeqCst);
+        Value::nil()
+    }
+
+    unsafe extern "C" fn count_parked_resume(
+        _captures: *mut Value,
+        _value: *mut Value,
+        _result_channel: *mut Value,
+    ) -> *mut Value {
+        PARKED_RESUME_COUNT.fetch_add(1, Ordering::SeqCst);
         Value::nil()
     }
 
@@ -1009,6 +1030,35 @@ mod tests {
             wait_for_atomic(&PARKED_VALUE, 91);
             wait_for_atomic(&PARKED_PUT_RESULT, 1);
             crate::value::clorus_release(value);
+        }
+    }
+
+    #[test]
+    fn test_thousands_of_parked_takers_queue_and_drain() {
+        let _guard = PARKING_TEST_LOCK.lock().unwrap();
+        const TASKS: usize = 1_024;
+
+        unsafe {
+            PARKED_RESUME_COUNT.store(0, Ordering::SeqCst);
+            let channel = ClorusChannel::new(Some(0));
+
+            // Registration is synchronous and only stores continuations in
+            // the channel queue. It must not require one worker per task.
+            for _ in 0..TASKS {
+                channel.park_take(ParkedTask::new(
+                    count_parked_resume,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ));
+            }
+
+            for value in 0..TASKS {
+                let value = Value::long(value as i64);
+                assert!(channel.put(value));
+                crate::value::clorus_release(value);
+            }
+
+            wait_for_count(TASKS);
         }
     }
 }
