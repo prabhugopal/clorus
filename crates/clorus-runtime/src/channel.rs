@@ -922,6 +922,26 @@ mod tests {
     }
 
     #[test]
+    fn test_close_resumes_parked_take_without_waiting_thread() {
+        let _guard = PARKING_TEST_LOCK.lock().unwrap();
+        unsafe {
+            PARKED_VALUE.store(-1, Ordering::SeqCst);
+            let channel = ClorusChannel::new(Some(0));
+            channel.park_take(ParkedTask::new(
+                record_parked_value,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ));
+
+            channel.close();
+            // `as_long` represents nil as zero.  The callback's successful
+            // execution is the property under test: close must dispatch the
+            // suspended continuation without requiring a blocked taker.
+            wait_for_atomic(&PARKED_VALUE, 0);
+        }
+    }
+
+    #[test]
     fn test_parked_put_resumes_when_take_frees_capacity() {
         let _guard = PARKING_TEST_LOCK.lock().unwrap();
         unsafe {

@@ -227,6 +227,180 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(result_channel)
     }
 
+    fn leading_parking_form(forms: &[Expr]) -> Option<(super::go_lowering::ParkingOperation, &[Expr], &[Expr])> {
+        let (first, tail) = forms.split_first()?;
+        let Expr::Call { func, args } = first else {
+            return None;
+        };
+        let operation = match func.as_str() {
+            "<!" => super::go_lowering::ParkingOperation::Take,
+            ">!" => super::go_lowering::ParkingOperation::Put,
+            "alts!" => super::go_lowering::ParkingOperation::Alts,
+            _ => return None,
+        };
+        Some((operation, args, tail))
+    }
+
+    fn forms_expr(forms: &[Expr]) -> Option<Expr> {
+        match forms {
+            [] => None,
+            [expr] => Some(expr.clone()),
+            exprs => Some(Expr::Do { exprs: exprs.to_vec() }),
+        }
+    }
+
+    /// Emit one resumable state into the current function. Unlike the first
+    /// parking slice above, this keeps the supplied result channel and can
+    /// recursively emit another state when the suffix starts with `<!`/`>!`.
+    fn emit_chained_park_state(
+        &mut self,
+        operation: super::go_lowering::ParkingOperation,
+        args: &[Expr],
+        tail: &[Expr],
+        result_channel: PointerValue<'ctx>,
+    ) -> Result<(), String> {
+        let expected_arity = match operation {
+            super::go_lowering::ParkingOperation::Take => 1,
+            super::go_lowering::ParkingOperation::Put => 2,
+            super::go_lowering::ParkingOperation::Alts => {
+                return Err("alts! parking lowering is not implemented yet".to_string())
+            }
+        };
+        if args.len() != expected_arity {
+            return Err(format!("parking operation requires {} argument(s)", expected_arity));
+        }
+
+        let tail_expr = Self::forms_expr(tail);
+        let free_vars = tail_expr
+            .as_ref()
+            .map(|expr| self.find_free_variables(expr))
+            .unwrap_or_default();
+        let value_ptr_type = self.context.i8_type().ptr_type(inkwell::AddressSpace::default());
+        let continuation_name = self.next_generated_name("go_park_continuation");
+        let continuation_type = value_ptr_type.fn_type(
+            &[value_ptr_type.into(), value_ptr_type.into(), value_ptr_type.into()],
+            false,
+        );
+        let continuation = self.module.add_function(&continuation_name, continuation_type, None);
+
+        let saved_block = self.builder.get_insert_block();
+        let saved_vars = self.variables.clone();
+        let entry = self.context.append_basic_block(continuation, "entry");
+        self.builder.position_at_end(entry);
+        self.variables.clear();
+
+        let captures_param = continuation.get_nth_param(0).unwrap().into_pointer_value();
+        if !free_vars.is_empty() {
+            let nth_fn = self.module.get_function("clorus_vector_nth")
+                .ok_or("clorus_vector_nth not declared")?;
+            for (index, var_name) in free_vars.iter().enumerate() {
+                let captured = self.builder.build_call(
+                    nth_fn,
+                    &[
+                        captures_param.into(),
+                        self.context.i64_type().const_int(index as u64, false).into(),
+                    ],
+                    &format!("go_park_capture_{}", var_name),
+                ).unwrap().try_as_basic_value().left().unwrap().into_pointer_value();
+                let alloca = self.create_entry_block_alloca(var_name);
+                self.builder.build_store(alloca, captured).unwrap();
+                self.variables.insert(var_name.clone(), alloca);
+            }
+        }
+
+        let resumed = continuation.get_nth_param(1).unwrap().into_pointer_value();
+        let continuation_result = continuation.get_nth_param(2).unwrap().into_pointer_value();
+        if let Some((next_op, next_args, next_tail)) = Self::leading_parking_form(tail) {
+            self.emit_chained_park_state(next_op, next_args, next_tail, continuation_result)?;
+        } else {
+            let value = if let Some(expr) = &tail_expr {
+                self.compile_expr(expr)?
+            } else {
+                resumed
+            };
+            let put_fn = self.module.get_function("clorus_chan_put")
+                .ok_or("clorus_chan_put not declared")?;
+            self.builder.build_call(
+                put_fn,
+                &[continuation_result.into(), value.into()],
+                "go_park_complete",
+            ).unwrap();
+        }
+        let nil_fn = self.module.get_function("clorus_value_nil")
+            .ok_or("clorus_value_nil not declared")?;
+        let nil = self.builder.build_call(nil_fn, &[], "go_park_nil")
+            .unwrap().try_as_basic_value().left().unwrap().into_pointer_value();
+        self.builder.build_return(Some(&nil)).unwrap();
+
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
+        self.variables = saved_vars;
+        self.functions.insert(continuation_name, continuation);
+
+        let channel = self.compile_expr(&args[0])?;
+        let continuation_ptr = self.builder.build_pointer_cast(
+            continuation.as_global_value().as_pointer_value(),
+            value_ptr_type,
+            "go_park_continuation_ptr",
+        ).unwrap();
+        let empty_fn = self.module.get_function("clorus_vector_empty")
+            .ok_or("clorus_vector_empty not declared")?;
+        let mut captures = self.builder.build_call(empty_fn, &[], "go_park_captures")
+            .unwrap().try_as_basic_value().left().unwrap().into_pointer_value();
+        if !free_vars.is_empty() {
+            let conj_fn = self.module.get_function("clorus_vector_conj")
+                .ok_or("clorus_vector_conj not declared")?;
+            for var_name in &free_vars {
+                let alloca = self.variables.get(var_name)
+                    .ok_or_else(|| format!("Variable not found: {}", var_name))?;
+                let value = self.builder.build_load(value_ptr_type, *alloca, &format!("go_park_capture_{}", var_name))
+                    .unwrap().into_pointer_value();
+                captures = self.builder.build_call(
+                    conj_fn,
+                    &[captures.into(), value.into()],
+                    "go_park_capture_conj",
+                ).unwrap().try_as_basic_value().left().unwrap().into_pointer_value();
+            }
+        }
+
+        let (runtime_name, runtime_args): (&str, Vec<BasicMetadataValueEnum<'ctx>>) = match operation {
+            super::go_lowering::ParkingOperation::Take => (
+                "clorus_chan_park_take",
+                vec![channel.into(), continuation_ptr.into(), captures.into(), result_channel.into()],
+            ),
+            super::go_lowering::ParkingOperation::Put => {
+                let value = self.compile_expr(&args[1])?;
+                (
+                    "clorus_chan_park_put",
+                    vec![channel.into(), value.into(), continuation_ptr.into(), captures.into(), result_channel.into()],
+                )
+            }
+            super::go_lowering::ParkingOperation::Alts => unreachable!(),
+        };
+        let runtime_fn = self.module.get_function(runtime_name)
+            .ok_or_else(|| format!("{} not declared", runtime_name))?;
+        self.builder.build_call(runtime_fn, &runtime_args, "go_park_register").unwrap();
+        Ok(())
+    }
+
+    fn compile_chained_park_go(
+        &mut self,
+        operation: super::go_lowering::ParkingOperation,
+        args: &[Expr],
+        tail: &[Expr],
+    ) -> Result<PointerValue<'ctx>, String> {
+        let chan_fn = self.module.get_function("clorus_chan")
+            .ok_or("clorus_chan not declared")?;
+        let result_channel = self.builder.build_call(
+            chan_fn,
+            &[self.context.i64_type().const_int(1, false).into()],
+            "go_park_result_channel",
+        ).unwrap().try_as_basic_value().left().unwrap().into_pointer_value();
+        self.emit_chained_park_state(operation, args, tail, result_channel)?;
+        Ok(result_channel)
+    }
+
     /// Extracts an instance's runtime type name (the same `:__type__` map
     /// key real protocol method dispatch reads -- see the `Defprotocol`
     /// dispatch codegen) as a C string pointer, for `satisfies?`/
@@ -2764,15 +2938,18 @@ impl<'ctx> CodeGen<'ctx> {
                     // Get capacity from argument
                     let cap_expr = self.compile_expr(&args[0])?;
 
-                    // Extract number value
-                    let value_as_double_fn = self
+                    // Channel capacities are normally integer literals, which
+                    // are Long values.  Use the numeric accessor rather than
+                    // the Double-only accessor so `(chan 1)` remains buffered
+                    // instead of being silently lowered as `(chan 0)`.
+                    let value_as_number_fn = self
                         .module
-                        .get_function("clorus_value_as_double")
-                        .ok_or("clorus_value_as_double not declared")?;
+                        .get_function("clorus_value_as_number")
+                        .ok_or("clorus_value_as_number not declared")?;
 
                     let cap_f64 = self
                         .builder
-                        .build_call(value_as_double_fn, &[cap_expr.into()], "cap_as_f64")
+                        .build_call(value_as_number_fn, &[cap_expr.into()], "cap_as_f64")
                         .unwrap()
                         .try_as_basic_value()
                         .left()
@@ -2946,6 +3123,9 @@ impl<'ctx> CodeGen<'ctx> {
                             _ => None,
                         };
                         if let Some(operation) = operation {
+                            if Self::leading_parking_form(&exprs[1..]).is_some() {
+                                return self.compile_chained_park_go(operation, args, &exprs[1..]);
+                            }
                             let suffix = match &exprs[1..] {
                                 [] => None,
                                 [expr] => Some(expr.clone()),

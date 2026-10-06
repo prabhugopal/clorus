@@ -28,4 +28,14 @@
     (>!! ch 99)
     (assert-eq "parked continuation suffix" (<!! task) 9))
 
+  (let [input (chan 0)
+        output (chan 0)
+        task (go
+               (<! input)
+               (>! output 12)
+               42)]
+    (>!! input :ready)
+    (assert-eq "chained parked put value" (<!! output) 12)
+    (assert-eq "chained parked result" (<!! task) 42))
+
   (println "go parking test passed")))

@@ -1,0 +1,19 @@
+;; A close must wake a parked go take and deliver nil to its result channel.
+
+(ns tests.language.test-go-parking-close)
+
+(defn -main [& _args]
+  (do
+    (let [ch (chan 0)
+          task (go (<! ch))]
+      (close! ch)
+      (if (not (= (<!! task) nil))
+        (throw "closed go take did not return nil")
+        true))
+    (let [ch (chan 0)
+          task (go (>! ch :value))]
+      (close! ch)
+      (if (not (= (<!! task) false))
+        (throw "closed go put did not return false")
+        true))
+    (println "go parking close test passed")))
