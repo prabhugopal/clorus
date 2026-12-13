@@ -1,0 +1,48 @@
+(ns tests.language.test-implicit-do-bodies)
+
+;; Body-taking forms evaluate several forms in order and return the last,
+;; without an explicit (do ...).
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(def log (atom []))
+
+(defn note! [x]
+  (swap! log conj x)
+  x)
+
+(defn two-steps [x]
+  (note! :first)
+  (note! :second)
+  (* x 2))
+
+(defn multi
+  ([] (note! :zero) 0)
+  ([x] (note! :one) x))
+
+(defprotocol Shape
+  (area [s]))
+
+(defrecord Square [side]
+  Shape
+  (area [s]
+    (note! :area)
+    (* side side)))
+
+(defn -main [& _args]
+  (assert-eq "defn body" (two-steps 4) 8)
+  (assert-eq "multi-arity defn body" [(multi) (multi 5)] [0 5])
+  (assert-eq "fn body" ((fn [x] (note! :fn) (+ x 1)) 1) 2)
+  (assert-eq "loop body"
+             (loop [i 0 acc 0]
+               (note! :loop)
+               (if (< i 3) (recur (inc i) (+ acc i)) acc))
+             3)
+  (assert-eq "record method body" (area (->Square 3)) 9)
+  (assert-eq "side effects ran in order"
+             (take 4 @log)
+             [:first :second :zero :one])
+  "PASS")

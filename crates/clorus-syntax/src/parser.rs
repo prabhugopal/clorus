@@ -279,11 +279,14 @@ impl Parser {
 
             Token::RParen(_) | Token::RBracket(_) | Token::RBrace(_) => {
                 let span = self.current_token().span();
+                let delimiter = match self.current_token() {
+                    Token::RParen(_) => ')',
+                    Token::RBracket(_) => ']',
+                    _ => '}',
+                };
                 Err(format!(
-                    "Unexpected closing delimiter: {:?} at line {}, column {}",
-                    self.current_token(),
-                    span.line,
-                    span.column
+                    "Unmatched delimiter `{}` at line {}, column {}",
+                    delimiter, span.line, span.column
                 ))
             }
 
@@ -476,15 +479,8 @@ impl Parser {
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        // Parse body (single expression for now)
-        let body = self.parse_expr()?;
-
-        if !matches!(self.current_token(), Token::RParen(_)) {
-            return Err(
-                "defn body expects a single expression; wrap multiple forms in (do ...)".to_string(),
-            );
-        }
-        self.expect(Token::RParen(Span::dummy()))?;
+        // Body: any number of forms, evaluated as an implicit do.
+        let body = self.parse_body("defn")?; // consumes )
 
         Ok(Expr::Defn {
             name,
@@ -549,16 +545,8 @@ impl Parser {
 
             self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-            // Parse body
-            let body = self.parse_expr()?;
-
-            if !matches!(self.current_token(), Token::RParen(_)) {
-                return Err(
-                    "Each defn arity body expects a single expression; wrap multiple forms in (do ...)"
-                        .to_string(),
-                );
-            }
-            self.expect(Token::RParen(Span::dummy()))?; // consume ) closing arity clause
+            // Body: any number of forms, evaluated as an implicit do.
+            let body = self.parse_body("defn arity")?; // consumes )
 
             arities.push(FunctionArity {
                 params,
@@ -645,10 +633,8 @@ impl Parser {
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        // Parse body (single expression, usually a syntax-quoted form)
-        let body = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
+        // Body: any number of forms, evaluated as an implicit do.
+        let body = self.parse_body("defmacro")?; // consumes )
 
         Ok(Expr::Defmacro {
             name,
@@ -744,10 +730,8 @@ impl Parser {
                 }
                 self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-                // Method body (single expression)
-                let body = Box::new(self.parse_expr()?);
-
-                self.expect(Token::RParen(Span::dummy()))?; // consume )
+                // Body: any number of forms, evaluated as an implicit do.
+                let body = Box::new(self.parse_body("defrecord method")?); // consumes )
 
                 methods.push(ProtocolMethodImpl {
                     name: method_name,
@@ -853,10 +837,8 @@ impl Parser {
                 }
                 self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-                // Method body (single expression)
-                let body = Box::new(self.parse_expr()?);
-
-                self.expect(Token::RParen(Span::dummy()))?; // consume )
+                // Body: any number of forms, evaluated as an implicit do.
+                let body = Box::new(self.parse_body("deftype method")?); // consumes )
 
                 methods.push(ProtocolMethodImpl {
                     name: method_name,
@@ -1023,10 +1005,8 @@ impl Parser {
 
             self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-            // Parse body (single expression, or use do for multiple)
-            let body = self.parse_expr()?;
-
-            self.expect(Token::RParen(Span::dummy()))?; // consume ) for method
+            // Body: any number of forms, evaluated as an implicit do.
+            let body = self.parse_body("extend-type method")?; // consumes )
 
             methods.push(crate::ast::ProtocolMethodImpl {
                 name: method_name,
@@ -1127,10 +1107,8 @@ impl Parser {
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        // Parse body
-        let body = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
+        // Body: any number of forms, evaluated as an implicit do.
+        let body = self.parse_body("defmethod")?; // consumes )
 
         Ok(Expr::Defmethod {
             name,
@@ -1257,10 +1235,8 @@ impl Parser {
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        // Parse body (single expression for now)
-        let body = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
+        // Body: any number of forms, evaluated as an implicit do.
+        let body = self.parse_body("fn")?; // consumes )
 
         Ok(Expr::Fn {
             params,
@@ -1319,10 +1295,8 @@ impl Parser {
 
             self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-            // Parse body
-            let body = self.parse_expr()?;
-
-            self.expect(Token::RParen(Span::dummy()))?; // consume ) closing arity clause
+            // Body: any number of forms, evaluated as an implicit do.
+            let body = self.parse_body("fn arity")?; // consumes )
 
             arities.push(FunctionArity {
                 params,
@@ -1919,10 +1893,8 @@ impl Parser {
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        // Parse body (single expression)
-        let body = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
+        // Body: any number of forms, evaluated as an implicit do.
+        let body = self.parse_body("loop")?; // consumes )
 
         Ok(Expr::Loop {
             bindings,
@@ -2086,7 +2058,7 @@ impl Parser {
                         _ => return Err("catch requires a binding variable".to_string()),
                     };
 
-                    let handler = self.parse_clause_body("catch")?; // consumes )
+                    let handler = self.parse_body("catch")?; // consumes )
 
                     catch_clauses.push(crate::ast::CatchClause {
                         exception_type,
@@ -2098,7 +2070,7 @@ impl Parser {
                 Token::Symbol(s, _) if s == "finally" => {
                     self.advance(); // consume 'finally'
 
-                    let finally_expr = self.parse_clause_body("finally")?; // consumes )
+                    let finally_expr = self.parse_body("finally")?; // consumes )
 
                     finally_block = Some(Box::new(finally_expr));
 
@@ -2137,8 +2109,9 @@ impl Parser {
         }
     }
 
-    /// Parse the body forms of a catch/finally clause through its `)`.
-    fn parse_clause_body(&mut self, clause: &str) -> Result<Expr, String> {
+    /// Parse body forms through the closing `)` of their enclosing form:
+    /// none is nil, one is itself, several are an implicit `do`.
+    fn parse_body(&mut self, clause: &str) -> Result<Expr, String> {
         let mut exprs = Vec::new();
         while !matches!(self.current_token(), Token::RParen(_)) {
             if self.current_token() == &self.eof_token {
@@ -3583,6 +3556,24 @@ mod tests {
         assert!(matches!(&**body, Expr::Do { exprs } if exprs.len() == 3));
         assert!(matches!(&*catch_clauses[0].handler, Expr::Do { exprs } if exprs.len() == 2));
         assert!(matches!(finally_block.as_deref(), Some(Expr::Do { exprs }) if exprs.len() == 2));
+    }
+
+    #[test]
+    fn test_body_forms_are_implicit_do_everywhere() {
+        // Every body-taking form accepts several forms, as in Clojure.
+        for src in [
+            "(defn f [x] (println x) (inc x))",
+            "(defn f ([] (a) 0) ([x] (b) x))",
+            "(fn [x] (a) x)",
+            "(fn ([] (a) 0) ([x] (b) x))",
+            "(loop [i 0] (a) (b))",
+            "(defmacro m [x] (a) x)",
+            "(defmethod area :sq [s] (a) (b))",
+        ] {
+            let exprs = parse_str(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let text = format!("{:?}", exprs[0]);
+            assert!(text.contains("Do {"), "{src} should have an implicit do: {text}");
+        }
     }
 
     #[test]
