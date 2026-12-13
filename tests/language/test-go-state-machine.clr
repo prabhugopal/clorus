@@ -1,0 +1,96 @@
+;; Nested control flow is compiled once into resumable states shared by JIT/AOT.
+(ns tests.language.test-go-state-machine)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected) true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn -main [& _args]
+  (do
+    ;; Prefix code belongs to the task, not the caller creating it. A blocking
+    ;; prefix here would deadlock creation if it were still executed inline.
+    (let [start (chan 0)
+          input (chan 0)
+          task (go (>!! start :started) (<! input))]
+      (assert-eq "asynchronous prefix" (<!! start) :started)
+      (>!! input 7)
+      (assert-eq "prefix result" (<!! task) 7)
+      (assert-eq "result closes after value" (<!! task) nil))
+
+    (let [input (chan 0)
+          offset 9
+          task (go (let [base (+ offset 1)
+                         first (<! input)
+                         second (if (> first 0) (<! input) 0)]
+                     (+ base first second)))]
+      (>!! input 2)
+      (>!! input 3)
+      (assert-eq "sequential bindings and parked branch" (<!! task) 15))
+
+    (let [input (chan 0)
+          output (chan 0)
+          task (go (if (<! input)
+                     (do (>! output :yes) (+ 1 (<! input)))
+                     (let [value (<! input)] (- value 1))))]
+      (>!! input true)
+      (assert-eq "selected nested branch" (<!! output) :yes)
+      (>!! input 10)
+      (assert-eq "parking inside call argument" (<!! task) 11))
+
+    (let [input (chan 0)
+          task (go (if (<! input) :unused (let [value (<! input)] (- value 1))))]
+      (>!! input false)
+      (>!! input 10)
+      (assert-eq "false nested branch" (<!! task) 9))
+
+    (let [input (chan 0)
+          value 100
+          task (go (let [value (<! input)]
+                     [(let [value (+ value 1)] (<! input) value) value]))]
+      (>!! input 5)
+      (>!! input :continue)
+      (assert-eq "shadowed bindings survive suspension" (<!! task) [6 5])
+      (assert-eq "outer binding unchanged" value 100))
+
+    (let [input (chan 0)
+          other (chan 0)
+          task (go (let [[value source] (alts! [input other])]
+                     (close! source)
+                     (+ value 2)))]
+      (>!! input 8)
+      (assert-eq "destructure resumed selection" (<!! task) 10)
+      (assert-eq "destructured channel identity" (>!! input 9) false)
+      (close! other))
+
+    (let [input (chan 0)
+          task (go [(<! input) {:value (<! input)}])]
+      (>!! input 31)
+      (>!! input 32)
+      (assert-eq "parking in collection elements" (<!! task) [31 {:value 32}]))
+
+    (let [outer (chan 0)
+          inner (chan 0)
+          task (go (let [child (go (<! inner))]
+                     (<! outer)
+                     (<! child)))]
+      (>!! outer :ready)
+      (>!! inner 19)
+      (assert-eq "nested go owns separate state" (<!! task) 19))
+
+    (let [task (go nil)]
+      (assert-eq "nil completion closes" (<!! task) nil)
+      (assert-eq "nil completion stays closed" (<!! task) nil))
+
+    (let [input (chan 0)
+          task (go (let [value 0]
+                     (set! value (<! input))
+                     (+ (set! value (+ value 1)) (<! input) value)))]
+      (>!! input 3)
+      (>!! input 2)
+      (assert-eq "assignment retains value across suspension" (<!! task) 10))
+
+    (let [input (chan 0)
+          task (go ((fn [x] (+ x 1)) (<! input)))]
+      (>!! input 8)
+      (assert-eq "function expression with parked argument" (<!! task) 9))
+    (println "go state machine test passed")))

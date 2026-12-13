@@ -50,6 +50,19 @@
     (assert-eq "nested let chained put" (<!! output) 12)
     (assert-eq "nested let chained result" (<!! task) 6))
 
+  ;; Both truthy and false branches must select the intended channel.
+  (let [selected (chan 0)
+        unselected (chan 0)
+        task (go (if true (<! selected) (<! unselected)))]
+    (>!! selected 71)
+    (assert-eq "if parked branch" (<!! task) 71))
+
+  (let [left (chan 0)
+        right (chan 0)
+        task (go (if false (<! left) (<! right)))]
+    (>!! right 72)
+    (assert-eq "if else parked branch" (<!! task) 72))
+
   (let [input (chan 0)
         output (chan 0)
         task (go
@@ -59,5 +72,22 @@
     (>!! input :ready)
     (assert-eq "chained parked put value" (<!! output) 12)
     (assert-eq "chained parked result" (<!! task) 42))
+
+  ;; Keep the three-state chain and close in the same process as the other
+  ;; cases. The producer can reach gate before its parked take registers.
+  (let [input (chan 0)
+        output (chan 0)
+        gate (chan 0)
+        offset 8
+        task (go (<! input) (>! output (+ offset 4)) (<! gate) (+ offset 1))]
+    (>!! input :ready)
+    (assert-eq "combined chain put" (<!! output) 12)
+    (>!! gate :continue)
+    (assert-eq "combined chain result" (<!! task) 9))
+
+  (let [ch (chan 0)
+        task (go (<! ch))]
+    (close! ch)
+    (assert-eq "combined closed take" (<!! task) nil))
 
   (println "go parking test passed")))

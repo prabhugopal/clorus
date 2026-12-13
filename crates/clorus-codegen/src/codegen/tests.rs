@@ -2,6 +2,88 @@
     use clorus_syntax::parse;
 
     #[test]
+    fn test_go_graph_nested_control_flow_verifies() {
+        for body in [
+            "(let [x 1 y (<! ch) z (<! ch)] (+ x y z))",
+            "(if (<! ch) (let [x (<! ch)] (+ x 1)) 9)",
+            "(+ 1 (<! ch))",
+            "(let [x 1] [(let [x 2] (<! ch) x) x])",
+            "(loop [i 0 sum 0] (if (< i 5) (recur (+ i 1) (+ sum (<! ch))) sum))",
+            "(loop [[x y] [1 2]] (if (<! ch) (recur [y x]) x))",
+            "(let [[value source] (alts! [ch])] value)",
+            "[{:value (<! ch)} (<! ch)]",
+            "(:value (<! ch))",
+            "((fn [x] (+ x 1)) (<! ch))",
+            "(let [x 1] (set! x (<! ch)) x)",
+            "(let [nested (go (<! ch))] (<! nested))",
+        ] {
+            let source = format!("(let [ch (chan 0)] (go {body}))");
+            let context = Context::create();
+            let mut codegen = CodeGen::new(&context, "go_graph");
+            let expressions = parse(&source).unwrap();
+            codegen.wrap_in_function(&expressions[0], "entry").unwrap_or_else(|error| panic!("{source}: {error}"));
+            codegen.module.verify().unwrap_or_else(|error| panic!("{source}: {error}"));
+            let ir = codegen.module.print_to_string().to_string();
+            assert!(ir.contains("switch i64"), "missing state dispatch: {source}");
+            assert!(ir.contains("@clorus_go_start("), "missing asynchronous startup: {source}");
+        }
+    }
+
+    #[test]
+    fn test_go_graph_rejects_cleanup_crossing_and_invalid_recur() {
+        for (body, expected) in [
+            ("(try (<! ch) (finally nil))", "not implemented yet"),
+            ("(binding [*x* 1] (<! ch))", "not implemented yet"),
+            ("(dosync (<! ch))", "not implemented yet"),
+            ("(loop [x 1] (+ (recur x) 1))", "tail position"),
+            ("(recur 1)", "enclosing loop"),
+        ] {
+            let source = format!("(let [ch (chan 0)] (go {body}))");
+            let context = Context::create();
+            let mut codegen = CodeGen::new(&context, "go_graph_invalid");
+            let expressions = parse(&source).unwrap();
+            let error = codegen.wrap_in_function(&expressions[0], "entry").unwrap_err();
+            assert!(error.contains(expected), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn test_parking_select_uses_continuations_for_supported_shapes() {
+        for source in [
+            "(let [a (chan 0) b (chan 0)] (go (alts! [a b])))",
+            "(let [a (chan 0) b (chan 0)] (go (let [choice (alts! [a [b 3]])] (nth choice 0))))",
+            "(let [a (chan 0) b (chan 0)] (go (<! a) (alts! [a b]) (>! b 4) 5))",
+            "(let [a (chan 0) b (chan 0)] (go (if false (alts! [a b]) (<! b))))",
+        ] {
+            let context = Context::create();
+            let mut codegen = CodeGen::new(&context, "parking_select");
+            let expressions = parse(source).unwrap();
+            codegen.wrap_in_function(&expressions[0], "entry").unwrap_or_else(|e| panic!("{source}: {e}"));
+            codegen.module.verify().unwrap();
+            let ir = codegen.module.print_to_string().to_string();
+            let calls: Vec<_> = ir.lines().filter(|line| line.contains("call ")).collect();
+            assert!(calls.iter().any(|line| line.contains("@clorus_chan_park_alts(")), "{source}: {ir}");
+            assert!(!calls.iter().any(|line| line.contains("@clorus_alts(") || line.contains("@clorus_go(")),
+                "select must register a continuation, not dispatch a blocking worker: {source}");
+        }
+    }
+
+    #[test]
+    fn test_parking_select_rejects_unsupported_options_and_outside_go() {
+        for (source, error) in [
+            ("(go (alts! [] :priority true))", "alts! requires 1 argument"),
+            ("(go (alts!))", "alts! requires 1 argument"),
+            ("(alts! [])", "alts!"),
+        ] {
+            let context = Context::create();
+            let mut codegen = CodeGen::new(&context, "invalid_select");
+            let expressions = parse(source).unwrap();
+            let result = codegen.wrap_in_function(&expressions[0], "entry");
+            assert!(result.unwrap_err().contains(error), "{source}");
+        }
+    }
+
+    #[test]
     fn test_compile_number() {
         let context = Context::create();
         let mut codegen = CodeGen::new(&context, "test");

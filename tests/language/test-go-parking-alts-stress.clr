@@ -1,0 +1,28 @@
+;; More pending selects than scheduler workers. Every selection has a losing
+;; registration which must be removed, and resumes compiled capture access.
+(ns tests.language.test-go-parking-alts-stress)
+
+(defn -main [& _args]
+  (let [task-count 1024
+        input (chan 0)
+        unused (chan 0)
+        tasks (loop [index 0 tasks []]
+                (if (< index task-count)
+                  (recur (+ index 1)
+                         (conj tasks (go (let [choice (alts! [input unused])]
+                                           (+ index (nth choice 0))))))
+                  tasks))]
+    (loop [index 0]
+      (if (< index task-count)
+        (do (>!! input index) (recur (+ index 1)))
+        true))
+    (let [sum (loop [index 0 sum 0]
+                (if (< index task-count)
+                  (recur (+ index 1) (+ sum (<!! (nth tasks index))))
+                  sum))]
+      (if (= sum (* task-count (- task-count 1)))
+        true
+        (throw (str "parked select stress sum mismatch: " sum))))
+    (close! input)
+    (close! unused)
+    (println "go parking alts stress test passed")))

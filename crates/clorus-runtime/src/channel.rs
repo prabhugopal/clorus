@@ -17,6 +17,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Condvar, OnceLock};
 use std::time::Duration;
 
+mod selection;
+use selection::{Claimed, Waiter};
+
 /// Channel ID type
 pub type ChannelId = u64;
 
@@ -29,23 +32,21 @@ struct ChannelState {
     closed: bool,
     /// Number of blocking takes waiting for a value on a rendezvous channel.
     waiting_takers: usize,
-    parked_takers: VecDeque<ParkedTask>,
+    parked_takers: VecDeque<Waiter>,
     parked_putters: VecDeque<ParkedPut>,
 }
 
 /// A parked put owns both the continuation and the value retained for the
-/// channel. `take_parts` transfers them exactly once to a handoff/close path.
+/// channel. Claiming the task and taking the value transfer them exactly once
+/// to a handoff/close path.
 struct ParkedPut {
-    task: Option<ParkedTask>,
+    task: Waiter,
     value: Option<*mut Value>,
 }
 
 impl ParkedPut {
-    fn take_parts(&mut self) -> (ParkedTask, *mut Value) {
-        (
-            self.task.take().expect("parked put task already consumed"),
-            self.value.take().expect("parked put value already consumed"),
-        )
+    fn take_value(&mut self) -> *mut Value {
+        self.value.take().expect("parked put value already consumed")
     }
 }
 
@@ -133,26 +134,18 @@ impl ClorusChannel {
     /// Returns true if successful, false if channel closed
     pub fn put(&self, value: *mut Value) -> bool {
         let mut state = self.state.lock().unwrap();
-
-        while !self.can_accept_value(&state) {
+        loop {
             if state.closed {
                 return false;
             }
+            if let Some(task) = Self::claim_one_parked_take(&mut state) {
+                unsafe { (*value).header().retain(); }
+                drop(state);
+                unsafe { task.resume(value); }
+                return true;
+            }
+            if self.can_accept_value(&state) { break; }
             state = self.not_full.wait(state).unwrap();
-        }
-
-        if state.closed {
-            return false;
-        }
-
-        if let Some(task) = state.parked_takers.pop_front() {
-            // `put` borrows its argument, while a parked continuation owns
-            // the resumed value. Create that owned handoff before unlocking.
-            unsafe { (*value).header().retain(); }
-            drop(state);
-            unsafe { task.resume(value); }
-            notify_alts_waiters();
-            return true;
         }
 
         // Retain the value for storage in channel
@@ -178,10 +171,17 @@ impl ClorusChannel {
         let timeout = Duration::from_millis(timeout_ms);
 
         let start = std::time::Instant::now();
-        while !self.can_accept_value(&state) {
+        loop {
             if state.closed {
                 return false;
             }
+            if let Some(task) = Self::claim_one_parked_take(&mut state) {
+                unsafe { (*value).header().retain(); }
+                drop(state);
+                unsafe { task.resume(value); }
+                return true;
+            }
+            if self.can_accept_value(&state) { break; }
 
             let elapsed = start.elapsed();
             if elapsed >= timeout {
@@ -195,20 +195,6 @@ impl ClorusChannel {
             if result.1.timed_out() {
                 return false;
             }
-        }
-
-        if state.closed {
-            return false;
-        }
-
-        if let Some(task) = state.parked_takers.pop_front() {
-            // Match `put`: a parked taker takes precedence over buffering,
-            // and receives its own reference to the producer's value.
-            unsafe { (*value).header().retain(); }
-            drop(state);
-            unsafe { task.resume(value); }
-            notify_alts_waiters();
-            return true;
         }
 
         // Retain the value
@@ -269,6 +255,7 @@ impl ClorusChannel {
                 registered_rendezvous_take = true;
                 state.waiting_takers += 1;
                 self.not_full.notify_one();
+                notify_alts_waiters();
             }
 
             state = self.not_empty.wait(state).unwrap();
@@ -326,6 +313,7 @@ impl ClorusChannel {
                 registered_rendezvous_take = true;
                 state.waiting_takers += 1;
                 self.not_full.notify_one();
+                notify_alts_waiters();
             }
 
             let remaining = timeout - elapsed;
@@ -359,18 +347,16 @@ impl ClorusChannel {
         self.not_empty.notify_all();
         notify_alts_waiters();
 
-        for task in parked_takers {
-            unsafe { task.resume(Value::nil()); }
+        for mut waiter in parked_takers {
+            if let Some(task) = waiter.claim() {
+                unsafe { task.resume(Value::nil()); }
+            }
         }
         for mut parked in parked_putters {
-            let (task, value) = parked.take_parts();
-            unsafe {
-                // The queued put retained this value because no receiver had
-                // accepted it. Closing rejects the put, so release that
-                // channel-owned reference before reporting false.
-                crate::value::clorus_release(value);
-                task.resume(Value::boolean(false));
+            if let Some(task) = parked.task.claim() {
+                unsafe { task.resume(Value::boolean(false)); }
             }
+            // Dropping a rejected put releases its retained value.
         }
     }
 
@@ -391,9 +377,6 @@ impl ClorusChannel {
     /// Whether a put can complete now. An unbuffered channel accepts exactly
     /// one value only after a blocking taker has registered its handoff.
     fn can_accept_value(&self, state: &ChannelState) -> bool {
-        if !state.parked_takers.is_empty() {
-            return true;
-        }
         match self.capacity {
             Some(0) => state.buffer.is_empty() && state.waiting_takers > 0,
             _ => self.can_buffer_value(state),
@@ -410,23 +393,33 @@ impl ClorusChannel {
         value
     }
 
-    fn admit_one_parked_put(&self, state: &mut ChannelState) -> Option<ParkedTask> {
+    fn admit_one_parked_put(&self, state: &mut ChannelState) -> Option<Claimed> {
         // A queued put can only be admitted into actual buffer capacity. It
         // must not consume the presence of a parked taker here: that would
         // put a value into a zero-capacity channel instead of rendezvousing.
         if !self.can_buffer_value(state) {
             return None;
         }
-        let mut parked = state.parked_putters.pop_front()?;
-        let (task, value) = parked.take_parts();
+        let (task, value) = self.take_one_parked_put(state)?;
         state.buffer.push_back(value);
         self.not_empty.notify_one();
         Some(task)
     }
 
-    fn take_one_parked_put(&self, state: &mut ChannelState) -> Option<(ParkedTask, *mut Value)> {
-        let mut parked = state.parked_putters.pop_front()?;
-        Some(parked.take_parts())
+    fn take_one_parked_put(&self, state: &mut ChannelState) -> Option<(Claimed, *mut Value)> {
+        while let Some(mut parked) = state.parked_putters.pop_front() {
+            if let Some(task) = parked.task.claim() {
+                return Some((task, parked.take_value()));
+            }
+        }
+        None
+    }
+
+    fn claim_one_parked_take(state: &mut ChannelState) -> Option<Claimed> {
+        while let Some(mut waiter) = state.parked_takers.pop_front() {
+            if let Some(task) = waiter.claim() { return Some(task); }
+        }
+        None
     }
 
     /// Get channel ID
@@ -465,60 +458,101 @@ impl ClorusChannel {
     /// resumed with an owned value now or retained by the channel until put or
     /// close can resume it. No worker thread waits in either case.
     pub fn park_take(&self, task: ParkedTask) {
-        let mut task = Some(task);
-        let (value, put_task) = {
-            let mut state = self.state.lock().unwrap();
-            if let Some(value) = state.buffer.pop_front() {
-                self.not_full.notify_one();
-                (Some(value), self.admit_one_parked_put(&mut state))
-            } else if let Some((put_task, value)) = self.take_one_parked_put(&mut state) {
-                (Some(value), Some(put_task))
-            } else if state.closed {
-                (Some(Value::nil()), None)
-            } else {
-                state.parked_takers.push_back(task.take().unwrap());
-                (None, None)
-            }
-        };
-        if let (Some(task), Some(value)) = (task, value) {
+        self.park_take_waiter(task.into());
+    }
+
+    fn park_take_waiter(&self, mut waiter: Waiter) {
+        let mut state = self.state.lock().unwrap();
+        if !waiter.is_active() { return; }
+        if !state.buffer.is_empty() {
+            // Commit before consuming: a selection may have won elsewhere.
+            let Some(task) = waiter.claim() else { return; };
+            let value = state.buffer.pop_front().unwrap();
+            let put_task = self.admit_one_parked_put(&mut state);
+            self.not_full.notify_one();
+            drop(state);
             unsafe { task.resume(value); }
-            notify_alts_waiters();
+            if let Some(task) = put_task { unsafe { task.resume(Value::boolean(true)); } }
+            return;
         }
-        if let Some(task) = put_task {
-            unsafe { task.resume(Value::boolean(true)); }
+        let mut i = 0;
+        while i < state.parked_putters.len() {
+            if !state.parked_putters[i].task.is_active() {
+                state.parked_putters.remove(i);
+                continue;
+            }
+            if let Some((take_task, put_task)) = Waiter::claim_pair(&mut waiter, &mut state.parked_putters[i].task) {
+                let value = state.parked_putters.remove(i).unwrap().take_value();
+                drop(state);
+                unsafe {
+                    take_task.resume(value);
+                    put_task.resume(Value::boolean(true));
+                }
+                notify_alts_waiters();
+                return;
+            }
+            if !waiter.is_active() { return; }
+            i += 1;
+        }
+        if state.closed {
+            let task = waiter.claim();
+            drop(state);
+            if let Some(task) = task { unsafe { task.resume(Value::nil()); } }
+        } else {
+            state.parked_takers.push_back(waiter);
+            // A producer may already be asleep on a rendezvous channel.
+            // Publishing a receiver and waking the producer share the mutex.
+            self.not_full.notify_one();
+            notify_alts_waiters();
         }
     }
 
     /// Register a non-blocking put. The caller lends `value`; a queued put
     /// retains it until a taker or close resolves the operation.
     pub fn park_put(&self, task: ParkedTask, value: *mut Value) {
-        let mut task = Some(task);
-        let mut direct_taker = None;
-        let completed = {
-            let mut state = self.state.lock().unwrap();
-            if state.closed {
-                Some(false)
-            } else if let Some(taker) = state.parked_takers.pop_front() {
-                unsafe { (*value).header().retain(); }
-                direct_taker = Some(taker);
-                Some(true)
-            } else if self.can_accept_value(&state) {
-                unsafe { (*value).header().retain(); }
-                state.buffer.push_back(value);
-                self.not_empty.notify_one();
-                Some(true)
-            } else {
-                unsafe { (*value).header().retain(); }
-                state.parked_putters.push_back(ParkedPut { task: task.take(), value: Some(value) });
-                None
-            }
-        };
+        self.park_put_waiter(task.into(), value);
+    }
 
-        if let Some(taker) = direct_taker {
-            unsafe { taker.resume(value); }
+    fn park_put_waiter(&self, mut waiter: Waiter, value: *mut Value) {
+        let mut state = self.state.lock().unwrap();
+        if !waiter.is_active() { return; }
+        if state.closed {
+            let task = waiter.claim();
+            drop(state);
+            if let Some(task) = task { unsafe { task.resume(Value::boolean(false)); } }
+            return;
         }
-        if let (Some(task), Some(result)) = (task, completed) {
-            unsafe { task.resume(Value::boolean(result)); }
+        let mut i = 0;
+        while i < state.parked_takers.len() {
+            if !state.parked_takers[i].is_active() {
+                state.parked_takers.remove(i);
+                continue;
+            }
+            if let Some((put_task, take_task)) = Waiter::claim_pair(&mut waiter, &mut state.parked_takers[i]) {
+                state.parked_takers.remove(i);
+                unsafe { (*value).header().retain(); }
+                drop(state);
+                unsafe {
+                    take_task.resume(value);
+                    put_task.resume(Value::boolean(true));
+                }
+                notify_alts_waiters();
+                return;
+            }
+            if !waiter.is_active() { return; }
+            i += 1;
+        }
+        if self.can_accept_value(&state) {
+            let Some(task) = waiter.claim() else { return; };
+            unsafe { (*value).header().retain(); }
+            state.buffer.push_back(value);
+            self.not_empty.notify_one();
+            drop(state);
+            unsafe { task.resume(Value::boolean(true)); }
+        } else {
+            unsafe { (*value).header().retain(); }
+            state.parked_putters.push_back(ParkedPut { task: waiter, value: Some(value) });
+            drop(state);
         }
         notify_alts_waiters();
     }
@@ -657,6 +691,23 @@ pub extern "C" fn clorus_chan_park_put(
     }
 }
 
+/// Native parking select. A choice is either a channel take or [channel value]
+/// put. All alternatives share one continuation and at most one can commit.
+#[no_mangle]
+pub extern "C" fn clorus_chan_park_alts(
+    ports: *mut Value,
+    continuation: *mut Value,
+    captures: *mut Value,
+    result_channel: *mut Value,
+) -> *mut Value {
+    unsafe {
+        if let Some(task) = parked_task_from_ffi(continuation, captures, result_channel) {
+            selection::register(ports, task);
+        }
+    }
+    Value::nil()
+}
+
 /// Close a channel
 ///
 /// (close! chan) => nil
@@ -687,14 +738,10 @@ pub extern "C" fn clorus_alts(channels_vec: *mut Value) -> *mut Value {
     }
 
     unsafe {
-        // Verify it's a vector
         if (*channels_vec).header().tag() != ValueTag::Vector {
             return Value::nil();
         }
-
-        // Get channel count
         let count = crate::vector::clorus_vector_count(channels_vec);
-
         if count == 0 {
             return Value::nil();
         }
@@ -708,21 +755,29 @@ pub extern "C" fn clorus_alts(channels_vec: *mut Value) -> *mut Value {
                 let chan_val = crate::vector::clorus_vector_nth(channels_vec, i);
 
                 if chan_val.is_null() || (*chan_val).header().tag() != ValueTag::Channel {
+                    if !chan_val.is_null() {
+                        crate::value::clorus_release(chan_val);
+                    }
                     continue;
                 }
 
                 let chan_ptr = (*chan_val).as_ptr() as *mut ClorusChannel;
 
                 if let Some(value) = (*chan_ptr).try_take() {
-                    let result = crate::vector::clorus_vector_empty();
-                    let result = crate::vector::clorus_vector_conj(result, value);
-                    let result = crate::vector::clorus_vector_conj(result, chan_val);
+                    let empty = crate::vector::clorus_vector_empty();
+                    let with_value = crate::vector::clorus_vector_conj(empty, value);
+                    let result = crate::vector::clorus_vector_conj(with_value, chan_val);
+                    crate::value::clorus_release(empty);
+                    crate::value::clorus_release(with_value);
+                    crate::value::clorus_release(value);
+                    crate::value::clorus_release(chan_val);
                     return result;
                 }
 
                 if !(*chan_ptr).is_closed() {
                     all_closed = false;
                 }
+                crate::value::clorus_release(chan_val);
             }
 
             if all_closed {
@@ -939,6 +994,50 @@ mod tests {
             assert!(channel.put(value));
             wait_for_atomic(&PARKED_VALUE, 73);
             crate::value::clorus_release(value);
+        }
+    }
+
+    #[test]
+    fn test_late_parked_take_wakes_blocked_put() {
+        let _guard = PARKING_TEST_LOCK.lock().unwrap();
+        for timed in [false, true] {
+            unsafe {
+                PARKED_VALUE.store(-1, Ordering::SeqCst);
+                let chan = clorus_chan(0);
+                crate::value::clorus_retain(chan);
+                let chan_addr = chan as usize;
+                let (started_tx, started_rx) = mpsc::channel();
+                let (finished_tx, finished_rx) = mpsc::channel();
+                let producer = thread::spawn(move || {
+                    let chan = chan_addr as *mut Value;
+                    let channel = &*((*chan).as_ptr() as *mut ClorusChannel);
+                    let value = Value::long(73);
+                    started_tx.send(()).unwrap();
+                    let accepted = if timed {
+                        channel.put_timeout(value, 5_000)
+                    } else {
+                        channel.put(value)
+                    };
+                    crate::value::clorus_release(value);
+                    crate::value::clorus_release(chan);
+                    finished_tx.send(accepted).unwrap();
+                });
+                started_rx.recv().unwrap();
+                assert!(finished_rx.recv_timeout(Duration::from_millis(50)).is_err());
+                let channel = &*((*chan).as_ptr() as *mut ClorusChannel);
+                channel.park_take(ParkedTask::new(
+                    record_parked_value,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ));
+                let accepted = finished_rx.recv_timeout(Duration::from_secs(1));
+                // Always unblock/join the producer, even on the regression.
+                channel.close();
+                producer.join().unwrap();
+                crate::value::clorus_release(chan);
+                assert_eq!(accepted, Ok(true), "late parked take did not wake producer (timed={timed})");
+                wait_for_atomic(&PARKED_VALUE, 73);
+            }
         }
     }
 

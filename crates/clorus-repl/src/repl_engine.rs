@@ -149,13 +149,14 @@ pub struct ReplEngine<'ctx> {
     /// Track executed init forms for later reference
     /// Stores parsed expressions that have been successfully compiled and executed
     executed_init_exprs: Vec<(String, Expr)>,
-    /// The module that produced the currently live REPL values. A native
-    /// lazy sequence retains a JIT closure and may be forced after its input
-    /// expression returns, so disposing this engine would turn that closure
-    /// into a dangling machine-code pointer. Replacing it only after the
-    /// next complete replay keeps the current state valid without retaining
-    /// every historical replay indefinitely.
+    /// The module that produced the currently live REPL values. Native lazy
+    /// sequences and closures can retain JIT code after their input returns.
+    /// The latest replay stays active; older engines are retained separately
+    /// while compiled go tasks may still resume in them.
     active_jit_engine: Option<ExecutionEngine<'ctx>>,
+    /// Engines retained for go continuations that are still parked or running.
+    /// They are pruned when the runtime reports no compiled go task is left.
+    retired_jit_engines: Vec<ExecutionEngine<'ctx>>,
 }
 
 impl<'ctx> ReplEngine<'ctx> {
@@ -176,6 +177,7 @@ impl<'ctx> ReplEngine<'ctx> {
             macro_registry: MacroRegistry::new(),
             executed_init_exprs: Vec::new(),
             active_jit_engine: None,
+            retired_jit_engines: Vec::new(),
         };
 
         // Note: Stdlib is now loaded separately in lib.rs to avoid O(n²) recompilation
@@ -1150,11 +1152,32 @@ impl<'ctx> ReplEngine<'ctx> {
             }
 
             self.macro_registry = macro_registry;
-            // Keep the generated code alive for closures stored in native
-            // values (notably LazySeq). The prior engine remains alive while
-            // this full replay executes, then is replaced atomically here.
-            self.active_jit_engine = Some(engine);
+            // Keep generated code alive for live values and for any parked go
+            // continuation that may resume in a previous replay.
+            if let Some(previous) = self.active_jit_engine.replace(engine) {
+                self.retired_jit_engines.push(previous);
+            }
+            if clorus_runtime::go_block::active_compiled_go_leases() == 0 {
+                self.retired_jit_engines.clear();
+            }
             Ok(EvalResult { value, kind: eval_kind })
+        }
+    }
+}
+
+impl Drop for ReplEngine<'_> {
+    fn drop(&mut self) {
+        // A parked continuation can resume on a worker after the interactive
+        // REPL has been dropped. In that case leaking the MCJIT handles keeps
+        // its machine code mapped until process exit instead of freeing code
+        // that the worker may still execute.
+        if clorus_runtime::go_block::active_compiled_go_leases() > 0 {
+            if let Some(engine) = self.active_jit_engine.take() {
+                std::mem::forget(engine);
+            }
+            for engine in self.retired_jit_engines.drain(..) {
+                std::mem::forget(engine);
+            }
         }
     }
 }

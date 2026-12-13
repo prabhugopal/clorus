@@ -78,9 +78,11 @@ impl<'ctx> CodeGen<'ctx> {
         // the channel, compiled function pointer, captures, and result channel.
         self.declare_value_fn("clorus_chan_park_take", 4);
         self.declare_value_fn("clorus_chan_park_put", 5);
+        self.declare_value_fn("clorus_chan_park_alts", 4);
 
         // ===== Go Block Functions =====
         self.declare_value_fn("clorus_go", 2);
+        self.declare_value_fn("clorus_go_start", 2);
 
         // ===== Value Creation Functions =====
         self.declare_i64_to_value_fn("clorus_value_long");

@@ -458,6 +458,10 @@ workspace.
 
 ## 9. `core.async` strategy
 
+Implementation progress and remaining limitations are tracked separately in
+[Native parking implementation status](NATIVE_PARKING_STATUS.md). The strategy
+below describes the target, not a declaration that all stages are complete.
+
 ### 9.1 Separate blocking and parking APIs
 
 Keep these distinct:
