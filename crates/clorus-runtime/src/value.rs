@@ -3,58 +3,37 @@
 /// All values in Clorus are represented as tagged pointers with reference counting.
 /// This enables efficient persistent data structures with structural sharing.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::fmt;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::cell::Cell;
 
-static RELEASE_SEQ: AtomicU64 = AtomicU64::new(1);
 static GENSYM_SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone)]
-struct FreedInfo {
-    seq: u64,
-    tag: ValueTag,
-    ts_ms: u128,
-    backtrace: Option<String>,
-}
-
-static FREED_PTRS: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
-static FREED_INFO: OnceLock<Mutex<HashMap<usize, FreedInfo>>> = OnceLock::new();
-static FREED_ALLOC_INFO: OnceLock<Mutex<HashMap<usize, AllocInfo>>> = OnceLock::new();
-static ALLOC_INFO: OnceLock<Mutex<HashMap<usize, AllocInfo>>> = OnceLock::new();
-static VALUE_RC_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static VALUE_METADATA: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
 
-thread_local! {
-    static VALUE_RC_LOCK_DEPTH: Cell<u32> = const { Cell::new(0) };
-}
 
-struct ValueRcSection {
-    _guard: Option<std::sync::MutexGuard<'static, ()>>,
+/// The metadata table. Only values whose header has `HEADER_HAS_METADATA`
+/// have an entry, so values without metadata never take this lock.
+fn metadata_table() -> std::sync::MutexGuard<'static, HashMap<usize, usize>> {
+    VALUE_METADATA
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub(crate) fn value_meta_get(val: *mut Value) -> *mut Value {
-    if val.is_null() {
+    if val.is_null() || !unsafe { (*val).header.has_metadata() } {
         return Value::nil();
     }
-
-    let key = val as usize;
-    if let Ok(map) = VALUE_METADATA.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        if let Some(meta_raw) = map.get(&key).copied() {
-            let meta = meta_raw as *mut Value;
-            if !meta.is_null() {
-                clorus_retain(meta);
-                return meta;
-            }
-        }
+    let meta = metadata_table().get(&(val as usize)).copied().unwrap_or(0) as *mut Value;
+    if meta.is_null() {
+        return Value::nil();
     }
-
-    Value::nil()
+    clorus_retain(meta);
+    meta
 }
 
 fn metadata_type_name(val: *mut Value) -> &'static str {
@@ -137,86 +116,45 @@ pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
     if val.is_null() {
         return;
     }
-
-    let key = val as usize;
-    let mut should_store = false;
-    unsafe {
-        if !meta.is_null() {
-            match (*meta).tag() {
-                ValueTag::Nil => should_store = false,
-                ValueTag::HashMap => should_store = true,
-                _ => return,
-            }
-        }
+    let store = match unsafe { meta.as_ref().map(|m| m.tag()) } {
+        None | Some(ValueTag::Nil) => false,
+        Some(ValueTag::HashMap) => true,
+        Some(_) => return,
+    };
+    if store {
+        clorus_retain(meta);
     }
 
-    if let Ok(mut map) = VALUE_METADATA.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        if let Some(old_raw) = map.remove(&key) {
-            let old = old_raw as *mut Value;
-            if !old.is_null() {
-                clorus_release(old);
-            }
-        }
-
-        if should_store {
-            unsafe {
-                clorus_retain(meta);
-            }
-            map.insert(key, meta as usize);
-        }
+    let old = {
+        let mut table = metadata_table();
+        let old = if store {
+            table.insert(val as usize, meta as usize)
+        } else {
+            table.remove(&(val as usize))
+        };
+        unsafe { (*val).header.set_has_metadata(store) };
+        old
+    };
+    // Released after the lock is dropped: freeing the old map may free
+    // values that have metadata of their own.
+    if let Some(old) = old {
+        clorus_release(old as *mut Value);
     }
 }
 
 pub(crate) fn value_meta_clear(val: *mut Value) {
-    if val.is_null() {
+    if val.is_null() || !unsafe { (*val).header.has_metadata() } {
         return;
     }
-
-    let key = val as usize;
-    if let Ok(mut map) = VALUE_METADATA.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        if let Some(old_raw) = map.remove(&key) {
-            let old = old_raw as *mut Value;
-            if !old.is_null() {
-                clorus_release(old);
-            }
-        }
+    let old = metadata_table().remove(&(val as usize));
+    unsafe { (*val).header.set_has_metadata(false) };
+    if let Some(old) = old {
+        clorus_release(old as *mut Value);
     }
 }
 
-impl ValueRcSection {
-    fn enter() -> Self {
-        let nested = VALUE_RC_LOCK_DEPTH.with(|depth| {
-            let current = depth.get();
-            depth.set(current.saturating_add(1));
-            current > 0
-        });
 
-        if nested {
-            Self { _guard: None }
-        } else {
-            let guard = VALUE_RC_LOCK
-                .get_or_init(|| Mutex::new(()))
-                .lock()
-                .ok();
-            Self { _guard: guard }
-        }
-    }
-}
 
-impl Drop for ValueRcSection {
-    fn drop(&mut self) {
-        VALUE_RC_LOCK_DEPTH.with(|depth| {
-            depth.set(depth.get().saturating_sub(1));
-        });
-    }
-}
-
-#[derive(Clone)]
-struct AllocInfo {
-    tag: ValueTag,
-    ts_ms: u128,
-    backtrace: Option<String>,
-}
 
 /// Type tags for different kinds of values
 #[repr(u8)]
@@ -262,25 +200,55 @@ pub struct Header {
     refcount: AtomicU64,
     /// Type tag identifying what kind of value this is
     tag: ValueTag,
+    /// `HEADER_HAS_METADATA` and future per-value flags. Sits in what was
+    /// padding, so `Value` stays 24 bytes and the tag offset is unchanged.
+    flags: AtomicU8,
 }
+
+/// The value has an entry in the metadata table.
+const HEADER_HAS_METADATA: u8 = 1;
 
 impl Header {
     pub fn new(tag: ValueTag) -> Self {
         Header {
             refcount: AtomicU64::new(1), // Start with refcount = 1
             tag,
+            flags: AtomicU8::new(0),
         }
     }
 
     #[inline]
     pub fn retain(&self) {
+        // A new reference can only be made from an existing one, so no
+        // ordering is needed (as in `Arc::clone`).
         self.refcount.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Drop one reference; true when it was the last. As in `Arc::drop`,
+    /// the decrement is `Release` and the last owner takes an `Acquire`
+    /// fence, so every other thread's writes to the value happen before
+    /// it is freed.
     #[inline]
     pub fn release(&self) -> bool {
-        // Returns true if this was the last reference
-        self.refcount.fetch_sub(1, Ordering::Relaxed) == 1
+        if self.refcount.fetch_sub(1, Ordering::Release) != 1 {
+            return false;
+        }
+        std::sync::atomic::fence(Ordering::Acquire);
+        true
+    }
+
+    #[inline]
+    fn has_metadata(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & HEADER_HAS_METADATA != 0
+    }
+
+    #[inline]
+    fn set_has_metadata(&self, present: bool) {
+        if present {
+            self.flags.fetch_or(HEADER_HAS_METADATA, Ordering::Release);
+        } else {
+            self.flags.fetch_and(!HEADER_HAS_METADATA, Ordering::Release);
+        }
     }
 
     #[inline]
@@ -338,7 +306,7 @@ impl Value {
             data: ValueData { long: n },
         });
         let ptr = Box::into_raw(val);
-        record_alloc(ptr, ValueTag::Long);
+        crate::rc_debug::on_alloc(ptr, ValueTag::Long);
         ptr
     }
 
@@ -349,7 +317,7 @@ impl Value {
             data: ValueData { double: n },
         });
         let ptr = Box::into_raw(val);
-        record_alloc(ptr, ValueTag::Double);
+        crate::rc_debug::on_alloc(ptr, ValueTag::Double);
         ptr
     }
 
@@ -362,7 +330,7 @@ impl Value {
             },
         });
         let ptr = Box::into_raw(val);
-        record_alloc(ptr, ValueTag::Bool);
+        crate::rc_debug::on_alloc(ptr, ValueTag::Bool);
         ptr
     }
 
@@ -373,7 +341,7 @@ impl Value {
             data: ValueData { long: 0 },
         });
         let ptr = Box::into_raw(val);
-        record_alloc(ptr, ValueTag::Nil);
+        crate::rc_debug::on_alloc(ptr, ValueTag::Nil);
         ptr
     }
 
@@ -387,7 +355,7 @@ impl Value {
             },
         });
         let ptr = Box::into_raw(val);
-        record_alloc(ptr, ValueTag::String);
+        crate::rc_debug::on_alloc(ptr, ValueTag::String);
         ptr
     }
 
@@ -398,7 +366,7 @@ impl Value {
             data: ValueData { character: ch as u32 },
         });
         let ptr = Box::into_raw(val);
-        record_alloc(ptr, ValueTag::Char);
+        crate::rc_debug::on_alloc(ptr, ValueTag::Char);
         ptr
     }
 
@@ -413,7 +381,7 @@ impl Value {
             },
         });
         let ptr = Box::into_raw(val);
-        record_alloc(ptr, ValueTag::Keyword);
+        crate::rc_debug::on_alloc(ptr, ValueTag::Keyword);
         ptr
     }
 
@@ -428,7 +396,7 @@ impl Value {
             },
         });
         let ptr = Box::into_raw(val);
-        record_alloc(ptr, ValueTag::Symbol);
+        crate::rc_debug::on_alloc(ptr, ValueTag::Symbol);
         ptr
     }
 
@@ -439,7 +407,7 @@ impl Value {
             data: ValueData { ptr },
         });
         let out = Box::into_raw(val);
-        record_alloc(out, tag);
+        crate::rc_debug::on_alloc(out, tag);
         out
     }
 
@@ -610,287 +578,33 @@ pub extern "C" fn clorus_retain(val: *mut Value) {
     if val.is_null() {
         return;
     }
-    let _rc_section = ValueRcSection::enter();
+    crate::rc_debug::on_retain(val);
     unsafe {
         (*val).header.retain();
-    }
-
-    // Optional debug tracing for a specific pointer or tag.
-    // Use CLORUS_DEBUG_PTR (hex like 0x1234 or decimal) and/or CLORUS_DEBUG_TAG (e.g., "Vector").
-    if std::env::var("CLORUS_DEBUG_PTR").is_ok() || std::env::var("CLORUS_DEBUG_TAG").is_ok() {
-        if should_debug_value(val) {
-            eprintln!("[clorus] retain ptr={:p} tag={:?} rc={}", val, unsafe { (*val).header.tag() }, unsafe { (*val).header.refcount() });
-            if std::env::var("CLORUS_DEBUG_RELEASE_BT").is_ok() {
-                let bt_now = std::backtrace::Backtrace::force_capture().to_string();
-                eprintln!("[clorus] retain backtrace:\n{}", bt_now);
-            }
-        }
     }
 }
 
 /// Decrement reference count and free if zero
 #[no_mangle]
 pub extern "C" fn clorus_release(val: *mut Value) {
-    if val.is_null() {
+    if val.is_null() || !crate::rc_debug::before_release(val) {
         return;
     }
-
-    if std::env::var("CLORUS_SAFE_VALUE").is_ok() {
-        // Debug safety valve: skip all deallocation to avoid UAF/double-free crashes.
-        // This leaks memory but keeps the process alive for debugging.
-        return;
-    }
-
-    // Serialize retain/release critical sections while allowing re-entrant
-    // release() calls on the same thread during recursive deallocation.
-    let _rc_section = ValueRcSection::enter();
-
-    let debug_release = std::env::var("CLORUS_DEBUG_RELEASE").is_ok();
-    let ptr = val as usize;
-
-    // Always guard against releasing an already-freed Value pointer.
-    // This avoids allocator corruption on accidental duplicate release calls.
-    if let Ok(set) = FREED_PTRS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
-        if set.contains(&ptr) {
-            if debug_release {
-                let info = FREED_INFO
-                    .get_or_init(|| Mutex::new(HashMap::new()))
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(&ptr).cloned());
-                let alloc = ALLOC_INFO
-                    .get_or_init(|| Mutex::new(HashMap::new()))
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(&ptr).cloned())
-                    .or_else(|| {
-                        FREED_ALLOC_INFO
-                            .get_or_init(|| Mutex::new(HashMap::new()))
-                            .lock()
-                            .ok()
-                            .and_then(|m| m.get(&ptr).cloned())
-                    });
-                if let Some(info) = info {
-                    eprintln!(
-                        "[clorus] double free detected: {:p} (first free seq={} tag={:?} ts={}ms)",
-                        val, info.seq, info.tag, info.ts_ms
-                    );
-                    if let Some(bt) = info.backtrace {
-                        eprintln!("[clorus] first free backtrace:\n{}", bt);
-                    }
-                } else {
-                    eprintln!("[clorus] double free detected: {:p}", val);
-                }
-                if let Some(alloc) = alloc {
-                    if let Some(bt) = alloc.backtrace {
-                        eprintln!(
-                            "[clorus] allocation backtrace (tag={:?} ts={}ms):\n{}",
-                            alloc.tag, alloc.ts_ms, bt
-                        );
-                    }
-                }
-                if std::env::var("CLORUS_DEBUG_RELEASE_BT").is_ok() {
-                    let bt_now = std::backtrace::Backtrace::force_capture().to_string();
-                    eprintln!("[clorus] double free current backtrace:\n{}", bt_now);
-                }
-            }
-            return;
-        }
-    }
-
-    if debug_release {
-        if (std::env::var("CLORUS_DEBUG_PTR").is_ok() || std::env::var("CLORUS_DEBUG_TAG").is_ok())
-            && should_debug_value(val)
-            && std::env::var("CLORUS_DEBUG_RELEASE_BT").is_ok()
-        {
-            let bt_now = std::backtrace::Backtrace::force_capture().to_string();
-            eprintln!("[clorus] release call backtrace:\n{}", bt_now);
-        }
-        if std::env::var("CLORUS_GUARD_RELEASE").is_ok() {
-            let rc_before = unsafe { (*val).header.refcount() };
-            if rc_before == 0 {
-                eprintln!(
-                    "[clorus] release on refcount=0 ptr={:p} tag={:?}",
-                    val,
-                    unsafe { (*val).header.tag() }
-                );
-                if std::env::var("CLORUS_DEBUG_RELEASE_BT").is_ok() {
-                    let bt_now = std::backtrace::Backtrace::force_capture().to_string();
-                    eprintln!("[clorus] release on refcount=0 backtrace:\n{}", bt_now);
-                }
-                return;
-            }
-        }
-
-        let seq = RELEASE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let ts = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis()).unwrap_or(0);
-        // Read tag/refcount after double-free guard to avoid deref on freed memory.
-        let tag = unsafe { (*val).header.tag() };
-        let rc_before = unsafe { (*val).header.refcount() };
-        eprintln!(
-            "[clorus] release seq={} ts={} ptr={:p} tag={:?} rc_before={}",
-            seq, ts, val, tag, rc_before
-        );
-    }
-
-    // Optional debug tracing for a specific pointer or tag.
-    // Use CLORUS_DEBUG_PTR (hex like 0x1234 or decimal) and/or CLORUS_DEBUG_TAG (e.g., "Vector").
-    if std::env::var("CLORUS_DEBUG_PTR").is_ok() || std::env::var("CLORUS_DEBUG_TAG").is_ok() {
-        if should_debug_value(val) {
-            eprintln!("[clorus] release (pre) ptr={:p} tag={:?} rc={}", val, unsafe { (*val).header.tag() }, unsafe { (*val).header.refcount() });
-            if std::env::var("CLORUS_DEBUG_RELEASE_BT").is_ok() {
-                let bt_now = std::backtrace::Backtrace::force_capture().to_string();
-                eprintln!("[clorus] release (pre) backtrace:\n{}", bt_now);
-            }
-        }
-    }
-
     unsafe {
         if (*val).header.tag() == ValueTag::Keyword {
-            // Keywords are interned and live for program lifetime.
+            // Keywords are interned and live for the whole program.
             return;
         }
         if (*val).header.release() {
-            // Last reference - deallocate
-            if debug_release {
-                let seq = RELEASE_SEQ.fetch_add(1, Ordering::Relaxed);
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .ok()
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let rc_after = (*val).header.refcount();
-                let tag = (*val).header.tag();
-                eprintln!(
-                    "[clorus] release -> deallocate ptr={:p} tag={:?} rc_after={}",
-                    val, tag, rc_after
-                );
-                let bt = if std::env::var("CLORUS_DEBUG_RELEASE_BT").is_ok() {
-                    Some(std::backtrace::Backtrace::force_capture().to_string())
-                } else {
-                    None
-                };
-                if let Ok(mut info_map) = FREED_INFO.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-                    let info = FreedInfo { seq, tag, ts_ms: ts, backtrace: bt };
-                    info_map.insert(val as usize, info);
-                }
-            }
-            if let Ok(mut set) = FREED_PTRS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
-                set.insert(val as usize);
-            }
-            if std::env::var("CLORUS_DEBUG_PTR").is_ok() || std::env::var("CLORUS_DEBUG_TAG").is_ok() {
-                if should_debug_value(val) {
-                    eprintln!("[clorus] deallocate ptr={:p} tag={:?}", val, (*val).header.tag());
-                    if std::env::var("CLORUS_DEBUG_RELEASE_BT").is_ok() {
-                        let bt_now = std::backtrace::Backtrace::force_capture().to_string();
-                        eprintln!("[clorus] deallocate backtrace:\n{}", bt_now);
-                    }
-                }
-            }
-            let debug_alloc = std::env::var("CLORUS_DEBUG_ALLOC_BT").is_ok();
-            if let Ok(mut allocs) = ALLOC_INFO.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-                if debug_alloc {
-                    if let Some(info) = allocs.remove(&(val as usize)) {
-                        if let Ok(mut freed_allocs) =
-                            FREED_ALLOC_INFO.get_or_init(|| Mutex::new(HashMap::new())).lock()
-                        {
-                            freed_allocs.insert(val as usize, info);
-                        }
-                    }
-                } else {
-                    allocs.remove(&(val as usize));
-                }
-            }
+            crate::rc_debug::on_deallocate(val);
             deallocate_value(val);
         }
     }
 }
 
-fn should_debug_value(val: *mut Value) -> bool {
-    if val.is_null() {
-        return false;
-    }
 
-    // Filter by pointer if provided.
-    if let Ok(ptr_str) = std::env::var("CLORUS_DEBUG_PTR") {
-        if let Some(target) = parse_ptr(&ptr_str) {
-            if val as usize != target {
-                return false;
-            }
-        }
-    }
 
-    // Filter by tag if provided.
-    if let Ok(tag_str) = std::env::var("CLORUS_DEBUG_TAG") {
-        let tag = unsafe { (*val).header.tag() };
-        if !tag_matches(&tag_str, tag) {
-            return false;
-        }
-    }
 
-    true
-}
-
-fn parse_ptr(s: &str) -> Option<usize> {
-    let s = s.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        usize::from_str_radix(hex, 16).ok()
-    } else {
-        s.parse::<usize>().ok()
-    }
-}
-
-fn tag_matches(s: &str, tag: ValueTag) -> bool {
-    let s = s.trim();
-    if s.is_empty() {
-        return true;
-    }
-    // Accept either exact enum Debug name (e.g., "Vector") or lowercase.
-    let tag_name = format!("{:?}", tag);
-    tag_name == s || tag_name.eq_ignore_ascii_case(s)
-}
-
-fn record_alloc(val: *mut Value, tag: ValueTag) {
-    if val.is_null() {
-        return;
-    }
-    let debug_alloc_bt = std::env::var("CLORUS_DEBUG_ALLOC_BT").is_ok();
-
-    // If allocator reuses an address, clear stale "freed" tracking first.
-    // Do this unconditionally so runtime duplicate-release guard remains accurate.
-    if let Ok(mut freed) = FREED_PTRS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
-        freed.remove(&(val as usize));
-    }
-    if let Ok(mut freed_info) = FREED_INFO.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        freed_info.remove(&(val as usize));
-    }
-    if let Ok(mut freed_allocs) = FREED_ALLOC_INFO.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        freed_allocs.remove(&(val as usize));
-    }
-
-    if !debug_alloc_bt {
-        return;
-    }
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let bt = Some(std::backtrace::Backtrace::force_capture().to_string());
-    if let Ok(mut allocs) = ALLOC_INFO.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        allocs.insert(
-            val as usize,
-            AllocInfo {
-                tag,
-                ts_ms: ts,
-                backtrace: bt,
-            },
-        );
-    }
-}
 
 /// Get reference count (for debugging)
 #[no_mangle]

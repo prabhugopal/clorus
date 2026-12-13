@@ -609,6 +609,8 @@ impl<'ctx> CodeGen<'ctx> {
     fn expr_may_yield_bare_symbol(expr: &Expr) -> bool {
         match expr {
             Expr::Symbol(_) => true,
+            // `set!` yields the assigned place's value, borrowed.
+            Expr::SetBang { .. } => true,
             Expr::If {
                 then_branch,
                 else_branch,
@@ -1197,11 +1199,25 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             Expr::SetBang { target, value } => {
+                // Ownership: the assigned place takes one reference to the
+                // new value and releases the value it replaces. Like a
+                // variable read, `set!` yields a borrowed reference to the
+                // stored value (see expr_may_yield_bare_symbol).
                 let new_value = self.compile_expr(value)?;
+                self.retain_if_bare_symbol_alias(value, new_value)?;
+                let release_fn = self
+                    .module
+                    .get_function("clorus_release")
+                    .ok_or("clorus_release not declared")?;
 
                 // Local assignment path (including binding-expanded locals).
-                if let Some(ptr) = self.variables.get(target) {
-                    self.builder.build_store(*ptr, new_value).unwrap();
+                if let Some(slot) = self.variables.get(target).copied() {
+                    let old = self
+                        .builder
+                        .build_load(self.context.ptr_type(AddressSpace::default()), slot, "set_old_local")
+                        .unwrap();
+                    self.builder.build_store(slot, new_value).unwrap();
+                    self.builder.build_call(release_fn, &[old.into()], "set_release_old").unwrap();
                     return Ok(new_value);
                 }
 
@@ -1293,35 +1309,27 @@ impl<'ctx> CodeGen<'ctx> {
                     .left()
                     .unwrap()
                     .into_pointer_value();
-                let set_res = self
-                    .builder
-                    .build_call(
-                        var_set_fn,
-                        &[var_ptr.into(), new_value.into()],
-                        "set_var_root",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                let then_end = self.builder.get_insert_block().unwrap();
+                // clorus_var_set takes its own reference and releases the
+                // replaced root, so ours is released afterwards.
+                self.builder
+                    .build_call(var_set_fn, &[var_ptr.into(), new_value.into()], "set_var_root")
+                    .unwrap();
+                self.builder
+                    .build_call(release_fn, &[new_value.into()], "set_var_release_ours")
+                    .unwrap();
                 self.builder.build_unconditional_branch(merge_bb).unwrap();
 
                 self.builder.position_at_end(else_bb);
                 self.builder
                     .build_store(global.as_pointer_value(), new_value)
                     .unwrap();
-                let else_end = self.builder.get_insert_block().unwrap();
+                self.builder
+                    .build_call(release_fn, &[current_raw.into()], "set_release_old_global")
+                    .unwrap();
                 self.builder.build_unconditional_branch(merge_bb).unwrap();
 
                 self.builder.position_at_end(merge_bb);
-                let assigned = self
-                    .builder
-                    .build_phi(value_ptr_type, "set_assigned")
-                    .unwrap();
-                assigned.add_incoming(&[(&set_res, then_end), (&new_value, else_end)]);
-                Ok(assigned.as_basic_value().into_pointer_value())
+                Ok(new_value)
             }
 
             Expr::Var { name } => {

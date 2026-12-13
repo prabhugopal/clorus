@@ -12,3 +12,8 @@ once_cell = "1.19"
 regex-lite = "0.1"
 
 [dev-dependencies]
+
+[features]
+# Reference-count debugging: double-free detection with backtraces and
+# value tracing (see src/rc_debug.rs and docs/DEBUGGING_MEMORY.md).
+debug-rc = []
