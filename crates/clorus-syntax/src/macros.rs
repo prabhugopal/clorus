@@ -6,7 +6,7 @@
 /// - `->>` (thread-last)
 /// - User-defined macros via defmacro
 
-use crate::ast::{Expr, Pattern, MapPatternKey};
+use crate::ast::{Expr, Pattern};
 use std::collections::HashMap;
 
 /// Registry for user-defined macros
@@ -504,7 +504,13 @@ fn expand_binding_impl(args: &[Expr], _recurse: bool) -> Expr {
     expand_binding(args, &mut registry)
 }
 
+/// Expand every macro in `expr`, then lower destructuring (see
+/// `destructure::lower`). Every compile path goes through here.
 pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) -> Expr {
+    crate::destructure::lower(expand_form(expr, registry))
+}
+
+fn expand_form(expr: &Expr, registry: &mut MacroRegistry) -> Expr {
     match expr {
         // Macroexpand: fully expand macros and return quoted data form.
         Expr::Call { func, args } if func == "macroexpand" => {
@@ -512,7 +518,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                 return Expr::Nil;
             }
             let target = extract_macroexpand_target(&args[0]);
-            let expanded = expand_macros_with_registry(&target, registry);
+            let expanded = expand_form(&target, registry);
             Expr::Quote {
                 expr: Box::new(to_data_form(&expanded)),
             }
@@ -682,10 +688,10 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                 // Expand user macro (clone macro_def to avoid borrow conflict)
                 let expanded = expand_user_macro(&macro_def, func, args, registry);
                 // Recursively expand the result (macros can generate macro calls)
-                expand_macros_with_registry(&expanded, registry)
+                expand_form(&expanded, registry)
             } else {
                 // Not a macro, recursively expand arguments
-                let expanded_args: Vec<_> = args.iter().map(|a| expand_macros_with_registry(a, registry)).collect();
+                let expanded_args: Vec<_> = args.iter().map(|a| expand_form(a, registry)).collect();
                 Expr::Call {
                     func: func.clone(),
                     args: expanded_args,
@@ -717,7 +723,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
             let saved_env = registry.local_env.clone();
             let mut expanded_bindings = Vec::with_capacity(bindings.len());
             for (pattern, value) in bindings {
-                let expanded_value = expand_macros_with_registry(value, registry);
+                let expanded_value = expand_form(value, registry);
                 expanded_bindings.push((pattern.clone(), Box::new(expanded_value)));
 
                 let mut locals = Vec::new();
@@ -726,7 +732,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                     registry.push_local(&local);
                 }
             }
-            let expanded_body = expand_macros_with_registry(body, registry);
+            let expanded_body = expand_form(body, registry);
             registry.local_env = saved_env;
             Expr::Let {
                 bindings: expanded_bindings,
@@ -753,7 +759,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                 if let Some(rest) = rest_param {
                     registry.push_local(rest);
                 }
-                let expanded_body = expand_macros_with_registry(fn_body, registry);
+                let expanded_body = expand_form(fn_body, registry);
                 registry.local_env = saved_fn_env;
                 expanded_bindings.push((
                     name.clone(),
@@ -762,7 +768,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                     Box::new(expanded_body),
                 ));
             }
-            let expanded_outer_body = expand_macros_with_registry(body, registry);
+            let expanded_outer_body = expand_form(body, registry);
             registry.local_env = saved_env;
             Expr::Letfn {
                 bindings: expanded_bindings,
@@ -772,7 +778,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
 
         Expr::Def { name, value, metadata } => Expr::Def {
             name: name.clone(),
-            value: Box::new(expand_macros_with_registry(value, registry)),
+            value: Box::new(expand_form(value, registry)),
             metadata: metadata.clone(),  // Metadata doesn't need macro expansion
         },
 
@@ -788,7 +794,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
             if let Some(rest) = rest_param {
                 registry.push_local(rest);
             }
-            let expanded_body = expand_macros_with_registry(body, registry);
+            let expanded_body = expand_form(body, registry);
             registry.local_env = saved_env;
             Expr::Defn {
                 name: name.clone(),
@@ -821,7 +827,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                         if let Some(rest) = &arity.rest_param {
                             registry.push_local(rest);
                         }
-                        let expanded = expand_macros_with_registry(&arity.body, registry);
+                        let expanded = expand_form(&arity.body, registry);
                         registry.local_env = saved_env;
                         expanded
                     }),
@@ -839,7 +845,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
             let expanded_protocols = protocols.iter().map(|(protocol_name, methods)| {
                 let expanded_methods = methods.iter().map(|method| {
                     let mut method_impl = method.clone();
-                    method_impl.body = Box::new(expand_macros_with_registry(&method.body, registry));
+                    method_impl.body = Box::new(expand_form(&method.body, registry));
                     method_impl
                 }).collect();
                 (protocol_name.clone(), expanded_methods)
@@ -857,7 +863,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
             let expanded_protocols = protocols.iter().map(|(protocol_name, methods)| {
                 let expanded_methods = methods.iter().map(|method| {
                     let mut method_impl = method.clone();
-                    method_impl.body = Box::new(expand_macros_with_registry(&method.body, registry));
+                    method_impl.body = Box::new(expand_form(&method.body, registry));
                     method_impl
                 }).collect();
                 (protocol_name.clone(), expanded_methods)
@@ -884,7 +890,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                 .map(|method| crate::ast::ProtocolMethodImpl {
                     name: method.name.clone(),
                     params: method.params.clone(),
-                    body: Box::new(expand_macros_with_registry(&method.body, registry)),
+                    body: Box::new(expand_form(&method.body, registry)),
                 })
                 .collect();
             Expr::ExtendType {
@@ -898,7 +904,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
             // Expand macros in dispatch function
             Expr::Defmulti {
                 name: name.clone(),
-                dispatch_fn: Box::new(expand_macros_with_registry(dispatch_fn, registry)),
+                dispatch_fn: Box::new(expand_form(dispatch_fn, registry)),
                 metadata: metadata.clone(),
             }
         },
@@ -907,24 +913,24 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
             // Expand macros in method body and dispatch value
             Expr::Defmethod {
                 name: name.clone(),
-                dispatch_value: Box::new(expand_macros_with_registry(dispatch_value, registry)),
+                dispatch_value: Box::new(expand_form(dispatch_value, registry)),
                 params: params.clone(),
-                body: Box::new(expand_macros_with_registry(body, registry)),
+                body: Box::new(expand_form(body, registry)),
             }
         },
 
         Expr::PreferMethod { name, preferred_dispatch, over_dispatch } => {
             Expr::PreferMethod {
                 name: name.clone(),
-                preferred_dispatch: Box::new(expand_macros_with_registry(preferred_dispatch, registry)),
-                over_dispatch: Box::new(expand_macros_with_registry(over_dispatch, registry)),
+                preferred_dispatch: Box::new(expand_form(preferred_dispatch, registry)),
+                over_dispatch: Box::new(expand_form(over_dispatch, registry)),
             }
         },
 
         Expr::RemoveMethod { name, dispatch_value } => {
             Expr::RemoveMethod {
                 name: name.clone(),
-                dispatch_value: Box::new(expand_macros_with_registry(dispatch_value, registry)),
+                dispatch_value: Box::new(expand_form(dispatch_value, registry)),
             }
         },
 
@@ -940,7 +946,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
             if let Some(rest) = rest_param {
                 registry.push_local(rest);
             }
-            let expanded_body = expand_macros_with_registry(body, registry);
+            let expanded_body = expand_form(body, registry);
             registry.local_env = saved_env;
             Expr::Fn {
                 params: params.clone(),
@@ -967,7 +973,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                         if let Some(rest) = &arity.rest_param {
                             registry.push_local(rest);
                         }
-                        let expanded = expand_macros_with_registry(&arity.body, registry);
+                        let expanded = expand_form(&arity.body, registry);
                         registry.local_env = saved_env;
                         expanded
                     }),
@@ -979,18 +985,18 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
         },
 
         Expr::If { condition, then_branch, else_branch } => Expr::If {
-            condition: Box::new(expand_macros_with_registry(condition, registry)),
-            then_branch: Box::new(expand_macros_with_registry(then_branch, registry)),
-            else_branch: Box::new(expand_macros_with_registry(else_branch, registry)),
+            condition: Box::new(expand_form(condition, registry)),
+            then_branch: Box::new(expand_form(then_branch, registry)),
+            else_branch: Box::new(expand_form(else_branch, registry)),
         },
 
         Expr::Do { exprs } => {
-            let expanded: Vec<_> = exprs.iter().map(|e| expand_macros_with_registry(e, registry)).collect();
+            let expanded: Vec<_> = exprs.iter().map(|e| expand_form(e, registry)).collect();
             Expr::Do { exprs: expanded }
         },
 
         Expr::Dosync { exprs } => {
-            let expanded: Vec<_> = exprs.iter().map(|e| expand_macros_with_registry(e, registry)).collect();
+            let expanded: Vec<_> = exprs.iter().map(|e| expand_form(e, registry)).collect();
             Expr::Dosync { exprs: expanded }
         },
 
@@ -1010,44 +1016,44 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
         Expr::Unquote { expr } => {
             // Unquote should expand macros in the unquoted expression
             Expr::Unquote {
-                expr: Box::new(expand_macros_with_registry(expr, registry))
+                expr: Box::new(expand_form(expr, registry))
             }
         },
 
         Expr::UnquoteSplicing { expr } => {
             // Unquote-splicing should also expand macros
             Expr::UnquoteSplicing {
-                expr: Box::new(expand_macros_with_registry(expr, registry))
+                expr: Box::new(expand_form(expr, registry))
             }
         },
 
         Expr::Deref { expr } => {
             // Deref should expand macros in the dereferenced expression
             Expr::Deref {
-                expr: Box::new(expand_macros_with_registry(expr, registry))
+                expr: Box::new(expand_form(expr, registry))
             }
         },
 
         Expr::Vector(elements) => {
-            let expanded: Vec<_> = elements.iter().map(|e| expand_macros_with_registry(e, registry)).collect();
+            let expanded: Vec<_> = elements.iter().map(|e| expand_form(e, registry)).collect();
             Expr::Vector(expanded)
         }
 
         Expr::Map(entries) => {
             let expanded: Vec<_> = entries
                 .iter()
-                .map(|(k, v)| (expand_macros_with_registry(k, registry), expand_macros_with_registry(v, registry)))
+                .map(|(k, v)| (expand_form(k, registry), expand_form(v, registry)))
                 .collect();
             Expr::Map(expanded)
         }
 
         Expr::Set(elements) => {
-            let expanded: Vec<_> = elements.iter().map(|e| expand_macros_with_registry(e, registry)).collect();
+            let expanded: Vec<_> = elements.iter().map(|e| expand_form(e, registry)).collect();
             Expr::Set(expanded)
         }
 
         Expr::List(items) => {
-            let expanded: Vec<_> = items.iter().map(|e| expand_macros_with_registry(e, registry)).collect();
+            let expanded: Vec<_> = items.iter().map(|e| expand_form(e, registry)).collect();
             Expr::List(expanded)
         }
 
@@ -1055,7 +1061,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
             let saved_env = registry.local_env.clone();
             let mut expanded_bindings = Vec::with_capacity(bindings.len());
             for (pattern, value) in bindings {
-                let expanded_value = expand_macros_with_registry(value, registry);
+                let expanded_value = expand_form(value, registry);
                 expanded_bindings.push((pattern.clone(), Box::new(expanded_value)));
 
                 let mut locals = Vec::new();
@@ -1064,7 +1070,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                     registry.push_local(&local);
                 }
             }
-            let expanded_body = expand_macros_with_registry(body, registry);
+            let expanded_body = expand_form(body, registry);
             registry.local_env = saved_env;
             Expr::Loop {
                 bindings: expanded_bindings,
@@ -1075,25 +1081,25 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
         Expr::Binding { bindings, body } => {
             let expanded_bindings: Vec<_> = bindings
                 .iter()
-                .map(|(name, value)| (name.clone(), Box::new(expand_macros_with_registry(value, registry))))
+                .map(|(name, value)| (name.clone(), Box::new(expand_form(value, registry))))
                 .collect();
             Expr::Binding {
                 bindings: expanded_bindings,
-                body: Box::new(expand_macros_with_registry(body, registry)),
+                body: Box::new(expand_form(body, registry)),
             }
         }
 
         Expr::Recur { args } => {
-            let expanded: Vec<_> = args.iter().map(|e| expand_macros_with_registry(e, registry)).collect();
+            let expanded: Vec<_> = args.iter().map(|e| expand_form(e, registry)).collect();
             Expr::Recur { args: expanded }
         }
 
         Expr::Try { body, catch_clauses, finally_block } => {
-            let expanded_body = Box::new(expand_macros_with_registry(body, registry));
+            let expanded_body = Box::new(expand_form(body, registry));
             let expanded_catch = catch_clauses.iter().map(|clause| {
                 let saved_env = registry.local_env.clone();
                 registry.push_local(&clause.binding);
-                let expanded_handler = expand_macros_with_registry(&clause.handler, registry);
+                let expanded_handler = expand_form(&clause.handler, registry);
                 registry.local_env = saved_env;
                 crate::ast::CatchClause {
                     exception_type: clause.exception_type.clone(),
@@ -1101,7 +1107,7 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
                     handler: Box::new(expanded_handler),
                 }
             }).collect();
-            let expanded_finally = finally_block.as_ref().map(|f| Box::new(expand_macros_with_registry(f, registry)));
+            let expanded_finally = finally_block.as_ref().map(|f| Box::new(expand_form(f, registry)));
 
             Expr::Try {
                 body: expanded_body,
@@ -1112,14 +1118,14 @@ pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) ->
 
         Expr::Throw { expr } => {
             Expr::Throw {
-                expr: Box::new(expand_macros_with_registry(expr, registry))
+                expr: Box::new(expand_form(expr, registry))
             }
         }
 
         Expr::SetBang { target, value } => {
             Expr::SetBang {
                 target: target.clone(),
-                value: Box::new(expand_macros_with_registry(value, registry)),
+                value: Box::new(expand_form(value, registry)),
             }
         }
 
@@ -1147,45 +1153,7 @@ fn extract_macroexpand_target(arg: &Expr) -> Expr {
 }
 
 fn pattern_to_expr(p: &Pattern) -> Expr {
-    match p {
-        Pattern::Symbol(s) => Expr::Symbol(s.clone()),
-        Pattern::Ignore => Expr::Symbol("_".to_string()),
-        Pattern::Vector { elements, rest, as_binding } => {
-            let mut out: Vec<Expr> = elements.iter().map(pattern_to_expr).collect();
-            if let Some(r) = rest {
-                out.push(Expr::Symbol("&".to_string()));
-                out.push(Expr::Symbol(r.clone()));
-            }
-            if let Some(a) = as_binding {
-                out.push(Expr::Keyword(":as".to_string()));
-                out.push(Expr::Symbol(a.clone()));
-            }
-            Expr::Vector(out)
-        }
-        Pattern::Map { bindings, defaults } => {
-            let mut entries: Vec<(Expr, Expr)> = Vec::new();
-            for (k, v) in bindings {
-                let key_expr = match k {
-                    MapPatternKey::Keyword(s) => Expr::Keyword(s.clone()),
-                    MapPatternKey::Symbol(s) => Expr::Symbol(s.clone()),
-                    MapPatternKey::Str(s) => Expr::String(s.clone()),
-                    MapPatternKey::Sym(s) => Expr::List(vec![
-                        Expr::Symbol("quote".to_string()),
-                        Expr::Symbol(s.clone()),
-                    ]),
-                };
-                entries.push((key_expr, pattern_to_expr(v)));
-            }
-            if let Some(defs) = defaults {
-                let def_entries: Vec<(Expr, Expr)> = defs
-                    .iter()
-                    .map(|(k, v)| (Expr::Symbol(k.clone()), to_data_form(v)))
-                    .collect();
-                entries.push((Expr::Keyword(":or".to_string()), Expr::Map(def_entries)));
-            }
-            Expr::Map(entries)
-        }
-    }
+    crate::destructure::pattern_to_form(p)
 }
 
 fn to_data_form(expr: &Expr) -> Expr {
@@ -1327,18 +1295,18 @@ fn expand_binding(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
             Expr::Symbol(s) => s.clone(),
             _ => return Expr::Nil,
         };
-        let value = expand_macros_with_registry(&raw_bindings[i + 1], registry);
+        let value = expand_form(&raw_bindings[i + 1], registry);
         bindings.push((name, Box::new(value)));
         i += 2;
     }
 
     let body_expr = if args.len() == 2 {
-        expand_macros_with_registry(&args[1], registry)
+        expand_form(&args[1], registry)
     } else {
         Expr::Do {
             exprs: args[1..]
                 .iter()
-                .map(|e| expand_macros_with_registry(e, registry))
+                .map(|e| expand_form(e, registry))
                 .collect(),
         }
     };
@@ -1358,32 +1326,9 @@ fn macro_form_expr(func: &str, args: &[Expr]) -> Expr {
 }
 
 fn collect_pattern_symbols(pattern: &Pattern, out: &mut Vec<String>) {
-    match pattern {
-        Pattern::Symbol(name) => {
-            if name != "_" && !out.iter().any(|s| s == name) {
-                out.push(name.clone());
-            }
-        }
-        Pattern::Ignore => {}
-        Pattern::Vector { elements, rest, as_binding } => {
-            for p in elements {
-                collect_pattern_symbols(p, out);
-            }
-            if let Some(rest_name) = rest {
-                if rest_name != "_" && !out.iter().any(|s| s == rest_name) {
-                    out.push(rest_name.clone());
-                }
-            }
-            if let Some(as_name) = as_binding {
-                if as_name != "_" && !out.iter().any(|s| s == as_name) {
-                    out.push(as_name.clone());
-                }
-            }
-        }
-        Pattern::Map { bindings, .. } => {
-            for (_key, binding_pattern) in bindings {
-                collect_pattern_symbols(binding_pattern, out);
-            }
+    for name in crate::destructure::pattern_names(pattern) {
+        if name != "_" && !out.contains(&name) {
+            out.push(name);
         }
     }
 }
@@ -1399,51 +1344,51 @@ fn resolve_auto_gensym_symbol(
         .clone()
 }
 
+/// `name#` in a syntax-quoted binding becomes one gensym per expansion.
+fn rename_auto_gensym(
+    name: &str,
+    registry: &mut MacroRegistry,
+    auto_gensyms: &mut HashMap<String, String>,
+) -> String {
+    if name.ends_with('#') {
+        resolve_auto_gensym_symbol(name, registry, auto_gensyms)
+    } else {
+        name.to_string()
+    }
+}
+
 fn rewrite_pattern_auto_gensym(
     pattern: &Pattern,
     registry: &mut MacroRegistry,
     auto_gensyms: &mut HashMap<String, String>,
 ) -> Pattern {
     match pattern {
-        Pattern::Symbol(name) if name.ends_with('#') => {
-            Pattern::Symbol(resolve_auto_gensym_symbol(name, registry, auto_gensyms))
-        }
-        Pattern::Symbol(_) | Pattern::Ignore => pattern.clone(),
-        Pattern::Vector {
-            elements,
-            rest,
-            as_binding,
-        } => Pattern::Vector {
+        Pattern::Symbol(name) => Pattern::Symbol(rename_auto_gensym(name, registry, auto_gensyms)),
+        Pattern::Ignore => Pattern::Ignore,
+        Pattern::Vector { elements, rest, as_binding } => Pattern::Vector {
             elements: elements
                 .iter()
                 .map(|p| rewrite_pattern_auto_gensym(p, registry, auto_gensyms))
                 .collect(),
-            rest: rest.as_ref().map(|r| {
-                if r.ends_with('#') {
-                    resolve_auto_gensym_symbol(r, registry, auto_gensyms)
-                } else {
-                    r.clone()
-                }
-            }),
-            as_binding: as_binding.as_ref().map(|a| {
-                if a.ends_with('#') {
-                    resolve_auto_gensym_symbol(a, registry, auto_gensyms)
-                } else {
-                    a.clone()
-                }
-            }),
+            rest: rest
+                .as_ref()
+                .map(|r| Box::new(rewrite_pattern_auto_gensym(r, registry, auto_gensyms))),
+            as_binding: as_binding
+                .as_ref()
+                .map(|a| rename_auto_gensym(a, registry, auto_gensyms)),
         },
-        Pattern::Map { bindings, defaults } => Pattern::Map {
+        Pattern::Map { bindings, defaults, as_binding } => Pattern::Map {
             bindings: bindings
                 .iter()
-                .map(|(k, p)| {
-                    (
-                        k.clone(),
-                        rewrite_pattern_auto_gensym(p, registry, auto_gensyms),
-                    )
-                })
+                .map(|(p, key)| (rewrite_pattern_auto_gensym(p, registry, auto_gensyms), key.clone()))
                 .collect(),
-            defaults: defaults.clone(),
+            defaults: defaults
+                .iter()
+                .map(|(name, value)| (rename_auto_gensym(name, registry, auto_gensyms), value.clone()))
+                .collect(),
+            as_binding: as_binding
+                .as_ref()
+                .map(|a| rename_auto_gensym(a, registry, auto_gensyms)),
         },
     }
 }
@@ -1481,7 +1426,7 @@ fn apply_user_macro(
 /// Expand a user-defined macro call
 fn expand_user_macro(macro_def: &MacroDefinition, func: &str, args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     // First, expand macros in the arguments (arguments are evaluated before substitution)
-    let expanded_args: Vec<Expr> = args.iter().map(|a| expand_macros_with_registry(a, registry)).collect();
+    let expanded_args: Vec<Expr> = args.iter().map(|a| expand_form(a, registry)).collect();
 
     // Create parameter substitution map
     let mut substitutions = HashMap::new();
@@ -1898,12 +1843,12 @@ fn expand_syntax_quote(expr: &Expr, registry: &mut MacroRegistry) -> Expr {
             // node unchanged) -- that asymmetry is exactly why `~@xs`
             // worked but `~x` didn't.
             Expr::Unquote {
-                expr: Box::new(expand_macros_with_registry(inner, registry)),
+                expr: Box::new(expand_form(inner, registry)),
             }
         }
 
         Expr::UnquoteSplicing { expr: inner } => Expr::UnquoteSplicing {
-            expr: Box::new(expand_macros_with_registry(inner, registry)),
+            expr: Box::new(expand_form(inner, registry)),
         },
 
         Expr::List(items) => {
@@ -1927,15 +1872,15 @@ fn expand_thread_first(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     }
 
     if args.len() == 1 {
-        return expand_macros_with_registry(&args[0], registry);
+        return expand_form(&args[0], registry);
     }
 
-    let mut result = expand_macros_with_registry(&args[0], registry);
+    let mut result = expand_form(&args[0], registry);
 
     for form in &args[1..] {
         result = thread_as_first_arg(result, form, registry);
         // Recursively expand macros in the result (macros can generate macro calls)
-        result = expand_macros_with_registry(&result, registry);
+        result = expand_form(&result, registry);
     }
 
     result
@@ -1949,15 +1894,15 @@ fn expand_thread_last(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     }
 
     if args.len() == 1 {
-        return expand_macros_with_registry(&args[0], registry);
+        return expand_form(&args[0], registry);
     }
 
-    let mut result = expand_macros_with_registry(&args[0], registry);
+    let mut result = expand_form(&args[0], registry);
 
     for form in &args[1..] {
         result = thread_as_last_arg(result, form, registry);
         // Recursively expand macros in the result (macros can generate macro calls)
-        result = expand_macros_with_registry(&result, registry);
+        result = expand_form(&result, registry);
     }
 
     result
@@ -2000,11 +1945,11 @@ fn expand_cond_pairs(args: &[Expr], index: usize, registry: &mut MacroRegistry) 
 
     if is_else {
         // This is the final else clause, just return the expression
-        expand_macros_with_registry(then_expr, registry)
+        expand_form(then_expr, registry)
     } else {
         // Build: (if test then_expr (recurse for rest))
-        let expanded_test = expand_macros_with_registry(test, registry);
-        let expanded_then = expand_macros_with_registry(then_expr, registry);
+        let expanded_test = expand_form(test, registry);
+        let expanded_then = expand_form(then_expr, registry);
         let expanded_else = expand_cond_pairs(args, index + 2, registry);
 
         Expr::If {
@@ -2079,7 +2024,7 @@ fn expand_case(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     };
 
     // Expand the let (which will expand the nested cond)
-    expand_macros_with_registry(&let_expr, registry)
+    expand_form(&let_expr, registry)
 }
 
 /// Expand predicate dispatch:
@@ -2127,7 +2072,7 @@ fn expand_condp(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
         body: Box::new(body),
     };
 
-    expand_macros_with_registry(&expanded, registry)
+    expand_form(&expanded, registry)
 }
 
 /// Expand `(assert test message?)` to a conditional whose failure path throws
@@ -2144,10 +2089,10 @@ fn expand_assert(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
         .unwrap_or_else(|| Expr::String("Assertion failed".to_string()));
 
     Expr::If {
-        condition: Box::new(expand_macros_with_registry(&args[0], registry)),
+        condition: Box::new(expand_form(&args[0], registry)),
         then_branch: Box::new(Expr::Nil),
         else_branch: Box::new(Expr::Throw {
-            expr: Box::new(expand_macros_with_registry(&message, registry)),
+            expr: Box::new(expand_form(&message, registry)),
         }),
     }
 }
@@ -2239,7 +2184,7 @@ fn thread_as_first_arg(value: Expr, form: &Expr, registry: &mut MacroRegistry) -
 
             // Build new argument list: [value, ...rest_args]
             let mut new_args = vec![value];
-            new_args.extend(rest_args.iter().map(|a| expand_macros_with_registry(a, registry)));
+            new_args.extend(rest_args.iter().map(|a| expand_form(a, registry)));
 
             if let Expr::Symbol(func_name) = func {
                 Expr::Call {
@@ -2254,7 +2199,7 @@ fn thread_as_first_arg(value: Expr, form: &Expr, registry: &mut MacroRegistry) -
 
         Expr::Call { func, args } => {
             let mut new_args = vec![value];
-            new_args.extend(args.iter().map(|a| expand_macros_with_registry(a, registry)));
+            new_args.extend(args.iter().map(|a| expand_form(a, registry)));
 
             Expr::Call {
                 func: func.clone(),
@@ -2287,7 +2232,7 @@ fn thread_as_last_arg(value: Expr, form: &Expr, registry: &mut MacroRegistry) ->
             let rest_args = &items[1..];
 
             // Build new argument list: [...rest_args, value]
-            let mut new_args: Vec<_> = rest_args.iter().map(|a| expand_macros_with_registry(a, registry)).collect();
+            let mut new_args: Vec<_> = rest_args.iter().map(|a| expand_form(a, registry)).collect();
             new_args.push(value);
 
             if let Expr::Symbol(func_name) = func {
@@ -2301,7 +2246,7 @@ fn thread_as_last_arg(value: Expr, form: &Expr, registry: &mut MacroRegistry) ->
         }
 
         Expr::Call { func, args } => {
-            let mut new_args: Vec<_> = args.iter().map(|a| expand_macros_with_registry(a, registry)).collect();
+            let mut new_args: Vec<_> = args.iter().map(|a| expand_form(a, registry)).collect();
             new_args.push(value);
 
             Expr::Call {
@@ -2334,13 +2279,13 @@ fn expand_when(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     let test = &args[0];
     let body_exprs = &args[1..];
 
-    let expanded_test = expand_macros_with_registry(test, registry);
+    let expanded_test = expand_form(test, registry);
     let expanded_body = if body_exprs.is_empty() {
         Expr::Nil
     } else if body_exprs.len() == 1 {
-        expand_macros_with_registry(&body_exprs[0], registry)
+        expand_form(&body_exprs[0], registry)
     } else {
-        let expanded: Vec<_> = body_exprs.iter().map(|e| expand_macros_with_registry(e, registry)).collect();
+        let expanded: Vec<_> = body_exprs.iter().map(|e| expand_form(e, registry)).collect();
         Expr::Do { exprs: expanded }
     };
 
@@ -2360,13 +2305,13 @@ fn expand_when_not(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     let test = &args[0];
     let body_exprs = &args[1..];
 
-    let expanded_test = expand_macros_with_registry(test, registry);
+    let expanded_test = expand_form(test, registry);
     let expanded_body = if body_exprs.is_empty() {
         Expr::Nil
     } else if body_exprs.len() == 1 {
-        expand_macros_with_registry(&body_exprs[0], registry)
+        expand_form(&body_exprs[0], registry)
     } else {
-        let expanded: Vec<_> = body_exprs.iter().map(|e| expand_macros_with_registry(e, registry)).collect();
+        let expanded: Vec<_> = body_exprs.iter().map(|e| expand_form(e, registry)).collect();
         Expr::Do { exprs: expanded }
     };
 
@@ -2413,9 +2358,9 @@ fn expand_if_let(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
                 binding_pattern,
                 Box::new(Expr::Symbol(value_name.clone())),
             )],
-            body: Box::new(expand_macros_with_registry(then_expr, registry)),
+            body: Box::new(expand_form(then_expr, registry)),
         }),
-        else_branch: Box::new(expand_macros_with_registry(else_expr, registry)),
+        else_branch: Box::new(expand_form(else_expr, registry)),
     };
 
     let let_expr = Expr::Let {
@@ -2423,7 +2368,7 @@ fn expand_if_let(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
         body: Box::new(if_expr),
     };
 
-    expand_macros_with_registry(&let_expr, registry)
+    expand_form(&let_expr, registry)
 }
 
 /// Expand when-let macro with a separate tested value, so any supported let
@@ -2466,7 +2411,7 @@ fn expand_when_let(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
         body: Box::new(conditional),
     };
 
-    expand_macros_with_registry(&let_expr, registry)
+    expand_form(&let_expr, registry)
 }
 
 /// Expand `(if-some [x value] then else)`.  The bound branch runs for every
@@ -2492,17 +2437,17 @@ fn expand_if_some(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
             func: "nil?".to_string(),
             args: vec![Expr::Symbol(value_name.clone())],
         }),
-        then_branch: Box::new(expand_macros_with_registry(&else_expr, registry)),
+        then_branch: Box::new(expand_form(&else_expr, registry)),
         else_branch: Box::new(Expr::Let {
             bindings: vec![(
                 binding_pattern,
                 Box::new(Expr::Symbol(value_name.clone())),
             )],
-            body: Box::new(expand_macros_with_registry(&args[1], registry)),
+            body: Box::new(expand_form(&args[1], registry)),
         }),
     };
 
-    expand_macros_with_registry(
+    expand_form(
         &Expr::Let {
             bindings: vec![(Pattern::Symbol(value_name), Box::new(bindings[1].clone()))],
             body: Box::new(if_expr),
@@ -2529,7 +2474,7 @@ fn expand_when_some(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     let value_name = registry.gensym(Some("when_some_value"));
     let body = expand_conditional_binding_body(&args[1..], registry);
 
-    expand_macros_with_registry(
+    expand_form(
         &Expr::Let {
             bindings: vec![(Pattern::Symbol(value_name.clone()), Box::new(bindings[1].clone()))],
             body: Box::new(Expr::If {
@@ -2581,7 +2526,7 @@ fn expand_when_first(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
         body: Box::new(body),
     };
 
-    expand_macros_with_registry(
+    expand_form(
         &Expr::Let {
             bindings: vec![(
                 Pattern::Symbol(seq_name.clone()),
@@ -2603,11 +2548,11 @@ fn expand_when_first(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
 fn expand_conditional_binding_body(exprs: &[Expr], registry: &mut MacroRegistry) -> Expr {
     match exprs.len() {
         0 => Expr::Nil,
-        1 => expand_macros_with_registry(&exprs[0], registry),
+        1 => expand_form(&exprs[0], registry),
         _ => Expr::Do {
             exprs: exprs
                 .iter()
-                .map(|expr| expand_macros_with_registry(expr, registry))
+                .map(|expr| expand_form(expr, registry))
                 .collect(),
         },
     }
@@ -2624,9 +2569,9 @@ fn expand_if_not(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     let else_expr = if args.len() > 2 { &args[2] } else { &Expr::Nil };
 
     Expr::If {
-        condition: Box::new(expand_macros_with_registry(test, registry)),
-        then_branch: Box::new(expand_macros_with_registry(else_expr, registry)),
-        else_branch: Box::new(expand_macros_with_registry(then_expr, registry)),
+        condition: Box::new(expand_form(test, registry)),
+        then_branch: Box::new(expand_form(else_expr, registry)),
+        else_branch: Box::new(expand_form(then_expr, registry)),
     }
 }
 
@@ -2638,7 +2583,7 @@ fn expand_and(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     }
 
     if args.len() == 1 {
-        return expand_macros_with_registry(&args[0], registry);
+        return expand_form(&args[0], registry);
     }
 
     // Build nested ifs from right to left
@@ -2652,12 +2597,12 @@ fn expand_and_recursive(args: &[Expr], index: usize, registry: &mut MacroRegistr
 
     if index == args.len() - 1 {
         // Last element, just return it
-        return expand_macros_with_registry(&args[index], registry);
+        return expand_form(&args[index], registry);
     }
 
     // Build: (if current (recurse rest) false)
     Expr::If {
-        condition: Box::new(expand_macros_with_registry(&args[index], registry)),
+        condition: Box::new(expand_form(&args[index], registry)),
         then_branch: Box::new(expand_and_recursive(args, index + 1, registry)),
         else_branch: Box::new(Expr::Bool(false)),
     }
@@ -2671,7 +2616,7 @@ fn expand_or(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     }
 
     if args.len() == 1 {
-        return expand_macros_with_registry(&args[0], registry);
+        return expand_form(&args[0], registry);
     }
 
     // Build nested ifs from right to left
@@ -2685,7 +2630,7 @@ fn expand_or_recursive(args: &[Expr], index: usize, registry: &mut MacroRegistry
 
     if index == args.len() - 1 {
         // Last element, just return it
-        return expand_macros_with_registry(&args[index], registry);
+        return expand_form(&args[index], registry);
     }
 
     // Build: (if current true (recurse rest))
@@ -2695,7 +2640,7 @@ fn expand_or_recursive(args: &[Expr], index: usize, registry: &mut MacroRegistry
     let let_expr = Expr::Let {
         bindings: vec![(
             crate::ast::Pattern::Symbol(tmp_sym.clone()),
-            Box::new(expand_macros_with_registry(&args[index], registry))
+            Box::new(expand_form(&args[index], registry))
         )],
         body: Box::new(Expr::If {
             condition: Box::new(Expr::Symbol(tmp_sym.clone())),
@@ -2714,16 +2659,16 @@ fn expand_some_thread_first(args: &[Expr], registry: &mut MacroRegistry) -> Expr
     }
 
     if args.len() == 1 {
-        return expand_macros_with_registry(&args[0], registry);
+        return expand_form(&args[0], registry);
     }
 
-    let mut result = expand_macros_with_registry(&args[0], registry);
+    let mut result = expand_form(&args[0], registry);
 
     for form in &args[1..] {
         // Generate: (let [tmp result] (if tmp (threaded-form) nil))
         let tmp_sym = registry.gensym(Some("some"));
         let threaded = thread_as_first_arg(Expr::Symbol(tmp_sym.clone()), form, registry);
-        let threaded_expanded = expand_macros_with_registry(&threaded, registry);
+        let threaded_expanded = expand_form(&threaded, registry);
 
         result = Expr::Let {
             bindings: vec![(crate::ast::Pattern::Symbol(tmp_sym.clone()), Box::new(result))],
@@ -2745,16 +2690,16 @@ fn expand_some_thread_last(args: &[Expr], registry: &mut MacroRegistry) -> Expr 
     }
 
     if args.len() == 1 {
-        return expand_macros_with_registry(&args[0], registry);
+        return expand_form(&args[0], registry);
     }
 
-    let mut result = expand_macros_with_registry(&args[0], registry);
+    let mut result = expand_form(&args[0], registry);
 
     for form in &args[1..] {
         // Generate: (let [tmp result] (if tmp (threaded-form) nil))
         let tmp_sym = registry.gensym(Some("some"));
         let threaded = thread_as_last_arg(Expr::Symbol(tmp_sym.clone()), form, registry);
-        let threaded_expanded = expand_macros_with_registry(&threaded, registry);
+        let threaded_expanded = expand_form(&threaded, registry);
 
         result = Expr::Let {
             bindings: vec![(crate::ast::Pattern::Symbol(tmp_sym.clone()), Box::new(result))],
@@ -2777,11 +2722,11 @@ fn expand_cond_thread(args: &[Expr], thread_last: bool, registry: &mut MacroRegi
         return Expr::Nil;
     }
 
-    let mut result = expand_macros_with_registry(&args[0], registry);
+    let mut result = expand_form(&args[0], registry);
     let mut index = 1;
     while index < args.len() {
         let value_sym = registry.gensym(Some("cond_thread"));
-        let condition = expand_macros_with_registry(&args[index], registry);
+        let condition = expand_form(&args[index], registry);
         let threaded = if thread_last {
             thread_as_last_arg(Expr::Symbol(value_sym.clone()), &args[index + 1], registry)
         } else {
@@ -2792,7 +2737,7 @@ fn expand_cond_thread(args: &[Expr], thread_last: bool, registry: &mut MacroRegi
             bindings: vec![(Pattern::Symbol(value_sym.clone()), Box::new(result))],
             body: Box::new(Expr::If {
                 condition: Box::new(condition),
-                then_branch: Box::new(expand_macros_with_registry(&threaded, registry)),
+                then_branch: Box::new(expand_form(&threaded, registry)),
                 else_branch: Box::new(Expr::Symbol(value_sym)),
             }),
         };
@@ -2815,11 +2760,11 @@ fn expand_as_thread(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
         _ => return Expr::Nil,
     };
 
-    let mut result = expand_macros_with_registry(&args[0], registry);
+    let mut result = expand_form(&args[0], registry);
     for form in &args[2..] {
         result = Expr::Let {
             bindings: vec![(Pattern::Symbol(name.clone()), Box::new(result))],
-            body: Box::new(expand_macros_with_registry(form, registry)),
+            body: Box::new(expand_form(form, registry)),
         };
     }
     result
@@ -2836,7 +2781,7 @@ fn expand_doto(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
 
     if forms.is_empty() {
         // No forms, just return the object
-        return expand_macros_with_registry(obj_expr, registry);
+        return expand_form(obj_expr, registry);
     }
 
     // Generate unique symbol for the object
@@ -2846,7 +2791,7 @@ fn expand_doto(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     let mut body_exprs = Vec::new();
     for form in forms {
         let threaded = thread_as_first_arg(Expr::Symbol(obj_sym.clone()), form, registry);
-        body_exprs.push(expand_macros_with_registry(&threaded, registry));
+        body_exprs.push(expand_form(&threaded, registry));
     }
 
     // Add the object itself as the last expression (return value)
@@ -2863,7 +2808,7 @@ fn expand_doto(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     Expr::Let {
         bindings: vec![(
             crate::ast::Pattern::Symbol(obj_sym),
-            Box::new(expand_macros_with_registry(obj_expr, registry))
+            Box::new(expand_form(obj_expr, registry))
         )],
         body: Box::new(do_expr),
     }
@@ -2899,7 +2844,7 @@ fn expand_while(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     };
 
     // Expand the result (this will expand the 'when' macro)
-    expand_macros_with_registry(&loop_expr, registry)
+    expand_form(&loop_expr, registry)
 }
 
 /// Expand dotimes macro: (dotimes [i n] body...) => (loop [i 0] (when (< i n) body... (recur (inc i))))
@@ -2972,7 +2917,7 @@ fn expand_dotimes(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     };
 
     // Expand the result
-    expand_macros_with_registry(&let_expr, registry)
+    expand_form(&let_expr, registry)
 }
 
 /// Expand doseq macro: (doseq [x coll] body...) => iterate over collection with side effects
@@ -2999,122 +2944,10 @@ enum ForModifier {
     While(Expr),
 }
 
-/// Convert an expression in a `for` binding vector into the same pattern
-/// representation used by `let` and `fn`. The parser deliberately leaves
-/// comprehension bindings as expressions until macro expansion, so this is
-/// the one boundary that makes destructuring uniform across all three forms.
+/// Read a binding form inside a macro-expanded `for`/`doseq` binding
+/// vector, with the same reader `let` and `fn` use.
 fn for_pattern(expr: &Expr) -> Result<Pattern, String> {
-    match expr {
-        Expr::Symbol(name) if name == "_" => Ok(Pattern::Ignore),
-        Expr::Symbol(name) => Ok(Pattern::Symbol(name.clone())),
-        Expr::Vector(items) => {
-            let mut elements = Vec::new();
-            let mut rest = None;
-            let mut as_binding = None;
-            let mut index = 0;
-
-            while index < items.len() {
-                match &items[index] {
-                    Expr::Symbol(marker) if marker == "&" => {
-                        if rest.is_some() || index + 2 != items.len() {
-                            return Err("for vector destructuring requires `& name` at the end".to_string());
-                        }
-                        match &items[index + 1] {
-                            Expr::Symbol(name) if name != "_" => rest = Some(name.clone()),
-                            _ => {
-                                return Err(
-                                    "for vector destructuring requires a symbol after `&`"
-                                        .to_string(),
-                                )
-                            }
-                        }
-                        index += 2;
-                    }
-                    Expr::Keyword(marker) if marker == "as" || marker == ":as" => {
-                        if as_binding.is_some() || index + 2 != items.len() {
-                            return Err("for vector destructuring requires `:as name` at the end".to_string());
-                        }
-                        match &items[index + 1] {
-                            Expr::Symbol(name) if name != "_" => as_binding = Some(name.clone()),
-                            _ => {
-                                return Err(
-                                    "for vector destructuring requires a symbol after `:as`"
-                                        .to_string(),
-                                )
-                            }
-                        }
-                        index += 2;
-                    }
-                    item => {
-                        elements.push(for_pattern(item)?);
-                        index += 1;
-                    }
-                }
-            }
-
-            Ok(Pattern::Vector {
-                elements,
-                rest,
-                as_binding,
-            })
-        }
-        Expr::Map(entries) => {
-            // Keep map destructuring aligned with the parser's current
-            // supported forms: {:keys [a b]} and {local :key ...}.
-            if entries.len() == 1 {
-                if let (Expr::Keyword(keyword), Expr::Vector(names)) = (&entries[0].0, &entries[0].1) {
-                    if keyword == "keys" || keyword == ":keys" {
-                        let mut bindings = Vec::with_capacity(names.len());
-                        for name in names {
-                            match name {
-                                Expr::Symbol(name) if name != "_" => bindings.push((
-                                    MapPatternKey::Symbol(name.clone()),
-                                    Pattern::Symbol(name.clone()),
-                                )),
-                                _ => {
-                                    return Err(
-                                        "for {:keys [...]} destructuring requires symbols"
-                                            .to_string(),
-                                    )
-                                }
-                            }
-                        }
-                        return Ok(Pattern::Map {
-                            bindings,
-                            defaults: None,
-                        });
-                    }
-                }
-            }
-
-            let mut bindings = Vec::with_capacity(entries.len());
-            for (binding, key) in entries {
-                let binding_name = match binding {
-                    Expr::Symbol(name) if name != "_" => name.clone(),
-                    _ => {
-                        return Err(
-                            "for map destructuring requires a local symbol before each key"
-                                .to_string(),
-                        )
-                    }
-                };
-                let key_name = match key {
-                    Expr::Keyword(name) => name.clone(),
-                    _ => {
-                        return Err(
-                            "for map destructuring currently requires keyword keys".to_string(),
-                        )
-                    }
-                };
-                bindings.push((MapPatternKey::Symbol(key_name), Pattern::Symbol(binding_name)));
-            }
-            Ok(Pattern::Map {
-                bindings,
-                defaults: None,
-            })
-        }
-        _ => Err("for bindings must be symbols or supported destructuring patterns".to_string()),
-    }
+    crate::destructure::pattern_from_form(expr)
 }
 
 fn for_let_bindings(expr: &Expr) -> Result<Vec<(Pattern, Box<Expr>)>, String> {
@@ -3380,7 +3213,7 @@ fn expand_for(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
         }
     };
 
-    expand_macros_with_registry(&build_for_binding(&bindings, 0, &body, registry), registry)
+    expand_form(&build_for_binding(&bindings, 0, &body, registry), registry)
 }
 
 fn expand_doseq(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
@@ -3407,7 +3240,7 @@ fn expand_doseq(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
         ],
     };
 
-    expand_macros_with_registry(
+    expand_form(
         &Expr::Do {
             exprs: vec![
                 Expr::Call {
@@ -3476,7 +3309,7 @@ fn expand_with_open(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
     };
 
     // Expand the result
-    expand_macros_with_registry(&let_expr, registry)
+    expand_form(&let_expr, registry)
 }
 
 /// Expand lazy-seq macro for Clojure-style lazy sequences
@@ -3488,11 +3321,11 @@ fn expand_lazy_seq(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
 
     // Wrap all args in a do block if multiple, or single expr if one
     let body = if args.len() == 1 {
-        expand_macros_with_registry(&args[0], registry)
+        expand_form(&args[0], registry)
     } else {
         let expanded: Vec<_> = args
             .iter()
-            .map(|e| expand_macros_with_registry(e, registry))
+            .map(|e| expand_form(e, registry))
             .collect();
         Expr::Do { exprs: expanded }
     };
@@ -3632,8 +3465,8 @@ mod tests {
 
         // Expand with a shared registry
         let mut registry = MacroRegistry::new();
-        let expanded_defmacro = expand_macros_with_registry(&exprs[0], &mut registry);
-        let expanded_call = expand_macros_with_registry(&exprs[1], &mut registry);
+        let expanded_defmacro = expand_form(&exprs[0], &mut registry);
+        let expanded_call = expand_form(&exprs[1], &mut registry);
 
         // The defmacro should remain as-is (it's compile-time only)
         assert!(matches!(expanded_defmacro, Expr::Defmacro { .. }));
@@ -3667,8 +3500,8 @@ mod tests {
 
         // Expand with a shared registry
         let mut registry = MacroRegistry::new();
-        let _expanded_defmacro = expand_macros_with_registry(&exprs[0], &mut registry);
-        let expanded_call = expand_macros_with_registry(&exprs[1], &mut registry);
+        let _expanded_defmacro = expand_form(&exprs[0], &mut registry);
+        let expanded_call = expand_form(&exprs[1], &mut registry);
 
         // Should expand to: (if true (do (println "a") (println "b")) nil)
         // Note: 'if' is a special form, parsed as Expr::If
@@ -3707,8 +3540,8 @@ mod tests {
 
         // Expand with a shared registry
         let mut registry = MacroRegistry::new();
-        let _expanded_defmacro = expand_macros_with_registry(&exprs[0], &mut registry);
-        let expanded = expand_macros_with_registry(&exprs[1], &mut registry);
+        let _expanded_defmacro = expand_form(&exprs[0], &mut registry);
+        let expanded = expand_form(&exprs[1], &mut registry);
 
         // (-> 5 double inc) should first expand double, then thread
         // Final result: (inc (+ 5 5))
@@ -3887,10 +3720,10 @@ mod tests {
         let exprs = parse_str(code).unwrap();
 
         let mut registry = MacroRegistry::new();
-        let _defmacro = expand_macros_with_registry(&exprs[0], &mut registry);
-        let sym1 = expand_macros_with_registry(&exprs[1], &mut registry);
-        let sym2 = expand_macros_with_registry(&exprs[2], &mut registry);
-        let sym3 = expand_macros_with_registry(&exprs[3], &mut registry);
+        let _defmacro = expand_form(&exprs[0], &mut registry);
+        let sym1 = expand_form(&exprs[1], &mut registry);
+        let sym2 = expand_form(&exprs[2], &mut registry);
+        let sym3 = expand_form(&exprs[3], &mut registry);
 
         // All should be different
         assert_ne!(sym1, sym2);
@@ -3914,8 +3747,8 @@ mod tests {
         assert_eq!(exprs.len(), 2);
 
         let mut registry = MacroRegistry::new();
-        let _defmacro = expand_macros_with_registry(&exprs[0], &mut registry);
-        let expanded = expand_macros_with_registry(&exprs[1], &mut registry);
+        let _defmacro = expand_form(&exprs[0], &mut registry);
+        let expanded = expand_form(&exprs[1], &mut registry);
 
         // Should expand to a symbol with __G__ in the name
         if let Expr::Symbol(s) = expanded {
@@ -3937,8 +3770,8 @@ mod tests {
 
         let exprs = parse_str(code).unwrap();
         let mut registry = MacroRegistry::new();
-        let _defmacro = expand_macros_with_registry(&exprs[0], &mut registry);
-        let expanded = expand_macros_with_registry(&exprs[1], &mut registry);
+        let _defmacro = expand_form(&exprs[0], &mut registry);
+        let expanded = expand_form(&exprs[1], &mut registry);
 
         match expanded {
             Expr::Let { bindings, body } => {

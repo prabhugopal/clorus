@@ -225,15 +225,17 @@ impl Header {
     }
 
     /// Drop one reference; true when it was the last. As in `Arc::drop`,
-    /// the decrement is `Release` and the last owner takes an `Acquire`
-    /// fence, so every other thread's writes to the value happen before
-    /// it is freed.
+    /// the decrement is `Release` and the last owner then synchronizes with
+    /// every earlier decrement, so other threads' writes to the value happen
+    /// before it is freed. An `Acquire` load does that as a fence would, and
+    /// ThreadSanitizer understands it (it does not model fences; `Arc` makes
+    /// the same choice).
     #[inline]
     pub fn release(&self) -> bool {
         if self.refcount.fetch_sub(1, Ordering::Release) != 1 {
             return false;
         }
-        std::sync::atomic::fence(Ordering::Acquire);
+        self.refcount.load(Ordering::Acquire);
         true
     }
 

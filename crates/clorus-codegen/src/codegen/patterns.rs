@@ -23,131 +23,12 @@ impl<'ctx> CodeGen<'ctx> {
                 // No binding - just evaluate for side effects
             }
 
-            Pattern::Vector {
-                elements,
-                rest,
-                as_binding: _,
-            } => {
-                // Vector patterns destructure sequential values, not merely
-                // ValueTag::Vector. Using the generic kernels keeps a rest
-                // binding usable as the next value of a loop/recur and also
-                // supports list inputs consistently with normal `nth`/`drop`.
-                let nth_fn = self
-                    .module
-                    .get_function("clorus_nth")
-                    .ok_or("clorus_nth not declared")?;
-
-                // Extract each element
-                for (i, elem_pattern) in elements.iter().enumerate() {
-                    let index = self.context.i64_type().const_int(i as u64, false);
-                    let elem_val = self
-                        .builder
-                        .build_call(
-                            nth_fn,
-                            &[value.into(), index.into()],
-                            &format!("vec_elem_{}", i),
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Recursively destructure
-                    let nested = self.destructure_pattern(elem_pattern, elem_val)?;
-                    bindings.extend(nested);
-                }
-
-                // Handle rest parameter
-                if let Some(rest_name) = rest {
-                    // This generic helper preserves destructuring's nil-on-
-                    // exhaustion contract while returning a collection value
-                    // suitable for another vector pattern.
-                    let rest_fn = self
-                        .module
-                        .get_function("clorus_destructure_rest")
-                        .ok_or("clorus_destructure_rest not declared")?;
-
-                    let start_index = self
-                        .context
-                        .i64_type()
-                        .const_int(elements.len() as u64, false);
-                    let rest_val = self
-                        .builder
-                        .build_call(rest_fn, &[value.into(), start_index.into()], "vec_rest")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Bind rest parameter
-                    let alloca = self.create_entry_block_alloca(rest_name);
-                    self.builder.build_store(alloca, rest_val).unwrap();
-                    self.variables.insert(rest_name.clone(), alloca);
-                    bindings.push((rest_name.clone(), alloca));
-                }
-            }
-
-            Pattern::Map {
-                bindings: pattern_bindings,
-                defaults: _,
-            } => {
-                // Get map_get and keyword functions
-                let get_fn = self
-                    .module
-                    .get_function("clorus_map_get")
-                    .ok_or("clorus_map_get not declared")?;
-                let keyword_fn = self
-                    .module
-                    .get_function("clorus_keyword")
-                    .ok_or("clorus_keyword not declared")?;
-
-                for (key, value_pattern) in pattern_bindings {
-                    // Get key string
-                    let key_str = match key {
-                        MapPatternKey::Keyword(k) => k,
-                        MapPatternKey::Symbol(s) => s,
-                        MapPatternKey::Str(s) => s,
-                        MapPatternKey::Sym(s) => s,
-                    };
-
-                    // Create keyword for lookup
-                    let keyword_c_str = self
-                        .builder
-                        .build_global_string_ptr(key_str, "key")
-                        .unwrap();
-                    let keyword_val = self
-                        .builder
-                        .build_call(
-                            keyword_fn,
-                            &[keyword_c_str.as_pointer_value().into()],
-                            "keyword",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Get value from map
-                    let map_val = self
-                        .builder
-                        .build_call(
-                            get_fn,
-                            &[value.into(), keyword_val.into()],
-                            &format!("map_get_{}", key_str),
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Recursively destructure
-                    let nested = self.destructure_pattern(value_pattern, map_val)?;
-                    bindings.extend(nested);
-                }
+            Pattern::Vector { .. } | Pattern::Map { .. } => {
+                return Err(format!(
+                    "internal error: destructuring pattern reached code generation \
+                     (clorus_syntax::destructure::lower should have rewritten it): {:?}",
+                    clorus_syntax::destructure::pattern_to_form(pattern)
+                ));
             }
         }
 
@@ -156,34 +37,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Collect all variable names from a pattern (for loop recur)
     pub(super) fn collect_pattern_names(pattern: &Pattern) -> Vec<String> {
-        match pattern {
-            Pattern::Symbol(name) => vec![name.clone()],
-            Pattern::Ignore => vec![],
-            Pattern::Vector {
-                elements,
-                rest,
-                as_binding: _,
-            } => {
-                let mut names = Vec::new();
-                for elem in elements {
-                    names.extend(Self::collect_pattern_names(elem));
-                }
-                if let Some(rest_name) = rest {
-                    names.push(rest_name.clone());
-                }
-                names
-            }
-            Pattern::Map {
-                bindings,
-                defaults: _,
-            } => {
-                let mut names = Vec::new();
-                for (_, value_pattern) in bindings {
-                    names.extend(Self::collect_pattern_names(value_pattern));
-                }
-                names
-            }
-        }
+        clorus_syntax::destructure::pattern_names(pattern)
     }
 
     /// Generate a record/type constructor function: ->TypeName
@@ -195,7 +49,6 @@ impl<'ctx> CodeGen<'ctx> {
         fields: &[String],
     ) -> Result<(), String> {
         let constructor_name = format!("->{}", type_name);
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
 
         let fn_type = self.clorus_fn_type(fields.len());
         let function = self.module.add_function(&constructor_name, fn_type, None);

@@ -376,40 +376,35 @@ pub struct ProtocolMethodImpl {
     pub body: Box<Expr>,           // Implementation body
 }
 
-/// Destructuring patterns for let bindings and function parameters
+/// Destructuring patterns for let bindings and function parameters.
+/// Read by `destructure::pattern_from_form`; lowered to symbol bindings by
+/// `destructure::lower` before code generation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pattern {
     /// Simple binding: x
     Symbol(String),
 
-    /// Vector destructuring: [a b c] or [a b & rest] or [a b :as all]
+    /// Vector destructuring: [a b & rest :as all]. The rest binding may
+    /// itself be a pattern: [a & [b c]] or [a & {:keys [k]}].
     Vector {
         elements: Vec<Pattern>,
-        rest: Option<String>, // & rest parameter
-        as_binding: Option<String>, // :as binding for whole collection
+        rest: Option<Box<Pattern>>,
+        as_binding: Option<String>,
     },
 
-    /// Map destructuring: {:keys [x y]} or {x :x, y :y} or {:keys [x y] :or {x 0}}
+    /// Map destructuring: {:keys [x] :strs [y] :syms [z] w :w :or {x 0} :as m}.
+    /// `:keys`, `:strs` and `:syms` are read into (local, key) bindings.
     Map {
-        bindings: Vec<(MapPatternKey, Pattern)>,
-        defaults: Option<Vec<(String, Box<Expr>)>>, // :or defaults map
+        /// (binding pattern, key expression), in source order
+        bindings: Vec<(Pattern, Expr)>,
+        /// `:or` defaults, by local name
+        defaults: Vec<(String, Expr)>,
+        /// `:as` binding for the whole map
+        as_binding: Option<String>,
     },
 
     /// Ignore binding: _
     Ignore,
-}
-
-/// Key in a map destructuring pattern
-#[derive(Debug, Clone, PartialEq)]
-pub enum MapPatternKey {
-    /// Keyword key: :name (from :keys)
-    Keyword(String),
-    /// Symbol used as both key and binding: x => {:x x}
-    Symbol(String),
-    /// String key: "name" (from :strs)
-    Str(String),
-    /// Symbol key: 'x (from :syms)
-    Sym(String),
 }
 
 impl Expr {

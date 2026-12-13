@@ -12,9 +12,10 @@ pub mod ast;
 pub mod lexer;
 pub mod parser;
 pub mod macros;
+pub mod destructure;
 
 // Re-export main types
-pub use ast::{Expr, RequireSpec, RustImport, Pattern, MapPatternKey};
+pub use ast::{Expr, RequireSpec, RustImport, Pattern};
 pub use lexer::{Lexer, Token};
 pub use parser::{parse_str, Parser};
 pub use macros::{expand_macros, expand_macros_sequence};

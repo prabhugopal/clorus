@@ -20,7 +20,9 @@
             let source = format!("(let [ch (chan 0)] (go {body}))");
             let context = Context::create();
             let mut codegen = CodeGen::new(&context, "go_graph");
-            let expressions = parse(&source).unwrap();
+            // The code generator takes expanded forms, with destructuring
+            // already lowered, as every compile path provides them.
+            let expressions = clorus_syntax::parse_and_expand(&source).unwrap();
             codegen.wrap_in_function(&expressions[0], "entry").unwrap_or_else(|error| panic!("{source}: {error}"));
             codegen.module.verify().unwrap_or_else(|error| panic!("{source}: {error}"));
             let ir = codegen.module.print_to_string().to_string();

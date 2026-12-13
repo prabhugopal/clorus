@@ -11,7 +11,6 @@ pub mod set;
 pub mod atom;
 pub mod keyword;
 pub mod symbol;
-pub mod debug;
 pub mod collections;
 pub mod string;
 pub mod ref_type;

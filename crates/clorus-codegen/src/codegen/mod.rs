@@ -18,7 +18,7 @@ mod rust_methods;
 #[cfg(test)]
 mod tests;
 
-use clorus_syntax::{Expr, MapPatternKey, Pattern};
+use clorus_syntax::{Expr, Pattern};
 use clorus_types::{FfiFunction, FfiType};
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
@@ -5402,8 +5402,20 @@ impl<'ctx> CodeGen<'ctx> {
                         }
 
                         // Try to find it as a Clorus function first
-                        // Generate mangled name: math/add -> clorus_math_add
-                        let mangled_name = Self::qualified_symbol(&resolved_namespace, &func_name);
+                        // Generate mangled name: math/add -> clorus_math_add.
+                        // The startup stdlib (core.clr) is compiled into the
+                        // root namespace, so `clorus.core/f` names the root
+                        // definition of `f`, whatever locals shadow `f`.
+                        let mangled_name = {
+                            let qualified = Self::qualified_symbol(&resolved_namespace, &func_name);
+                            if resolved_namespace == "clorus.core"
+                                && !self.functions.contains_key(&qualified)
+                            {
+                                Self::mangle_symbol("user", func_name)
+                            } else {
+                                qualified
+                            }
+                        };
 
                         if let Some(function) = self.functions.get(&mangled_name) {
                             // Found a Clorus function under this qualified name. Compile

@@ -735,6 +735,29 @@
   ([coll index not-found]
    (nth coll index not-found)))
 
+;; next - The sequence after the first item, or nil when no items remain.
+;; `seq` preserves the language's canonical empty value across vectors, lists,
+;; maps, and lazy sequences.
+(defn next [coll]
+  (seq (rest coll)))
+
+;; (nthnext coll n): the seq after the first n items, nil when exhausted.
+;; Destructuring binds `[a b & more]` rest values with it.
+(defn nthnext [coll n]
+  (loop [n n
+         xs (seq coll)]
+    (if (and xs (pos? n))
+      (recur (dec n) (next xs))
+      xs)))
+
+;; (nthrest coll n): coll without its first n items; () rather than nil.
+(defn nthrest [coll n]
+  (loop [n n
+         xs coll]
+    (if (and (pos? n) (seq xs))
+      (recur (dec n) (rest xs))
+      xs)))
+
 (defn contains? [coll key]
   (contains? coll key))
 
@@ -1842,12 +1865,6 @@
 ;; list? - Check if value is a list
 (defn list? [x]
   (__clorus_is_list x))
-
-;; next - The sequence after the first item, or nil when no items remain.
-;; `seq` preserves the language's canonical empty value across vectors, lists,
-;; maps, and lazy sequences.
-(defn next [coll]
-  (seq (rest coll)))
 
 ;; peek/pop - Persistent-stack operations for vectors and lists. Vectors are
 ;; stacks at their right edge while lists are stacks at their left edge, as in

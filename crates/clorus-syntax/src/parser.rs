@@ -1516,134 +1516,15 @@ impl Parser {
                 Ok(Pattern::Symbol(name))
             }
 
-            Token::LBracket(_) => self.parse_vector_pattern(),
-            Token::LBrace(_) => self.parse_map_pattern(),
+            // Destructuring forms are read as data and interpreted by the
+            // one pattern reader, shared with macro-built bindings.
+            Token::LBracket(_) | Token::LBrace(_) => {
+                let form = self.parse_expr()?;
+                crate::destructure::pattern_from_form(&form)
+            }
 
             _ => Err(format!("Invalid pattern: {:?}", self.current_token())),
         }
-    }
-
-    /// Parse vector destructuring pattern: [a b c] or [a b & rest]
-    fn parse_vector_pattern(&mut self) -> Result<crate::ast::Pattern, String> {
-        use crate::ast::Pattern;
-
-        self.expect(Token::LBracket(Span::dummy()))?;
-
-        let mut elements = Vec::new();
-        let mut rest_param = None;
-
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed vector pattern".to_string());
-            }
-
-            // Check for & (rest parameter)
-            if let Token::Symbol(s, _) = self.current_token() {
-                if s == "&" {
-                    self.advance(); // consume &
-
-                    // Next must be a symbol
-                    let rest_name = match self.current_token() {
-                        Token::Symbol(s, _) => s.clone(),
-                        _ => return Err("Rest parameter must be a symbol".to_string()),
-                    };
-                    self.advance();
-
-                    rest_param = Some(rest_name);
-
-                    // Rest must be last
-                    if !matches!(self.current_token(), Token::RBracket(_)) {
-                        return Err("Rest parameter must be last in pattern".to_string());
-                    }
-                    break;
-                }
-            }
-
-            // Recursively parse nested pattern
-            elements.push(self.parse_pattern()?);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?;
-        Ok(Pattern::Vector {
-            elements,
-            rest: rest_param,
-            as_binding: None,
-        })
-    }
-
-    /// Parse map destructuring pattern: {:keys [x y]}
-    fn parse_map_pattern(&mut self) -> Result<crate::ast::Pattern, String> {
-        use crate::ast::{MapPatternKey, Pattern};
-
-        self.expect(Token::LBrace(Span::dummy()))?;
-
-        // For MVP: Only support :keys shorthand
-        if let Token::Keyword(kw, _) = self.current_token() {
-            if kw == "keys" {
-                self.advance(); // consume :keys
-
-                // Expect vector of symbols
-                if !matches!(self.current_token(), Token::LBracket(_)) {
-                    return Err(":keys requires a vector of symbols".to_string());
-                }
-                self.advance(); // consume [
-
-                let mut bindings = Vec::new();
-                while !matches!(self.current_token(), Token::RBracket(_)) {
-                    match self.current_token() {
-                        Token::Symbol(s, _) => {
-                            let name = s.clone();
-                            bindings
-                                .push((MapPatternKey::Symbol(name.clone()), Pattern::Symbol(name)));
-                            self.advance();
-                        }
-                        _ => return Err(":keys vector must contain symbols".to_string()),
-                    }
-                }
-
-                self.expect(Token::RBracket(Span::dummy()))?;
-                self.expect(Token::RBrace(Span::dummy()))?;
-                return Ok(Pattern::Map {
-                    bindings,
-                    defaults: None,
-                });
-            }
-        }
-
-        // Long-form map destructuring: {bx :x by :y ...}
-        let mut bindings = Vec::new();
-
-        while !matches!(self.current_token(), Token::RBrace(_)) {
-            // Expect: symbol (binding name)
-            let binding_name = match self.current_token() {
-                Token::Symbol(s, _) => s.clone(),
-                _ => return Err("Map destructuring requires symbol before keyword".to_string()),
-            };
-            self.advance();
-
-            // Expect: keyword (map key)
-            let map_key = match self.current_token() {
-                Token::Keyword(k, _) => k.clone(),
-                _ => {
-                    return Err(format!(
-                        "Expected keyword after {} in map destructuring",
-                        binding_name
-                    ))
-                }
-            };
-            self.advance();
-
-            bindings.push((
-                MapPatternKey::Symbol(map_key),
-                Pattern::Symbol(binding_name),
-            ));
-        }
-
-        self.expect(Token::RBrace(Span::dummy()))?;
-        Ok(Pattern::Map {
-            bindings,
-            defaults: None,
-        })
     }
 
     fn parse_def(&mut self) -> Result<Expr, String> {
@@ -4028,7 +3909,7 @@ mod tests {
             if let Pattern::Vector { elements, rest, .. } = &bindings[0].0 {
                 assert_eq!(elements.len(), 1);
                 assert_eq!(elements[0], Pattern::Symbol("first".to_string()));
-                assert_eq!(rest, &Some("rest".to_string()));
+                assert_eq!(rest.as_deref(), Some(&Pattern::Symbol("rest".to_string())));
             } else {
                 panic!("Expected Vector pattern with rest");
             }
@@ -4076,7 +3957,7 @@ mod tests {
     #[test]
     fn test_parse_map_pattern_keys() {
         // Test map destructuring with :keys: (let [{:keys [x y]} point] x)
-        use crate::ast::{MapPatternKey, Pattern};
+        use crate::ast::Pattern;
 
         let exprs = parse_str("(let [{:keys [x y]} point] x)").unwrap();
         assert_eq!(exprs.len(), 1);
@@ -4093,12 +3974,12 @@ mod tests {
                 assert_eq!(map_bindings.len(), 2);
 
                 // Check first binding
-                assert_eq!(map_bindings[0].0, MapPatternKey::Symbol("x".to_string()));
-                assert_eq!(map_bindings[0].1, Pattern::Symbol("x".to_string()));
+                assert_eq!(map_bindings[0].0, Pattern::Symbol("x".to_string()));
+                assert_eq!(map_bindings[0].1, Expr::Keyword("x".to_string()));
 
                 // Check second binding
-                assert_eq!(map_bindings[1].0, MapPatternKey::Symbol("y".to_string()));
-                assert_eq!(map_bindings[1].1, Pattern::Symbol("y".to_string()));
+                assert_eq!(map_bindings[1].0, Pattern::Symbol("y".to_string()));
+                assert_eq!(map_bindings[1].1, Expr::Keyword("y".to_string()));
             } else {
                 panic!("Expected Map pattern");
             }

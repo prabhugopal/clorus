@@ -142,36 +142,8 @@ impl GoPlan {
     }
 
     fn bind(&mut self, pattern: &Pattern, scope: &mut Scope) -> Result<Scope, String> {
-        fn names(pattern: &Pattern, out: &mut Vec<String>) -> Result<(), String> {
-            match pattern {
-                Pattern::Symbol(name) => out.push(name.clone()),
-                Pattern::Ignore => {}
-                Pattern::Vector {
-                    elements,
-                    rest,
-                    as_binding,
-                } => {
-                    if as_binding.is_some() {
-                        return Err("go vector :as destructuring is not implemented yet".into());
-                    }
-                    for element in elements {
-                        names(element, out)?;
-                    }
-                    out.extend(rest.iter().cloned());
-                }
-                Pattern::Map { bindings, defaults } => {
-                    if defaults.is_some() {
-                        return Err("go map :or destructuring is not implemented yet".into());
-                    }
-                    for (_, pattern) in bindings {
-                        names(pattern, out)?;
-                    }
-                }
-            }
-            Ok(())
-        }
-        let mut bound = Vec::new();
-        names(pattern, &mut bound)?;
+        // Patterns arrive lowered to symbols (clorus_syntax::destructure).
+        let bound = clorus_syntax::destructure::pattern_names(pattern);
         let mut bindings = Scope::new();
         for name in bound {
             let slot = self.slot();
