@@ -12,7 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES_FILE = Path(__file__).resolve().parent / "core_cases.json"
-CLORUS_BIN = os.environ.get("CLORUS_BIN", str(ROOT / "target" / "debug" / "clorus"))
+# Same default as tests/run_all_tests.sh: the release build.
+CLORUS_BIN = os.environ.get("CLORUS_BIN", str(ROOT / "target" / "release" / "clorus"))
 
 
 def reference_clojure_command():
