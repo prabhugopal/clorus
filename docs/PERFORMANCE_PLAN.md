@@ -31,6 +31,22 @@ that, the float loop is still **about 120× slower** than Rust, because
 every number is a heap allocation. Closing that gap (step 3, unboxed
 numbers) is the real work.
 
+**Step 1 is done** (commit `0539f13`, measured 2026-12-13 with
+`cargo run --release -p clorus-runtime --example core_costs`, same machine,
+before and after):
+
+| Benchmark | Before | After | Plain Rust |
+|---|---:|---:|---:|
+| Spring stepped 1M times | 10.9 s | 0.37 s (50× Rust) | 7 ms |
+| `conj` 1M numbers onto a vector | 19.8 s | 1.0 s | 2–3 ms |
+| `assoc` 100k keys into a map | 3.7 s | 0.42 s | |
+| Alloc + release a double | 1,983 ns | 60 ns | 56–65 ns (`Box`) |
+| One retain + release | 1,314 ns | 17 ns | |
+
+Removing the global lock and the metadata lookup on free did better than
+the scratch patch (0.82 s on the spring), so step 2's estimate is
+already reached for the float loop.
+
 ## What the code does today
 
 ### 1. Debug tracking runs on every allocation and free
@@ -117,7 +133,15 @@ recorded here.
   spectral norm, binary trees, a `reduce` over a 1M vector) to CI. Record
   their times and fail on large regressions.
 
-### Step 1: debug tracking only when asked (days). Measured: 7–15×
+### Step 1: debug tracking only when asked (days). Done: 9–77×
+Done: tracking is behind the `debug-rc` feature (`src/rc_debug.rs`, see
+`docs/DEBUGGING_MEMORY.md`), the decrement uses `Arc`'s ordering, the
+global lock is gone, and a header flag replaces the metadata lookup on
+free. The suite run with double-free detection found two hidden bugs
+(`set!`, an atom test), both fixed. Still to do from this step: the
+AddressSanitizer and ThreadSanitizer runs, in CI.
+
+The original plan:
 - Read the debug environment variables once (`OnceLock<bool>`). When none
   is set, `record_alloc` returns at once and release does not touch
   `FREED_PTRS`, `FREED_INFO`, `FREED_ALLOC_INFO` or `ALLOC_INFO`. A scratch
@@ -192,7 +216,7 @@ This is the step that changes what Clorus can be used for.
 | After | Float loop vs Rust | `conj` 1M |
 |---|---|---|
 | Today | ~1,500–2,200× slower | 21 s |
-| Step 1 | ~120× slower (measured) | 1.4 s (measured) |
+| Step 1 | ~50× slower (measured after) | 1.0 s (measured after) |
 | Step 2 | ~50× slower (estimate) | ~0.6 s (estimate) |
 | Step 3 | 1–3× slower in hinted numeric code (estimate) | unchanged; collections stay boxed, as in Clojure |
 
