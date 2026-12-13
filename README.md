@@ -168,6 +168,7 @@ clorus version      Print version information
 
 - [`docs/LANGUAGE.md`](docs/LANGUAGE.md), [`docs/reference/LANGUAGE_SPEC.md`](docs/reference/LANGUAGE_SPEC.md) — language reference
 - [`docs/generated/PARITY_STATUS.md`](docs/generated/PARITY_STATUS.md), [`docs/PRODUCTION_PLAN.md`](docs/PRODUCTION_PLAN.md) — canonical, up-to-date implementation status
+- [`docs/PERFORMANCE_PLAN.md`](docs/PERFORMANCE_PLAN.md) — measured costs, why compiled code is slow, and the plan to fix it
 - [`docs/RUST_INTEROP_STATUS.md`](docs/RUST_INTEROP_STATUS.md), [`docs/guides/RUST_INTEROP_GUIDE.md`](docs/guides/RUST_INTEROP_GUIDE.md) — Rust interop
 - [`BUILD.md`](BUILD.md) — build, install, and distribution details
 - [`docs/design/ARCHITECTURE.md`](docs/design/ARCHITECTURE.md), [`docs/COMPILER_ARCHITECTURE.md`](docs/COMPILER_ARCHITECTURE.md) — compiler/runtime architecture
