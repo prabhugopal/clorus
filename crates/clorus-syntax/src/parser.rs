@@ -2024,8 +2024,15 @@ impl Parser {
             }
         }
 
-        // Parse body expression (everything until we see catch or finally)
-        let body = self.parse_expr()?;
+        // Body forms run until the first (catch ...) or (finally ...) clause.
+        let mut body_exprs = Vec::new();
+        while !matches!(self.current_token(), Token::RParen(_)) && !self.at_try_clause() {
+            if self.current_token() == &self.eof_token {
+                return Err("Unclosed try expression".to_string());
+            }
+            body_exprs.push(self.parse_expr()?);
+        }
+        let body = Self::implicit_do(body_exprs);
 
         let mut catch_clauses = Vec::new();
         let mut finally_block = None;
@@ -2079,10 +2086,7 @@ impl Parser {
                         _ => return Err("catch requires a binding variable".to_string()),
                     };
 
-                    // Parse handler expression
-                    let handler = self.parse_expr()?;
-
-                    self.expect(Token::RParen(Span::dummy()))?; // close catch clause
+                    let handler = self.parse_clause_body("catch")?; // consumes )
 
                     catch_clauses.push(crate::ast::CatchClause {
                         exception_type,
@@ -2094,10 +2098,7 @@ impl Parser {
                 Token::Symbol(s, _) if s == "finally" => {
                     self.advance(); // consume 'finally'
 
-                    // Parse finally expression
-                    let finally_expr = self.parse_expr()?;
-
-                    self.expect(Token::RParen(Span::dummy()))?; // close finally clause
+                    let finally_expr = self.parse_clause_body("finally")?; // consumes )
 
                     finally_block = Some(Box::new(finally_expr));
 
@@ -2116,6 +2117,37 @@ impl Parser {
             catch_clauses,
             finally_block,
         })
+    }
+
+    /// True when the cursor is at `(catch` or `(finally`.
+    fn at_try_clause(&self) -> bool {
+        matches!(self.current_token(), Token::LParen(_))
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token::Symbol(s, _)) if s == "catch" || s == "finally"
+            )
+    }
+
+    /// Zero or more forms evaluated in sequence: nil, the form, or a `do`.
+    fn implicit_do(mut exprs: Vec<Expr>) -> Expr {
+        match exprs.len() {
+            0 => Expr::Nil,
+            1 => exprs.pop().unwrap(),
+            _ => Expr::Do { exprs },
+        }
+    }
+
+    /// Parse the body forms of a catch/finally clause through its `)`.
+    fn parse_clause_body(&mut self, clause: &str) -> Result<Expr, String> {
+        let mut exprs = Vec::new();
+        while !matches!(self.current_token(), Token::RParen(_)) {
+            if self.current_token() == &self.eof_token {
+                return Err(format!("Unclosed {clause} clause"));
+            }
+            exprs.push(self.parse_expr()?);
+        }
+        self.expect(Token::RParen(Span::dummy()))?;
+        Ok(Self::implicit_do(exprs))
     }
 
     fn parse_throw(&mut self) -> Result<Expr, String> {
@@ -3536,6 +3568,31 @@ mod tests {
         } else {
             panic!("Expected Try expression, got: {:?}", exprs[0]);
         }
+    }
+
+    #[test]
+    fn test_parse_try_multiple_body_forms() {
+        // Clojure: try, catch and finally each take any number of forms.
+        let exprs = parse_str(
+            "(try (a) (b) :c (catch e (log e) :caught) (finally (x) (y)))",
+        )
+        .unwrap();
+        let Expr::Try { body, catch_clauses, finally_block } = &exprs[0] else {
+            panic!("Expected Try expression, got: {:?}", exprs[0]);
+        };
+        assert!(matches!(&**body, Expr::Do { exprs } if exprs.len() == 3));
+        assert!(matches!(&*catch_clauses[0].handler, Expr::Do { exprs } if exprs.len() == 2));
+        assert!(matches!(finally_block.as_deref(), Some(Expr::Do { exprs }) if exprs.len() == 2));
+    }
+
+    #[test]
+    fn test_parse_try_without_clauses_or_body() {
+        let exprs = parse_str("(try)").unwrap();
+        assert!(matches!(&exprs[0], Expr::Try { body, catch_clauses, finally_block: None }
+            if matches!(**body, Expr::Nil) && catch_clauses.is_empty()));
+        let exprs = parse_str("(try (f) (catch e))").unwrap();
+        let Expr::Try { catch_clauses, .. } = &exprs[0] else { panic!() };
+        assert!(matches!(*catch_clauses[0].handler, Expr::Nil));
     }
 
     #[test]
