@@ -1,0 +1,29 @@
+(ns tests.language.test-cons-and-self-referential-def)
+
+;; cons is an O(1) sequence step that keeps lazy tails lazy, and a def's
+;; init expression can refer to the var being defined (Clojure interns the
+;; var first). Together they allow the classic self-referential lazy seq.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(def fibs (lazy-seq (cons 0 (lazy-seq (cons 1 (map + fibs (rest fibs)))))))
+
+(def countdown (fn [n] (if (= n 0) :done (countdown (dec n)))))
+
+(def naturals (lazy-seq (cons 0 (map inc naturals))))
+
+(defn -main [& _args]
+  (assert-eq "cons onto lazy seq" (cons 0 (lazy-seq (list 1 2))) '(0 1 2))
+  (assert-eq "cons onto vector seq" (cons 0 (rest [1 2 3])) '(0 2 3))
+  (assert-eq "cons onto vector" (cons 0 [1 2]) '(0 1 2))
+  (assert-eq "cons onto nil" (cons 0 nil) '(0))
+  (assert-eq "cons onto string" (cons \a "bc") '(\a \b \c))
+  (assert-eq "cons is a seq, not a list" [(seq? (cons 1 nil)) (list? (cons 1 '(2)))] [true false])
+  (assert-eq "cons as a function value" (map cons [1 2] [[3] [4]]) '((1 3) (2 4)))
+  (assert-eq "self-referential lazy def" (take 10 fibs) '(0 1 1 2 3 5 8 13 21 34))
+  (assert-eq "infinite self-referential seq" (take 5 naturals) '(0 1 2 3 4))
+  (assert-eq "self-referential fn def" (countdown 5) :done)
+  "PASS")

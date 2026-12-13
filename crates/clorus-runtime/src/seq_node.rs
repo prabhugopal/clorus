@@ -64,13 +64,16 @@ pub extern "C" fn clorus_seq_cons(head: *mut Value, tail: *mut Value) -> *mut Va
             Value::nil()
         } else {
             match (*tail).tag() {
-                ValueTag::List | ValueTag::SeqNode | ValueTag::LazySeq => {
+                // Already sequences: kept as-is, so lazy tails stay unforced.
+                ValueTag::List | ValueTag::SeqNode | ValueTag::LazySeq | ValueTag::VectorSeq => {
                     clorus_retain(tail);
                     tail
                 }
-                ValueTag::Vector | ValueTag::HashMap | ValueTag::HashSet => clorus_seq(tail),
+                ValueTag::Vector | ValueTag::HashMap | ValueTag::HashSet | ValueTag::String => {
+                    clorus_seq(tail)
+                }
                 _ => {
-                    let message = Value::string("sequence tail must be a sequence or nil");
+                    let message = Value::string("cons: tail must be seqable or nil");
                     let exception = Value::exception(message);
                     clorus_release(message);
                     return exception;

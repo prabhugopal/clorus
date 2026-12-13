@@ -12,6 +12,7 @@ mod go_machine;
 mod multimethods;
 mod patterns;
 mod quotes;
+mod records;
 mod rust_library;
 mod rust_methods;
 #[cfg(test)]
@@ -735,35 +736,15 @@ impl<'ctx> CodeGen<'ctx> {
                         // Generate mangled name for global lookup
                         // const/PADDING-SMALL with const=utils.constants
                         // -> clorus_utils_constants_PADDING_SMALL
-                        if resolved_namespace == "user" {
-                            var_name.to_string()
-                        } else {
-                            format!(
-                                "clorus_{}_{}",
-                                resolved_namespace.replace('.', "_").replace('-', "_"),
-                                var_name.replace('-', "_")
-                            )
-                        }
+                        Self::mangle_symbol(&resolved_namespace, &var_name)
                     } else {
                         name.clone()
                     }
                 } else {
                     // Unqualified name - first honor :refer/:rename imports, then current namespace
                     if let Some(binding) = self.namespace.imports.get(name) {
-                        format!(
-                            "clorus_{}_{}",
-                            binding.namespace.replace('.', "_").replace('-', "_"),
-                            binding.symbol.replace('-', "_")
-                        )
-                    } else if self.namespace.current == "user" {
-                        name.clone()
-                    } else {
-                        format!(
-                            "clorus_{}_{}",
-                            self.namespace.current.replace('.', "_").replace('-', "_"),
-                            name.replace('-', "_")
-                        )
-                    }
+                        Self::qualified_symbol(&binding.namespace, &binding.symbol)
+                    } else { Self::mangle_symbol(&self.namespace.current, &name) }
                 };
 
                 // BUGFIX: Check LOCALS first to allow shadowing of globals
@@ -877,11 +858,7 @@ impl<'ctx> CodeGen<'ctx> {
                                 .unwrap_or(namespace_or_alias);
 
                             // Generate mangled name: demos.textfield-demo/render -> clorus_demos_textfield_demo_render
-                            let mangled_name = format!(
-                                "clorus_{}_{}",
-                                resolved_namespace.replace('.', "_").replace('-', "_"),
-                                func_name.replace('-', "_")
-                            );
+                            let mangled_name = Self::qualified_symbol(&resolved_namespace, &func_name);
 
                             self.functions
                                 .get(&mangled_name)
@@ -913,26 +890,14 @@ impl<'ctx> CodeGen<'ctx> {
                             .map(|(k, f)| (k.clone(), *f))
                             .or_else(|| {
                                 // Try mangled name for current namespace
-                                let mangled_name = if self.namespace.current == "user" {
-                                    name.clone()
-                                } else {
-                                    format!(
-                                        "clorus_{}_{}",
-                                        self.namespace.current.replace('.', "_").replace('-', "_"),
-                                        name.replace('-', "_")
-                                    )
-                                };
+                                let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
                                 self.functions
                                     .get(&mangled_name)
                                     .map(|f| (mangled_name, *f))
                             })
                             .or_else(|| {
                                 if let Some(binding) = self.namespace.imports.get(name) {
-                                    let mangled_name = format!(
-                                        "clorus_{}_{}",
-                                        binding.namespace.replace('.', "_").replace('-', "_"),
-                                        binding.symbol.replace('-', "_")
-                                    );
+                                    let mangled_name = Self::qualified_symbol(&binding.namespace, &binding.symbol);
                                     self.functions
                                         .get(&mangled_name)
                                         .map(|f| (mangled_name, *f))
@@ -1066,33 +1031,13 @@ impl<'ctx> CodeGen<'ctx> {
                             .get(namespace_or_alias)
                             .map(|s| s.as_str())
                             .unwrap_or(namespace_or_alias);
-                        if resolved_namespace == "user" {
-                            var_name.to_string()
-                        } else {
-                            format!(
-                                "clorus_{}_{}",
-                                resolved_namespace.replace('.', "_").replace('-', "_"),
-                                var_name.replace('-', "_")
-                            )
-                        }
+                        Self::mangle_symbol(&resolved_namespace, &var_name)
                     } else {
                         target.clone()
                     }
                 } else if let Some(binding) = self.namespace.imports.get(target) {
-                    format!(
-                        "clorus_{}_{}",
-                        binding.namespace.replace('.', "_").replace('-', "_"),
-                        binding.symbol.replace('-', "_")
-                    )
-                } else if self.namespace.current == "user" {
-                    target.clone()
-                } else {
-                    format!(
-                        "clorus_{}_{}",
-                        self.namespace.current.replace('.', "_").replace('-', "_"),
-                        target.replace('-', "_")
-                    )
-                };
+                    Self::qualified_symbol(&binding.namespace, &binding.symbol)
+                } else { Self::mangle_symbol(&self.namespace.current, &target) };
 
                 let global = self
                     .globals
@@ -1208,27 +1153,11 @@ impl<'ctx> CodeGen<'ctx> {
                             .map(|s| s.as_str())
                             .unwrap_or(namespace_or_alias);
 
-                        if resolved_namespace == "user" {
-                            var_name.to_string()
-                        } else {
-                            format!(
-                                "clorus_{}_{}",
-                                resolved_namespace.replace('.', "_").replace('-', "_"),
-                                var_name.replace('-', "_")
-                            )
-                        }
+                        Self::mangle_symbol(&resolved_namespace, &var_name)
                     } else {
                         name.clone()
                     }
-                } else if self.namespace.current == "user" {
-                    name.clone()
-                } else {
-                    format!(
-                        "clorus_{}_{}",
-                        self.namespace.current.replace('.', "_").replace('-', "_"),
-                        name.replace('-', "_")
-                    )
-                };
+                } else { Self::mangle_symbol(&self.namespace.current, &name) };
 
                 if let Some(global) = self.globals.get(&resolved_name) {
                     let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
@@ -2128,6 +2057,32 @@ impl<'ctx> CodeGen<'ctx> {
                 value,
                 metadata,
             } => {
+                // Intern the global before compiling the init expression, as
+                // Clojure interns the var first: deferred self-references
+                // such as (def fibs (lazy-seq ... fibs ...)) or
+                // (def f (fn [n] ... (f ...))) then resolve to it.
+                // Generate mangled name based on current namespace (like defn)
+                // utils.constants/PADDING-SMALL -> clorus_utils_constants_PADDING_SMALL
+                let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
+
+                // Create or update global variable (now stores Value*)
+                let global = if let Some(existing_global) = self.globals.get(&mangled_name) {
+                    // If global already exists, just update it
+                    *existing_global
+                } else {
+                    // Create new global variable of type Value* (i8*)
+                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let global = self.module.add_global(
+                        value_ptr_type,
+                        Some(AddressSpace::default()),
+                        &mangled_name,
+                    );
+                    // Initialize with null pointer
+                    global.set_initializer(&value_ptr_type.const_null());
+                    self.globals.insert(mangled_name.clone(), global);
+                    global
+                };
+
                 // Compile the value (returns Value*)
                 let val = self.compile_expr(value)?;
 
@@ -2222,37 +2177,6 @@ impl<'ctx> CodeGen<'ctx> {
                         .into_pointer_value()
                 } else {
                     val
-                };
-
-                // Generate mangled name based on current namespace (like defn)
-                // utils.constants/PADDING-SMALL -> clorus_utils_constants_PADDING_SMALL
-                let mangled_name = if self.namespace.current == "user" {
-                    // In default namespace, use simple name
-                    name.clone()
-                } else {
-                    format!(
-                        "clorus_{}_{}",
-                        self.namespace.current.replace('.', "_").replace('-', "_"),
-                        name.replace('-', "_")
-                    )
-                };
-
-                // Create or update global variable (now stores Value*)
-                let global = if let Some(existing_global) = self.globals.get(&mangled_name) {
-                    // If global already exists, just update it
-                    *existing_global
-                } else {
-                    // Create new global variable of type Value* (i8*)
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-                    let global = self.module.add_global(
-                        value_ptr_type,
-                        Some(AddressSpace::default()),
-                        &mangled_name,
-                    );
-                    // Initialize with null pointer
-                    global.set_initializer(&value_ptr_type.const_null());
-                    self.globals.insert(mangled_name.clone(), global);
-                    global
                 };
 
                 // Retain new value for global ownership BEFORE releasing old.
@@ -3281,107 +3205,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // 1. Generate constructor function: ->RecordName
                 self.generate_record_constructor(name, fields)?;
 
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-
-                // 2. Generate protocol method implementations (if any)
-                for (protocol_name, methods) in protocols {
-                    // Extract protocol simple name (after / if qualified)
-                    // E.g., "p/IComponent" -> "IComponent"
-                    let protocol_simple_name: &str = if Self::is_qualified_name(protocol_name) {
-                        protocol_name.split('/').last().unwrap()
-                    } else {
-                        protocol_name.as_str()
-                    };
-
-                    for method in methods {
-                        let func_name = format!("{}_{}_{}", name, protocol_name, method.name);
-
-                        let param_types: Vec<_> = method
-                            .params
-                            .iter()
-                            .map(|_| value_ptr_type.into())
-                            .collect();
-
-                        let fn_type = value_ptr_type.fn_type(&param_types, false);
-                        let function = self.module.add_function(&func_name, fn_type, None);
-                        self.functions.insert(func_name.clone(), function);
-
-                        // Save state
-                        let saved_vars = self.variables.clone();
-                        let saved_block = self.builder.get_insert_block();
-
-                        // Create entry block
-                        let entry = self.context.append_basic_block(function, "entry");
-                        self.builder.position_at_end(entry);
-                        self.variables.clear();
-
-                        // Bind parameters
-                        for (i, param_pattern) in method.params.iter().enumerate() {
-                            let param_val = function
-                                .get_nth_param(i as u32)
-                                .unwrap()
-                                .into_pointer_value();
-                            self.destructure_pattern(param_pattern, param_val)?;
-                        }
-
-                        // Compile method body
-                        let result = self.compile_expr(&method.body)?;
-                        self.builder.build_return(Some(&result)).unwrap();
-
-                        // Restore state
-                        self.variables = saved_vars;
-                        if let Some(block) = saved_block {
-                            self.builder.position_at_end(block);
-                            eprintln!(
-                                "[CODEGEN] Restored block for defrecord '{}' method '{}'",
-                                name, method.name
-                            );
-                        } else {
-                            eprintln!("[CODEGEN] WARNING: No saved block for defrecord '{}' method '{}' - will use current block", name, method.name);
-                        }
-
-                        // Register protocol method in runtime registry
-                        let register_fn = self
-                            .module
-                            .get_function("clorus_register_protocol_method")
-                            .ok_or("clorus_register_protocol_method not declared")?;
-
-                        // Create string constants for registration
-                        let type_name_str = self
-                            .builder
-                            .build_global_string_ptr(name, "type_name_str")
-                            .unwrap();
-                        let proto_name_str = self
-                            .builder
-                            .build_global_string_ptr(protocol_simple_name, "proto_name_str")
-                            .unwrap();
-                        let method_name_str = self
-                            .builder
-                            .build_global_string_ptr(&method.name, "method_name_str")
-                            .unwrap();
-
-                        // Get function pointer as i64
-                        let fn_ptr = function.as_global_value().as_pointer_value();
-                        let fn_ptr_int = self
-                            .builder
-                            .build_ptr_to_int(fn_ptr, self.context.i64_type(), "fn_ptr_int")
-                            .unwrap();
-
-                        // Call registration function
-                        self.builder
-                            .build_call(
-                                register_fn,
-                                &[
-                                    type_name_str.as_pointer_value().into(),
-                                    proto_name_str.as_pointer_value().into(),
-                                    method_name_str.as_pointer_value().into(),
-                                    fn_ptr_int.into(),
-                                ],
-                                "register_protocol",
-                            )
-                            .unwrap();
-                    }
-                }
+                self.compile_inline_protocol_impls(name, fields, protocols)?;
 
                 // defrecord returns nil (like defn)
                 let nil_fn = self
@@ -3417,11 +3241,7 @@ impl<'ctx> CodeGen<'ctx> {
                     let func_name = if self.namespace.current == "user" {
                         format!("clorus_{}", method.name.replace('-', "_"))
                     } else {
-                        format!(
-                            "clorus_{}_{}",
-                            self.namespace.current.replace('.', "_").replace('-', "_"),
-                            method.name.replace('-', "_")
-                        )
+                        Self::qualified_symbol(&self.namespace.current, &method.name)
                     };
 
                     // Skip if already defined (from forward declaration or previous protocol)
@@ -3709,101 +3529,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // 1. Generate constructor using shared helper
                 self.generate_record_constructor(name, fields)?;
 
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-
-                // 2. Generate protocol method implementations
-                for (protocol_name, methods) in protocols {
-                    // Extract protocol simple name (after / if qualified)
-                    let protocol_simple_name: &str = if Self::is_qualified_name(protocol_name) {
-                        protocol_name.split('/').last().unwrap()
-                    } else {
-                        protocol_name.as_str()
-                    };
-
-                    for method in methods {
-                        let func_name = format!("{}_{}_{}", name, protocol_name, method.name);
-
-                        let param_types: Vec<_> = method
-                            .params
-                            .iter()
-                            .map(|_| value_ptr_type.into())
-                            .collect();
-
-                        let fn_type = value_ptr_type.fn_type(&param_types, false);
-                        let function = self.module.add_function(&func_name, fn_type, None);
-                        self.functions.insert(func_name.clone(), function);
-
-                        // Save state
-                        let saved_vars = self.variables.clone();
-                        let saved_block = self.builder.get_insert_block();
-
-                        // Create entry block
-                        let entry = self.context.append_basic_block(function, "entry");
-                        self.builder.position_at_end(entry);
-                        self.variables.clear();
-
-                        // Bind parameters
-                        for (i, param_pattern) in method.params.iter().enumerate() {
-                            let param_val = function
-                                .get_nth_param(i as u32)
-                                .unwrap()
-                                .into_pointer_value();
-                            self.destructure_pattern(param_pattern, param_val)?;
-                        }
-
-                        // Compile method body
-                        let result = self.compile_expr(&method.body)?;
-                        self.builder.build_return(Some(&result)).unwrap();
-
-                        // Restore state
-                        self.variables = saved_vars;
-                        if let Some(block) = saved_block {
-                            self.builder.position_at_end(block);
-                        }
-
-                        // PHASE 4.3: Register protocol method in runtime registry
-                        // This enables automatic protocol dispatch at runtime
-                        let register_fn = self
-                            .module
-                            .get_function("clorus_register_protocol_method")
-                            .ok_or("clorus_register_protocol_method not declared")?;
-
-                        // Create string constants for registration
-                        let type_name_str = self
-                            .builder
-                            .build_global_string_ptr(name, "type_name_str")
-                            .unwrap();
-                        let proto_name_str = self
-                            .builder
-                            .build_global_string_ptr(protocol_simple_name, "proto_name_str")
-                            .unwrap();
-                        let method_name_str = self
-                            .builder
-                            .build_global_string_ptr(&method.name, "method_name_str")
-                            .unwrap();
-
-                        // Get function pointer as i64
-                        let fn_ptr = function.as_global_value().as_pointer_value();
-                        let fn_ptr_int = self
-                            .builder
-                            .build_ptr_to_int(fn_ptr, self.context.i64_type(), "fn_ptr_int")
-                            .unwrap();
-
-                        // Call registration function
-                        self.builder
-                            .build_call(
-                                register_fn,
-                                &[
-                                    type_name_str.as_pointer_value().into(),
-                                    proto_name_str.as_pointer_value().into(),
-                                    method_name_str.as_pointer_value().into(),
-                                    fn_ptr_int.into(),
-                                ],
-                                "register_protocol",
-                            )
-                            .unwrap();
-                    }
-                }
+                self.compile_inline_protocol_impls(name, fields, protocols)?;
 
                 // Return nil for the deftype form itself
                 let nil_fn = self
@@ -3952,15 +3678,7 @@ impl<'ctx> CodeGen<'ctx> {
             } => {
                 // Compile dispatch function and expose it as a var-backed global with metadata.
                 let dispatch_fn_name = format!("{}_dispatch", name);
-                let mangled_name = if self.namespace.current == "user" {
-                    name.clone()
-                } else {
-                    format!(
-                        "clorus_{}_{}",
-                        self.namespace.current.replace('.', "_").replace('-', "_"),
-                        name.replace('-', "_")
-                    )
-                };
+                let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
 
                 let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
 
@@ -5558,11 +5276,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                         // Try to find it as a Clorus function first
                         // Generate mangled name: math/add -> clorus_math_add
-                        let mangled_name = format!(
-                            "clorus_{}_{}",
-                            resolved_namespace.replace('.', "_").replace('-', "_"),
-                            func_name.replace('-', "_")
-                        );
+                        let mangled_name = Self::qualified_symbol(&resolved_namespace, &func_name);
 
                         if let Some(function) = self.functions.get(&mangled_name) {
                             // Found a Clorus function under this qualified name. Compile
@@ -5873,24 +5587,12 @@ impl<'ctx> CodeGen<'ctx> {
                 // shadowing a `:refer [union]` from clorus.set was silently
                 // ignored: every direct call `(union a b)` kept resolving
                 // to the imported one instead of the local definition.
-                let current_ns_mangled = if self.namespace.current == "user" {
-                    func.to_string()
-                } else {
-                    format!(
-                        "clorus_{}_{}",
-                        self.namespace.current.replace('.', "_").replace('-', "_"),
-                        func.replace('-', "_")
-                    )
-                };
+                let current_ns_mangled = Self::mangle_symbol(&self.namespace.current, &func);
                 let function_to_lookup = if self.functions.contains_key(&current_ns_mangled) {
                     current_ns_mangled
                 } else if let Some(binding) = self.namespace.imports.get(func) {
                     // This is a referred symbol - create the mangled name
-                    format!(
-                        "clorus_{}_{}",
-                        binding.namespace.replace('.', "_").replace('-', "_"),
-                        binding.symbol.replace('-', "_")
-                    )
+                    Self::qualified_symbol(&binding.namespace, &binding.symbol)
                 } else {
                     current_ns_mangled
                 };
@@ -5930,27 +5632,11 @@ impl<'ctx> CodeGen<'ctx> {
                                 .get(namespace_or_alias)
                                 .map(|s| s.as_str())
                                 .unwrap_or(namespace_or_alias);
-                            if resolved_namespace == "user" {
-                                var_name.to_string()
-                            } else {
-                                format!(
-                                    "clorus_{}_{}",
-                                    resolved_namespace.replace('.', "_").replace('-', "_"),
-                                    var_name.replace('-', "_")
-                                )
-                            }
+                            Self::mangle_symbol(&resolved_namespace, &var_name)
                         } else {
                             func.clone()
                         }
-                    } else if self.namespace.current == "user" {
-                        func.clone()
-                    } else {
-                        format!(
-                            "clorus_{}_{}",
-                            self.namespace.current.replace('.', "_").replace('-', "_"),
-                            func.replace('-', "_")
-                        )
-                    };
+                    } else { Self::mangle_symbol(&self.namespace.current, &func) };
 
                     if let Some(global_ptr) = self
                         .globals
@@ -6396,38 +6082,11 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             Expr::Declare { names } => {
-                // Forward declare functions for mutual recursion
-                // This allows functions to reference each other before they're defined
+                // As in Clojure, declare interns vars without values. Calls
+                // compiled before the definition go through the var.
                 for name in names {
-                    // Add to forward declarations set
-                    self.forward_declarations.insert(name.clone());
-
-                    // Compute namespace-mangled name (same logic as in Defn)
-                    let mangled_name = if self.namespace.current == "user" {
-                        name.clone()
-                    } else {
-                        format!(
-                            "clorus_{}_{}",
-                            self.namespace.current.replace('.', "_").replace('-', "_"),
-                            name.replace('-', "_")
-                        )
-                    };
-
-                    // Create an LLVM function declaration (prototype) with variadic args
-                    // We use variadic because we don't know the arity yet
-                    // The actual implementation will replace this when defn is compiled
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-                    let fn_type = value_ptr_type.fn_type(&[], true); // variadic
-
-                    // Add or get the function (don't error if it exists)
-                    if self.module.get_function(&mangled_name).is_none() {
-                        let func = self.module.add_function(&mangled_name, fn_type, None);
-                        // IMPORTANT: Use mangled name as key (same as Defn does)
-                        self.functions.insert(mangled_name.clone(), func);
-                    }
+                    self.add_forward_declaration(name);
                 }
-
-                // Return nil (declare is compile-time only, produces no runtime value)
                 Ok(self.box_number(self.context.f64_type().const_float(0.0)))
             }
 
@@ -6523,33 +6182,44 @@ impl<'ctx> CodeGen<'ctx> {
         self.functions.insert(name, function);
     }
 
-    /// Add a forward declaration for a function (for mutual recursion)
-    /// This is a compile-time directive that doesn't produce any runtime code
+    /// Intern a var for `name` in the current namespace without a value,
+    /// as `(declare name)` does. References compiled before the definition
+    /// load the var at run time; the later `def`/`defn` stores into the same
+    /// slot. No placeholder LLVM function is created, so nothing compiled
+    /// earlier can be left calling a deleted prototype.
     pub fn add_forward_declaration(&mut self, name: &str) {
-        // Add to forward declarations set
         self.forward_declarations.insert(name.to_string());
+        let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
+        if self.globals.contains_key(&mangled_name) {
+            return;
+        }
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
+        // Distinct LLVM name: functions and globals share one symbol table.
+        let global = self.module.add_global(
+            value_ptr_type,
+            Some(AddressSpace::default()),
+            &format!("{mangled_name}.var"),
+        );
+        global.set_initializer(&value_ptr_type.const_null());
+        self.globals.insert(mangled_name, global);
+    }
 
-        // Compute namespace-mangled name (same logic as in Defn)
-        let mangled_name = if self.namespace.current == "user" {
+    /// Symbol for `name` defined in `namespace`: unchanged in `user`,
+    /// otherwise `clorus_<ns>_<name>` with `.` and `-` mapped to `_`.
+    pub(super) fn mangle_symbol(namespace: &str, name: &str) -> String {
+        if namespace == "user" {
             name.to_string()
         } else {
-            format!(
-                "clorus_{}_{}",
-                self.namespace.current.replace('.', "_"),
-                name.replace('-', "_")
-            )
-        };
-
-        // Create an LLVM function declaration (prototype) with variadic args
-        // We use variadic because we don't know the arity yet
-        // The actual implementation will replace this when defn is compiled
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let fn_type = value_ptr_type.fn_type(&[], true); // variadic
-
-        // Add or get the function (don't error if it exists)
-        if self.module.get_function(&mangled_name).is_none() {
-            let func = self.module.add_function(&mangled_name, fn_type, None);
-            self.functions.insert(mangled_name, func);
+            Self::qualified_symbol(namespace, name)
         }
+    }
+
+    /// `clorus_<ns>_<name>` with `.` and `-` mapped to `_`.
+    pub(super) fn qualified_symbol(namespace: &str, name: &str) -> String {
+        format!(
+            "clorus_{}_{}",
+            namespace.replace('.', "_").replace('-', "_"),
+            name.replace('-', "_")
+        )
     }
 }

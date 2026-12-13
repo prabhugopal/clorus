@@ -208,29 +208,7 @@ impl<'ctx> CodeGen<'ctx> {
     ) -> Result<PointerValue<'ctx>, String> {
         // Generate mangled name based on current namespace
         // math/add -> clorus_math_add
-        let mangled_name = if self.namespace.current == "user" {
-            // In default namespace, use simple name
-            name.to_string()
-        } else {
-            format!(
-                "clorus_{}_{}",
-                self.namespace.current.replace('.', "_").replace('-', "_"),
-                name.replace('-', "_")
-            )
-        };
-
-        // If this function was forward-declared, remove the placeholder first
-        // LLVM doesn't allow replacing a function with a different signature
-        if self.forward_declarations.contains(name) {
-            if let Some(old_func) = self.module.get_function(&mangled_name) {
-                // Remove from function table
-                self.functions.remove(&mangled_name);
-                // Delete the LLVM function declaration
-                unsafe {
-                    old_func.delete();
-                }
-            }
-        }
+        let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
 
         // Create function type: all parameters are Value*, return is Value*
         let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
@@ -566,15 +544,7 @@ impl<'ctx> CodeGen<'ctx> {
         // Multi-arity functions: generate one function per arity
         // Each arity gets a mangled name: foo_arity_0, foo_arity_1, foo_arity_2
 
-        let base_name = if self.namespace.current == "user" {
-            name.to_string()
-        } else {
-            format!(
-                "clorus_{}_{}",
-                self.namespace.current.replace('.', "_").replace('-', "_"),
-                name.replace('-', "_")
-            )
-        };
+        let base_name = Self::mangle_symbol(&self.namespace.current, &name);
 
         let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
 

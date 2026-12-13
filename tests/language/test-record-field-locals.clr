@@ -1,0 +1,34 @@
+(ns tests.language.test-record-field-locals)
+
+;; Inline protocol methods see the type's fields as locals (Clojure
+;; semantics); a parameter of the same name shadows the field.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defprotocol Geometry
+  (area [g])
+  (scaled [g factor])
+  (shadowed [g width]))
+
+(defrecord Rect [width height]
+  Geometry
+  (area [_] (* width height))
+  (scaled [_ factor] (->Rect (* width factor) (* height factor)))
+  (shadowed [_ width] width))
+
+(deftype Circle [r]
+  Geometry
+  (area [c] (* 3 r r))
+  (scaled [c factor] (* r factor))
+  (shadowed [c width] [r width]))
+
+(defn -main [& _args]
+  (assert-eq "record fields with ignored receiver" (area (->Rect 2 5)) 10)
+  (assert-eq "record fields with extra params" (area (scaled (->Rect 1 2) 3)) 18)
+  (assert-eq "parameter shadows field" (shadowed (->Rect 2 5) :param) :param)
+  (assert-eq "deftype fields" (area (->Circle 2)) 12)
+  (assert-eq "deftype field beside param" (shadowed (->Circle 4) 9) [4 9])
+  "PASS")

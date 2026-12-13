@@ -1215,35 +1215,14 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             "cons" => {
-                // cons takes 2 args: element, collection
-                // Note: cons is like conj but with reversed argument order (Clojure style)
+                // (cons x coll): an O(1) sequence step whose tail is
+                // (seq coll). Lazy tails are not forced.
                 if args.len() != 2 {
                     return Err("cons requires 2 arguments: element, collection".to_string());
                 }
-
                 let elem_ptr = self.compile_expr(&args[0])?;
                 let coll_ptr = self.compile_expr(&args[1])?;
-
-                // Use clorus_list_cons
-                let cons_fn = self
-                    .module
-                    .get_function("clorus_list_cons")
-                    .ok_or("clorus_list_cons not declared")?;
-
-                let result = self
-                    .builder
-                    .build_call(
-                        cons_fn,
-                        &[coll_ptr.into(), elem_ptr.into()], // Note: cons takes (list, elem)
-                        "cons_call",
-                    )
-                    .unwrap();
-
-                Ok(result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
+                self.call_runtime_fn("clorus_seq_cons", &[elem_ptr.into(), coll_ptr.into()], "cons_call")
             }
 
             "disj" => {
