@@ -125,15 +125,7 @@ pub(crate) unsafe fn value_to_rust_string(val: *mut Value) -> String {
         ValueTag::Long => {
             format!("{}", (*val).as_long())
         }
-        ValueTag::Double => {
-            let num = (*val).as_double();
-            // Format nicely (no unnecessary decimals for integer-valued doubles)
-            if num.fract() == 0.0 && num.is_finite() {
-                format!("{:.0}", num)
-            } else {
-                format!("{}", num)
-            }
-        }
+        ValueTag::Double => format_double((*val).as_double()),
         ValueTag::Keyword => {
             // Value* keywords also store Rust String pointers
             format!(":{}", (*val).as_keyword())
@@ -1202,14 +1194,7 @@ unsafe fn value_to_pr_string(val: *mut Value) -> String {
         ValueTag::Long => {
             format!("{}", (*val).as_long())
         }
-        ValueTag::Double => {
-            let num = (*val).as_double();
-            if num.fract() == 0.0 && num.is_finite() {
-                format!("{:.0}", num)
-            } else {
-                format!("{}", num)
-            }
-        }
+        ValueTag::Double => format_double((*val).as_double()),
         ValueTag::Keyword => {
             format!(":{}", (*val).as_keyword())
         }
@@ -1453,6 +1438,57 @@ mod tests {
 
             crate::value::clorus_release(result);
             crate::value::clorus_release(s);
+        }
+    }
+}
+
+/// A double as Clojure prints it: always with a decimal point (`50.0`),
+/// scientific notation outside [1e-3, 1e7) (`1.0E21`, `1.5E-7`), and
+/// `NaN`, `Infinity`, `-Infinity`. Digits are the shortest that round-trip.
+pub fn format_double(num: f64) -> String {
+    if num.is_nan() {
+        return "NaN".to_string();
+    }
+    if num.is_infinite() {
+        return if num > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    let magnitude = num.abs();
+    if magnitude == 0.0 || (1e-3..1e7).contains(&magnitude) {
+        let plain = format!("{num}");
+        return if plain.contains('.') { plain } else { format!("{plain}.0") };
+    }
+    let scientific = format!("{num:e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("{:e} always has an exponent");
+    if mantissa.contains('.') {
+        format!("{mantissa}E{exponent}")
+    } else {
+        format!("{mantissa}.0E{exponent}")
+    }
+}
+
+#[cfg(test)]
+mod format_double_tests {
+    use super::format_double;
+
+    #[test]
+    fn matches_clojure_printing() {
+        for (value, expected) in [
+            (50.0, "50.0"),
+            (2.5, "2.5"),
+            (-0.0, "-0.0"),
+            (0.0, "0.0"),
+            (1.0 / 3.0, "0.3333333333333333"),
+            (1e21, "1.0E21"),
+            (1.5e-7, "1.5E-7"),
+            (1e7, "1.0E7"),
+            (9999999.0, "9999999.0"),
+            (0.001, "0.001"),
+            (-2.5e10, "-2.5E10"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ] {
+            assert_eq!(format_double(value), expected, "{value:?}");
         }
     }
 }
