@@ -197,10 +197,7 @@ impl<'ctx> CodeGen<'ctx> {
         let constructor_name = format!("->{}", type_name);
         let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
 
-        // Create parameter types (one Value* for each field)
-        let param_types: Vec<_> = fields.iter().map(|_| value_ptr_type.into()).collect();
-
-        let fn_type = value_ptr_type.fn_type(&param_types, false);
+        let fn_type = self.clorus_fn_type(fields.len());
         let function = self.module.add_function(&constructor_name, fn_type, None);
 
         // Add function to table for calls

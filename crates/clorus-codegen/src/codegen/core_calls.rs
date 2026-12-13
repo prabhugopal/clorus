@@ -3885,6 +3885,48 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(function)
     }
 
+    /// Name of the function `emit_entry_point` defines.
+    pub const ENTRY_POINT: &'static str = "__clorus_entry";
+
+    /// Define `__clorus_entry(args) -> Value*` as `(apply -main args)` in
+    /// the current namespace, when that namespace defines `-main`. Both
+    /// engines start a program through it, so `-main` may declare any
+    /// arity, exactly as in Clojure, and a wrong argument count is an
+    /// ordinary arity error. Returns whether `-main` exists.
+    pub fn emit_entry_point(&mut self) -> Result<bool, String> {
+        let main = Self::mangle_symbol(&self.namespace.current, "-main");
+        if !self.functions.contains_key(&main) {
+            return Ok(false);
+        }
+
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let function = self
+            .module
+            .add_function(Self::ENTRY_POINT, ptr.fn_type(&[ptr.into()], false), None);
+        let entry = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(entry);
+
+        const ARGS: &str = "__clorus_command_line_args";
+        let saved_vars = std::mem::take(&mut self.variables);
+        let args_slot = self.create_entry_block_alloca(ARGS);
+        let args = function.get_nth_param(0).unwrap().into_pointer_value();
+        self.builder.build_store(args_slot, args).unwrap();
+        self.variables.insert(ARGS.to_string(), args_slot);
+
+        let call = Expr::Call {
+            func: "apply".to_string(),
+            args: vec![Expr::Symbol("-main".to_string()), Expr::Symbol(ARGS.to_string())],
+        };
+        let result = self.compile_expr(&call);
+        self.variables = saved_vars;
+        let result = result?;
+        if let Some(block) = self.builder.get_insert_block().filter(|b| b.get_terminator().is_none()) {
+            self.builder.position_at_end(block);
+            self.builder.build_return(Some(&result)).unwrap();
+        }
+        Ok(true)
+    }
+
     pub fn print_ir(&self) {
         println!("{}", self.module.print_to_string().to_string());
     }

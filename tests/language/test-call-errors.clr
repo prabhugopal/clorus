@@ -1,0 +1,36 @@
+(ns tests.language.test-call-errors)
+
+;; Calling something that is not a function, or a function with the wrong
+;; number of arguments, raises an exception as in Clojure. It never yields
+;; nil. Function values also accept any number of arguments their
+;; definition declares, with no fixed upper limit.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn one [a] a)
+
+(defn sum-eight [a b c d e f g h] (+ a b c d e f g h))
+
+(defn head-and-rest [a b c d e f g & more] [a g (count more)])
+
+(defn caught [thunk]
+  (try (thunk) :no-exception (catch e (ex-message e))))
+
+(defn -main [& _args]
+  (assert-eq "too few args through apply"
+             (caught (fn [] (apply one []))) "Wrong number of args (0) passed to function")
+  (assert-eq "too many args through a value"
+             (caught (fn [] (let [f one] (f 1 2)))) "Wrong number of args (2) passed to function")
+  (assert-eq "calling nil" (caught (fn [] (let [f nil] (f 1)))) "Cannot call nil as a function")
+  (assert-eq "calling a number" (caught (fn [] (let [f 42] (f 1))))
+             "A long value cannot be called as a function")
+  (assert-eq "eight fixed args through a value" (apply sum-eight (range 8)) 28)
+  (assert-eq "eight fixed args through map"
+             (first (map sum-eight [1] [1] [1] [1] [1] [1] [1] [1])) 8)
+  (assert-eq "seven fixed args plus rest through apply"
+             (apply head-and-rest (range 10)) [0 6 3])
+  (assert-eq "correct arity still works" (apply one [:x]) :x)
+  "PASS")

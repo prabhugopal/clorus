@@ -90,6 +90,14 @@ struct MultimethodMethod<'ctx> {
     arity: usize,
 }
 
+/// Where a raised exception goes: store it in `slot`, branch to `block`.
+#[derive(Clone, Copy)]
+pub(super) struct ExceptionTarget<'ctx> {
+    function: FunctionValue<'ctx>,
+    slot: PointerValue<'ctx>,
+    block: inkwell::basic_block::BasicBlock<'ctx>,
+}
+
 pub struct CodeGen<'ctx> {
     context: &'ctx Context,
     module: Module<'ctx>,
@@ -121,6 +129,10 @@ pub struct CodeGen<'ctx> {
     current_recur_fn: Option<RecurFnContext>,
     /// Forward declared functions (from declare form) - allows mutual recursion
     forward_declarations: HashSet<String>,
+    /// Innermost-last stack of exception targets (see `raise_if_exception`).
+    exception_handlers: Vec<ExceptionTarget<'ctx>>,
+    /// Per-function exit that returns a raised exception to the caller.
+    function_exception_exits: HashMap<FunctionValue<'ctx>, ExceptionTarget<'ctx>>,
     /// Namespaces provided by .clip packages (Phase 4)
     clip_namespaces: HashSet<String>,
     /// Parameter context for nested closures to capture defn parameters
@@ -201,6 +213,8 @@ impl<'ctx> CodeGen<'ctx> {
             loop_context: None,
             current_recur_fn: None,
             forward_declarations: HashSet::new(),
+            exception_handlers: Vec::new(),
+            function_exception_exits: HashMap::new(),
             clip_namespaces: HashSet::new(),
             parameter_context: HashMap::new(),
             compile_start: Instant::now(),
@@ -668,9 +682,169 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
 
-    /// Compile an expression to a Value*
-    /// All expressions now return boxed values
+    /// Compile an expression to a Value*.
+    ///
+    /// Exceptions are values tagged `Exception`. Any expression that can
+    /// raise one (a call, `throw`, `try` without a matching catch, `deref`)
+    /// is followed by a check that transfers control to the innermost
+    /// handler, so an exception never flows onward as an ordinary argument.
     pub fn compile_expr(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
+        let value = self.compile_expr_inner(expr)?;
+        let can_raise = matches!(
+            expr,
+            Expr::Call { .. } | Expr::Throw { .. } | Expr::Try { .. } | Expr::Deref { .. }
+        ) || matches!(expr, Expr::List(items) if !items.is_empty());
+        if can_raise {
+            self.raise_if_exception(value);
+        }
+        Ok(value)
+    }
+
+    /// Branch to the innermost exception target when `value` is an
+    /// exception: the enclosing `try` in this function, or else an exit that
+    /// returns the exception to the caller. Functions that do not return a
+    /// Value* (such as `main`) have no exception exit and are left as-is.
+    pub(super) fn raise_if_exception(&mut self, value: PointerValue<'ctx>) {
+        let Some(block) = self.builder.get_insert_block() else { return };
+        if block.get_terminator().is_some() {
+            return;
+        }
+        let Some(function) = block.get_parent() else { return };
+        let Some(target) = self.current_exception_target() else { return };
+
+        let i8_type = self.context.i8_type();
+        let null = self.context.ptr_type(AddressSpace::default()).const_null();
+        let check_tag = self.context.append_basic_block(function, "exc_check_tag");
+        let raise = self.context.append_basic_block(function, "exc_raise");
+        let cont = self.context.append_basic_block(function, "exc_cont");
+
+        let is_null = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, value, null, "exc_is_null")
+            .unwrap();
+        self.builder.build_conditional_branch(is_null, cont, check_tag).unwrap();
+
+        self.builder.position_at_end(check_tag);
+        let offset = self.context.i64_type().const_int(clorus_runtime::value::VALUE_TAG_OFFSET as u64, false);
+        let tag_ptr = unsafe { self.builder.build_gep(i8_type, value, &[offset], "exc_tag_ptr") }.unwrap();
+        let tag = self.builder.build_load(i8_type, tag_ptr, "exc_tag").unwrap().into_int_value();
+        let exception_tag = i8_type.const_int(clorus_runtime::value::ValueTag::Exception as u64, false);
+        let is_exception = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, tag, exception_tag, "exc_is_exception")
+            .unwrap();
+        self.builder.build_conditional_branch(is_exception, raise, cont).unwrap();
+
+        self.builder.position_at_end(raise);
+        self.builder.build_store(target.slot, value).unwrap();
+        self.builder.build_unconditional_branch(target.block).unwrap();
+
+        self.builder.position_at_end(cont);
+    }
+
+    fn release_locals(
+        &self,
+        release_fn: FunctionValue<'ctx>,
+        value_ptr_type: inkwell::types::PointerType<'ctx>,
+        locals: &[(String, PointerValue<'ctx>)],
+    ) {
+        for (name, slot) in locals {
+            let value = self
+                .builder
+                .build_load(value_ptr_type, *slot, &format!("{name}_cleanup"))
+                .unwrap()
+                .into_pointer_value();
+            self.builder
+                .build_call(release_fn, &[value.into()], &format!("release_{name}"))
+                .unwrap();
+        }
+    }
+
+    /// Emit the block for an unwind handler pushed with
+    /// `push_exception_handler` (and already popped): run `cleanup`, then
+    /// pass the exception to the next target outward. In a function with no
+    /// exception exit the exception instead becomes the form's value: the
+    /// block branches to `merge` and is recorded in `incoming`.
+    pub(super) fn emit_unwind(
+        &mut self,
+        unwind: ExceptionTarget<'ctx>,
+        merge: BasicBlock<'ctx>,
+        incoming: &mut Vec<(PointerValue<'ctx>, BasicBlock<'ctx>)>,
+        cleanup: impl FnOnce(&mut Self),
+    ) {
+        self.builder.position_at_end(unwind.block);
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let exception = self
+            .builder
+            .build_load(ptr, unwind.slot, "unwinding")
+            .unwrap()
+            .into_pointer_value();
+        cleanup(self);
+        match self.current_exception_target() {
+            Some(next) => {
+                self.builder.build_store(next.slot, exception).unwrap();
+                self.builder.build_unconditional_branch(next.block).unwrap();
+            }
+            None => {
+                self.builder.build_unconditional_branch(merge).unwrap();
+                incoming.push((exception, self.builder.get_insert_block().unwrap()));
+            }
+        }
+    }
+
+    /// The innermost exception target for the function being compiled.
+    fn current_exception_target(&mut self) -> Option<ExceptionTarget<'ctx>> {
+        let function = self.builder.get_insert_block()?.get_parent()?;
+        match self.exception_handlers.last() {
+            Some(handler) if handler.function == function => Some(*handler),
+            _ => self.function_exception_exit(function),
+        }
+    }
+
+    /// The block that returns a raised exception from `function`, created on
+    /// first use. None when the function does not return a Value*.
+    fn function_exception_exit(&mut self, function: FunctionValue<'ctx>) -> Option<ExceptionTarget<'ctx>> {
+        if let Some(exit) = self.function_exception_exits.get(&function) {
+            return Some(*exit);
+        }
+        let returns_value = matches!(
+            function.get_type().get_return_type(),
+            Some(inkwell::types::BasicTypeEnum::PointerType(_))
+        );
+        if !returns_value {
+            return None;
+        }
+        let saved = self.builder.get_insert_block();
+        let slot = self.create_entry_block_alloca("__exception");
+        let block = self.context.append_basic_block(function, "exc_return");
+        self.builder.position_at_end(block);
+        let ptr_type = self.context.ptr_type(AddressSpace::default());
+        let raised = self.builder.build_load(ptr_type, slot, "exc_raised").unwrap();
+        self.builder.build_return(Some(&raised)).unwrap();
+        if let Some(saved) = saved {
+            self.builder.position_at_end(saved);
+        }
+        let exit = ExceptionTarget { function, slot, block };
+        self.function_exception_exits.insert(function, exit);
+        Some(exit)
+    }
+
+    /// Push a handler for the current function; raises inside jump to the
+    /// returned block, where the exception can be loaded from `slot`.
+    pub(super) fn push_exception_handler(&mut self, name: &str) -> ExceptionTarget<'ctx> {
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .expect("exception handler outside a function");
+        let slot = self.create_entry_block_alloca("__exception");
+        let block = self.context.append_basic_block(function, name);
+        let target = ExceptionTarget { function, slot, block };
+        self.exception_handlers.push(target);
+        target
+    }
+
+    fn compile_expr_inner(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
         // Check for compilation timeout
         self.check_timeout()?;
 
@@ -933,11 +1107,23 @@ impl<'ctx> CodeGen<'ctx> {
                             return self.maybe_deref_var_value(value, "symbol_function_global");
                         }
 
-                        // Function reference - wrap in function value
-                        // Compiler-generated functions use a call-frame adapter
-                        // when passed as values. Native runtime functions retain
-                        // their explicit ABI through the legacy constructor.
-                        let call_frame = self.function_call_frames.get(&resolved_name).copied();
+                        // Function reference - wrap in function value.
+                        // Compiled functions (known signature) are passed as
+                        // values through a call-frame adapter, created on
+                        // first reference: it takes any number of arguments.
+                        // Native runtime functions keep their explicit ABI
+                        // through the direct constructor.
+                        let call_frame = match self.function_call_frames.get(&resolved_name).copied() {
+                            Some(adapter) => Some(adapter),
+                            None => match self.function_signatures.get(&resolved_name).copied() {
+                                Some((fixed_params, has_rest)) => {
+                                    let adapter = self.create_call_frame_adapter(function, fixed_params, has_rest)?;
+                                    self.function_call_frames.insert(resolved_name.clone(), adapter);
+                                    Some(adapter)
+                                }
+                                None => None,
+                            },
+                        };
                         let func_new_fn = self
                             .module
                             .get_function(if call_frame.is_some() {
@@ -1494,69 +1680,22 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             Expr::Let { bindings, body } => {
-                // Save current variable scope
                 let saved_vars = self.variables.clone();
-
-                // Track local variables for cleanup
-                let mut local_vars = Vec::new();
-
-                let is_exception_fn = self
-                    .module
-                    .get_function("clorus_is_exception_i32")
-                    .ok_or("clorus_is_exception_i32 not declared")?;
                 let release_fn = self
                     .module
                     .get_function("clorus_release")
                     .ok_or("clorus_release not declared")?;
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
 
-                let function = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|block| block.get_parent())
-                    .expect("No parent function");
-                let exception_bb = self.context.append_basic_block(function, "let_exception");
-                let mut exception_incoming: Vec<(
-                    PointerValue<'ctx>,
-                    inkwell::basic_block::BasicBlock<'ctx>,
-                )> = Vec::new();
-
-                // Process each binding with destructuring. An exception in a
-                // binding's own value must abort the whole `let` immediately
-                // (never destructure it, never compile later bindings or the
-                // body) instead of being destructured/bound like ordinary
-                // data -- see the session finding that exceptions only ever
-                // propagated through Do and try/catch, silently passing
-                // through everywhere else (let, if, call arguments) as if
-                // they were plain values.
+                // Each binding's locals get an unwind handler, pushed once
+                // they are bound. A raise anywhere later lands in the
+                // innermost one, which releases that binding's locals and
+                // passes the exception outward to the next, so exactly the
+                // locals bound so far are released.
+                let mut local_vars = Vec::new();
+                let mut unwinds = Vec::new();
                 for (pattern, value_expr) in bindings {
                     let value = self.compile_expr(value_expr)?;
-
-                    let is_exception = self
-                        .builder
-                        .build_call(is_exception_fn, &[value.into()], "let_binding_is_exception")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_int_value();
-                    let is_exception_bool = self
-                        .builder
-                        .build_int_compare(
-                            IntPredicate::NE,
-                            is_exception,
-                            self.context.i32_type().const_zero(),
-                            "let_binding_is_exception_bool",
-                        )
-                        .unwrap();
-
-                    let continue_bb = self.context.append_basic_block(function, "let_continue");
-                    self.builder
-                        .build_conditional_branch(is_exception_bool, exception_bb, continue_bb)
-                        .unwrap();
-                    exception_incoming.push((value, self.builder.get_insert_block().unwrap()));
-
-                    self.builder.position_at_end(continue_bb);
 
                     // See retain_if_bare_symbol_alias's doc comment: a let
                     // binding that's a bare symbol read gives an existing,
@@ -1564,16 +1703,19 @@ impl<'ctx> CodeGen<'ctx> {
                     // this scope's cleanup below releases unconditionally.
                     self.retain_if_bare_symbol_alias(value_expr, value)?;
 
-                    // Destructure pattern and bind variables
                     let pattern_bindings = self.destructure_pattern(pattern, value)?;
+                    let unwind = self.push_exception_handler("let_unwind");
+                    unwinds.push((unwind, pattern_bindings.clone()));
                     local_vars.extend(pattern_bindings);
                 }
 
-                // Compile the body with bindings in scope
-                let result = self.compile_expr(body)?;
+                let body_result = self.compile_expr(body);
+                for _ in &unwinds {
+                    self.exception_handlers.pop();
+                }
+                let result = body_result?;
 
-                // Phase C-1: Scope-based memory management
-                // Retain the return value so it survives scope cleanup
+                // Retain the result so it survives the scope's cleanup.
                 let retain_fn = self
                     .module
                     .get_function("clorus_retain")
@@ -1581,55 +1723,29 @@ impl<'ctx> CodeGen<'ctx> {
                 self.builder
                     .build_call(retain_fn, &[result.into()], "retain_result")
                     .unwrap();
-
-                // Release local variables before exiting scope
-                for (var_name, var_ptr) in &local_vars {
-                    // Load the Value* from the variable
-                    let val = self
-                        .builder
-                        .build_load(value_ptr_type, *var_ptr, &format!("{}_cleanup", var_name))
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Call clorus_release(val)
-                    self.builder
-                        .build_call(release_fn, &[val.into()], &format!("release_{}", var_name))
-                        .unwrap();
-                }
-
-                // Restore previous scope (let creates local scope)
+                self.release_locals(release_fn, value_ptr_type, &local_vars);
                 self.variables = saved_vars;
 
-                let normal_bb = self.builder.get_insert_block().unwrap();
+                let normal_end = self.builder.get_insert_block().unwrap();
+                let function = normal_end.get_parent().expect("let outside a function");
                 let merge_bb = self.context.append_basic_block(function, "let_merge");
                 self.builder.build_unconditional_branch(merge_bb).unwrap();
+                let mut incoming = vec![(result, normal_end)];
 
-                self.builder.position_at_end(exception_bb);
-                // Note: locals bound by earlier bindings before the one
-                // that raised are intentionally not released here (which
-                // binding actually failed, and therefore how many locals
-                // exist, differs per incoming branch, so a single shared
-                // cleanup can't target the right subset without a separate
-                // exception path per binding). This is a bounded, error-
-                // path-only leak, not a correctness bug -- the exception is
-                // about to propagate upward regardless.
-                let exception_phi = self
-                    .builder
-                    .build_phi(value_ptr_type, "let_exception_value")
-                    .unwrap();
-                for (val, bb) in &exception_incoming {
-                    exception_phi.add_incoming(&[(val, *bb)]);
+                // Unwind blocks, innermost first. Functions with no
+                // exception exit (only `main`) yield the exception as the
+                // let's value instead.
+                for (unwind, locals) in unwinds.into_iter().rev() {
+                    self.emit_unwind(unwind, merge_bb, &mut incoming, |this| {
+                        this.release_locals(release_fn, value_ptr_type, &locals)
+                    });
                 }
-                self.builder.build_unconditional_branch(merge_bb).unwrap();
-                let exception_end_bb = self.builder.get_insert_block().unwrap();
 
                 self.builder.position_at_end(merge_bb);
                 let phi = self.builder.build_phi(value_ptr_type, "let_result").unwrap();
-                phi.add_incoming(&[
-                    (&result, normal_bb),
-                    (&exception_phi.as_basic_value().into_pointer_value(), exception_end_bb),
-                ]);
-
+                for (value, block) in &incoming {
+                    phi.add_incoming(&[(value, *block)]);
+                }
                 Ok(phi.as_basic_value().into_pointer_value())
             }
 
@@ -1651,9 +1767,9 @@ impl<'ctx> CodeGen<'ctx> {
                     .get_function("clorus_retain")
                     .ok_or("clorus_retain not declared")?;
 
-                // Track pushed var pointers so we can restore in reverse order.
-                let mut bound_vars = Vec::with_capacity(bindings.len());
-
+                // As in Clojure, every init expression is evaluated before any
+                // binding takes effect, so inits see the outer values.
+                let mut pending = Vec::with_capacity(bindings.len());
                 for (name, value_expr) in bindings {
                     let var_value = self.compile_expr(&Expr::Var { name: name.clone() })?;
                     let var_ptr = self
@@ -1665,30 +1781,52 @@ impl<'ctx> CodeGen<'ctx> {
                         .unwrap()
                         .into_pointer_value();
                     let new_value = self.compile_expr(value_expr)?;
-
+                    pending.push((var_ptr, new_value));
+                }
+                for (var_ptr, new_value) in &pending {
                     self.builder
                         .build_call(
                             push_binding_fn,
-                            &[var_ptr.into(), new_value.into()],
+                            &[(*var_ptr).into(), (*new_value).into()],
                             "binding_push",
                         )
                         .unwrap();
-                    bound_vars.push(var_ptr);
                 }
+                let bound_vars: Vec<_> = pending.into_iter().map(|(var_ptr, _)| var_ptr).collect();
+                let pop_all = |this: &mut Self| {
+                    for var_ptr in bound_vars.iter().rev() {
+                        this.builder
+                            .build_call(pop_binding_fn, &[(*var_ptr).into()], "binding_pop")
+                            .unwrap();
+                    }
+                };
 
-                let result = self.compile_expr(body)?;
+                // The bindings are popped on every exit, including a raise.
+                let unwind = self.push_exception_handler("binding_unwind");
+                let body_result = self.compile_expr(body);
+                self.exception_handlers.pop();
+                let result = body_result?;
                 self.builder
                     .build_call(retain_fn, &[result.into()], "retain_binding_result")
                     .unwrap();
+                pop_all(self);
 
-                // Restore bindings in reverse order.
-                for var_ptr in bound_vars.iter().rev() {
-                    self.builder
-                        .build_call(pop_binding_fn, &[(*var_ptr).into()], "binding_pop")
-                        .unwrap();
+                let normal_end = self.builder.get_insert_block().unwrap();
+                let function = normal_end.get_parent().expect("binding outside a function");
+                let merge_bb = self.context.append_basic_block(function, "binding_merge");
+                self.builder.build_unconditional_branch(merge_bb).unwrap();
+                let mut incoming = vec![(result, normal_end)];
+                self.emit_unwind(unwind, merge_bb, &mut incoming, pop_all);
+
+                self.builder.position_at_end(merge_bb);
+                let phi = self
+                    .builder
+                    .build_phi(self.context.ptr_type(AddressSpace::default()), "binding_result")
+                    .unwrap();
+                for (value, block) in &incoming {
+                    phi.add_incoming(&[(value, *block)]);
                 }
-
-                Ok(result)
+                Ok(phi.as_basic_value().into_pointer_value())
             }
 
             Expr::Letfn { bindings, body } => {
@@ -2787,81 +2925,16 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             Expr::Do { exprs } => {
-                // Compile all expressions in sequence, returning the value of
-                // the last one -- but a non-final statement can itself be (or
-                // contain, via nested do/try) an uncaught exception wrapper.
-                // Every such statement must be checked and, if it's an
-                // exception, propagated immediately instead of discarded:
-                // otherwise `(do (throw ...) (rest ...))` silently runs
-                // `rest` as if `throw` had returned nil.
-                if exprs.is_empty() {
-                    return Err("do expression cannot be empty".to_string());
+                // Statements run in order and the last value is the result.
+                // A statement that raises transfers control through
+                // `compile_expr`'s exception check, so nothing after it runs.
+                let (last, statements) = exprs
+                    .split_last()
+                    .ok_or("do expression cannot be empty")?;
+                for statement in statements {
+                    self.compile_expr(statement)?;
                 }
-
-                if exprs.len() == 1 {
-                    return self.compile_expr(&exprs[0]);
-                }
-
-                let is_exception_fn = self
-                    .module
-                    .get_function("clorus_is_exception_i32")
-                    .ok_or("clorus_is_exception_i32 not declared")?;
-
-                let function = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|block| block.get_parent())
-                    .expect("No parent function");
-
-                let merge_bb = self.context.append_basic_block(function, "do_merge");
-                let mut incoming: Vec<(PointerValue<'ctx>, inkwell::basic_block::BasicBlock<'ctx>)> =
-                    Vec::new();
-
-                let last_idx = exprs.len() - 1;
-                for (i, expr) in exprs.iter().enumerate() {
-                    let value = self.compile_expr(expr)?;
-
-                    if i == last_idx {
-                        self.builder.build_unconditional_branch(merge_bb).unwrap();
-                        let end_bb = self.builder.get_insert_block().unwrap();
-                        incoming.push((value, end_bb));
-                    } else {
-                        let is_exception = self
-                            .builder
-                            .build_call(is_exception_fn, &[value.into()], "do_is_exception")
-                            .unwrap()
-                            .try_as_basic_value()
-                            .left()
-                            .unwrap()
-                            .into_int_value();
-                        let is_exception_bool = self
-                            .builder
-                            .build_int_compare(
-                                inkwell::IntPredicate::NE,
-                                is_exception,
-                                self.context.i32_type().const_zero(),
-                                "do_is_exception_bool",
-                            )
-                            .unwrap();
-
-                        let next_bb = self.context.append_basic_block(function, "do_next");
-                        self.builder
-                            .build_conditional_branch(is_exception_bool, merge_bb, next_bb)
-                            .unwrap();
-                        let branch_bb = self.builder.get_insert_block().unwrap();
-                        incoming.push((value, branch_bb));
-
-                        self.builder.position_at_end(next_bb);
-                    }
-                }
-
-                self.builder.position_at_end(merge_bb);
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-                let phi = self.builder.build_phi(value_ptr_type, "do_result").unwrap();
-                for (val, bb) in incoming {
-                    phi.add_incoming(&[(&val, bb)]);
-                }
-                Ok(phi.as_basic_value().into_pointer_value())
+                self.compile_expr(last)
             }
 
             Expr::Dosync { exprs } => {
@@ -2912,11 +2985,18 @@ impl<'ctx> CodeGen<'ctx> {
                     .build_call(tx_begin_fn, &[], "dosync_begin")
                     .unwrap();
 
-                let mut result = None;
+                // A raise inside the transaction aborts it (nothing it wrote
+                // is committed) and continues outward.
+                let unwind = self.push_exception_handler("dosync_unwind");
+                let mut body = Ok(None);
                 for expr in exprs {
-                    result = Some(self.compile_expr(expr)?);
+                    body = self.compile_expr(expr).map(Some);
+                    if body.is_err() {
+                        break;
+                    }
                 }
-                let body_result = result.unwrap();
+                self.exception_handlers.pop();
+                let body_result = body?.expect("dosync body is not empty");
 
                 let commit_success = self
                     .builder
@@ -2952,12 +3032,19 @@ impl<'ctx> CodeGen<'ctx> {
                     .build_unconditional_branch(retry_block)
                     .unwrap();
 
+                let mut incoming = vec![(body_result, body_end_block)];
+                self.emit_unwind(unwind, continue_block, &mut incoming, |this| {
+                    this.builder.build_call(tx_abort_fn, &[], "dosync_abort_raised").unwrap();
+                });
+
                 self.builder.position_at_end(continue_block);
                 let result_phi = self
                     .builder
                     .build_phi(value_ptr_type, "dosync_result")
                     .unwrap();
-                result_phi.add_incoming(&[(&body_result, body_end_block)]);
+                for (value, block) in &incoming {
+                    result_phi.add_incoming(&[(value, *block)]);
+                }
 
                 Ok(result_phi.as_basic_value().into_pointer_value())
             }
@@ -2980,9 +3067,6 @@ impl<'ctx> CodeGen<'ctx> {
                     .get_insert_block()
                     .and_then(|b| b.get_parent())
                     .ok_or("Loop must be inside a function")?;
-
-                // Save current block (pre-loop)
-                let pre_loop_block = self.builder.get_insert_block().unwrap();
 
                 // Create basic blocks
                 let loop_start = self.context.append_basic_block(current_fn, "loop_start");
@@ -3007,7 +3091,10 @@ impl<'ctx> CodeGen<'ctx> {
                     init_values.push(val);
                 }
 
-                // Branch from pre-loop to loop_start
+                // Branch from pre-loop to loop_start. The predecessor is the
+                // block the init values finished in, not the one the loop
+                // started in: init expressions may themselves branch.
+                let pre_loop_block = self.builder.get_insert_block().unwrap();
                 self.builder.build_unconditional_branch(loop_start).unwrap();
 
                 // Position at loop_start
@@ -3969,10 +4056,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                 let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
 
-                // Create parameter types (all Value*)
-                let param_types: Vec<_> = params.iter().map(|_| value_ptr_type.into()).collect();
-
-                let fn_type = value_ptr_type.fn_type(&param_types, false);
+                let fn_type = self.clorus_fn_type(params.len());
                 let function = self.module.add_function(&func_name, fn_type, None);
 
                 // Add to function table
@@ -4137,7 +4221,29 @@ impl<'ctx> CodeGen<'ctx> {
                 // try/catch inspects the body result and dispatches to catch handlers.
 
                 let saved_vars = self.variables.clone();
-                let body_result = self.compile_expr(body)?;
+
+                // The body's value and anything it raises both arrive at
+                // `body_done`, where the catch clauses dispatch on it.
+                let body_done = self.push_exception_handler("try_body_done");
+                let body_value = self.compile_expr(body);
+                self.exception_handlers.pop();
+                let body_value = body_value?;
+                if self.builder.get_insert_block().is_some_and(|b| b.get_terminator().is_none()) {
+                    self.builder.build_store(body_done.slot, body_value).unwrap();
+                    self.builder.build_unconditional_branch(body_done.block).unwrap();
+                }
+                self.builder.position_at_end(body_done.block);
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
+                let body_result = self
+                    .builder
+                    .build_load(value_ptr_type, body_done.slot, "try_body_result")
+                    .unwrap()
+                    .into_pointer_value();
+
+                // A raise inside a catch handler still runs `finally`.
+                let finally_raise = finally_block
+                    .as_ref()
+                    .map(|_| self.push_exception_handler("try_finally_raise"));
 
                 let mut result_value = body_result;
 
@@ -4325,8 +4431,38 @@ impl<'ctx> CodeGen<'ctx> {
                     result_value = phi.as_basic_value().into_pointer_value();
                 }
 
-                if let Some(finally_expr) = finally_block {
+                if let (Some(finally_expr), Some(raised)) = (finally_block, finally_raise) {
+                    self.exception_handlers.pop();
+                    let function = raised.function;
+                    let merge_bb = self.context.append_basic_block(function, "try_finally_merge");
+                    let mut incoming = Vec::new();
+
                     self.compile_expr(finally_expr)?;
+                    if let Some(end) = self.builder.get_insert_block().filter(|b| b.get_terminator().is_none()) {
+                        self.builder.build_unconditional_branch(merge_bb).unwrap();
+                        incoming.push((result_value, end));
+                    }
+
+                    self.builder.position_at_end(raised.block);
+                    let exception = self
+                        .builder
+                        .build_load(value_ptr_type, raised.slot, "try_raised")
+                        .unwrap()
+                        .into_pointer_value();
+                    self.compile_expr(finally_expr)?;
+                    if let Some(end) = self.builder.get_insert_block().filter(|b| b.get_terminator().is_none()) {
+                        self.builder.build_unconditional_branch(merge_bb).unwrap();
+                        incoming.push((exception, end));
+                    }
+
+                    // The merged value is re-raised by `compile_expr` when it
+                    // is an exception, so the raise continues outward.
+                    self.builder.position_at_end(merge_bb);
+                    let phi = self.builder.build_phi(value_ptr_type, "try_finally_result").unwrap();
+                    for (value, block) in &incoming {
+                        phi.add_incoming(&[(value, *block)]);
+                    }
+                    result_value = phi.as_basic_value().into_pointer_value();
                 }
 
                 self.variables = saved_vars;
@@ -4874,20 +5010,11 @@ impl<'ctx> CodeGen<'ctx> {
                             .unwrap();
 
                         self.builder.position_at_end(match_bb);
-                        let metadata_args: Vec<BasicMetadataValueEnum> =
-                            arg_values.iter().map(|v| (*v).into()).collect();
-                        let result = self
-                            .builder
-                            .build_call(
-                                method.function,
-                                &metadata_args,
-                                &format!("mm_call_{}", idx),
-                            )
-                            .unwrap()
-                            .try_as_basic_value()
-                            .left()
-                            .unwrap()
-                            .into_pointer_value();
+                        let result = self.build_clorus_call(
+                            method.function,
+                            &arg_values,
+                            &format!("mm_call_{}", idx),
+                        );
                         self.builder.build_unconditional_branch(merge_bb).unwrap();
                         let match_end = self.builder.get_insert_block().unwrap();
                         incoming.push((result, match_end));
@@ -4896,16 +5023,8 @@ impl<'ctx> CodeGen<'ctx> {
                     }
 
                     if let Some(method) = default_method {
-                        let metadata_args: Vec<BasicMetadataValueEnum> =
-                            arg_values.iter().map(|v| (*v).into()).collect();
-                        let result = self
-                            .builder
-                            .build_call(method.function, &metadata_args, "mm_call_default")
-                            .unwrap()
-                            .try_as_basic_value()
-                            .left()
-                            .unwrap()
-                            .into_pointer_value();
+                        let result =
+                            self.build_clorus_call(method.function, &arg_values, "mm_call_default");
                         self.builder.build_unconditional_branch(merge_bb).unwrap();
                         let bb = self.builder.get_insert_block().unwrap();
                         incoming.push((result, bb));
@@ -6176,6 +6295,47 @@ impl<'ctx> CodeGen<'ctx> {
 
     pub fn get_functions(&self) -> &HashMap<String, FunctionValue<'ctx>> {
         &self.functions
+    }
+
+    /// The signature of every function Clorus code can call: one `Value*`
+    /// per parameter, then the closure environment, returning `Value*`.
+    /// Direct calls pass a null environment (see `build_clorus_call`).
+    pub(super) fn clorus_fn_type(&self, value_params: usize) -> inkwell::types::FunctionType<'ctx> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let params: Vec<inkwell::types::BasicMetadataTypeEnum> = vec![ptr.into(); value_params + 1];
+        ptr.fn_type(&params, false)
+    }
+
+    /// Call a function with the Clorus calling convention, passing a null
+    /// environment after `args`.
+    pub(super) fn build_clorus_call(
+        &self,
+        function: FunctionValue<'ctx>,
+        args: &[PointerValue<'ctx>],
+        name: &str,
+    ) -> PointerValue<'ctx> {
+        let null_env = self.context.ptr_type(AddressSpace::default()).const_null();
+        let call_args: Vec<BasicMetadataValueEnum> = args
+            .iter()
+            .map(|arg| (*arg).into())
+            .chain(std::iter::once(null_env.into()))
+            .collect();
+        self.builder
+            .build_call(function, &call_args, name)
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .unwrap()
+            .into_pointer_value()
+    }
+
+    /// Check the module with LLVM's verifier. Invalid IR is a compiler bug;
+    /// reporting it here turns what would be a crash inside instruction
+    /// selection into an error that names the problem.
+    pub fn verify(&self) -> Result<(), String> {
+        self.module.verify().map_err(|error| {
+            format!("internal compiler error: invalid LLVM IR\n{}", error.to_string().trim_end())
+        })
     }
 
     pub fn add_function(&mut self, name: String, function: FunctionValue<'ctx>) {

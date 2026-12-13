@@ -704,10 +704,7 @@ unsafe fn clorus_count_sequence_value(coll: *mut Value) -> *mut Value {
                     Some(next) => next,
                     None => {
                         crate::value::clorus_release(current);
-                        let message = Value::string("count overflowed i64");
-                        let exception = Value::exception(message);
-                        crate::value::clorus_release(message);
-                        return exception;
+                        return crate::value::runtime_error("count overflowed i64", Value::nil());
                     }
                 };
                 let next = crate::seq_node::seq_node_tail(current);

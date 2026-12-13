@@ -23,6 +23,10 @@
                (try (slurp "/nonexistent/clorus/file.txt") :no-error
                     (catch e :caught))
                :caught)
+    (assert-eq "runtime errors carry a message for ex-message"
+               (try (slurp "/nonexistent/clorus/file.txt")
+                    (catch e (subs (ex-message e) 0 6)))
+               "slurp ")
     (assert-eq "non-string path raises"
                (try (slurp 7) :no-error (catch e :caught))
                :caught)

@@ -73,10 +73,7 @@ pub extern "C" fn clorus_seq_cons(head: *mut Value, tail: *mut Value) -> *mut Va
                     clorus_seq(tail)
                 }
                 _ => {
-                    let message = Value::string("cons: tail must be seqable or nil");
-                    let exception = Value::exception(message);
-                    clorus_release(message);
-                    return exception;
+                    return crate::value::runtime_error("cons: tail must be seqable or nil", Value::nil());
                 }
             }
         };

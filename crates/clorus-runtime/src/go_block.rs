@@ -267,10 +267,7 @@ mod tests {
             _value: *mut Value,
             _result: *mut Value,
         ) -> *mut Value {
-            let payload = Value::string("go failed");
-            let error = Value::exception(payload);
-            clorus_release(payload);
-            error
+            crate::value::runtime_error("go failed", Value::nil())
         }
         unsafe {
             let result = clorus_go_start(fail as *mut Value, std::ptr::null_mut());

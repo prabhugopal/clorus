@@ -12,6 +12,10 @@ impl<'ctx> CodeGen<'ctx> {
         let malloc_type = i8_ptr_type.fn_type(&[i64_type.into()], false);
         self.module.add_function("malloc", malloc_type, None);
 
+        // clorus_command_line_args(argc: i32, argv: char**) -> Value*
+        let args_type = i8_ptr_type.fn_type(&[self.context.i32_type().into(), i8_ptr_type.into()], false);
+        self.module.add_function("clorus_command_line_args", args_type, None);
+
         // ===== Vector Functions =====
         self.declare_no_arg_value_fn("clorus_vector_empty");
         self.declare_value_fn("clorus_vector_conj", 2);

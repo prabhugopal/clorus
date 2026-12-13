@@ -58,90 +58,79 @@ pub(crate) fn value_meta_get(val: *mut Value) -> *mut Value {
 }
 
 fn metadata_type_name(val: *mut Value) -> &'static str {
-    unsafe {
-        if val.is_null() {
-            return "nil";
-        }
-        match (*val).tag() {
-            ValueTag::Nil => "nil",
-            ValueTag::Long => "long",
-            ValueTag::Double => "double",
-            ValueTag::Bool => "boolean",
-            ValueTag::String => "string",
-            ValueTag::Char => "char",
-            ValueTag::Keyword => "keyword",
-            ValueTag::Symbol => "symbol",
-            ValueTag::List => "list",
-            ValueTag::Vector => "vector",
-            ValueTag::HashMap => "map",
-            ValueTag::HashSet => "set",
-            ValueTag::Function => "function",
-            ValueTag::MultiArityFunction => "function",
-            ValueTag::Atom => "atom",
-            ValueTag::Ref => "ref",
-            ValueTag::Agent => "agent",
-            ValueTag::Channel => "channel",
-            ValueTag::OpaquePointer => "opaque-pointer",
-            ValueTag::Var => "var",
-            ValueTag::Exception => "exception",
-            ValueTag::Socket => "socket",
-            ValueTag::LazySeq => "lazy-seq",
-            ValueTag::SeqNode => "seq",
-            ValueTag::VectorSeq => "seq",
-        }
+    if val.is_null() {
+        return "nil";
+    }
+    tag_name(unsafe { (*val).tag() })
+}
+
+/// The Clojure-facing name of a value kind, for error messages.
+pub fn tag_name(tag: ValueTag) -> &'static str {
+    match tag {
+        ValueTag::Nil => "nil",
+        ValueTag::Long => "long",
+        ValueTag::Double => "double",
+        ValueTag::Bool => "boolean",
+        ValueTag::String => "string",
+        ValueTag::Char => "char",
+        ValueTag::Keyword => "keyword",
+        ValueTag::Symbol => "symbol",
+        ValueTag::List => "list",
+        ValueTag::Vector => "vector",
+        ValueTag::HashMap => "map",
+        ValueTag::HashSet => "set",
+        ValueTag::Function => "function",
+        ValueTag::MultiArityFunction => "function",
+        ValueTag::Atom => "atom",
+        ValueTag::Ref => "ref",
+        ValueTag::Agent => "agent",
+        ValueTag::Channel => "channel",
+        ValueTag::OpaquePointer => "opaque-pointer",
+        ValueTag::Var => "var",
+        ValueTag::Exception => "exception",
+        ValueTag::Socket => "socket",
+        ValueTag::LazySeq => "lazy-seq",
+        ValueTag::SeqNode => "seq",
+        ValueTag::VectorSeq => "seq",
     }
 }
 
 pub(crate) fn metadata_type_error(op: &str, meta: *mut Value) -> *mut Value {
-    unsafe {
-        let map_empty = crate::map::clorus_map_empty;
-        let map_assoc = crate::map::clorus_map_assoc;
+    let data = error_data(&[
+        ("op", Value::string(op)),
+        ("expected", Value::string("map-or-nil")),
+        ("actual", Value::string(metadata_type_name(meta))),
+    ]);
+    runtime_error("with-meta metadata must be a map or nil", data)
+}
 
-        let mut data = map_empty();
-        let key_op = Value::keyword("op");
-        let val_op = Value::string(op);
-        data = map_assoc(data, key_op, val_op);
-        clorus_release(key_op);
-        clorus_release(val_op);
-
-        let key_expected = Value::keyword("expected");
-        let val_expected = Value::string("map-or-nil");
-        data = map_assoc(data, key_expected, val_expected);
-        clorus_release(key_expected);
-        clorus_release(val_expected);
-
-        let key_actual = Value::keyword("actual");
-        let val_actual = Value::string(metadata_type_name(meta));
-        data = map_assoc(data, key_actual, val_actual);
-        clorus_release(key_actual);
-        clorus_release(val_actual);
-
-        let mut ex = map_empty();
-        let key_type = Value::keyword("type");
-        let val_type = Value::keyword("clorus/exception");
-        ex = map_assoc(ex, key_type, val_type);
-        clorus_release(key_type);
-        clorus_release(val_type);
-
-        let key_msg = Value::keyword("message");
-        let val_msg = Value::string("with-meta metadata must be a map or nil");
-        ex = map_assoc(ex, key_msg, val_msg);
-        clorus_release(key_msg);
-        clorus_release(val_msg);
-
-        let key_data = Value::keyword("data");
-        ex = map_assoc(ex, key_data, data);
-        clorus_release(key_data);
-        clorus_release(data);
-
-        let key_cause = Value::keyword("cause");
-        let val_cause = Value::nil();
-        ex = map_assoc(ex, key_cause, val_cause);
-        clorus_release(key_cause);
-        clorus_release(val_cause);
-
-        Value::exception(ex)
+/// A map of keyword keys to values, for an exception's `:data`. Takes
+/// ownership of the values.
+pub fn error_data(entries: &[(&str, *mut Value)]) -> *mut Value {
+    let mut map = crate::map::clorus_map_empty();
+    for (key, value) in entries {
+        let key = Value::keyword(key);
+        map = crate::map::clorus_map_assoc(map, key, *value);
+        clorus_release(key);
+        clorus_release(*value);
     }
+    map
+}
+
+/// Raise an exception from the runtime. It has the same shape as one made
+/// by `ex-info`, so `ex-message` and `ex-data` work on every exception:
+/// `{:type :clorus/exception :message message :data data :cause nil}`.
+/// Takes ownership of `data`; pass `Value::nil()` for none.
+pub fn runtime_error(message: &str, data: *mut Value) -> *mut Value {
+    let payload = error_data(&[
+        ("type", Value::keyword("clorus/exception")),
+        ("message", Value::string(message)),
+        ("data", data),
+        ("cause", Value::nil()),
+    ]);
+    let exception = Value::exception(payload);
+    clorus_release(payload);
+    exception
 }
 
 pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
@@ -304,6 +293,12 @@ impl Header {
         self.tag
     }
 }
+
+/// Byte offset of the type tag within a `Value`. Generated code reads the
+/// tag inline (for example to test for exceptions after every call), so it
+/// must use this constant rather than assume a layout.
+pub const VALUE_TAG_OFFSET: usize =
+    std::mem::offset_of!(Value, header) + std::mem::offset_of!(Header, tag);
 
 /// Value representation
 ///

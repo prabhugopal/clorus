@@ -206,6 +206,10 @@ impl<'ctx> CodeGen<'ctx> {
                 .collect();
             self.builder.build_switch(pc, invalid, &cases).unwrap();
 
+            // A raise anywhere in the go body completes the go block with
+            // that exception, exactly like a failed parked operation.
+            self.exception_handlers.push(ExceptionTarget { function, slot: completion, block: finish });
+            let compiled = (|| -> Result<(), String> {
             for (index, node) in plan.nodes.iter().enumerate() {
                 self.builder.position_at_end(blocks[index]);
                 match node {
@@ -216,8 +220,8 @@ impl<'ctx> CodeGen<'ctx> {
                         next,
                     } => {
                         self.go_scope(scope, &slots);
+                        // compile_expr routes a raise to `finish`.
                         let value = self.compile_expr(expression)?;
-                        self.go_check_error(value, completion, finish);
                         self.go_store(slots[*destination], value);
                         self.builder
                             .build_unconditional_branch(blocks[*next])
@@ -324,6 +328,10 @@ impl<'ctx> CodeGen<'ctx> {
                     }
                 }
             }
+            Ok(())
+            })();
+            self.exception_handlers.pop();
+            compiled?;
 
             self.builder.position_at_end(invalid);
             let message = self

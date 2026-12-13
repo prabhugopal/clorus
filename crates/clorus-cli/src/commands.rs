@@ -1,4 +1,5 @@
 /// Commands for the Clorus CLI tool
+use std::time::Instant;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::collections::{HashSet, HashMap};
@@ -288,7 +289,13 @@ fn namespace_to_path(namespace: &str, base_path: &Path) -> Result<PathBuf, Strin
     Ok(path)
 }
 
+/// Report a completed phase with its measured duration.
+fn print_finished(what: &str, started: Instant) {
+    println!("    Finished {} in {:.2}s", what, started.elapsed().as_secs_f64());
+}
+
 pub fn check() -> Result<(), String> {
+    let started = Instant::now();
     let manifest = Manifest::find_in_current_dir()?;
 
     // Determine entry point: explicit entry, src/lib.clrs, lib.clrs, src/lib.clr, lib.clr, or skip
@@ -329,7 +336,7 @@ pub fn check() -> Result<(), String> {
     clorus::parse_and_expand(&source)
         .map_err(|e| format!("Parse error in {}: {}", entry, e))?;
 
-    println!("    Finished checking {} in 0.00s", manifest.package.name);
+    print_finished(&format!("checking {}", manifest.package.name), started);
 
     Ok(())
 }
@@ -396,6 +403,7 @@ fn get_entry_override() -> Option<String> {
 }
 
 fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String>) -> Result<(), String> {
+    let started = Instant::now();
     let manifest = Manifest::find_in_current_dir()?;
 
     // Determine entry point: explicit entry, src/lib.clrs, lib.clrs, src/lib.clr, lib.clr, or skip
@@ -670,9 +678,15 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
 
     // Only create main() for executables, not for libraries
     if !lib_mode {
-        // Create a C-compatible main function that calls our expressions
-        let main_fn_type = context.i32_type().fn_type(&[], false);
-        let main_fn = codegen.get_module().add_function("main", main_fn_type, None);
+        let has_main = codegen.emit_entry_point()?;
+
+        // The C entry point: run the top-level forms, then `-main` with the
+        // command-line arguments.
+        let c_main_type = context.i32_type().fn_type(
+            &[context.i32_type().into(), context.ptr_type(inkwell::AddressSpace::default()).into()],
+            false,
+        );
+        let main_fn = codegen.get_module().add_function("main", c_main_type, None);
 
     let entry_block = context.append_basic_block(main_fn, "entry");
     let builder = codegen.get_builder();
@@ -686,31 +700,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     // Create format strings for printing
     let float_format = builder.build_global_string_ptr("=> %g\n", "float_fmt").unwrap();
 
-    // Look for -main function first to determine how to handle expressions
-    // Construct the expected mangled name based on namespace
-    let mut main_fn_name = "-main".to_string();
-
-    // Use the *last* `Ns` form, not the first: required modules' forms are
-    // prepended before the entry file's own, so the entry file's `Ns` is
-    // always last. Taking the first `Ns` picked up a required module's
-    // namespace whenever any `:require` was present, so "-main" was looked
-    // up in the wrong namespace and never called.
-    for expr in &all_exprs {
-        if let clorus_syntax::Expr::Ns { name, .. } = expr {
-            if name != "user" {
-                // Construct mangled name matching codegen.rs
-                // Must replace BOTH dots and hyphens with underscores
-                main_fn_name = format!("clorus_{}_{}",
-                    name.replace('.', "_").replace('-', "_"),
-                    "-main".replace('-', "_"));
-            } else {
-                main_fn_name = "-main".to_string();
-            }
-        }
-    }
-
     let i8_ptr_type = context.i8_type().ptr_type(inkwell::AddressSpace::default());
-    let main_fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
 
     // First, call initialization functions of all loaded .clip packages
     // This ensures protocol registrations and other top-level code executes
@@ -748,28 +738,24 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         }
     }
 
-    // Call -main if it exists (overrides last_result)
-    if let Some(user_main_fn) = codegen.get_module().get_function(&main_fn_name) {
-        // Call -main with empty args vector (like clorus run does)
-        // We need to call clorus_vector_empty() at runtime to get an empty vector
-        let vector_empty_fn = codegen.get_module()
-            .get_function("clorus_vector_empty")
-            .expect("clorus_vector_empty should be declared by runtime");
-
-        let empty_vec_result = builder.build_call(vector_empty_fn, &[], "empty_vec").unwrap();
-        let empty_vec_ptr = empty_vec_result.try_as_basic_value()
+    // Call -main if it exists (its result replaces the last form's).
+    if has_main {
+        let args_fn = codegen.get_module()
+            .get_function("clorus_command_line_args")
+            .expect("clorus_command_line_args should be declared by runtime");
+        let entry_fn = codegen.get_module()
+            .get_function(clorus_codegen::CodeGen::ENTRY_POINT)
+            .expect("entry point was just emitted");
+        let argc = main_fn.get_nth_param(0).unwrap();
+        let argv = main_fn.get_nth_param(1).unwrap();
+        let args = builder
+            .build_call(args_fn, &[argc.into(), argv.into()], "command_line_args")
+            .unwrap()
+            .try_as_basic_value()
             .left()
-            .expect("clorus_vector_empty should return a value")
-            .into_pointer_value();
-
-        // Call -main with the empty vector and NULL environment (no captured variables)
-        let null_env = i8_ptr_type.const_null();
-        let main_result = builder.build_call(user_main_fn, &[empty_vec_ptr.into(), null_env.into()], "call_main").unwrap();
-
-        // Use the result from -main instead of last expression
-        if let Some(result_val) = main_result.try_as_basic_value().left() {
-            last_result = Some(result_val.into_pointer_value());
-        }
+            .unwrap();
+        let main_result = builder.build_call(entry_fn, &[args.into()], "call_main").unwrap();
+        last_result = main_result.try_as_basic_value().left().map(|v| v.into_pointer_value());
     }
 
     // Print the final result if we have one (from -main or last expression).
@@ -867,6 +853,8 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         )
         .ok_or("Failed to create target machine")?;
 
+    codegen.verify()?;
+
     // Write object file
     let obj_path = target_dir.join(format!("{}.o", manifest.package.name));
     target_machine
@@ -880,7 +868,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         let bc_path = target_dir.join(format!("{}.bc", manifest.package.name));
         codegen.get_module().write_bitcode_to_path(&bc_path);
         println!("    Generated bitcode file: {}", bc_path.display());
-        println!("    Finished lib build in 0.00s");
+        print_finished("lib build", started);
         return Ok(());
     }
 
@@ -959,10 +947,9 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         return Err("Linking failed".to_string());
     }
 
-    println!("    Finished dev [unoptimized] target(s) in 0.00s");
+    print_finished("build", started);
     println!();
     println!("   Executable: {}", exe_path.display());
-    println!("   Run with: ./{}", exe_path.display());
 
     Ok(())
 }
@@ -1260,6 +1247,7 @@ pub fn run(debug: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), St
 
 /// JIT execution mode used by `clorus run` default and REPL flows.
 fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec<String>) -> Result<(), String> {
+    let started = Instant::now();
     let manifest = Manifest::find_in_current_dir()?;
 
     // For run, we need an explicit entry point (not src/lib.clrs)
@@ -1338,7 +1326,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
 
     let all_exprs: Vec<Expr> = all_forms.iter().map(|form| form.expr.clone()).collect();
 
-    println!("    Finished dev [unoptimized] target(s) in 0.00s");
+    print_finished("parsing", started);
     println!("     Running `{}`", entry);
     println!();
 
@@ -1724,6 +1712,9 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         std::fs::write("/tmp/clorus_dump.ll", ir).ok();
     }
 
+    let has_main = codegen.emit_entry_point()?;
+    codegen.verify()?;
+
     // Create JIT engine
     let engine = codegen.get_module()
         .create_jit_execution_engine(OptimizationLevel::None)
@@ -1776,32 +1767,12 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         }
     }
 
-    // Look for -main function and call it with args if present
-    // Need to check both simple name and namespace-qualified name
-    let mut main_fn_name = "-main".to_string();
-
-    // If there's a namespace in the first expression, construct qualified name
-    for expr in &all_exprs {
-        if let Expr::Ns { name, .. } = expr {
-            if name != "user" {
-                // Construct mangled name matching codegen.rs
-                // Must replace BOTH dots and hyphens with underscores
-                main_fn_name = format!("clorus_{}_{}",
-                    name.replace('.', "_").replace('-', "_"),
-                    "-main".replace('-', "_"));
-            }
-            break;
-        }
-    }
-
-    if debug {
-        println!("   [DEBUG] Looking for main function: {}", main_fn_name);
-    }
-
-    let main_fn_result = unsafe {
-        // Try to find the -main function
-        type MainFunc = unsafe extern "C" fn(*mut u8) -> *mut u8;
-        engine.get_function::<MainFunc>(&main_fn_name).ok()
+    let main_fn_result = if has_main {
+        // `__clorus_entry(args)` is `(apply -main args)`; see emit_entry_point.
+        type EntryFunc = unsafe extern "C" fn(*mut u8) -> *mut u8;
+        unsafe { engine.get_function::<EntryFunc>(clorus_codegen::CodeGen::ENTRY_POINT).ok() }
+    } else {
+        None
     };
 
     if let Some(main_fn) = main_fn_result {

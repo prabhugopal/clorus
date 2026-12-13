@@ -191,9 +191,7 @@ impl Selection {
 }
 
 fn invalid_select(task: ParkedTask, message: &str) {
-    let payload = Value::string(message);
-    let error = Value::exception(payload);
-    clorus_release(payload);
+    let error = crate::value::runtime_error(message, Value::nil());
     unsafe {
         task.resume(error);
     }

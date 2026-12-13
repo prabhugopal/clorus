@@ -168,10 +168,7 @@ pub extern "C" fn clorus_print_value(val: *mut Value) -> *mut Value {
 
 /// Raise `message` as a Clorus runtime exception value.
 fn io_exception(message: String) -> *mut Value {
-    let payload = Value::string(&message);
-    let exception = Value::exception(payload);
-    crate::value::clorus_release(payload);
-    exception
+    crate::value::runtime_error(&message, Value::nil())
 }
 
 /// Borrow the text of a String argument, or describe why it is not one.
@@ -213,4 +210,24 @@ pub extern "C" fn clorus_spit(path: *mut Value, content: *mut Value) -> *mut Val
             Err(error) => io_exception(format!("spit {path}: {error}")),
         }
     }
+}
+
+/// The program's command-line arguments after the executable name, as a
+/// vector of strings: what `-main` is applied to. Arguments that are not
+/// valid UTF-8 are converted lossily.
+///
+/// # Safety
+/// `argv` must point to `argc` valid NUL-terminated strings, as passed to a
+/// C `main`.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_command_line_args(
+    argc: i32,
+    argv: *const *const std::os::raw::c_char,
+) -> *mut Value {
+    let mut args = crate::vector::clorus_vector_empty();
+    for index in 1..argc.max(0) as usize {
+        let arg = std::ffi::CStr::from_ptr(*argv.add(index)).to_string_lossy();
+        args = crate::vector::clorus_vector_conj(args, Value::string(&arg));
+    }
+    args
 }

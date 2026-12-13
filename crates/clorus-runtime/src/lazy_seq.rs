@@ -93,9 +93,8 @@ impl LazySeqCell {
                 | ValueTag::VectorSeq
         );
         if !sequenceable {
-            let message = Value::string("lazy-seq body must return a sequence or nil");
-            let exception = Value::exception(message);
-            clorus_release(message);
+            let exception =
+                crate::value::runtime_error("lazy-seq body must return a sequence or nil", Value::nil());
             clorus_release(result);
             *state = State::Unforced;
             self.realized.notify_all();
@@ -157,10 +156,7 @@ pub extern "C" fn clorus_lazy_seq_force(value: *mut Value) -> *mut Value {
         match (*value).as_lazy_seq().as_ref().expect("lazy sequence cell missing").force() {
             Ok(result) => result,
             Err(()) => {
-                let message = Value::string("recursive lazy sequence realization");
-                let exception = Value::exception(message);
-                clorus_release(message);
-                exception
+                crate::value::runtime_error("recursive lazy sequence realization", Value::nil())
             }
         }
     }

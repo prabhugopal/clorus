@@ -16,11 +16,13 @@ const CALL_CONVENTION_LEGACY: u8 = 0;
 const CALL_CONVENTION_FRAME: u8 = 1;
 
 #[inline]
-fn call_error_logging_enabled() -> bool {
-    std::env::var("CLORUS_LOG_CALL_ERRORS")
-        .ok()
-        .map(|v| v != "0")
-        .unwrap_or(false)
+/// A failed call raises, as in Clojure; it never yields nil.
+fn call_error(message: String) -> *mut Value {
+    crate::value::runtime_error(&message, Value::nil())
+}
+
+fn wrong_arg_count(arg_count: i32) -> *mut Value {
+    call_error(format!("Wrong number of args ({arg_count}) passed to function"))
 }
 
 /// Function data structure
@@ -236,10 +238,7 @@ unsafe fn call_non_variadic_function(
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), *args.offset(4), *args.offset(5), env_ptr)
         }
         _ => {
-            if call_error_logging_enabled() {
-                eprintln!("Function call with {} arguments not yet supported", arg_count);
-            }
-            Value::nil()
+            call_error(format!("internal error: no direct-call adapter for {arg_count} arguments; compiled functions are called through call frames"))
         }
     }
 }
@@ -252,13 +251,7 @@ unsafe fn call_variadic_function(
     env_ptr: *mut i8,
 ) -> *mut Value {
     if arg_count < fixed_count {
-        if call_error_logging_enabled() {
-            eprintln!(
-                "Arity mismatch: variadic function expected at least {}, got {}",
-                fixed_count, arg_count
-            );
-        }
-        return Value::nil();
+        return wrong_arg_count(arg_count);
     }
 
     let rest_vec = build_rest_vector_from_args(args, fixed_count, arg_count);
@@ -288,13 +281,7 @@ unsafe fn call_variadic_function(
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), *args.offset(4), rest_vec, env_ptr)
         }
         _ => {
-            if call_error_logging_enabled() {
-                eprintln!(
-                    "Variadic function with {} fixed arguments is not yet supported",
-                    fixed_count
-                );
-            }
-            Value::nil()
+            call_error(format!("internal error: no direct-call adapter for {fixed_count} fixed arguments; compiled functions are called through call frames"))
         }
     }
 }
@@ -308,16 +295,10 @@ pub extern "C" fn clorus_function_call(
 ) -> *mut Value {
     unsafe {
         if arg_count < 0 {
-            if call_error_logging_enabled() {
-                eprintln!("Function call received a negative argument count: {}", arg_count);
-            }
-            return Value::nil();
+            return call_error(format!("internal error: negative argument count {arg_count}"));
         }
         if func_val.is_null() {
-            if call_error_logging_enabled() {
-                eprintln!("Attempted to call null as function");
-            }
-            return Value::nil();
+            return call_error("Cannot call nil as a function".to_string());
         }
 
         // Be defensive at the runtime boundary: call sites should pass function values.
@@ -326,10 +307,7 @@ pub extern "C" fn clorus_function_call(
         if (*target).tag() == crate::value::ValueTag::Var {
             let deref = crate::var::clorus_var_get((*target).as_var());
             if deref.is_null() {
-                if call_error_logging_enabled() {
-                    eprintln!("Attempted to call unresolved var as function");
-                }
-                return Value::nil();
+                return call_error("Attempted to call an unbound var".to_string());
             }
             target = deref;
         }
@@ -338,10 +316,11 @@ pub extern "C" fn clorus_function_call(
         if target_tag != crate::value::ValueTag::Function
             && target_tag != crate::value::ValueTag::MultiArityFunction
         {
-            if call_error_logging_enabled() {
-                eprintln!("Attempted to call non-function value tag {:?}", target_tag);
-            }
-            return Value::nil();
+            return call_error(if target_tag == crate::value::ValueTag::Nil {
+                "Cannot call nil as a function".to_string()
+            } else {
+                format!("A {} value cannot be called as a function", crate::value::tag_name(target_tag))
+            });
         }
 
         // Check if this is a multi-arity function
@@ -358,10 +337,7 @@ pub extern "C" fn clorus_function_call(
         // Variadic: arity < 0 encodes fixed prefix as (-arity - 1).
         let encoded_arity = (*func_data).arity;
         if encoded_arity >= 0 && encoded_arity != arg_count {
-            if call_error_logging_enabled() {
-                eprintln!("Arity mismatch: expected {}, got {}", (*func_data).arity, arg_count);
-            }
-            return Value::nil();
+            return wrong_arg_count(arg_count);
         }
 
         // Get function pointer
@@ -376,14 +352,7 @@ pub extern "C" fn clorus_function_call(
         };
 
         if encoded_arity < 0 && arg_count < -encoded_arity - 1 {
-            if call_error_logging_enabled() {
-                eprintln!(
-                    "Arity mismatch: variadic function expected at least {}, got {}",
-                    -encoded_arity - 1,
-                    arg_count
-                );
-            }
-            return Value::nil();
+            return wrong_arg_count(arg_count);
         }
 
         if (*func_data).call_convention == CALL_CONVENTION_FRAME {
@@ -547,10 +516,7 @@ pub extern "C" fn clorus_multi_arity_function_call(
 ) -> *mut Value {
     unsafe {
         if arg_count < 0 {
-            if call_error_logging_enabled() {
-                eprintln!("Multi-arity function received a negative argument count: {}", arg_count);
-            }
-            return Value::nil();
+            return call_error(format!("internal error: negative argument count {arg_count}"));
         }
         // Extract multi-arity function data
         let multi_func_data = (*func_val).as_multi_arity_function();
@@ -581,15 +547,7 @@ pub extern "C" fn clorus_multi_arity_function_call(
         }
 
         if matched_variant.is_null() {
-            if call_error_logging_enabled() {
-                eprintln!("Multi-arity function: No matching arity for {} arguments", arg_count);
-                eprintln!("Available arities: ");
-                for i in 0..(*multi_func_data).arity_count {
-                    let variant = &*variants.offset(i as isize);
-                    eprintln!("  - {}", variant.arity);
-                }
-            }
-            return Value::nil();
+            return wrong_arg_count(arg_count);
         }
 
         // Get environment pointer (after variants array)
