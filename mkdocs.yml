@@ -25,4 +25,3 @@ nav:
     - Execution Checklist: gui/EXECUTION_CHECKLIST.md
     - Widget Parity Matrix: gui/WIDGET_PARITY_MATRIX.md
   - Rust Interop: RUST_INTEROP.md
-  - Coverage Pointer: COVERAGE.md

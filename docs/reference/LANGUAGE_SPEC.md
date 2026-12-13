@@ -112,7 +112,7 @@
 - Performance: O(1) membership
 - Structural sharing: Partial
 
-**Detailed docs:** `docs/STDLIB_PARITY_MATRIX.md`
+**Detailed docs:** `docs/generated/PARITY_STATUS.md`
 
 ---
 
@@ -266,7 +266,7 @@ Blocking channel baseline:
 `go` executes on a fixed worker pool, rather than as a parking state machine;
 do not treat this as `core.async` parity.
 
-**Detailed docs:** `docs/implementation/LOOP_AND_ATOMS_COMPLETE.md`, `docs/generated/PARITY_STATUS.md`
+**Detailed docs:** `docs/generated/PARITY_STATUS.md`
 
 ---
 
@@ -567,30 +567,9 @@ Many can be implemented in pure Clorus:
 
 ## Documentation Index
 
-### Implementation Complete Docs
-- `COLLECTION_ACCESS_COMPLETE.md` - Collection operations
-- `LAZY_SEQUENCES_COMPLETE.md` - Lazy sequence library
-- `THREADING_MACROS_COMPLETE.md` - Threading macros
-- `LOOP_AND_ATOMS_COMPLETE.md` - Loop/recur and atoms
-- `REFS_STM_COMPLETE.md` - STM and refs
-- `AGENTS_COMPLETE.md` - Agent system
-- `CHANNELS_PHASE1_COMPLETE.md` - CSP channels
-- `PHASE_C_COMPLETE.md` - Polymorphism system
-- `STRING_OPERATIONS_COMPLETE.md` - String operations
-- `NAMESPACE_VALIDATION_COMPLETE.md` - Namespace system
-
-### Feature Tracking
-- `LANGUAGE_PARITY.md` - Detailed feature comparison
-- `FEATURE_MATRIX.md` - Feature matrix
-- `ROADMAP_TO_100_PARITY.md` - Path to 100% parity
-
-### Session Notes
-- `sessions/SESSION_COLLECTIONS_LAZY_SEQUENCES.md` - Jan 29, 2026
-- `sessions/SESSION_COMPLETE_2026_01_25.md` - Polymorphism
-- All other `sessions/` docs
-
-### Guides
-- `guides/AUTOCOMPLETE_TEST_GUIDE.md` - REPL autocomplete
+- `docs/generated/PARITY_STATUS.md` - canonical, generated feature status
+- `docs/design/STDLIB_SURFACE_AUDIT.md` - stdlib ownership and process
+- `docs/guides/` - user guides (CLI, async, errors, packages)
 
 ---
 

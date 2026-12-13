@@ -13,7 +13,7 @@ This is the canonical architecture document for Clorus compiler/runtime design.
 
 - Architecture baseline: `docs/design/ARCHITECTURE.md`
 - Design docs: `docs/design/`
-- Runtime internals: `docs/PHASE2_VALUE_SYSTEM.md`
+- Runtime internals: `crates/clorus-runtime/src/value.rs` (value layout), `docs/design/RC_VS_GC_DECISION.md`
 
 ## Current Policy
 

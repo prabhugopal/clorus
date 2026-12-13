@@ -68,7 +68,7 @@ These are the top items to close before broader feature expansion.
 
 ### P0-4 Compiler hangs instead of erroring on unrecognized/malformed syntax — FIXED 2026-09-23
 - Root cause was in the lexer, not the parser: `crates/clorus-syntax/src/lexer.rs` `next_token()`'s catch-all branch fell through to `read_symbol()` for any unmatched character; `read_symbol()`'s allowed-character set excluded `\`/`|`/`$`/etc., so it read zero characters without advancing the cursor, and `tokenize()`'s loop spun forever re-tokenizing the same position
-- The unbalanced-delimiter case (the other symptom `docs/issues/LANGUAGE_ISSUES.md` Issue #8 described) was already fixed separately — verified it errors cleanly today
+- The unbalanced-delimiter case (the other reported symptom) was already fixed separately — verified it errors cleanly today
 - Fix: `next_token()` now returns an error when `read_symbol()` makes zero progress, instead of returning an empty-string token. Verified against `\`, `|`, `$` directly, and against the full test suite (129/129 passing)
 
 > Note: an earlier version of this list included "nested multi-arity closure capture" as P0-1. Verified fixed by direct execution on 2026-09-23 (`completing`-style nested multi-arity closures and full `transduce`/`map` pipelines both run correctly) — removed from blockers below.
