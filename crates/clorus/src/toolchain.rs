@@ -1,0 +1,213 @@
+//! Locating the native artifacts that compiled Clorus programs link against.
+//!
+//! The runtime archive must come from the same build as the running
+//! compiler: generated code calls `clorus_*` symbols by name, so an archive
+//! from an older build links against a different ABI (or fails to link at
+//! all). Cargo writes `libclorus_runtime.a` into the same profile directory
+//! as the `clorus` binary, and an installation places it in `<prefix>/lib`
+//! beside `<prefix>/bin/clorus`. Both are derived from the executable's own
+//! location, never from the current working directory.
+
+use std::path::{Path, PathBuf};
+
+/// Static archive name for the runtime on the host platform.
+pub const RUNTIME_ARCHIVE: &str = if cfg!(windows) {
+    "clorus_runtime.lib"
+} else {
+    "libclorus_runtime.a"
+};
+
+/// Environment variable that names the runtime archive explicitly.
+pub const RUNTIME_LIB_ENV: &str = "CLORUS_RUNTIME_LIB";
+
+/// Directories that may hold artifacts built or installed with `exe`.
+///
+/// Order matters: the executable's own directory first, then its cargo
+/// profile directory when it runs from `deps/` (test harnesses), then the
+/// installation `lib/` directory, then `$CLORUS_HOME/lib`.
+pub fn artifact_dirs_for(exe: &Path, clorus_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(exe_dir) = exe.parent() {
+        if exe_dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
+            // Cargo leaves unhashed copies of older outputs in deps/; the
+            // current output is always in the profile directory above it.
+            if let Some(profile_dir) = exe_dir.parent() {
+                dirs.push(profile_dir.to_path_buf());
+            }
+        } else {
+            dirs.push(exe_dir.to_path_buf());
+        }
+        if let Some(prefix) = exe_dir.parent() {
+            dirs.push(prefix.join("lib"));
+        }
+    }
+    if let Some(home) = clorus_home {
+        dirs.push(home.join("lib"));
+    }
+    dirs.dedup();
+    dirs
+}
+
+fn current_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.canonicalize().unwrap_or(exe))
+}
+
+/// Directories searched for artifacts that belong to this compiler build.
+pub fn artifact_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("CLORUS_HOME").map(PathBuf::from);
+    match current_exe() {
+        Some(exe) => artifact_dirs_for(&exe, home.as_deref()),
+        None => home.map(|h| vec![h.join("lib")]).unwrap_or_default(),
+    }
+}
+
+/// Path of the runtime static archive to link compiled programs against.
+pub fn runtime_archive() -> Result<PathBuf, String> {
+    if let Some(explicit) = std::env::var_os(RUNTIME_LIB_ENV) {
+        let path = PathBuf::from(explicit);
+        return if path.is_file() {
+            Ok(path)
+        } else {
+            Err(format!("{RUNTIME_LIB_ENV}={} does not name a file", path.display()))
+        };
+    }
+    let dirs = artifact_dirs();
+    dirs.iter()
+        .map(|dir| dir.join(RUNTIME_ARCHIVE))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            let searched: Vec<String> = dirs.iter().map(|d| format!("  {}", d.display())).collect();
+            format!(
+                "runtime library {RUNTIME_ARCHIVE} not found. Searched:\n{}\n\
+                 Build it with `cargo build -p clorus-runtime` (same profile as clorus), \
+                 install with scripts/install/install.sh, or set {RUNTIME_LIB_ENV}.",
+                searched.join("\n")
+            )
+        })
+}
+
+/// Environment variable that relocates a project's build output.
+pub const TARGET_DIR_ENV: &str = "CLORUS_TARGET_DIR";
+
+/// Directory for a project's build output: `$CLORUS_TARGET_DIR`, else
+/// `target` relative to the project root (the current directory).
+pub fn project_target_dir() -> PathBuf {
+    std::env::var_os(TARGET_DIR_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target"))
+}
+
+/// Environment variable that names the stdlib root explicitly.
+pub const STDLIB_ENV: &str = "CLORUS_STDLIB";
+
+/// Stdlib sources loaded before user code, in dependency order.
+pub const STARTUP_STDLIB: &[&str] = &["clorus/core.clr", "clorus/transducers.clr"];
+
+/// The source tree this compiler was built from (`<workspace>/stdlib`).
+fn build_tree_stdlib() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib")
+}
+
+/// Stdlib roots for `exe`, most specific first: an explicit override, the
+/// installation beside the executable, the source tree of this build, then
+/// `$CLORUS_HOME` and `~/.clorus`. Never the current working directory: a
+/// project must not silently shadow the compiler's own core library.
+pub fn stdlib_dirs_for(
+    exe: Option<&Path>,
+    explicit: Option<&Path>,
+    clorus_home: Option<&Path>,
+    user_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = explicit {
+        dirs.push(dir.to_path_buf());
+    }
+    if let Some(prefix) = exe.and_then(Path::parent).and_then(Path::parent) {
+        dirs.push(prefix.join("stdlib"));
+    }
+    dirs.push(build_tree_stdlib());
+    if let Some(home) = clorus_home {
+        dirs.push(home.join("stdlib"));
+    }
+    if let Some(home) = user_home {
+        dirs.push(home.join(".clorus/stdlib"));
+    }
+    dirs
+}
+
+/// Stdlib roots for this process.
+pub fn stdlib_dirs() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    stdlib_dirs_for(
+        current_exe().as_deref(),
+        var(STDLIB_ENV).as_deref(),
+        var("CLORUS_HOME").as_deref(),
+        var("HOME").as_deref(),
+    )
+}
+
+/// Locate a stdlib source such as `clorus/set.clr`.
+pub fn stdlib_file(relative: &str) -> Result<PathBuf, String> {
+    let dirs = stdlib_dirs();
+    dirs.iter()
+        .map(|dir| dir.join(relative))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            let searched: Vec<String> = dirs.iter().map(|d| format!("  {}", d.display())).collect();
+            format!("stdlib file {relative} not found. Searched:\n{}", searched.join("\n"))
+        })
+}
+
+/// `clorus.string.utils` -> `clorus/string/utils.clr`.
+pub fn stdlib_relative_path(namespace: &str) -> String {
+    format!("{}.clr", namespace.replace('.', "/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdlib_prefers_override_then_install_then_build_tree() {
+        let dirs = stdlib_dirs_for(
+            Some(Path::new("/opt/clorus/bin/clorus")),
+            Some(Path::new("/override")),
+            Some(Path::new("/h")),
+            Some(Path::new("/u")),
+        );
+        assert_eq!(dirs[0], PathBuf::from("/override"));
+        assert_eq!(dirs[1], PathBuf::from("/opt/clorus/stdlib"));
+        assert_eq!(dirs[2], build_tree_stdlib());
+        assert_eq!(&dirs[3..], &[PathBuf::from("/h/stdlib"), PathBuf::from("/u/.clorus/stdlib")]);
+        assert!(build_tree_stdlib().join("clorus/core.clr").is_file());
+    }
+
+    #[test]
+    fn namespace_maps_to_nested_stdlib_file() {
+        assert_eq!(stdlib_relative_path("clorus.string.utils"), "clorus/string/utils.clr");
+    }
+
+    #[test]
+    fn profile_binary_uses_its_own_directory_then_install_lib() {
+        let dirs = artifact_dirs_for(Path::new("/w/target/release/clorus"), None);
+        assert_eq!(dirs, vec![PathBuf::from("/w/target/release"), PathBuf::from("/w/target/lib")]);
+    }
+
+    #[test]
+    fn deps_binary_skips_stale_deps_copies() {
+        let dirs = artifact_dirs_for(Path::new("/w/target/release/deps/cli-1234"), None);
+        assert_eq!(dirs[0], PathBuf::from("/w/target/release"));
+        assert!(!dirs.contains(&PathBuf::from("/w/target/release/deps")));
+    }
+
+    #[test]
+    fn installed_binary_finds_prefix_lib_then_home() {
+        let dirs = artifact_dirs_for(Path::new("/opt/clorus/bin/clorus"), Some(Path::new("/h")));
+        assert_eq!(
+            dirs,
+            vec![PathBuf::from("/opt/clorus/bin"), PathBuf::from("/opt/clorus/lib"), PathBuf::from("/h/lib")]
+        );
+    }
+}

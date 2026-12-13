@@ -416,67 +416,6 @@ impl<'ctx> CodeGen<'ctx> {
                 let str_ptr = result.try_as_basic_value().left().unwrap().into_pointer_value();
                 Ok(self.box_owned_c_string(str_ptr))
             }
-            "slurp" => {
-                // slurp takes 1 arg: path (string)
-                if args.len() != 1 {
-                    return Err("slurp requires 1 argument: path".to_string());
-                }
-
-                let path_ptr = self.compile_string_to_ptr(&args[0])?;
-
-                let slurp_fn = self
-                    .module
-                    .get_function("clorus_slurp")
-                    .ok_or("slurp not declared. Did you forget (use clorus.core)?")?;
-
-                let result = self
-                    .builder
-                    .build_call(slurp_fn, &[path_ptr.into()], "slurp_call")
-                    .unwrap();
-
-                // slurp returns an owned *mut c_char (CString::into_raw()).
-                // Box it into a Value* string and free the source buffer.
-                let str_ptr = result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                Ok(self.box_owned_c_string(str_ptr))
-            }
-
-            "spit" => {
-                // spit takes 2 args: path (string), content (string)
-                if args.len() != 2 {
-                    return Err("spit requires 2 arguments: path, content".to_string());
-                }
-
-                let path_ptr = self.compile_string_to_ptr(&args[0])?;
-                let content_ptr = self.compile_string_to_ptr(&args[1])?;
-
-                let spit_fn = self
-                    .module
-                    .get_function("clorus_spit")
-                    .ok_or("spit not declared. Did you forget (use clorus.core)?")?;
-
-                let result = self
-                    .builder
-                    .build_call(spit_fn, &[path_ptr.into(), content_ptr.into()], "spit_call")
-                    .unwrap();
-
-                // spit returns i32 (1 = success, 0 = failure)
-                let i32_result = result.try_as_basic_value().left().unwrap().into_int_value();
-                let float_result = self
-                    .builder
-                    .build_unsigned_int_to_float(
-                        i32_result,
-                        self.context.f64_type(),
-                        "i32_to_float",
-                    )
-                    .unwrap();
-
-                Ok(self.box_number(float_result))
-            }
-
             "get" => {
                 // get takes 2-3 args: collection, key, [default]
                 if args.len() < 2 || args.len() > 3 {

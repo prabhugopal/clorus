@@ -31,6 +31,24 @@ fn wrap_forms(origin: impl Into<String>, exprs: Vec<Expr>) -> Vec<LoadedForm> {
         .collect()
 }
 
+/// Parse the startup stdlib (`clorus.core`, then `clorus.transducers`) into
+/// loaded forms. The files come from the compiler's own stdlib root.
+fn load_startup_stdlib(debug: bool) -> Result<Vec<LoadedForm>, String> {
+    let mut forms = Vec::new();
+    for relative in clorus::toolchain::STARTUP_STDLIB {
+        let path = clorus::toolchain::stdlib_file(relative)?;
+        let source = fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+        let exprs = clorus::parse_and_expand(&source)
+            .map_err(|e| format!("Parse error in {}: {}", path.display(), e))?;
+        if debug {
+            println!("   [DEBUG] Loaded {} expressions from {}", exprs.len(), path.display());
+        }
+        forms.extend(wrap_forms(path.display().to_string(), exprs));
+    }
+    Ok(forms)
+}
+
 fn summarize_expr(expr: &Expr) -> String {
     let mut text = format!("{:?}", expr).replace("\n", " ");
     if text.len() > 120 {
@@ -236,7 +254,7 @@ fn load_module_recursive(
 /// Convert namespace to file path
 /// coral.widgets → src/coral/widgets.clrs
 /// coral.core → src/coral/core.clrs
-/// clorus.core → $CLORUS_HOME/stdlib/clorus/core.clr or ~/.clorus/stdlib/clorus/core.clr (global stdlib)
+/// clorus.core → <stdlib root>/clorus/core.clr (see clorus::toolchain::stdlib_dirs)
 fn namespace_to_path(namespace: &str, base_path: &Path) -> Result<PathBuf, String> {
     let parts: Vec<&str> = namespace.split('.').collect();
 
@@ -246,45 +264,9 @@ fn namespace_to_path(namespace: &str, base_path: &Path) -> Result<PathBuf, Strin
 
     // Check if this is a clorus.* namespace (stdlib)
     if parts[0] == "clorus" {
-        // Clojure-style mapping: clorus.set -> stdlib/clorus/set.clr
-        // Search order:
-        // 1) CLORUS_HOME/stdlib
-        // 2) ~/.clorus/stdlib
-        // 3) cwd/stdlib (repo/project local)
-        // 4) paths relative to current executable (installed/repo layouts)
-        let mut stdlib_paths = vec![
-            std::env::var("CLORUS_HOME").ok().map(|home| PathBuf::from(home).join("stdlib")),
-            std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".clorus/stdlib")),
-            Some(base_path.join("stdlib")),
-        ];
-
-        if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(exe_dir) = exe_path.parent() {
-                stdlib_paths.push(Some(exe_dir.join("../stdlib"))); // installed layout
-                stdlib_paths.push(Some(exe_dir.join("../../stdlib"))); // repo target/{debug,release}
-                stdlib_paths.push(Some(exe_dir.join("../../../stdlib"))); // extra fallback
-            }
-        }
-
-        // Convert clorus.string.utils -> clorus/string/utils.clr
-        let mut ns_path = PathBuf::new();
-        for part in &parts[..parts.len() - 1] {
-            ns_path = ns_path.join(part);
-        }
-        ns_path = ns_path.join(format!("{}.clr", parts[parts.len() - 1]));
-
-        for stdlib_dir in stdlib_paths.into_iter().flatten() {
-            let stdlib_path = stdlib_dir.join(&ns_path);
-            if stdlib_path.exists() {
-                return Ok(stdlib_path);
-            }
-        }
-
-        return Err(format!(
-            "Stdlib module not found: {} (expected {} in CLORUS_HOME/stdlib or ~/.clorus/stdlib)",
-            namespace,
-            ns_path.to_string_lossy()
-        ));
+        // Clojure-style mapping: clorus.set -> <stdlib>/clorus/set.clr
+        return clorus::toolchain::stdlib_file(&clorus::toolchain::stdlib_relative_path(namespace))
+            .map_err(|e| format!("Stdlib module not found: {namespace} ({e})"));
     }
 
     // Regular project module: src/coral/widgets.clrs
@@ -360,11 +342,11 @@ pub fn clean() -> Result<(), String> {
     let mut cleaned_items = Vec::new();
 
     // Remove target directory
-    let target_dir = Path::new("target");
+    let target_dir = clorus::toolchain::project_target_dir();
     if target_dir.exists() {
-        fs::remove_dir_all(target_dir)
+        fs::remove_dir_all(&target_dir)
             .map_err(|e| format!("Failed to remove target directory: {}", e))?;
-        cleaned_items.push("target/".to_string());
+        cleaned_items.push(format!("{}/", target_dir.display()));
     }
 
     // Remove .clip files (packaged artifacts)
@@ -476,75 +458,14 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
 
     println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
 
-    // Load and parse stdlib/clorus/core.clr and stdlib/clorus/transducers.clr (optional)
+    // Startup stdlib first, so user code and modules can use it.
     let mut all_forms = Vec::new();
     if manifest.build.stdlib {
-        let stdlib_path = Path::new("stdlib/clorus/core.clr");
-        if stdlib_path.exists() {
-            let stdlib_source = fs::read_to_string(stdlib_path)
-                .map_err(|e| format!("Failed to read stdlib/clorus/core.clr: {}", e))?;
-
-            let stdlib_exprs = clorus::parse_and_expand(&stdlib_source)
-                .map_err(|e| format!("Parse error in stdlib/clorus/core.clr: {}", e))?;
-
-            if debug {
-                println!("   [DEBUG] Loaded {} expressions from stdlib", stdlib_exprs.len());
-            }
-            all_forms.extend(wrap_forms(stdlib_path.display().to_string(), stdlib_exprs));
-        } else {
-            // Try relative to compiler location
-            let compiler_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()));
-
-            if let Some(compiler_dir) = compiler_dir {
-                let alt_stdlib = compiler_dir.join("stdlib/clorus/core.clr");
-                if alt_stdlib.exists() {
-                    let stdlib_source = fs::read_to_string(&alt_stdlib)
-                        .map_err(|e| format!("Failed to read stdlib/clorus/core.clr: {}", e))?;
-
-                    let stdlib_exprs = clorus::parse_and_expand(&stdlib_source)
-                        .map_err(|e| format!("Parse error in stdlib/clorus/core.clr: {}", e))?;
-
-                    all_forms.extend(wrap_forms(alt_stdlib.display().to_string(), stdlib_exprs));
-                }
-            }
-        }
-
-        let transducers_path = Path::new("stdlib/clorus/transducers.clr");
-        if transducers_path.exists() {
-            let transducers_source = fs::read_to_string(transducers_path)
-                .map_err(|e| format!("Failed to read stdlib/clorus/transducers.clr: {}", e))?;
-
-            let transducers_exprs = clorus::parse_and_expand(&transducers_source)
-                .map_err(|e| format!("Parse error in stdlib/clorus/transducers.clr: {}", e))?;
-
-            if debug {
-                println!("   [DEBUG] Loaded {} expressions from stdlib/clorus/transducers.clr", transducers_exprs.len());
-            }
-            all_forms.extend(wrap_forms(transducers_path.display().to_string(), transducers_exprs));
-        } else {
-            // Try relative to compiler location
-            let compiler_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()));
-
-            if let Some(compiler_dir) = compiler_dir {
-                let alt_transducers = compiler_dir.join("stdlib/clorus/transducers.clr");
-                if alt_transducers.exists() {
-                    let transducers_source = fs::read_to_string(&alt_transducers)
-                        .map_err(|e| format!("Failed to read stdlib/clorus/transducers.clr: {}", e))?;
-
-                    let transducers_exprs = clorus::parse_and_expand(&transducers_source)
-                        .map_err(|e| format!("Parse error in stdlib/clorus/transducers.clr: {}", e))?;
-
-                    all_forms.extend(wrap_forms(alt_transducers.display().to_string(), transducers_exprs));
-                }
-            }
-        }
+        all_forms.extend(load_startup_stdlib(debug)?);
     } else if debug {
         println!("   [DEBUG] Stdlib loading disabled (build.stdlib = false)");
     }
+    let stdlib_form_count = all_forms.len();
 
     // Load and parse the user's entry file with module resolution
     let source = fs::read_to_string(entry_path)
@@ -911,11 +832,10 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     } // end if !lib_mode
 
     // Create target directory if it doesn't exist
-    let target_dir = Path::new("target");
-    if !target_dir.exists() {
-        fs::create_dir(target_dir)
-            .map_err(|e| format!("Failed to create target directory: {}", e))?;
-    }
+    let target_dir = clorus::toolchain::project_target_dir();
+    let target_dir = target_dir.as_path();
+    fs::create_dir_all(target_dir)
+        .map_err(|e| format!("Failed to create target directory: {}", e))?;
 
     // Initialize LLVM targets
     Target::initialize_native(&InitializationConfig::default())
@@ -967,160 +887,8 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     // Link the object file into an executable
     let exe_path = target_dir.join(&manifest.package.name);
 
-    // Find runtime library.
-    // Prefer locally built runtime first to keep compiler/runtime symbols in sync
-    // during development and tests, then fall back to CLORUS_HOME installs.
-    let mut runtime_lib: Option<String> = None;
-
-    // If the CLI itself is a debug build, prefer debug runtime archives even without --debug.
-    // This prevents stale release archives from causing unresolved symbols during dev/test loops.
-    let prefer_debug_runtime = debug || cfg!(debug_assertions);
-    let local_candidates: Vec<&str> = if prefer_debug_runtime {
-        vec![
-            "target/debug/deps/libclorus_runtime.a",
-            "target/debug/libclorus_runtime.a",
-            "target/release/deps/libclorus_runtime.a",
-            "target/release/libclorus_runtime.a",
-            "../target/debug/deps/libclorus_runtime.a",
-            "../target/debug/libclorus_runtime.a",
-            "../target/release/deps/libclorus_runtime.a",
-            "../target/release/libclorus_runtime.a",
-            "../../target/debug/deps/libclorus_runtime.a",
-            "../../target/debug/libclorus_runtime.a",
-            "../../target/release/deps/libclorus_runtime.a",
-            "../../target/release/libclorus_runtime.a",
-        ]
-    } else {
-        vec![
-            "target/release/deps/libclorus_runtime.a",
-            "target/release/libclorus_runtime.a",
-            "target/debug/deps/libclorus_runtime.a",
-            "target/debug/libclorus_runtime.a",
-            "../target/release/deps/libclorus_runtime.a",
-            "../target/release/libclorus_runtime.a",
-            "../target/debug/deps/libclorus_runtime.a",
-            "../target/debug/libclorus_runtime.a",
-            "../../target/release/deps/libclorus_runtime.a",
-            "../../target/release/libclorus_runtime.a",
-            "../../target/debug/deps/libclorus_runtime.a",
-            "../../target/debug/libclorus_runtime.a",
-        ]
-    };
-    for path in local_candidates {
-        if Path::new(path).exists() {
-            runtime_lib = Some(path.to_string());
-            break;
-        }
-    }
-
-    // Installed runtime fallback via CLORUS_HOME
-    if runtime_lib.is_none() {
-        if let Ok(clorus_home) = std::env::var("CLORUS_HOME") {
-            let lib_dir = Path::new(&clorus_home).join("lib");
-            let candidates = [
-                lib_dir.join("libclorus_runtime.a"),
-                lib_dir.join("libclorus_runtime.dylib"),
-                lib_dir.join("libclorus_runtime.rlib"),
-            ];
-            for path in candidates {
-                if path.exists() {
-                    runtime_lib = Some(path.to_string_lossy().to_string());
-                    break;
-                }
-            }
-        }
-    }
-
-    // Try to find relative to clorus executable (for installed version or running from workspace)
-    if runtime_lib.is_none() {
-        if let Ok(exe_path) = std::env::current_exe() {
-            // Resolve symlinks
-            let exe_path = if let Ok(canonical) = exe_path.canonicalize() {
-                canonical
-            } else {
-                exe_path
-            };
-
-            if let Some(exe_dir) = exe_path.parent() {
-                // Try same directory as executable first
-                let same_dir = exe_dir.join("libclorus_runtime.a");
-                if same_dir.exists() {
-                    runtime_lib = Some(same_dir.to_string_lossy().to_string());
-                }
-
-                // Try relative to executable: deps/libclorus_runtime.a (same directory as exe)
-                if runtime_lib.is_none() {
-                    let same_dir_deps = exe_dir.join("deps/libclorus_runtime.a");
-                    if same_dir_deps.exists() {
-                        runtime_lib = Some(same_dir_deps.to_string_lossy().to_string());
-                    }
-                }
-
-                // Try relative to workspace root: ../target/{release,debug}/deps/
-                // This handles when clorus is run from target/release/clorus
-                // exe_dir = /path/to/workspace/target/release
-                // workspace_root = /path/to/workspace
-                if runtime_lib.is_none() {
-                    if let Some(target_dir) = exe_dir.parent() {
-                        // target_dir = /path/to/workspace/target
-                        if target_dir.file_name().and_then(|n| n.to_str()) == Some("target") {
-                            if let Some(workspace_root) = target_dir.parent() {
-                                // workspace_root = /path/to/workspace
-                                for subpath in &[
-                                    "target/release/deps/libclorus_runtime.a",
-                                    "target/release/libclorus_runtime.a",
-                                    "target/debug/deps/libclorus_runtime.a",
-                                    "target/debug/libclorus_runtime.a",
-                                ] {
-                                    let path = workspace_root.join(subpath);
-                                    if path.exists() {
-                                        runtime_lib = Some(path.to_string_lossy().to_string());
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Try ../lib relative to bin directory (installation layout)
-                if runtime_lib.is_none() {
-                    let lib_path = exe_dir.parent().map(|p| p.join("lib/libclorus_runtime.a"));
-                    if let Some(path) = lib_path {
-                        if path.exists() {
-                            runtime_lib = Some(path.to_string_lossy().to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let runtime_lib = runtime_lib.ok_or_else(|| {
-        "Runtime library not found.\n\
-        Expected location: $CLORUS_HOME/lib/libclorus_runtime.*\n\
-        \n\
-        To fix this:\n\
-        1. Build the runtime: cargo build -p clorus-runtime --release\n\
-        2. Install it: scripts/install/install.sh (sets CLORUS_HOME)\n\
-        3. Or set CLORUS_HOME to your Clorus install directory".to_string()
-    })?;
-
-    // Find example-rust-lib library (optional - only needed if using rust.example)
-    let mut example_lib: Option<String> = None;
-    for path in &[
-        "target/release/libexample_rust_lib.a",
-        "target/debug/libexample_rust_lib.a",
-        "../target/release/libexample_rust_lib.a",
-        "../target/debug/libexample_rust_lib.a",
-        "../../target/release/libexample_rust_lib.a",
-        "../../target/debug/libexample_rust_lib.a",
-    ] {
-        if Path::new(path).exists() {
-            example_lib = Some(path.to_string());
-            break;
-        }
-    }
+    // The runtime archive must come from the same build as this compiler.
+    let runtime_lib = clorus::toolchain::runtime_archive()?;
 
     // Link using clang/cc
     let mut link_cmd = std::process::Command::new("cc");
@@ -1467,7 +1235,10 @@ pub fn run(debug: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), St
 
         // Get the manifest to know the executable name
         let manifest = Manifest::find_in_current_dir()?;
-        let exe_path = format!("./target/{}", manifest.package.name);
+        let exe_path = clorus::toolchain::project_target_dir()
+            .join(&manifest.package.name)
+            .display()
+            .to_string();
 
         println!();
         println!("     Running `{}`", exe_path);
@@ -1542,43 +1313,14 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
 
     println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
 
-    // Load and parse stdlib/clorus/core.clr + stdlib/clorus/transducers.clr (optional)
+    // Startup stdlib first, so user code and modules can use it.
     let mut all_forms = Vec::new();
     if manifest.build.stdlib {
-        let stdlib_path = Path::new("stdlib/clorus/core.clr");
-        if stdlib_path.exists() {
-            let stdlib_source = fs::read_to_string(stdlib_path)
-                .map_err(|e| format!("Failed to read stdlib/clorus/core.clr: {}", e))?;
-
-            let stdlib_exprs = clorus::parse_and_expand(&stdlib_source)
-                .map_err(|e| format!("Parse error in stdlib/clorus/core.clr: {}", e))?;
-
-            if debug {
-                println!("   [DEBUG] Loaded {} expressions from stdlib", stdlib_exprs.len());
-            }
-            all_forms.extend(wrap_forms(stdlib_path.display().to_string(), stdlib_exprs));
-        } else if debug {
-            println!("   [DEBUG] stdlib/clorus/core.clr not found, stdlib functions unavailable");
-        }
-
-        let transducers_path = Path::new("stdlib/clorus/transducers.clr");
-        if transducers_path.exists() {
-            let transducers_source = fs::read_to_string(transducers_path)
-                .map_err(|e| format!("Failed to read stdlib/clorus/transducers.clr: {}", e))?;
-
-            let transducers_exprs = clorus::parse_and_expand(&transducers_source)
-                .map_err(|e| format!("Parse error in stdlib/clorus/transducers.clr: {}", e))?;
-
-            if debug {
-                println!("   [DEBUG] Loaded {} expressions from stdlib/clorus/transducers.clr", transducers_exprs.len());
-            }
-            all_forms.extend(wrap_forms(transducers_path.display().to_string(), transducers_exprs));
-        } else if debug {
-            println!("   [DEBUG] stdlib/clorus/transducers.clr not found, transducers unavailable");
-        }
+        all_forms.extend(load_startup_stdlib(debug)?);
     } else if debug {
         println!("   [DEBUG] Stdlib loading disabled (build.stdlib = false)");
     }
+    let stdlib_form_count = all_forms.len();
 
     // Load entry file
     let source = fs::read_to_string(entry_path)
@@ -1615,25 +1357,6 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     // AOT (a single binary, one copy of everything) worked correctly.
     std::hint::black_box(clorus_runtime::keep_alive::retain_all_runtime_symbols());
 
-    // Load clorus-std library for rust.fs functions
-    // This makes clorus_fs_* symbols available to the JIT
-    let _std_lib = match load_std_library() {
-        Ok(lib) => {
-            if debug {
-                println!("   [DEBUG] Loaded clorus-std library");
-            }
-            Some(lib)
-        }
-        Err(e) => {
-            // Library not found - that's OK if not using fs functions
-            if debug {
-                println!("   [DEBUG] clorus-std not loaded: {}", e);
-                println!("   [DEBUG] rust.fs functions will not be available");
-            }
-            None
-        }
-    };
-
     // Load Rust FFI libraries automatically
     let mut _rust_libs = Vec::new();
     for lib_path in rust_ffi.get_dynamic_lib_paths() {
@@ -1651,23 +1374,6 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
             }
         }
     }
-
-    // Load clorus-core library for Clojure-style functions (slurp, spit)
-    let _core_lib = match load_core_library() {
-        Ok(lib) => {
-            if debug {
-                println!("   [DEBUG] Loaded clorus-core library");
-            }
-            Some(lib)
-        }
-        Err(e) => {
-            if debug {
-                println!("   [DEBUG] clorus-core not loaded: {}", e);
-                println!("   [DEBUG] slurp/spit functions will not be available");
-            }
-            None
-        }
-    };
 
     // Compile and execute with JIT - similar to REPL engine
     use inkwell::context::Context;
@@ -1799,26 +1505,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
 
     // Compile stdlib expressions FIRST so they're available to modules
     // We need to track how many stdlib expressions there are so modules can use them
-    let mut stdlib_expr_count = 0usize;
-    if manifest.build.stdlib {
-        let stdlib_path = Path::new("stdlib/clorus/core.clr");
-        if stdlib_path.exists() {
-            if let Ok(stdlib_source) = fs::read_to_string(stdlib_path) {
-                if let Ok(stdlib_exprs) = clorus::parse_and_expand(&stdlib_source) {
-                    stdlib_expr_count += stdlib_exprs.len();
-                }
-            }
-        }
-
-        let transducers_path = Path::new("stdlib/clorus/transducers.clr");
-        if transducers_path.exists() {
-            if let Ok(transducers_source) = fs::read_to_string(transducers_path) {
-                if let Ok(transducers_exprs) = clorus::parse_and_expand(&transducers_source) {
-                    stdlib_expr_count += transducers_exprs.len();
-                }
-            }
-        }
-    }
+    let stdlib_expr_count = stdlib_form_count;
 
     if debug {
         println!("   [DEBUG] Compiling {} stdlib expressions before modules", stdlib_expr_count);
@@ -2278,166 +1965,7 @@ pub fn replx(args: &[String]) -> Result<(), String> {
 }
 
 
-/// Load clorus-std dynamic library to make fs functions available to JIT
-/// The library must stay loaded for the duration of execution
-fn load_std_library() -> Result<libloading::Library, String> {
-    use std::env;
 
-    // Determine library file name based on platform
-    #[cfg(target_os = "macos")]
-    let lib_name = "libclorus_std.dylib";
-
-    #[cfg(target_os = "linux")]
-    let lib_name = "libclorus_std.so";
-
-    #[cfg(target_os = "windows")]
-    let lib_name = "clorus_std.dll";
-
-    // Try to find the library in target/{profile}
-    let mut lib_path = None;
-
-    #[cfg(debug_assertions)]
-    let local_candidates = [Path::new("target/debug").join(lib_name), Path::new("target/release").join(lib_name)];
-    #[cfg(not(debug_assertions))]
-    let local_candidates = [Path::new("target/release").join(lib_name), Path::new("target/debug").join(lib_name)];
-
-    for candidate in local_candidates {
-        if candidate.exists() {
-            lib_path = Some(candidate);
-            break;
-        }
-    }
-
-    // If not found in project dir, try workspace root
-    if lib_path.is_none() {
-        let current_dir = env::current_dir().map_err(|e| format!("Failed to get current dir: {}", e))?;
-
-        // Go up directories to find workspace root
-        let mut search_dir = current_dir.as_path();
-        for _ in 0..5 {
-            #[cfg(debug_assertions)]
-            let search_candidates = [search_dir.join("target/debug").join(lib_name), search_dir.join("target/release").join(lib_name)];
-            #[cfg(not(debug_assertions))]
-            let search_candidates = [search_dir.join("target/release").join(lib_name), search_dir.join("target/debug").join(lib_name)];
-
-            for candidate in search_candidates {
-                if candidate.exists() {
-                    lib_path = Some(candidate);
-                    break;
-                }
-            }
-            if lib_path.is_some() {
-                break;
-            }
-
-            if let Some(parent) = search_dir.parent() {
-                search_dir = parent;
-            } else {
-                break;
-            }
-        }
-    }
-
-    let lib_path = lib_path.ok_or_else(|| {
-        format!(
-            "clorus-std library not found. Run 'cargo build -p clorus-std --release' first.\n\
-             Expected: target/release/{} or target/debug/{}",
-            lib_name, lib_name
-        )
-    })?;
-
-    // Load the library with RTLD_GLOBAL flag on Unix systems
-    // This makes symbols available to LLVM JIT
-    unsafe {
-        #[cfg(unix)]
-        {
-            use libloading::os::unix::Library as UnixLibrary;
-            use libloading::os::unix::RTLD_GLOBAL;
-            use libloading::os::unix::RTLD_NOW;
-
-            UnixLibrary::open(Some(&lib_path), RTLD_NOW | RTLD_GLOBAL)
-                .map(|lib| lib.into())
-                .map_err(|e| format!("Failed to load clorus-std library: {}", e))
-        }
-
-        #[cfg(not(unix))]
-        {
-            libloading::Library::new(&lib_path)
-                .map_err(|e| format!("Failed to load clorus-std library: {}", e))
-        }
-    }
-}
-
-/// Load example-rust-lib dynamic library for FFI testing
-/// The library must stay loaded for the duration of execution
-fn load_example_library() -> Result<libloading::Library, String> {
-    use std::env;
-
-    // Determine library file name based on platform
-    #[cfg(target_os = "macos")]
-    let lib_name = "libexample_rust_lib.dylib";
-
-    #[cfg(target_os = "linux")]
-    let lib_name = "libexample_rust_lib.so";
-
-    #[cfg(target_os = "windows")]
-    let lib_name = "example_rust_lib.dll";
-
-    // Try to find the library in target/{profile}
-    let mut lib_path = None;
-
-    #[cfg(debug_assertions)]
-    let local_candidates = [Path::new("target/debug").join(lib_name), Path::new("target/release").join(lib_name)];
-    #[cfg(not(debug_assertions))]
-    let local_candidates = [Path::new("target/release").join(lib_name), Path::new("target/debug").join(lib_name)];
-
-    for candidate in local_candidates {
-        if candidate.exists() {
-            lib_path = Some(candidate);
-            break;
-        }
-    }
-
-    // If not found in project dir, try workspace root
-    if lib_path.is_none() {
-        let current_dir = env::current_dir().map_err(|e| format!("Failed to get current dir: {}", e))?;
-
-        // Go up directories to find workspace root
-        let mut search_dir = current_dir.as_path();
-        for _ in 0..5 {
-            #[cfg(debug_assertions)]
-            let search_candidates = [search_dir.join("target/debug").join(lib_name), search_dir.join("target/release").join(lib_name)];
-            #[cfg(not(debug_assertions))]
-            let search_candidates = [search_dir.join("target/release").join(lib_name), search_dir.join("target/debug").join(lib_name)];
-
-            for candidate in search_candidates {
-                if candidate.exists() {
-                    lib_path = Some(candidate);
-                    break;
-                }
-            }
-            if lib_path.is_some() {
-                break;
-            }
-
-            if let Some(parent) = search_dir.parent() {
-                search_dir = parent;
-            } else {
-                break;
-            }
-        }
-    }
-
-    let lib_path = lib_path.ok_or_else(|| {
-        format!(
-            "example-rust-lib library not found. Run 'cargo build -p example-rust-lib --release' first.\n\
-             Expected: target/release/{} or target/debug/{}",
-            lib_name, lib_name
-        )
-    })?;
-
-    load_dynamic_library(&lib_path)
-}
 
 /// Generic dynamic library loader with RTLD_GLOBAL flag
 fn load_dynamic_library(lib_path: &Path) -> Result<libloading::Library, String> {
@@ -2463,71 +1991,6 @@ fn load_dynamic_library(lib_path: &Path) -> Result<libloading::Library, String> 
     }
 }
 
-/// Load clorus-core dynamic library to make clorus.core functions available to JIT
-fn load_core_library() -> Result<libloading::Library, String> {
-    use std::env;
-
-    // Determine library file name based on platform
-    #[cfg(target_os = "macos")]
-    let lib_name = "libclorus_core.dylib";
-
-    #[cfg(target_os = "linux")]
-    let lib_name = "libclorus_core.so";
-
-    #[cfg(target_os = "windows")]
-    let lib_name = "clorus_core.dll";
-
-    // Try to find the library
-    let mut lib_path = None;
-
-    #[cfg(debug_assertions)]
-    let local_candidates = [Path::new("target/debug").join(lib_name), Path::new("target/release").join(lib_name)];
-    #[cfg(not(debug_assertions))]
-    let local_candidates = [Path::new("target/release").join(lib_name), Path::new("target/debug").join(lib_name)];
-
-    for candidate in local_candidates {
-        if candidate.exists() {
-            lib_path = Some(candidate);
-            break;
-        }
-    }
-
-    // If not found in current dir, try workspace root
-    if lib_path.is_none() {
-        let current_dir = env::current_dir().map_err(|e| format!("Failed to get current dir: {}", e))?;
-
-        // Go up directories to find workspace root
-        let mut search_dir = current_dir.as_path();
-        for _ in 0..5 {
-            #[cfg(debug_assertions)]
-            let search_candidates = [search_dir.join("target/debug").join(lib_name), search_dir.join("target/release").join(lib_name)];
-            #[cfg(not(debug_assertions))]
-            let search_candidates = [search_dir.join("target/release").join(lib_name), search_dir.join("target/debug").join(lib_name)];
-
-            for candidate in search_candidates {
-                if candidate.exists() {
-                    lib_path = Some(candidate);
-                    break;
-                }
-            }
-            if lib_path.is_some() {
-                break;
-            }
-
-            if let Some(parent) = search_dir.parent() {
-                search_dir = parent;
-            } else {
-                break;
-            }
-        }
-    }
-
-    let lib_path = lib_path.ok_or_else(|| {
-        format!("clorus-core library not found")
-    })?;
-
-    load_dynamic_library(&lib_path)
-}
 
 // ============================================================================
 // Workspace Commands

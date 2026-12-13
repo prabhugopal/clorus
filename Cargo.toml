@@ -4,8 +4,6 @@ members = [
     "crates/clorus-codegen",
     "crates/clorus-runtime",
     "crates/clorus-errors",
-    "crates/clorus-std",
-    "crates/clorus-core",
     "crates/clorus-macros",
     "crates/clorus",
     "crates/clorus-cli",

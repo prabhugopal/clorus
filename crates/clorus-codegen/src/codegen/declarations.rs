@@ -165,6 +165,10 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_seq_cons", 2);
         self.declare_value_to_i32_fn("clorus_value_is_nil");
 
+        // ===== File I/O primitives (crate::io in clorus-runtime) =====
+        self.declare_value_fn("clorus_slurp", 1);
+        self.declare_value_fn("clorus_spit", 2);
+
         // ===== TCP socket primitives (crate::net in clorus-runtime) =====
         self.declare_value_fn("clorus_tcp_listen", 1);
         self.declare_value_fn("clorus_tcp_connect", 2);
@@ -443,25 +447,9 @@ impl<'ctx> CodeGen<'ctx> {
         let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
 
-        // clorus_slurp(path: *const c_char) -> *mut c_char
-        let slurp_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function("clorus_slurp", slurp_type, None);
-
         // clorus_name(val: *mut Value) -> *mut c_char
         let name_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
         self.module.add_function("clorus_name", name_type, None);
-
-        // clorus_spit(path: *const c_char, content: *const c_char) -> i32
-        let spit_type = i32_type.fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
-        self.module.add_function("clorus_spit", spit_type, None);
-
-        // clorus_free_string(s: *mut c_char)
-        let free_string_type = self
-            .context
-            .void_type()
-            .fn_type(&[i8_ptr_type.into()], false);
-        self.module
-            .add_function("clorus_free_string", free_string_type, None);
 
         // clorus_print(val: *mut Value) -> *mut Value
         let print_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);

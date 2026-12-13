@@ -12,7 +12,7 @@ pub use strategy::{ExecutionStrategy, AdaptiveConfig, AdaptationLevel};
 pub use wrapper::AdaptiveWrapper;
 
 use clorus_repl::{ReplConfig, ReplEngine, ProjectConfig};
-use clorus_repl::{load_runtime_library, load_dynamic_library, parse_interface_file};
+use clorus_repl::{load_dynamic_library, parse_interface_file};
 use inkwell::context::Context;
 use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
@@ -170,19 +170,6 @@ pub fn run_with_config(config: AdaptiveConfig) -> Result<(), String> {
         }
     }
 
-    // Load clorus-runtime library FIRST (required for Value* operations)
-    let _runtime_lib = match load_runtime_library() {
-        Ok(_lib) => {
-            // Keep library loaded for the duration of REPL
-        }
-        Err(e) => {
-            if config.level != AdaptationLevel::Silent {
-                eprintln!("⚠ Warning: Could not load runtime library: {}", e);
-                eprintln!("  The REPL may not function correctly.");
-            }
-        }
-    };
-
     if config.level != AdaptationLevel::Silent {
         println!();
     }
@@ -195,19 +182,11 @@ pub fn run_with_config(config: AdaptiveConfig) -> Result<(), String> {
     let mut core_loaded = false;
     let mut core_stdlib_path = None;
 
-    // Try to find core.clr in CLORUS_HOME/stdlib or ~/.clorus/stdlib
-    if let Ok(clorus_home) = std::env::var("CLORUS_HOME") {
-        let path = Path::new(&clorus_home).join("stdlib").join("core.clr");
-        if path.exists() {
-            core_stdlib_path = Some(path);
-        }
-    }
-
-    if core_stdlib_path.is_none() {
-        if let Ok(home) = std::env::var("HOME") {
-            let path = Path::new(&home).join(".clorus").join("stdlib").join("core.clr");
-            if path.exists() {
-                core_stdlib_path = Some(path);
+    match clorus::toolchain::stdlib_file("clorus/core.clr") {
+        Ok(path) => core_stdlib_path = Some(path),
+        Err(e) => {
+            if config.level != AdaptationLevel::Silent {
+                eprintln!("⚠ {e}");
             }
         }
     }

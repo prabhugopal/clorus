@@ -28,7 +28,6 @@ build:
 	@echo "Building Clorus (debug)..."
 	cargo build --bin clorus
 	cargo build -p clorus-runtime --lib
-	cargo build -p clorus-std --lib
 	@echo "✅ Debug build complete"
 
 # Build all components in release mode
@@ -36,7 +35,6 @@ build-release:
 	@echo "Building Clorus (release)..."
 	cargo build --release --bin clorus
 	cargo build --release -p clorus-runtime --lib
-	cargo build --release -p clorus-std --lib
 	@echo "✅ Release build complete"
 	@echo ""
 	@echo "Binaries:"

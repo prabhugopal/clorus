@@ -231,6 +231,9 @@ impl<'ctx> CodeGen<'ctx> {
             // higher-level convenience (e.g. looping writes until all
             // bytes are sent), the same relationship "clojure.java.io"
             // helpers have to the raw java.io/java.net classes underneath.
+            // File I/O kernel primitives. Failures are exception values.
+            ("slurp", "clorus_slurp", 1),
+            ("spit", "clorus_spit", 2),
             ("tcp-listen", "clorus_tcp_listen", 1),
             ("tcp-connect", "clorus_tcp_connect", 2),
             ("tcp-accept", "clorus_tcp_accept", 1),

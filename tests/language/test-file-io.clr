@@ -1,0 +1,29 @@
+(ns tests.language.test-file-io)
+
+;; slurp/spit are runtime kernel primitives: ordinary calls, first-class
+;; values, and failures raised as catchable exceptions.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(def scratch "/tmp/clorus-test-file-io.txt")
+
+(defn -main [& _args]
+  (do
+    (assert-eq "spit returns nil" (spit scratch "line one\nline two") nil)
+    (assert-eq "slurp reads what spit wrote" (slurp scratch) "line one\nline two")
+    (spit scratch 42)
+    (assert-eq "spit writes the display form of non-strings" (slurp scratch) "42")
+    (assert-eq "slurp is a first-class function"
+               (map slurp [scratch scratch])
+               ["42" "42"])
+    (assert-eq "missing file raises"
+               (try (slurp "/nonexistent/clorus/file.txt") :no-error
+                    (catch e :caught))
+               :caught)
+    (assert-eq "non-string path raises"
+               (try (slurp 7) :no-error (catch e :caught))
+               :caught)
+    "PASS"))

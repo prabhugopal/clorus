@@ -710,6 +710,13 @@
 (defn last [coll]
   (last coll))
 
+;; File I/O kernel primitives as function values, e.g. `(map slurp paths)`.
+(defn slurp [path]
+  (slurp path))
+
+(defn spit [path content]
+  (spit path content))
+
 (defn empty [coll]
   (empty coll))
 

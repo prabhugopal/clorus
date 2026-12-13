@@ -696,7 +696,7 @@ impl RustFfiProcessor {
         verbose: bool,
     ) -> Result<ProcessedLibrary, String> {
         // Create target/rust-ffi directory
-        let rust_ffi_dir = PathBuf::from("target/rust-ffi");
+        let rust_ffi_dir = clorus::toolchain::project_target_dir().join("rust-ffi");
         fs::create_dir_all(&rust_ffi_dir)
             .map_err(|e| format!("Failed to create target/rust-ffi: {}", e))?;
 
@@ -787,7 +787,7 @@ impl RustFfiProcessor {
         version_req: &str,
         verbose: bool,
     ) -> Result<ProcessedLibrary, String> {
-        let rust_ffi_dir = PathBuf::from("target/rust-ffi");
+        let rust_ffi_dir = clorus::toolchain::project_target_dir().join("rust-ffi");
         fs::create_dir_all(&rust_ffi_dir)
             .map_err(|e| format!("Failed to create target/rust-ffi: {}", e))?;
 
@@ -1873,7 +1873,7 @@ Use an explicit `.clri` interface with supported types or a local bridge crate."
             .collect();
 
         // Create wrapper crate (same as auto-parse, but with interface functions)
-        let rust_ffi_dir = PathBuf::from("target/rust-ffi");
+        let rust_ffi_dir = clorus::toolchain::project_target_dir().join("rust-ffi");
         fs::create_dir_all(&rust_ffi_dir)
             .map_err(|e| format!("Failed to create target/rust-ffi: {}", e))?;
 

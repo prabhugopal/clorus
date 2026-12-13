@@ -63,42 +63,38 @@ else
 fi
 echo ""
 
-run_one() {
+# Run one Clorus program in the given engine, writing combined output to
+# $3. Every invocation gets its own build output directory
+# (CLORUS_TARGET_DIR), so parallel AOT builds never share object files or
+# executables. Returns 99 for an unknown engine.
+invoke_clorus() {
     local mode=$1
     local test_file=$2
+    local output=$3
     local run_flag=""
+    case "$mode" in
+        legacy) run_flag="--legacy-run" ;;
+        jit) ;;
+        *) return 99 ;;
+    esac
 
-    if [ "$mode" = "legacy" ]; then
-        run_flag="--legacy-run"
-    elif [ "$mode" != "jit" ]; then
-        return 99
-    fi
-
-    local cargo_target_dir=""
-    local tmp_dir=""
+    local target_dir
+    target_dir=$(mktemp -d "/tmp/clorus-test-target.XXXXXX")
+    local env_vars=(CLORUS_ENTRY_FILE="$test_file" CLORUS_TARGET_DIR="$target_dir")
     if [ "$CLORUS_TEST_ISOLATE" = "1" ]; then
-        cargo_target_dir="${CLORUS_TEST_ISOLATION_ROOT}/${mode}/cargo-target"
-        tmp_dir="${CLORUS_TEST_ISOLATION_ROOT}/${mode}/tmp"
-        mkdir -p "$cargo_target_dir" "$tmp_dir"
+        local root="${CLORUS_TEST_ISOLATION_ROOT}/${mode}"
+        mkdir -p "$root/cargo-target" "$root/tmp"
+        env_vars+=(CARGO_TARGET_DIR="$root/cargo-target" TMPDIR="$root/tmp")
     fi
 
-    if [ -n "$TIMEOUT_CMD" ]; then
-        if [ "$CLORUS_TEST_ISOLATE" = "1" ]; then
-            CLORUS_ENTRY_FILE="$test_file" CARGO_TARGET_DIR="$cargo_target_dir" TMPDIR="$tmp_dir" \
-                $TIMEOUT_CMD "$CLORUS_BIN" run $run_flag > /dev/null 2>&1
-        else
-            CLORUS_ENTRY_FILE="$test_file" $TIMEOUT_CMD "$CLORUS_BIN" run $run_flag > /dev/null 2>&1
-        fi
-    else
-        if [ "$CLORUS_TEST_ISOLATE" = "1" ]; then
-            CLORUS_ENTRY_FILE="$test_file" CARGO_TARGET_DIR="$cargo_target_dir" TMPDIR="$tmp_dir" \
-                "$CLORUS_BIN" run $run_flag > /dev/null 2>&1
-        else
-            CLORUS_ENTRY_FILE="$test_file" "$CLORUS_BIN" run $run_flag > /dev/null 2>&1
-        fi
-    fi
+    local code=0
+    env "${env_vars[@]}" $TIMEOUT_CMD "$CLORUS_BIN" run $run_flag >"$output" 2>&1 || code=$?
+    rm -rf "$target_dir"
+    return $code
+}
 
-    return $?
+run_one() {
+    invoke_clorus "$1" "$2" /dev/null
 }
 
 expected_compile_error() {
@@ -117,38 +113,12 @@ run_test_mode() {
     output_file=$(mktemp "/tmp/clorus-test-output.XXXXXX")
 
     if [ -n "$expected_error" ]; then
-        local run_flag=""
-        if [ "$mode" = "legacy" ]; then
-            run_flag="--legacy-run"
-        elif [ "$mode" != "jit" ]; then
+        invoke_clorus "$mode" "$test_file" "$output_file" || exit_code=$?
+        if [ "$exit_code" -eq 99 ]; then
             echo "SKIP" > "$result_file"
             echo "  File: $test_file (mode=$mode, reason=unknown-engine)" > "${result_file}.details"
             rm -f "$output_file"
             return 0
-        fi
-
-        local cargo_target_dir=""
-        local tmp_dir=""
-        if [ "$CLORUS_TEST_ISOLATE" = "1" ]; then
-            cargo_target_dir="${CLORUS_TEST_ISOLATION_ROOT}/${mode}/cargo-target"
-            tmp_dir="${CLORUS_TEST_ISOLATION_ROOT}/${mode}/tmp"
-            mkdir -p "$cargo_target_dir" "$tmp_dir"
-        fi
-
-        if [ -n "$TIMEOUT_CMD" ]; then
-            if [ "$CLORUS_TEST_ISOLATE" = "1" ]; then
-                CLORUS_ENTRY_FILE="$test_file" CARGO_TARGET_DIR="$cargo_target_dir" TMPDIR="$tmp_dir" \
-                    $TIMEOUT_CMD "$CLORUS_BIN" run $run_flag >"$output_file" 2>&1 || exit_code=$?
-            else
-                CLORUS_ENTRY_FILE="$test_file" $TIMEOUT_CMD "$CLORUS_BIN" run $run_flag >"$output_file" 2>&1 || exit_code=$?
-            fi
-        else
-            if [ "$CLORUS_TEST_ISOLATE" = "1" ]; then
-                CLORUS_ENTRY_FILE="$test_file" CARGO_TARGET_DIR="$cargo_target_dir" TMPDIR="$tmp_dir" \
-                    "$CLORUS_BIN" run $run_flag >"$output_file" 2>&1 || exit_code=$?
-            else
-                CLORUS_ENTRY_FILE="$test_file" "$CLORUS_BIN" run $run_flag >"$output_file" 2>&1 || exit_code=$?
-            fi
         fi
 
         if [ "$exit_code" -ne 0 ] && rg -q --fixed-strings "$expected_error" "$output_file"; then
@@ -410,19 +380,9 @@ run_runtime_noise_regressions() {
         printf "%-50s" "Testing runtime/no-call-noise [$mode]..."
         output_file=$(mktemp "/tmp/clorus-runtime-noise.XXXXXX")
 
-        if [ "$mode" = "legacy" ]; then
-            if [ -n "$TIMEOUT_CMD" ]; then
-                CLORUS_ENTRY_FILE="$test_file" $TIMEOUT_CMD "$CLORUS_BIN" run --legacy-run >"$output_file" 2>&1
-            else
-                CLORUS_ENTRY_FILE="$test_file" "$CLORUS_BIN" run --legacy-run >"$output_file" 2>&1
-            fi
-        elif [ "$mode" = "jit" ]; then
-            if [ -n "$TIMEOUT_CMD" ]; then
-                CLORUS_ENTRY_FILE="$test_file" $TIMEOUT_CMD "$CLORUS_BIN" run >"$output_file" 2>&1
-            else
-                CLORUS_ENTRY_FILE="$test_file" "$CLORUS_BIN" run >"$output_file" 2>&1
-            fi
-        else
+        local code=0
+        invoke_clorus "$mode" "$test_file" "$output_file" || code=$?
+        if [ "$code" -eq 99 ]; then
             echo -e "${YELLOW}⚠ SKIP${NC}"
             ((SKIPPED+=1))
             rm -f "$output_file"

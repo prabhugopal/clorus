@@ -425,13 +425,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clorus-core"
-version = "0.1.0"
-dependencies = [
- "clorus-runtime",
-]
-
-[[package]]
 name = "clorus-errors"
 version = "0.1.0"
 
@@ -492,10 +485,6 @@ dependencies = [
  "once_cell",
  "regex-lite",
 ]
-
-[[package]]
-name = "clorus-std"
-version = "0.1.0"
 
 [[package]]
 name = "clorus-syntax"

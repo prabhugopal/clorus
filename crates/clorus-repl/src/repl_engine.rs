@@ -238,49 +238,6 @@ impl<'ctx> ReplEngine<'ctx> {
         Ok(symbols_registered)
     }
 
-    /// Load stdlib symbols only (no JIT compilation).
-    /// Useful when clorus-core dylib provides implementations.
-    pub fn load_stdlib_symbols_only(&mut self, stdlib_source: String) -> Result<usize, String> {
-        if self.stdlib_loaded {
-            return Ok(0);
-        }
-
-        let exprs = parse(&stdlib_source)?;
-        if exprs.is_empty() {
-            return Ok(0);
-        }
-
-        let mut current_ns = "clorus.core".to_string();
-        let mut symbols_registered = 0;
-        let mut macro_registry = MacroRegistry::new();
-
-        for expr in &exprs {
-            let expanded_expr = expand_macros_with_registry(expr, &mut macro_registry);
-
-            if let Expr::Ns { name, .. } = &expanded_expr {
-                current_ns = name.clone();
-                continue;
-            }
-
-            let symbol_name = match &expanded_expr {
-                Expr::Def { name, .. } => Some(name.clone()),
-                Expr::Defn { name, .. } | Expr::DefnMulti { name, .. } => Some(name.clone()),
-                _ => None,
-            };
-
-            if let Some(name) = symbol_name {
-                self.register_symbol(&current_ns, &name);
-                symbols_registered += 1;
-            }
-        }
-
-        // Do not mark stdlib as fully loaded here. This path only registers names.
-        // Full callable stdlib defs are provided by load_stdlib_batch().
-        self.loaded_modules.insert("clorus.core".to_string());
-        self.set_namespace("user");
-
-        Ok(symbols_registered)
-    }
 
     /// Get the current namespace name
     pub fn current_namespace(&self) -> &str {
@@ -339,7 +296,6 @@ impl<'ctx> ReplEngine<'ctx> {
     /// demos.shapes-demo → src/demos/shapes-demo.clrs
     /// clorus.core → $CLORUS_HOME/stdlib/clorus/core.clr or ~/.clorus/stdlib/clorus/core.clr (global stdlib)
     fn namespace_to_path(&self, namespace: &str) -> Result<std::path::PathBuf, String> {
-        use std::path::PathBuf;
         use std::env;
 
         let parts: Vec<&str> = namespace.split('.').collect();
@@ -350,32 +306,9 @@ impl<'ctx> ReplEngine<'ctx> {
 
         // Check if this is a clorus.* namespace (stdlib)
         if parts[0] == "clorus" {
-            // Clojure-style mapping: clorus.set -> stdlib/clorus/set.clr
-            // Search CLORUS_HOME/stdlib first, then ~/.clorus/stdlib.
-            let stdlib_paths = vec![
-                env::var("CLORUS_HOME").ok().map(|home| PathBuf::from(home).join("stdlib")),
-                env::var("HOME").ok().map(|home| PathBuf::from(home).join(".clorus/stdlib")),
-            ];
-
-            // Convert clorus.string.utils -> clorus/string/utils.clr
-            let mut ns_path = PathBuf::new();
-            for part in &parts[..parts.len() - 1] {
-                ns_path = ns_path.join(part);
-            }
-            ns_path = ns_path.join(format!("{}.clr", parts[parts.len() - 1]));
-
-            for stdlib_dir in stdlib_paths.into_iter().flatten() {
-                let stdlib_path = stdlib_dir.join(&ns_path);
-                if stdlib_path.exists() {
-                    return Ok(stdlib_path);
-                }
-            }
-
-            return Err(format!(
-                "Stdlib module not found: {} (expected {} in CLORUS_HOME/stdlib or ~/.clorus/stdlib)",
-                namespace,
-                ns_path.to_string_lossy()
-            ));
+            let relative = clorus::toolchain::stdlib_relative_path(namespace);
+            return clorus::toolchain::stdlib_file(&relative)
+                .map_err(|e| format!("Stdlib module not found: {namespace} ({e})"));
         }
 
         // Get current working directory as base path
