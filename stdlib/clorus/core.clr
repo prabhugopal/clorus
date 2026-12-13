@@ -870,6 +870,8 @@
 ;; Simple implementation that works with vectors
 ;; Example: (conj [1 2 3] 4) ; => [1 2 3 4]
 (defn conj
+  ([]
+   [])
   ([coll]
    coll)
   ([coll x]

@@ -23,13 +23,13 @@
      ([result input] (f result input)))))
 
 (defn transduce
-  ([xform rf-fn coll]
-   (transduce xform rf-fn [] coll))
-  ([xform rf-fn init coll]
-   (let [rf (xform rf-fn)
-         result (reduce rf init coll)
-         completed (rf result)]
-     (if (nil? completed) result completed))))
+  ([xform f coll]
+   (transduce xform f (f) coll))
+  ([xform f init coll]
+   ;; As in Clojure, the result is completed with `(f result)`, so `f` must
+   ;; have a 1-arity; wrap a plain 2-arity function with `completing`.
+   (let [rf (xform f)]
+     (rf (reduce rf init coll)))))
 
 (defn into
   ([to from] (reduce conj to from))
