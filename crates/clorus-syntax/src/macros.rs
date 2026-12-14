@@ -619,6 +619,13 @@ impl Expander {
     pub fn expand_form(&mut self, expr: &Expr) -> Expr {
         expand_macros_with_registry(expr, &mut self.registry)
     }
+
+    /// One step of the built-in macro `expr` calls, as data (what
+    /// `macroexpand-1` gives); `None` if it calls no built-in macro.
+    pub fn expand_once_data(&mut self, expr: &Expr) -> Option<Expr> {
+        let expanded = expand_macros_once_with_registry(expr, &mut self.registry);
+        (expanded != *expr).then(|| to_data_form(&expanded))
+    }
 }
 
 fn expand_form(expr: &Expr, registry: &mut MacroRegistry) -> Expr {

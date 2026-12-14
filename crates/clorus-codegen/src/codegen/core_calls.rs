@@ -2923,14 +2923,15 @@ impl<'ctx> CodeGen<'ctx> {
         let init_end = self.builder.get_insert_block().unwrap();
         self.builder.build_unconditional_branch(done_block).unwrap();
 
+        // Defined already: the var's current value.
         self.builder.position_at_end(keep_block);
-        let retain = self.module.get_function("clorus_retain").ok_or("clorus_retain not declared")?;
-        self.builder.build_call(retain, &[current.into()], "").unwrap();
+        let kept = self.maybe_deref_var_value(current, "defonce_kept")?;
+        let keep_end = self.builder.get_insert_block().unwrap();
         self.builder.build_unconditional_branch(done_block).unwrap();
 
         self.builder.position_at_end(done_block);
         let phi = self.builder.build_phi(ptr_type, "defonce_value").unwrap();
-        phi.add_incoming(&[(&initial, init_end), (&current, keep_block)]);
+        phi.add_incoming(&[(&initial, init_end), (&kept, keep_end)]);
         Ok(phi.as_basic_value().into_pointer_value())
     }
 

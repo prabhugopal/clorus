@@ -674,15 +674,10 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
         ValueTag::Channel => "#<channel>".to_string(),
         ValueTag::Var => {
             let var_ptr = (*val).as_var();
-            let name_val = if var_ptr.is_null() {
-                std::ptr::null_mut()
-            } else {
-                crate::var::clorus_var_name(var_ptr)
-            };
-            if name_val.is_null() {
+            if var_ptr.is_null() {
                 "#<var>".to_string()
             } else {
-                format!("#'{}", (*name_val).as_string())
+                format!("#'{}", (*var_ptr).name)
             }
         }
         ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),

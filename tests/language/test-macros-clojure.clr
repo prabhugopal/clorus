@@ -1,0 +1,51 @@
+;; Real Clojure macros: a macro is a function run at compile time on its
+;; call as data. Every expected value here is what Clojure 1.12 gives.
+(ns tests.language.test-macros-clojure)
+
+(defn check [label expected actual]
+  (when (not= expected actual)
+    (throw (ex-info (str label " expected=" (pr-str expected) " actual=" (pr-str actual)) {}))))
+
+;; A macro computes its expansion with any code.
+(defmacro my-and [& xs]
+  (reduce (fn [acc x] `(if ~x ~acc false)) true (reverse xs)))
+(defmacro rev-call [& xs] (cons (last xs) (butlast xs)))
+(defn mk-inc [x] (list 'inc x))
+(defmacro inc-it [x] (mk-inc x))
+
+;; Unquote in binding position; destructured parameters; gensym.
+(defmacro with-x [name v & body] `(let [~name ~v] ~@body))
+(defmacro swap-pair [[a b]] `[~b ~a])
+(defmacro twice [e] (let [s (gensym "v")] `(let [~s ~e] (+ ~s ~s))))
+
+;; A recursive macro.
+(defmacro my-cond [& clauses]
+  (when (seq clauses)
+    `(if ~(first clauses) ~(second clauses) (my-cond ~@(nnext clauses)))))
+
+;; &form is the call as written; &env maps the locals where it is called.
+(defmacro show-form [& _] `(quote ~&form))
+(defmacro locals-here [] `(quote ~(set (keys &env))))
+
+(defmacro unless [c a b] `(if ~c ~b ~a))
+(defmacro m [] 1)
+
+(defn -main [& _]
+  (check "computed with reduce" [true false] [(my-and 1 2 3) (my-and 1 nil 3)])
+  (check "cons/last/butlast" 3 (rev-call 1 2 +))
+  (check "macro calls a function" 42 (inc-it 41))
+  (check "unquoted binding name" 10 (with-x y 5 (* y 2)))
+  (check "destructured parameters" [2 1] (swap-pair [1 2]))
+  (check "gensym" 42 (twice 21))
+  (check "recursive macro" [2 nil] [(my-cond false 1 true 2) (my-cond false 1)])
+  (check "&form" '(show-form 1 (+ 2 3)) (show-form 1 (+ 2 3)))
+  (check "&env" '#{_ band city} (let [band 1 city 2] (locals-here)))
+  (check "a local shadows a macro" 2 (let [m (fn [] 2)] (m)))
+  ;; Quoted code is data, special forms included.
+  (check "quoted if is a list" [true 4 'if] [(list? '(if x 1 2)) (count '(if x 1 2)) (first '(if x 1 2))])
+  (check "quoted let" '(let [a 1] a) (list 'let '[a 1] 'a))
+  (check "nested quote" '(quote x) ''x)
+  (check "deref in quoted data" '(a (clojure.core/deref b)) '(a @b))
+  (check "macroexpand-1" '(if x 2 1) (macroexpand-1 '(unless x 1 2)))
+  (check "macroexpand of a non-macro" '(+ 1 2) (macroexpand '(+ 1 2)))
+  :PASS)

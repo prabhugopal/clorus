@@ -3,6 +3,7 @@
 use crate::value::{Value, ValueTag};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 thread_local! {
@@ -30,6 +31,11 @@ pub struct Var {
 
     /// Metadata map (e.g., {:dynamic true, :doc "..."})
     pub metadata: Arc<Mutex<HashMap<String, *mut Value>>>,
+
+    /// How many thread bindings of this var are in effect on any thread. A
+    /// read looks for this thread's binding only while there are some, as
+    /// Clojure's Var checks `threadBound` first.
+    bindings: AtomicUsize,
 }
 
 impl Var {
@@ -42,6 +48,7 @@ impl Var {
             name,
             root: Arc::new(Mutex::new(root)),
             metadata: Arc::new(Mutex::new(HashMap::new())),
+            bindings: AtomicUsize::new(0),
         }
     }
 
@@ -178,6 +185,39 @@ pub extern "C" fn clorus_var_new(name_ptr: *mut Value, root_value: *mut Value) -
     }
 }
 
+/// `def`: the var `name` (namespace-qualified, a C string) in the global
+/// `slot`, with root `value` and metadata `meta` (a map, or nil for none).
+/// A var already in the slot is the same var, its root and metadata
+/// replaced, as Clojure's def does on redefinition. Borrows `value` and
+/// `meta`; returns the var (owned), what `def` evaluates to.
+#[no_mangle]
+pub extern "C" fn clorus_define_var(
+    slot: *mut *mut Value,
+    name: *const std::os::raw::c_char,
+    value: *mut Value,
+    meta: *mut Value,
+) -> *mut Value {
+    unsafe {
+        let existing = *slot;
+        let var_value = if !existing.is_null() && (*existing).tag() == ValueTag::Var {
+            existing
+        } else {
+            let name = std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned();
+            let var_value = Value::from_var(Box::into_raw(Box::new(Var::new(name, std::ptr::null_mut()))));
+            if !existing.is_null() {
+                crate::value::clorus_release(existing);
+            }
+            *slot = var_value;
+            var_value
+        };
+        let var = &*(*var_value).as_var();
+        var.set_root(value);
+        var.replace_meta_from_map(meta);
+        crate::value::clorus_retain(var_value);
+        var_value
+    }
+}
+
 /// Get Var's root value (deref the var)
 /// Args: var (Var*)
 /// Returns: Value*
@@ -187,19 +227,18 @@ pub extern "C" fn clorus_var_get(var_ptr: *mut Var) -> *mut Value {
         return std::ptr::null_mut();
     }
 
-    let key = var_ptr as usize;
-    let thread_bound = DYNAMIC_BINDINGS.with(|map_cell| {
-        let map = map_cell.borrow();
-        map.get(&key).and_then(|stack| stack.last().copied())
-    });
-    if let Some(v) = thread_bound {
-        return v;
+    let var = unsafe { &*var_ptr };
+    if var.bindings.load(Ordering::Acquire) > 0 {
+        let key = var_ptr as usize;
+        let thread_bound = DYNAMIC_BINDINGS.with(|map_cell| {
+            let map = map_cell.borrow();
+            map.get(&key).and_then(|stack| stack.last().copied())
+        });
+        if let Some(v) = thread_bound {
+            return v;
+        }
     }
-
-    unsafe {
-        let var = &*var_ptr;
-        var.get_root()
-    }
+    var.get_root()
 }
 
 /// Set Var's root value (alter-var-root)
@@ -213,7 +252,11 @@ pub extern "C" fn clorus_var_set(var_ptr: *mut Var, new_value: *mut Value) -> *m
 
     let key = var_ptr as usize;
     let mut updated_thread_binding = false;
+    let bound = unsafe { (*var_ptr).bindings.load(Ordering::Acquire) > 0 };
     DYNAMIC_BINDINGS.with(|map_cell| {
+        if !bound {
+            return;
+        }
         let mut map = map_cell.borrow_mut();
         if let Some(stack) = map.get_mut(&key) {
             if let Some(slot) = stack.last_mut() {
@@ -261,6 +304,7 @@ pub extern "C" fn clorus_var_push_binding(var_ptr: *mut Var, new_value: *mut Val
         let mut map = map_cell.borrow_mut();
         map.entry(key).or_default().push(value_to_bind);
     });
+    unsafe { (*var_ptr).bindings.fetch_add(1, Ordering::AcqRel) };
 }
 
 /// Pop a thread-local dynamic binding for this var.
@@ -285,6 +329,7 @@ pub extern "C" fn clorus_var_pop_binding(var_ptr: *mut Var) {
     });
 
     if !popped.is_null() {
+        unsafe { (*var_ptr).bindings.fetch_sub(1, Ordering::AcqRel) };
         crate::value::clorus_release(popped);
     }
 }
@@ -350,11 +395,22 @@ pub extern "C" fn clorus_var_meta(var_ptr: *mut Var) -> *mut Value {
         // not `x` was ever declared with explicit metadata) -- the var's
         // own `name` field is authoritative, so this can't drift out of
         // sync the way a separately-tracked :name meta entry could.
-        let name_key = Value::keyword("name");
-        let name_val = Value::symbol(&var.name);
-        out = map_assoc_fn(out, name_key, name_val);
-        crate::value::clorus_release(name_key);
-        crate::value::clorus_release(name_val);
+        // A var is named namespace/name: :name is the symbol `name`, :ns
+        // the namespace's name (Clojure's is the namespace itself).
+        let (namespace, name) = match var.name.rsplit_once('/') {
+            Some((namespace, name)) if !namespace.is_empty() && !name.is_empty() => (Some(namespace), name),
+            _ => (None, var.name.as_str()),
+        };
+        let mut entries = vec![("name", Value::symbol(name))];
+        if let Some(namespace) = namespace {
+            entries.push(("ns", Value::symbol(namespace)));
+        }
+        for (key, value) in entries {
+            let key = Value::keyword(key);
+            out = map_assoc_fn(out, key, value);
+            crate::value::clorus_release(key);
+            crate::value::clorus_release(value);
+        }
 
         if let Ok(meta) = var.metadata.lock() {
             for (k, v) in meta.iter() {

@@ -16,6 +16,9 @@ pub trait Macros {
     /// `locals` the names bound where it is called, its `&env`) and return
     /// the form it expands to.
     fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: &[String]) -> Result<Form, String>;
+    /// One step of the built-in macro `form` calls (`when`, `->`, ...), or
+    /// `None` if it calls none.
+    fn expand_builtin(&mut self, form: &Form) -> Result<Option<Form>, String>;
 }
 
 /// Expand every macro call in `form`.
@@ -157,28 +160,34 @@ impl Expander<'_> {
         Ok(Form::List(expanded))
     }
 
-    /// `(macroexpand '(m ...))` and `macroexpand-1` of a quoted call to a
-    /// macro defined in Clorus: the expansion, at compile time. What
-    /// `macroexpand` gives for a built-in macro is left to the built-in
-    /// expander, which also continues past a user macro that expands to a
-    /// built-in one.
+    /// `(macroexpand '(m ...))` and `(macroexpand-1 '(m ...))`: the
+    /// expansion, as quoted data, made at compile time. `macroexpand-1`
+    /// expands one step; `macroexpand` until the form calls no macro. A
+    /// form that calls none is its own expansion.
     fn macroexpand_call(&mut self, head: &str, items: Vec<Form>) -> Result<Vec<Form>, String> {
         let quote = |form: Form| Form::List(vec![Form::Symbol("quote".into()), form]);
-        let target = match items.get(1).map(strip_meta) {
+        let mut expansion = match items.get(1).map(strip_meta) {
             Some(Form::List(quoted)) if items.len() == 2 && quoted.len() == 2 && quoted[0] == Form::Symbol("quote".into()) => {
                 quoted[1].clone()
             }
-            _ => return self.all(&items, &Locals::default()),
+            _ => return Err(format!("{head} takes one quoted form, as (macroexpand '(when x y))")),
         };
-        let none = Locals::default();
-        let Some(mut expansion) = self.once(&target, &none)? else { return Ok(items) };
-        if head == "macroexpand-1" {
-            return Ok(vec![Form::Symbol("identity".into()), quote(expansion)]);
-        }
-        while let Some(next) = self.once(&expansion, &none)? {
+        while let Some(next) = self.step(&expansion)? {
             expansion = next;
+            if head == "macroexpand-1" {
+                break;
+            }
         }
-        Ok(vec![Form::Symbol(head.into()), quote(expansion)])
+        Ok(vec![Form::Symbol("identity".into()), quote(expansion)])
+    }
+
+    /// One expansion step of `form`, by a macro defined in Clorus or a
+    /// built-in one.
+    fn step(&mut self, form: &Form) -> Result<Option<Form>, String> {
+        match self.once(form, &Locals::default())? {
+            Some(expanded) => Ok(Some(expanded)),
+            None => self.macros.expand_builtin(form),
+        }
     }
 
     /// A function form: `(fn name? [params] body...)` or with arities
@@ -424,6 +433,25 @@ mod tests {
                 _ => Form::List(vec![s("do"), args[0].clone(), args[0].clone()]),
             })
         }
+        /// `when` is built in: `(when c x)` is `(if c x nil)`.
+        fn expand_builtin(&mut self, form: &Form) -> Result<Option<Form>, String> {
+            Ok(match form {
+                Form::List(items) if items.first() == Some(&Form::Symbol("when".into())) && items.len() == 3 => {
+                    Some(Form::List(vec![Form::Symbol("if".into()), items[1].clone(), items[2].clone(), Form::Nil]))
+                }
+                _ => None,
+            })
+        }
+    }
+
+    #[test]
+    fn macroexpand_expands_a_quoted_form_at_compile_time() {
+        // One step, of a macro defined in Clorus or a built-in one.
+        assert_eq!(expanded("(macroexpand-1 '(unless a (twice b)))"), "(identity (quote (if a nil (twice b))))");
+        assert_eq!(expanded("(macroexpand-1 '(when a b))"), "(identity (quote (if a b nil)))");
+        // Until the form calls no macro; only the outer form, as Clojure's.
+        assert_eq!(expanded("(macroexpand '(twice (when a b)))"), "(identity (quote (do (when a b) (when a b))))");
+        assert_eq!(expanded("(macroexpand '(f x))"), "(identity (quote (f x)))");
     }
 
     fn expanded(source: &str) -> String {

@@ -205,7 +205,7 @@ impl Parser {
 
             Token::Quote(_) => {
                 self.advance(); // Consume the ' token
-                let quoted_expr = self.parse_expr()?;
+                let quoted_expr = self.parse_datum()?;
                 Ok(Expr::Quote {
                     expr: Box::new(quoted_expr),
                 })
@@ -1781,8 +1781,8 @@ impl Parser {
             }
         }
 
-        // Parse the quoted expression
-        let quoted_expr = self.parse_expr()?;
+        // The quoted form, as data.
+        let quoted_expr = self.parse_datum()?;
 
         self.expect(Token::RParen(Span::dummy()))?;
 
@@ -2770,6 +2770,65 @@ impl Parser {
         }
 
         Ok(expressions)
+    }
+
+    /// A form as data, as `quote` takes it: lists, vectors, maps and sets of
+    /// data, never analyzed as code, so `'(if x 1 2)` is a list of four.
+    fn parse_datum(&mut self) -> Result<Expr, String> {
+        match self.current_token() {
+            Token::LParen(_) => {
+                self.advance();
+                Ok(Expr::List(self.parse_data_until(|t| matches!(t, Token::RParen(_)), ")")?))
+            }
+            Token::LBracket(_) => {
+                self.advance();
+                Ok(Expr::Vector(self.parse_data_until(|t| matches!(t, Token::RBracket(_)), "]")?))
+            }
+            Token::HashSetStart(_) => {
+                self.advance();
+                Ok(Expr::Set(self.parse_data_until(|t| matches!(t, Token::RBrace(_)), "}")?))
+            }
+            Token::LBrace(_) => {
+                self.advance();
+                let items = self.parse_data_until(|t| matches!(t, Token::RBrace(_)), "}")?;
+                if items.len() % 2 != 0 {
+                    return Err("Map literal must contain an even number of forms".to_string());
+                }
+                Ok(Expr::Map(items.chunks(2).map(|kv| (kv[0].clone(), kv[1].clone())).collect()))
+            }
+            // 'x within quoted data is (quote x); @x is (clojure.core/deref x).
+            Token::Quote(_) => {
+                self.advance();
+                Ok(Expr::List(vec![Expr::Symbol("quote".to_string()), self.parse_datum()?]))
+            }
+            Token::Deref(_) => {
+                self.advance();
+                Ok(Expr::List(vec![Expr::Symbol("clojure.core/deref".to_string()), self.parse_datum()?]))
+            }
+            Token::ReaderDiscard(_) => {
+                self.skip_reader_discard()?;
+                self.parse_datum()
+            }
+            _ => self.parse_expr(),
+        }
+    }
+
+    /// Data up to the closing token, which is consumed.
+    fn parse_data_until(&mut self, is_close: fn(&Token) -> bool, close: &str) -> Result<Vec<Expr>, String> {
+        let mut items = Vec::new();
+        loop {
+            let token = self.current_token();
+            if is_close(token) {
+                self.advance();
+                return Ok(items);
+            }
+            match token {
+                Token::Eof(_) => return Err(format!("Unexpected end of input: expected {close}")),
+                Token::ReaderDiscard(_) => self.skip_reader_discard()?,
+                Token::ReaderCond(_) | Token::ReaderCondSplice(_) => self.read_into(&mut items)?,
+                _ => items.push(self.parse_datum()?),
+            }
+        }
     }
 
     fn skip_reader_discard(&mut self) -> Result<(), String> {

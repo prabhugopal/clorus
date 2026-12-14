@@ -2271,182 +2271,12 @@ impl<'ctx> CodeGen<'ctx> {
                 // Clojure interns the var first: deferred self-references
                 // such as (def fibs (lazy-seq ... fibs ...)) or
                 // (def f (fn [n] ... (f ...))) then resolve to it.
-                // Generate mangled name based on current namespace (like defn)
-                // utils.constants/PADDING-SMALL -> clorus_utils_constants_PADDING_SMALL
-                let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
-
-                // Create or update global variable (now stores Value*)
-                let global = if let Some(existing_global) = self.globals.get(&mangled_name, &self.module) {
-                    // If global already exists, just update it
-                    existing_global
-                } else {
-                    // Create new global variable of type Value* (i8*)
-                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                    let global = self.module.add_global(
-                        value_ptr_type,
-                        Some(AddressSpace::default()),
-                        &Self::symbol_name(&mangled_name),
-                    );
-                    // Initialize with null pointer
-                    global.set_initializer(&value_ptr_type.const_null());
-                    self.globals.insert(mangled_name.clone(), global);
-                    global
-                };
-
-                // Compile the value (returns Value*)
+                let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
+                self.global_slot(&mangled_name);
                 let val = self.compile_expr(value)?;
-
-                // When metadata is present, back the def with a Var and attach metadata.
-                // Symbol resolution auto-derefs Vars, preserving existing value semantics.
-                let stored_val = if let Some(meta_entries) = metadata {
-                    let str_fn = self
-                        .module
-                        .get_function("clorus_value_string")
-                        .ok_or("clorus_value_string not declared")?;
-                    let var_new_fn = self
-                        .module
-                        .get_function("clorus_var_new")
-                        .ok_or("clorus_var_new not declared")?;
-                    let value_from_var_fn = self
-                        .module
-                        .get_function("clorus_value_from_var")
-                        .ok_or("clorus_value_from_var not declared")?;
-                    let set_meta_fn = self
-                        .module
-                        .get_function("clorus_var_set_meta")
-                        .ok_or("clorus_var_set_meta not declared")?;
-
-                    let name_str = self
-                        .builder
-                        .build_global_string_ptr(name, "def_var_name")
-                        .unwrap();
-                    let name_val = self
-                        .builder
-                        .build_call(
-                            str_fn,
-                            &[name_str.as_pointer_value().into()],
-                            "def_var_name_val",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    let var_ptr = self
-                        .builder
-                        .build_call(var_new_fn, &[name_val.into(), val.into()], "def_var_ptr")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    for (k, v) in meta_entries {
-                        let key_name = match k {
-                            Expr::Keyword(s) => Some(s.clone()),
-                            Expr::Symbol(s) => Some(s.clone()),
-                            Expr::String(s) => Some(s.clone()),
-                            _ => None,
-                        };
-                        let Some(key_name) = key_name else { continue };
-
-                        let key_str = self
-                            .builder
-                            .build_global_string_ptr(&key_name, "def_meta_key")
-                            .unwrap();
-                        let key_val = self
-                            .builder
-                            .build_call(
-                                str_fn,
-                                &[key_str.as_pointer_value().into()],
-                                "def_meta_key_val",
-                            )
-                            .unwrap()
-                            .try_as_basic_value()
-                            .left()
-                            .unwrap()
-                            .into_pointer_value();
-
-                        let meta_val = self.compile_expr(v)?;
-                        self.builder
-                            .build_call(
-                                set_meta_fn,
-                                &[var_ptr.into(), key_val.into(), meta_val.into()],
-                                "def_set_meta",
-                            )
-                            .unwrap();
-                    }
-
-                    self.builder
-                        .build_call(value_from_var_fn, &[var_ptr.into()], "def_var_value")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value()
-                } else {
-                    val
-                };
-
-                // Retain new value for global ownership BEFORE releasing old.
-                // This avoids a use-after-free when def re-evaluates to the same pointer
-                // (common in REPL where init defs are re-executed each eval).
-                let retain_fn = self
-                    .module
-                    .get_function("clorus_retain")
-                    .ok_or("clorus_retain not declared")?;
-                self.builder
-                    .build_call(retain_fn, &[stored_val.into()], "retain_def_val")
-                    .unwrap();
-
-                // Release old value if present
-                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                let old_val = self
-                    .builder
-                    .build_load(value_ptr_type, global.as_pointer_value(), "old_def_val")
-                    .unwrap()
-                    .into_pointer_value();
-                let null_ptr = value_ptr_type.const_null();
-                let is_null = self
-                    .builder
-                    .build_int_compare(
-                        inkwell::IntPredicate::EQ,
-                        old_val,
-                        null_ptr,
-                        "old_def_is_null",
-                    )
-                    .unwrap();
-                let release_fn = self
-                    .module
-                    .get_function("clorus_release")
-                    .ok_or("clorus_release not declared")?;
-                let current_fn = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|b| b.get_parent())
-                    .ok_or("No current function for def")?;
-                let release_block = self
-                    .context
-                    .append_basic_block(current_fn, "def_release_old");
-                let cont_block = self.context.append_basic_block(current_fn, "def_store_new");
-                self.builder
-                    .build_conditional_branch(is_null, cont_block, release_block)
-                    .unwrap();
-                self.builder.position_at_end(release_block);
-                self.builder
-                    .build_call(release_fn, &[old_val.into()], "release_old_def")
-                    .unwrap();
-                self.builder.build_unconditional_branch(cont_block).unwrap();
-                self.builder.position_at_end(cont_block);
-
-                // Store the Value* to the global
-                self.builder
-                    .build_store(global.as_pointer_value(), stored_val)
-                    .unwrap();
-
-                // Return the raw def value for compatibility with existing behavior.
-                Ok(val)
+                let var = self.define_var(name, val, metadata)?;
+                self.release_value(val)?;
+                Ok(var)
             }
 
             Expr::Defn {
@@ -4511,6 +4341,74 @@ impl<'ctx> CodeGen<'ctx> {
     /// `namespace/name` (a `def` or `defn`), if it is defined.
     pub fn var_symbol(&self, namespace: &str, name: &str) -> Option<String> {
         self.globals.symbol(&Self::mangle_symbol(namespace, name))
+    }
+
+    /// The global slot of `mangled_name`, created (holding null) if new.
+    pub(super) fn global_slot(&mut self, mangled_name: &str) -> GlobalValue<'ctx> {
+        if let Some(global) = self.globals.get(mangled_name, &self.module) {
+            return global;
+        }
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
+        let global = self.module.add_global(
+            value_ptr_type,
+            Some(AddressSpace::default()),
+            &Self::symbol_name(mangled_name),
+        );
+        global.set_initializer(&value_ptr_type.const_null());
+        self.globals.insert(mangled_name.to_string(), global);
+        global
+    }
+
+    /// Release a value this code owns.
+    pub(super) fn release_value(&self, value: PointerValue<'ctx>) -> Result<(), String> {
+        let release = self.module.get_function("clorus_release").ok_or("clorus_release not declared")?;
+        self.builder.build_call(release, &[value.into()], "release").unwrap();
+        Ok(())
+    }
+
+    /// `def` of `name` in the current namespace: its var, with root `value`
+    /// (borrowed) and `metadata`, interned in the var's global; returns the
+    /// var, which `def` evaluates to.
+    pub(super) fn define_var(
+        &mut self,
+        name: &str,
+        value: PointerValue<'ctx>,
+        metadata: &Option<Vec<(Expr, Expr)>>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
+        let global = self.global_slot(&mangled_name);
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
+        let meta = match metadata {
+            Some(entries) if !entries.is_empty() => Some(self.compile_expr(&Expr::Map(entries.clone()))?),
+            _ => None,
+        };
+        let qualified = format!("{}/{}", self.namespace.current, name);
+        let name_str = self.builder.build_global_string_ptr(&qualified, "var_name").unwrap();
+        let define = self
+            .module
+            .get_function("clorus_define_var")
+            .ok_or("clorus_define_var not declared")?;
+        let var = self
+            .builder
+            .build_call(
+                define,
+                &[
+                    global.as_pointer_value().into(),
+                    name_str.as_pointer_value().into(),
+                    value.into(),
+                    meta.unwrap_or(value_ptr_type.const_null()).into(),
+                ],
+                "var",
+            )
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .unwrap()
+            .into_pointer_value();
+        if let Some(meta) = meta {
+            self.release_value(meta)?;
+        }
+        Ok(var)
     }
 
     /// `name` without its namespace when it names a core var: unqualified,
