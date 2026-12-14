@@ -1823,23 +1823,19 @@
          (recur (merge-with f acc (first remaining))
                 (rest remaining)))))))
 
-;; keys - Get all keys from map
-;; Example: (keys {:a 1 :b 2}) ; => [:a :b]
+;; keys - A seq of a map's keys; nil for nil or an empty map, as Clojure's.
+;; Example: (keys {:a 1 :b 2}) ; => (:a :b)
 (defn keys [m]
-  (let [m (ensure-map "keys" m)]
-    (reduce (fn [result [k _v]]
-            (conj result k))
-          []
-          m)))
+  (seq (reduce (fn [result [k _v]] (conj result k))
+               []
+               (ensure-map-or-nil "keys" m))))
 
-;; vals - Get all values from map
-;; Example: (vals {:a 1 :b 2}) ; => [1 2]
+;; vals - A seq of a map's values; nil for nil or an empty map.
+;; Example: (vals {:a 1 :b 2}) ; => (1 2)
 (defn vals [m]
-  (let [m (ensure-map "vals" m)]
-    (reduce (fn [result [_k v]]
-            (conj result v))
-          []
-          m)))
+  (seq (reduce (fn [result [_k v]] (conj result v))
+               []
+               (ensure-map-or-nil "vals" m))))
 
 ;; select-keys - Select subset of keys from map
 ;; Example: (select-keys {:a 1 :b 2 :c 3} [:a :c]) ; => {:a 1 :c 3}

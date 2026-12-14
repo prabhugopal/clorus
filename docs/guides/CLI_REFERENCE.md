@@ -659,53 +659,50 @@ math-utils = { workspace = true }
 
 ### `clorus repl`
 
-Start an interactive REPL (Read-Eval-Print Loop).
+Start an interactive REPL (Read-Eval-Print Loop), as Clojure's: each form is
+compiled once into the session's JIT and run; what it defines stays defined.
 
 **Usage:**
 ```bash
-clorus repl [OPTIONS]
+clorus repl
 ```
 
-**Options:**
-- `--main-thread` - Run on main thread (for GUI on macOS)
+In a project, the REPL loads the project's dependencies (Rust libraries and
+`.clip` packages) and its entry namespace, and starts in that namespace; set
+`CLORUS_REPL_NO_AUTO_LOAD=1` to start in `user` without loading it. Outside a
+project it starts in `user` with the standard library.
 
 **Example:**
-```bash
+```
 $ clorus repl
-Clorus REPL v0.1.0
-Type :help for help, :quit to exit
+Clorus 0.1.0 REPL
+Type :help for help, :quit to exit.
 
-userλ> (+ 1 2)
-=> 3
-
-userλ> (defn square [x] (* x x))
-=> #'user/square
-
-userλ> (square 5)
-=> 25
-
-userλ> :quit
-Goodbye!
+user=> (+ 1 2)
+3
+user=> (defn square [x]
+  #_=>   (* x x))
+#'user/square
+user=> (square 5)
+25
+user=> (require '[clojure.string :as str])
+nil
+user=> (str/upper-case "ok")
+"OK"
+user=> :quit
 ```
 
-**With .clip dependencies:**
-```bash
-$ cd my-project  # Has json-lib dependency
-$ clorus repl
-
-Clorus REPL v0.1.0
-📦 Loaded 1 .clip package(s) for REPL
-   ✓ json-lib v0.1.0
-
-my-projectλ> (json/parse "{\"x\": 42}")
-=> {:x 42}
-```
+A form may span several lines; the REPL reads on until it is complete. A form
+that fails to compile is reported and leaves no trace: the session goes on as
+before it. The REPL runs on the main thread, so code it runs can open GUI
+windows on macOS.
 
 **REPL Commands:**
 - `:help` - Show help
-- `:quit` - Exit REPL
-- `:doc <symbol>` - Show documentation (future)
-- `:reload` - Reload current namespace (future)
+- `:quit`, `:q` - Exit REPL (or Ctrl-D)
+
+TAB completes the names the session defines; Up/Down walk the history
+(`~/.clorus_history`); Ctrl-C drops the form being typed.
 
 ---
 
@@ -719,7 +716,6 @@ clorus replx [OPTIONS]
 ```
 
 **Options:**
-- `--main-thread` - Run on main thread
 - `--warn` - Warn only, don't auto-fix
 - `--silent` - Auto-fix silently
 - `--no-adapt` - Disable adaptive features

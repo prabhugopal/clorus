@@ -1,0 +1,29 @@
+#'user/show-env
+:nil-env
+#{a}
+:nil-env
+#'user/add
+5
+#'user/x
+100
+Error: Undefined function: undefined-thing (tried undefined-thing and multi-arity variants)
+#'user/broken
+42
+nil
+"OK"
+nil
+#{1 2}
+Error: src/repl/broken.clr, form 3 `(defn bad [] (no-such-function))`: Undefined function: no-such-function (tried clorus_repl_broken_no_such_function and multi-arity variants)
+nil
+"hello repl"
+"1,2"
+{:k 1}
+nil
+#'my.lib/hidden
+#'my.lib/shown
+nil
+1
+Error: var: #'my.lib/hidden is not public
+1
+(if a b)
+:nil-env

@@ -30,9 +30,6 @@ pub struct AdaptiveConfig {
     /// How aggressive to be with adaptations
     pub level: AdaptationLevel,
 
-    /// Run on main thread (for GUI)
-    pub main_thread: bool,
-
     /// Auto-detach GUI functions
     pub auto_detach_gui: bool,
 
@@ -55,7 +52,6 @@ impl Default for AdaptiveConfig {
         Self {
             enabled: true,
             level: AdaptationLevel::AutoAdapt,
-            main_thread: false,
             auto_detach_gui: true,
             auto_detach_servers: false,
             suggest_optimizations: true,
@@ -84,15 +80,6 @@ pub enum AdaptationLevel {
 }
 
 impl AdaptiveConfig {
-    /// Create config for main-thread mode with GUI auto-detach
-    pub fn main_thread_gui() -> Self {
-        Self {
-            main_thread: true,
-            auto_detach_gui: true,
-            ..Default::default()
-        }
-    }
-
     /// Create config with warnings only
     pub fn warn_only() -> Self {
         Self {

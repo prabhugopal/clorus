@@ -1,6 +1,8 @@
 mod arithmetic;
 mod arity;
 mod calls;
+mod checkpoint;
+pub use checkpoint::Checkpoint;
 /// LLVM Code Generation for Clorus
 mod closures;
 mod core_calls;
@@ -1572,19 +1574,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            Expr::Nil => {
-                // Nil represented as boxed nil value
-                let nil_fn = self
-                    .module
-                    .get_function("clorus_value_nil")
-                    .ok_or("clorus_value_nil not declared")?;
-                let call_result = self.builder.build_call(nil_fn, &[], "nil_value").unwrap();
-                Ok(call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
+            Expr::Nil => self.nil_value(),
 
             Expr::Bool(b) => {
                 // Bool represented as boxed bool value
@@ -3060,21 +3050,9 @@ impl<'ctx> CodeGen<'ctx> {
                     phi.add_incoming(&[(&result, result_block)]);
                     Ok(phi.as_basic_value().into_pointer_value())
                 } else {
-                    // Loop never exits (infinite loop or always returns/throws)
-                    // Return a dummy value - this code is unreachable
-                    let nil_fn = self
-                        .module
-                        .get_function("clorus_value_nil")
-                        .ok_or("clorus_value_nil not declared")?;
-                    let dummy_call = self
-                        .builder
-                        .build_call(nil_fn, &[], "unreachable_loop_result")
-                        .unwrap();
-                    Ok(dummy_call
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value())
+                    // The loop never exits (it always recurs, returns or
+                    // throws); this value is unreachable.
+                    self.nil_value()
                 }
             }
 
@@ -3171,15 +3149,12 @@ impl<'ctx> CodeGen<'ctx> {
                 let unreachable_block = self.context.append_basic_block(current_fn, "after_recur");
                 self.builder.position_at_end(unreachable_block);
 
-                // Return nil (never actually reached)
-                Ok(self.box_number(self.context.f64_type().const_float(0.0)))
+                self.nil_value()
             }
 
             Expr::Defmacro { .. } => {
-                // Macros are compile-time only and don't generate runtime code
-                // They should have been expanded during macro expansion phase
-                // If we reach here, just return nil
-                Ok(self.box_number(self.context.f64_type().const_float(0.0)))
+                // A macro definition is compile-time only: its value is nil.
+                self.nil_value()
             }
 
             Expr::Defprotocol { .. }
@@ -4141,27 +4116,8 @@ impl<'ctx> CodeGen<'ctx> {
                 // Update namespace context
                 self.namespace.current = name.clone();
 
-                // Process requires - update namespace context
-                for req_spec in requires {
-                    if let Some(ref alias) = req_spec.alias {
-                        self.namespace
-                            .register_alias(alias.clone(), req_spec.module.clone())?;
-                    }
-                    // Import specific symbols
-                    for symbol in &req_spec.refer {
-                        self.namespace.register_import(
-                            symbol.clone(),
-                            req_spec.module.clone(),
-                            symbol.clone(),
-                        )?;
-                    }
-                    for (source_symbol, local_symbol) in &req_spec.rename {
-                        self.namespace.register_import(
-                            local_symbol.clone(),
-                            req_spec.module.clone(),
-                            source_symbol.clone(),
-                        )?;
-                    }
+                for spec in requires {
+                    self.namespace.apply_require(spec)?;
                 }
 
                 // Process rust imports - register aliases AND declare FFI functions
@@ -4178,36 +4134,15 @@ impl<'ctx> CodeGen<'ctx> {
                     }
                 }
 
-                // Return nil
-                Ok(self.box_number(self.context.f64_type().const_float(0.0)))
+                self.nil_value()
             }
 
             Expr::Require { specs } => {
-                // Process all require specs
-                for req_spec in specs {
-                    if let Some(ref alias) = req_spec.alias {
-                        self.namespace
-                            .register_alias(alias.clone(), req_spec.module.clone())?;
-                    }
-                    // Import specific symbols
-                    for symbol in &req_spec.refer {
-                        self.namespace.register_import(
-                            symbol.clone(),
-                            req_spec.module.clone(),
-                            symbol.clone(),
-                        )?;
-                    }
-                    for (source_symbol, local_symbol) in &req_spec.rename {
-                        self.namespace.register_import(
-                            local_symbol.clone(),
-                            req_spec.module.clone(),
-                            source_symbol.clone(),
-                        )?;
-                    }
+                for spec in specs {
+                    self.namespace.apply_require(spec)?;
                 }
 
-                // Return nil
-                Ok(self.box_number(self.context.f64_type().const_float(0.0)))
+                self.nil_value()
             }
 
             Expr::Declare { names } => {
@@ -4216,7 +4151,7 @@ impl<'ctx> CodeGen<'ctx> {
                 for name in names {
                     self.add_forward_declaration(name);
                 }
-                Ok(self.box_number(self.context.f64_type().const_float(0.0)))
+                self.nil_value()
             }
 
             Expr::Use { module, imports: _ } => {
@@ -4243,8 +4178,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err(format!("Unknown module: {}", module));
                 }
 
-                // use statements don't return a meaningful value, return boxed 0
-                Ok(self.box_number(self.context.f64_type().const_float(0.0)))
+                self.nil_value()
             }
 
             Expr::List(list) if !list.is_empty() => {
@@ -4357,6 +4291,13 @@ impl<'ctx> CodeGen<'ctx> {
         global.set_initializer(&value_ptr_type.const_null());
         self.globals.insert(mangled_name.to_string(), global);
         global
+    }
+
+    /// A new reference to nil.
+    pub(super) fn nil_value(&self) -> Result<PointerValue<'ctx>, String> {
+        let nil_fn = self.module.get_function("clorus_value_nil").ok_or("clorus_value_nil not declared")?;
+        let call = self.builder.build_call(nil_fn, &[], "nil").map_err(|e| e.to_string())?;
+        Ok(call.try_as_basic_value().left().ok_or("clorus_value_nil returns no value")?.into_pointer_value())
     }
 
     /// Release a value this code owns.

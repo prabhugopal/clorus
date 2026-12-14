@@ -91,6 +91,12 @@ impl Parser {
         self.position += 1;
     }
 
+    /// Whether `(quote` starts at the current token.
+    fn at_quote_form(&self) -> bool {
+        matches!(self.current_token(), Token::LParen(_))
+            && matches!(self.tokens.get(self.position + 1), Some(Token::Symbol(s, _)) if s == "quote")
+    }
+
     fn expect(&mut self, expected: Token) -> Result<(), String> {
         if std::mem::discriminant(self.current_token()) == std::mem::discriminant(&expected) {
             self.advance();
@@ -485,11 +491,11 @@ impl Parser {
     }
 
     fn parse_defn(&mut self) -> Result<Expr, String> {
-        // Already saw 'defn', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "defn" || s == "defn-" {
-                self.advance();
-            }
+        // `defn`, or `defn-`: a defn whose var is private, as Clojure's
+        // `defn-` adds `:private true` to the name's metadata.
+        let private = matches!(self.current_token(), Token::Symbol(s, _) if s == "defn-");
+        if matches!(self.current_token(), Token::Symbol(s, _) if s == "defn" || s == "defn-") {
+            self.advance();
         }
 
         // Metadata on the name: (defn ^:private f ...), (defn ^{:macro true} f ...)
@@ -497,6 +503,10 @@ impl Parser {
         while matches!(self.current_token(), Token::Meta(_)) {
             self.advance(); // consume ^
             Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
+        }
+        if private {
+            metadata.retain(|(key, _)| *key != Expr::Keyword("private".to_string()));
+            metadata.push((Expr::Keyword("private".to_string()), Expr::Bool(true)));
         }
 
         // Get function name
@@ -1795,6 +1805,17 @@ impl Parser {
         // (use rust.fs) or (use rust.fs [read write])
         self.advance(); // Skip 'use'
 
+        // Clojure's (use 'my.lib '[other.lib :only [f]]): require, referring
+        // every public var, or those :only names.
+        if self.at_quote_form() {
+            let mut specs = Vec::new();
+            while !matches!(self.current_token(), Token::RParen(_) | Token::Eof(_)) {
+                specs.push(self.parse_require_spec(true)?);
+            }
+            self.expect(Token::RParen(Span::dummy()))?;
+            return Ok(Expr::Require { specs });
+        }
+
         // Parse module path (e.g., rust.fs)
         let module = match self.current_token() {
             Token::Symbol(name, _) => {
@@ -2182,7 +2203,7 @@ impl Parser {
                     self.advance(); // Skip :require
                                     // Parse all require specs until )
                     while !matches!(self.current_token(), Token::RParen(_)) {
-                        requires.push(self.parse_require_spec()?);
+                        requires.push(self.parse_require_spec(false)?);
                     }
                     self.expect(Token::RParen(Span::dummy()))?;
                 }
@@ -2226,7 +2247,7 @@ impl Parser {
                 return Err("Unclosed require statement".to_string());
             }
 
-            specs.push(self.parse_require_spec()?);
+            specs.push(self.parse_require_spec(false)?);
         }
 
         self.expect(Token::RParen(Span::dummy()))?;
@@ -2266,9 +2287,36 @@ impl Parser {
         Ok(Expr::Declare { names })
     }
 
-    fn parse_require_spec(&mut self) -> Result<crate::ast::RequireSpec, String> {
-        // [my.lib :as lib :refer [func1 func2]]
-        // or [my.lib :refer :all]
+    /// A require spec: `my.lib`, or `[my.lib :as lib :refer [f g]]` (also
+    /// `:refer :all`, `:rename {f g}`), quoted as the `require` function
+    /// takes it (`'[my.lib :as lib]`) or not, as `ns` does. With
+    /// `refer_all_by_default` (`use`), it refers every var unless `:only`
+    /// names some.
+    fn parse_require_spec(&mut self, refer_all_by_default: bool) -> Result<crate::ast::RequireSpec, String> {
+        let quoted = self.at_quote_form();
+        if quoted {
+            self.advance(); // (
+            self.advance(); // quote
+        }
+        let spec = self.parse_unquoted_require_spec(refer_all_by_default)?;
+        if quoted {
+            self.expect(Token::RParen(Span::dummy()))?;
+        }
+        Ok(spec)
+    }
+
+    fn parse_unquoted_require_spec(&mut self, refer_all_by_default: bool) -> Result<crate::ast::RequireSpec, String> {
+        if let Token::Symbol(name, _) = self.current_token() {
+            let module = canonical_namespace(name);
+            self.advance();
+            return Ok(crate::ast::RequireSpec {
+                module,
+                alias: None,
+                refer: Vec::new(),
+                refer_all: refer_all_by_default,
+                rename: Vec::new(),
+            });
+        }
 
         self.expect(Token::LBracket(Span::dummy()))?;
 
@@ -2300,8 +2348,8 @@ impl Parser {
                         _ => return Err(":as requires an alias name".to_string()),
                     }
                 }
-                Token::Keyword(kw, _) if kw == "refer" => {
-                    self.advance(); // Skip :refer
+                Token::Keyword(kw, _) if kw == "refer" || (kw == "only" && refer_all_by_default) => {
+                    self.advance(); // Skip :refer / :only
 
                     // Check for :all
                     if matches!(self.current_token(), Token::Keyword(kw, _) if kw == "all") {
@@ -2368,10 +2416,10 @@ impl Parser {
         self.expect(Token::RBracket(Span::dummy()))?;
 
         Ok(crate::ast::RequireSpec {
+            refer_all: refer_all || (refer_all_by_default && refer.is_empty()),
             module,
             alias,
             refer,
-            refer_all,
             rename,
         })
     }

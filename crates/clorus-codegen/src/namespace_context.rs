@@ -77,6 +77,21 @@ impl NamespaceContext {
     }
 
     /// Register a local imported symbol with conflict checking.
+    /// Take in a require spec: its alias, and the names it refers (`:refer`,
+    /// `:rename`). `:refer :all` has been made a list by then.
+    pub fn apply_require(&mut self, spec: &clorus_syntax::ast::RequireSpec) -> Result<(), String> {
+        if let Some(alias) = &spec.alias {
+            self.register_alias(alias.clone(), spec.module.clone())?;
+        }
+        for symbol in &spec.refer {
+            self.register_import(symbol.clone(), spec.module.clone(), symbol.clone())?;
+        }
+        for (source, local) in &spec.rename {
+            self.register_import(local.clone(), spec.module.clone(), source.clone())?;
+        }
+        Ok(())
+    }
+
     pub fn register_import(
         &mut self,
         local_symbol: String,

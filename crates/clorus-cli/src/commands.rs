@@ -165,7 +165,7 @@ pub fn check() -> Result<(), String> {
     let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, false)?;
     let clip_packages = crate::pack::load_clip_dependencies(&manifest)?;
     let context = inkwell::context::Context::create();
-    let mut session = crate::session::Session::start(&context, &manifest, &clip_packages, &rust_ffi, false)?;
+    let mut session = crate::session::Session::start(&context, Some(&manifest), &clip_packages, Some(&rust_ffi), false)?;
     session.program.load_file(entry_path)?;
     let clorus::program::Program { codegen, loader, .. } = &mut session.program;
     loader.flush(codegen)?;
@@ -303,7 +303,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     // Load the program as Clojure compiles a namespace: in a JIT session, so
     // its macros run and its top-level forms take effect.
     let session_context = inkwell::context::Context::create();
-    let mut session = crate::session::Session::start(&session_context, &manifest, &clip_packages, &rust_ffi, debug)?;
+    let mut session = crate::session::Session::start(&session_context, Some(&manifest), &clip_packages, Some(&rust_ffi), debug)?;
     let entry_namespace = session.program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
     {
@@ -806,13 +806,13 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     println!();
 
     let context = inkwell::context::Context::create();
-    let mut session = crate::session::Session::start(&context, &manifest, &clip_packages, &rust_ffi, debug)?;
+    let mut session = crate::session::Session::start(&context, Some(&manifest), &clip_packages, Some(&rust_ffi), debug)?;
     let program = &mut session.program;
     let entry_namespace = program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
 
     let clorus::program::Program { codegen, loader, .. } = program;
-    let mut last_result_ptr = loader.flush(codegen)?;
+    let mut result = loader.flush(codegen)?;
 
     // -main is looked up in the entry file's namespace.
     codegen.set_namespace(clorus_codegen::namespace_context::NamespaceContext::new(&entry_namespace));
@@ -833,9 +833,10 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
             args_vec
         };
         type EntryFunc = unsafe extern "C" fn(*mut u8) -> *mut u8;
-        last_result_ptr = loader.run(codegen, clorus_codegen::CodeGen::ENTRY_POINT, |entry: EntryFunc| unsafe {
+        let returned = loader.run(codegen, clorus_codegen::CodeGen::ENTRY_POINT, |entry: EntryFunc| unsafe {
             entry(args_vec as *mut u8)
         })?;
+        result = clorus::load::Owned::new(returned as *mut clorus_runtime::value::Value).into_result()?;
         if debug {
             println!("   [DEBUG] -main returned successfully");
         }
@@ -844,29 +845,48 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         eprintln!("         Define (defn -main [& args] ...) to accept arguments");
     }
 
-    // An exception nothing caught ends the program with an error; any other
-    // result is printed readably, as by the compiled program's `main`.
-    if !last_result_ptr.is_null() {
-        let value = last_result_ptr as *mut clorus_runtime::value::Value;
-        if clorus_runtime::value::clorus_is_exception(value) {
-            let payload = clorus_runtime::value::clorus_exception_payload(value);
-            return Err(format!("Uncaught exception: {}", clorus::load::printed(payload)));
-        }
-        clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_print_value(value));
+    // The result is printed readably, as by the compiled program's `main`.
+    if !result.as_ptr().is_null() {
+        clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_print_value(result.as_ptr()));
     }
 
     Ok(())
 }
 
-pub fn repl(main_thread: bool) -> Result<(), String> {
-    // Create config with main_thread setting
-    let config = clorus_repl::ReplConfig {
-        main_thread,
-        ..Default::default()
+/// Start a REPL session: in a project, with its dependencies, and (unless
+/// CLORUS_REPL_NO_AUTO_LOAD is set) its entry namespace loaded and current,
+/// as `lein repl` starts in the main namespace. The REPL runs on the main
+/// thread, so code it runs can open GUI windows on macOS.
+fn with_repl_session(run: impl FnOnce(&mut clorus::program::Program) -> Result<(), String>) -> Result<(), String> {
+    let manifest = Manifest::find_in_current_dir().ok();
+    let (clip_packages, rust_ffi) = match &manifest {
+        Some(manifest) => (
+            crate::pack::load_clip_dependencies(manifest)?,
+            Some(crate::rust_ffi::RustFfiProcessor::process_dependencies(manifest, false)?),
+        ),
+        None => (Vec::new(), None),
     };
+    let context = inkwell::context::Context::create();
+    let mut session =
+        crate::session::Session::start(&context, manifest.as_ref(), &clip_packages, rust_ffi.as_ref(), false)?;
+    let auto_load = std::env::var("CLORUS_REPL_NO_AUTO_LOAD").map_or(true, |v| matches!(v.as_str(), "" | "0" | "false"));
+    if let Some(entry) = manifest.as_ref().and_then(|m| m.build.entry.clone()).filter(|_| auto_load) {
+        let program = &mut session.program;
+        let loaded = program.load_file(Path::new(&entry)).and_then(|namespace| {
+            let clorus::program::Program { codegen, loader, .. } = &mut *program;
+            loader.flush(codegen)?;
+            Ok(namespace)
+        });
+        match loaded {
+            Ok(namespace) => program.enter_namespace(&namespace),
+            Err(e) => eprintln!("Error loading {entry}: {e}"),
+        }
+    }
+    run(&mut session.program)
+}
 
-    // Direct library call - no process spawning
-    clorus_repl::run_with_config(config)
+pub fn repl() -> Result<(), String> {
+    with_repl_session(|program| clorus_repl::run(program, &clorus_repl::ReplConfig::default(), None))
 }
 
 pub fn replx(args: &[String]) -> Result<(), String> {
@@ -878,7 +898,6 @@ pub fn replx(args: &[String]) -> Result<(), String> {
             "--no-adapt" => config.enabled = false,
             "--warn" => config.level = clorus_replx::AdaptationLevel::Warn,
             "--silent" => config.level = clorus_replx::AdaptationLevel::Silent,
-            "--main-thread" => config.main_thread = true,
             "--no-gui-detach" => config.auto_detach_gui = false,
             other => {
                 eprintln!("Unknown replx option: {}", other);
@@ -888,8 +907,7 @@ pub fn replx(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Run extended REPL
-    clorus_replx::run_with_config(config)
+    with_repl_session(|program| clorus_replx::run(program, config))
 }
 
 

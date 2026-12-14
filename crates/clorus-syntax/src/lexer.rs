@@ -19,6 +19,10 @@ impl Span {
     }
 }
 
+/// How the lexer's errors for input that ends inside a string, character or
+/// regex literal begin.
+pub const UNTERMINATED: &str = "Unterminated";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
     // Delimiters
@@ -186,7 +190,7 @@ impl Lexer {
             }
         }
 
-        Err("Unterminated string".to_string())
+        Err(format!("{UNTERMINATED} string"))
     }
 
     /// Read a Clojure character literal.  The reader consumes one scalar for
@@ -197,7 +201,7 @@ impl Lexer {
         let start_col = self.column;
         self.advance(); // skip the leading backslash
 
-        let first = self.current_char().ok_or_else(|| "Unterminated character literal".to_string())?;
+        let first = self.current_char().ok_or_else(|| format!("{UNTERMINATED} character literal"))?;
         let mut spelling = String::new();
         spelling.push(first);
         self.advance();
@@ -262,7 +266,7 @@ impl Lexer {
                     result.push(next);
                     self.advance();
                 } else {
-                    return Err("Unterminated regex literal".to_string());
+                    return Err(format!("{UNTERMINATED} regex literal"));
                 }
                 continue;
             }
@@ -271,7 +275,7 @@ impl Lexer {
             self.advance();
         }
 
-        Err("Unterminated regex literal".to_string())
+        Err(format!("{UNTERMINATED} regex literal"))
     }
 
     fn read_number(&mut self) -> Token {

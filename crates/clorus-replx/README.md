@@ -56,20 +56,16 @@ cargo build --release -p clorus-replx
 ### Basic
 
 ```bash
-# Start extended REPL
-replx
-
-# With main-thread mode (for GUI on macOS)
-replx --main-thread
+# Start extended REPL (it runs on the main thread, so GUI code works on macOS)
+clorus replx
 ```
 
 ### Options
 
 ```bash
-replx [OPTIONS]
+clorus replx [OPTIONS]
 
 OPTIONS:
-  --main-thread     Run on main thread (for GUI on macOS)
   --no-adapt        Disable adaptive features
   --warn            Warn about issues but don't auto-fix
   --silent          Auto-adapt silently (no messages)

@@ -18,11 +18,14 @@ use clorus_syntax::reader::{FileNamespace, Form, Reader, Resolve};
 use clorus_syntax::{Expander, Expr, Parser};
 
 use crate::forms;
-use crate::load::Loader;
+use crate::load::{Loader, Owned};
 use crate::macroexpand::{self, Macros};
 
 /// The namespace the startup stdlib loads into, and core vars live in.
 const CORE_NAMESPACE: &str = "user";
+
+/// The namespace a REPL starts in.
+const REPL_NAMESPACE: &str = "user";
 
 /// A top-level form as loaded: analyzed, with its macros expanded.
 #[derive(Debug, Clone)]
@@ -51,12 +54,24 @@ pub struct Program<'ctx> {
     /// Namespace prefixes of packages that are already compiled.
     precompiled: HashSet<String>,
     forms: Vec<LoadedForm>,
+    /// Where REPL input is read and evaluated, kept from one input to the
+    /// next; made by the first `eval`.
+    repl: Option<ReplScope>,
+}
+
+/// The namespace REPL input is in: the reader's view of it (aliases,
+/// referred names) and the compiler's.
+struct ReplScope {
+    file: Rc<FileNamespace>,
+    namespace: NamespaceContext,
 }
 
 /// The vars defined so far, as syntax-quote qualifies symbols with them.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Vars {
     by_namespace: HashMap<String, HashSet<String>>,
+    /// The private ones (`defn-`, `^:private`), as `namespace/name`.
+    private: HashSet<String>,
     /// Core functions the compiler compiles itself.
     intrinsics: HashSet<&'static str>,
 }
@@ -84,7 +99,103 @@ impl<'ctx> Program<'ctx> {
             source_dirs,
             precompiled,
             forms: Vec::new(),
+            repl: None,
         })
+    }
+
+    /// Evaluate REPL input: each form in it is read, loaded and run in
+    /// turn, in the namespace the REPL is in (`user` at first, as `ns` and
+    /// `in-ns` leave it), and `each` gets its value. Stops at the first form
+    /// that fails to compile or throws.
+    pub fn eval(&mut self, source: &str, mut each: impl FnMut(&Owned)) -> Result<(), String> {
+        let tokens = Lexer::new(source).tokenize()?;
+        let scope = self.repl.get_or_insert_with(|| ReplScope {
+            file: Rc::new(FileNamespace::new(REPL_NAMESPACE)),
+            namespace: NamespaceContext::new(REPL_NAMESPACE),
+        });
+        let file = scope.file.clone();
+        self.codegen.set_namespace(scope.namespace.clone());
+        let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
+        let mut reader = Reader::new(tokens, &resolver);
+        let result = loop {
+            let form = match reader.read_top() {
+                Ok(Some(form)) => form,
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            };
+            match self.eval_form(&form, &file) {
+                Ok(value) => each(&value),
+                Err(e) => break Err(e),
+            }
+        };
+        let namespace = self.codegen.get_namespace().clone();
+        if let Some(scope) = self.repl.as_mut() {
+            scope.namespace = namespace;
+        }
+        result
+    }
+
+    /// Load and run one REPL form. A form that fails to compile leaves no
+    /// trace: its code, the vars and macros it would define, the namespaces
+    /// it began to load and the aliases it read are all forgotten, so the
+    /// session goes on as before it. (A form that compiled and then threw
+    /// has run, as in Clojure: what it did stays done.)
+    fn eval_form(&mut self, form: &Form, file: &Rc<FileNamespace>) -> Result<Owned, String> {
+        // Run what is pending first, so the form compiles into a module of
+        // its own that a rollback can discard.
+        self.loader.flush(&mut self.codegen)?;
+        let checkpoint = self.codegen.checkpoint()?;
+        let file_before = FileNamespace::clone(file);
+        let vars_before = self.vars.borrow().clone();
+        let (macros_before, loaded_before, forms_before) = (self.macros.clone(), self.loaded.clone(), self.forms.len());
+
+        file.observe(form);
+        match self.load_form(Path::new("REPL"), 0, form, file) {
+            Ok(()) => self.loader.flush(&mut self.codegen),
+            Err(e) => {
+                self.codegen.rollback(checkpoint);
+                self.loader.discard_pending();
+                file.restore(&file_before);
+                *self.vars.borrow_mut() = vars_before;
+                self.macros = macros_before;
+                self.loaded = loaded_before;
+                self.forms.truncate(forms_before);
+                self.loading.clear();
+                Err(e)
+            }
+        }
+    }
+
+    /// The namespace REPL input is evaluated in.
+    pub fn repl_namespace(&self) -> String {
+        self.repl.as_ref().map(|scope| scope.file.namespace()).unwrap_or_else(|| REPL_NAMESPACE.to_string())
+    }
+
+    /// Start the REPL in `namespace` (a loaded program's), as if by
+    /// `(ns namespace)`.
+    pub fn enter_namespace(&mut self, namespace: &str) {
+        self.repl = Some(ReplScope {
+            file: Rc::new(FileNamespace::new(namespace)),
+            namespace: NamespaceContext::new(namespace),
+        });
+    }
+
+    /// The names a REPL completes: core vars, and the REPL namespace's own
+    /// and referred ones.
+    pub fn var_names(&self) -> Vec<String> {
+        let vars = self.vars.borrow();
+        let namespace = self.repl_namespace();
+        let mut names: Vec<String> = [CORE_NAMESPACE, namespace.as_str()]
+            .iter()
+            .filter_map(|ns| vars.by_namespace.get(*ns))
+            .flatten()
+            .cloned()
+            .chain(vars.intrinsics.iter().map(|name| name.to_string()))
+            .chain(self.macros.iter().filter_map(|name| name.rsplit_once('/').map(|(_, short)| short.to_string())))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Load the startup stdlib into the core namespace.
@@ -111,8 +222,9 @@ impl<'ctx> Program<'ctx> {
     /// Load `path`. With `namespace`, its forms load into that namespace
     /// whatever its `ns` form says. Returns the namespace the file ends in.
     fn load_path(&mut self, path: &Path, namespace: Option<&str>) -> Result<String, String> {
-        let source = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-        let tokens = Lexer::new(&source).tokenize().map_err(|e| format!("Parse error in {}: {e}", path.display()))?;
+        let shown = self.shown_path(path);
+        let source = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {shown}: {e}"))?;
+        let tokens = Lexer::new(&source).tokenize().map_err(|e| format!("Parse error in {shown}: {e}"))?;
 
         let saved = self.codegen.get_namespace().clone();
         self.codegen.set_namespace(NamespaceContext::new(namespace.unwrap_or(CORE_NAMESPACE)));
@@ -126,7 +238,7 @@ impl<'ctx> Program<'ctx> {
             let form = match reader.read_top() {
                 Ok(Some(form)) => form,
                 Ok(None) => break Ok(file.namespace()),
-                Err(e) => break Err(format!("Parse error in {}: {e}", path.display())),
+                Err(e) => break Err(format!("Parse error in {shown}: {e}")),
             };
             if namespace.is_some() && is_ns_form(&form) {
                 index += 1;
@@ -134,7 +246,7 @@ impl<'ctx> Program<'ctx> {
             }
             file.observe(&form);
             if let Err(e) = self.load_form(path, index, &form, &file) {
-                break Err(format!("{}, form {} {}: {e}", path.display(), index + 1, summary(&form)));
+                break Err(format!("{shown}, form {} {}: {e}", index + 1, summary(&form)));
             }
             index += 1;
         };
@@ -152,18 +264,29 @@ impl<'ctx> Program<'ctx> {
         };
         let expanded = macroexpand::expand_all(form, &mut host)?;
         let (expanded, defined_macro) = defmacro_as_function(expanded, &file.namespace());
+        self.check_private_access(&expanded, file)?;
 
         let mut tokens = Vec::new();
         expanded.to_tokens(&mut tokens);
         tokens.push(Token::Eof(Span::dummy()));
-        for expr in Parser::new(tokens).parse()? {
+        for mut expr in Parser::new(tokens).parse()? {
             for module in required_namespaces(&expr) {
                 self.require(&module)?;
             }
+            self.refer_all(&mut expr, file);
+            // A namespace an `ns` form makes is loaded, as Clojure's `ns`
+            // adds it to *loaded-libs*: requiring it does not look for a file.
+            if let Expr::Ns { name, .. } = &expr {
+                self.loaded.insert(name.clone());
+            }
             let expr = self.builtins.expand_form(&expr);
-            if let Some(name) = defined_name(&expr) {
+            if let Some((name, private)) = defined_name(&expr) {
                 let namespace = self.codegen.get_namespace().current.clone();
-                self.vars.borrow_mut().by_namespace.entry(namespace).or_default().insert(name);
+                let mut vars = self.vars.borrow_mut();
+                if private {
+                    vars.private.insert(format!("{namespace}/{name}"));
+                }
+                vars.by_namespace.entry(namespace).or_default().insert(name);
             }
             let namespace = self.codegen.get_namespace().clone();
             self.loader.load(&mut self.codegen, &expr)?;
@@ -173,6 +296,71 @@ impl<'ctx> Program<'ctx> {
             self.macros.insert(name);
         }
         Ok(())
+    }
+
+    /// Clojure's rule that code reaches another namespace's private var
+    /// only through the var itself (`#'ns/name`): a qualified symbol naming
+    /// one anywhere else in `form` (fully expanded) is an error.
+    fn check_private_access(&self, form: &Form, file: &FileNamespace) -> Result<(), String> {
+        match form {
+            Form::Symbol(symbol) => {
+                let Some((prefix, name)) = symbol.split_once('/').filter(|(p, n)| !p.is_empty() && !n.is_empty()) else {
+                    return Ok(());
+                };
+                let namespace = file.alias(prefix).unwrap_or_else(|| clorus_syntax::parser::canonical_namespace(prefix));
+                if namespace != file.namespace() && self.vars.borrow().private.contains(&format!("{namespace}/{name}")) {
+                    return Err(format!("var: #'{namespace}/{name} is not public"));
+                }
+                Ok(())
+            }
+            Form::List(items) => match items.first() {
+                Some(Form::Symbol(head)) if matches!(head.rsplit('/').next(), Some("quote" | "var")) => Ok(()),
+                _ => items.iter().try_for_each(|item| self.check_private_access(item, file)),
+            },
+            Form::Vector(items) | Form::Set(items) => items.iter().try_for_each(|item| self.check_private_access(item, file)),
+            Form::Map(entries) => entries.iter().try_for_each(|(key, value)| {
+                self.check_private_access(key, file)?;
+                self.check_private_access(value, file)
+            }),
+            Form::Meta { form, .. } => self.check_private_access(form, file),
+            _ => Ok(()),
+        }
+    }
+
+    /// Make `:refer :all` in `expr`'s require specs the list of the public
+    /// vars each namespace defines (loaded by now), as Clojure refers them,
+    /// and tell the reader of `file` about them.
+    fn refer_all(&self, expr: &mut Expr, file: &FileNamespace) {
+        let specs = match expr {
+            Expr::Ns { requires, .. } => requires,
+            Expr::Require { specs } => specs,
+            _ => return,
+        };
+        let vars = self.vars.borrow();
+        for spec in specs.iter_mut().filter(|spec| spec.refer_all) {
+            let mut public: Vec<&String> = vars
+                .by_namespace
+                .get(&spec.module)
+                .into_iter()
+                .flatten()
+                .filter(|name| !vars.private.contains(&format!("{}/{name}", spec.module)))
+                .collect();
+            public.sort();
+            for name in public {
+                file.refer(name, &spec.module);
+                if !spec.refer.contains(name) {
+                    spec.refer.push(name.clone());
+                }
+            }
+            spec.refer_all = false;
+        }
+    }
+
+    /// `path` as messages show it: relative to the project, when it is in it.
+    fn shown_path(&self, path: &Path) -> String {
+        let absolute = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let root = self.project_root.canonicalize().unwrap_or_else(|_| self.project_root.clone());
+        absolute.strip_prefix(&root).unwrap_or(path).display().to_string()
     }
 
     /// Load the namespace `namespace`, unless it is loaded, being loaded, or
@@ -229,7 +417,7 @@ impl Macros for MacroHost<'_, '_> {
         candidates.into_iter().find(|name| self.macros.contains(name))
     }
 
-    fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: &[String]) -> Result<Form, String> {
+    fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: Option<&[String]>) -> Result<Form, String> {
         // The macro, and what it uses, run before it can.
         self.loader.flush(self.codegen)?;
         let (namespace, short) = name.rsplit_once('/').expect("macro names are qualified");
@@ -240,8 +428,12 @@ impl Macros for MacroHost<'_, '_> {
             .filter(|f| !f.is_null())
             .ok_or_else(|| format!("macro {name} is not defined yet"))?;
 
-        // (macro &form &env args...); &env maps each local to nil.
-        let env = Form::Map(locals.iter().map(|l| (Form::Symbol(l.clone()), Form::Nil)).collect());
+        // (macro &form &env args...); &env maps each local to nil, and is
+        // nil itself where no local is bound.
+        let env = match locals {
+            Some(locals) => Form::Map(locals.iter().map(|l| (Form::Symbol(l.clone()), Form::Nil)).collect()),
+            None => Form::Nil,
+        };
         let values: Vec<*mut Value> =
             [form, &env].into_iter().chain(args).map(forms::to_value).collect();
         let result = clorus_runtime::function::clorus_function_call(function, values.as_ptr(), values.len() as i32);
@@ -393,10 +585,16 @@ fn required_namespaces(expr: &Expr) -> Vec<String> {
     }
 }
 
-/// The var a top-level form defines, if it defines one by name.
-fn defined_name(expr: &Expr) -> Option<String> {
+/// The var a top-level form defines, if it defines one by name, and
+/// whether it is private.
+fn defined_name(expr: &Expr) -> Option<(String, bool)> {
     match expr {
-        Expr::Def { name, .. } | Expr::Defn { name, .. } | Expr::DefnMulti { name, .. } => Some(name.clone()),
+        Expr::Def { name, metadata, .. } | Expr::Defn { name, metadata, .. } | Expr::DefnMulti { name, metadata, .. } => {
+            let private = metadata.iter().flatten().any(|(key, value)| {
+                *key == Expr::Keyword("private".into()) && !matches!(value, Expr::Bool(false) | Expr::Nil)
+            });
+            Some((name.clone(), private))
+        }
         _ => None,
     }
 }

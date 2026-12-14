@@ -60,18 +60,7 @@ impl<'ctx> CodeGen<'ctx> {
         // `if`/`and`/`or` treat as truthy, so a base-case check like
         // `(if ks (recurse) (done))` never took the "done" branch.
         if values.is_empty() {
-            let nil_fn = self
-                .module
-                .get_function("clorus_value_nil")
-                .ok_or("clorus_value_nil not declared")?;
-            return Ok(self
-                .builder
-                .build_call(nil_fn, &[], "rest_vec_nil")
-                .unwrap()
-                .try_as_basic_value()
-                .left()
-                .unwrap()
-                .into_pointer_value());
+            return self.nil_value();
         }
 
         let vector_empty_fn = self

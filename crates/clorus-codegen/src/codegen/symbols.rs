@@ -60,7 +60,7 @@ impl Named for GlobalValue<'_> {
 
 /// Definitions by Clorus name, each handed out as seen from the current
 /// module.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Symbols<V> {
     entries: HashMap<String, V>,
 }

@@ -107,14 +107,10 @@ enum Command {
         workspace: bool,
     },
     /// Start an interactive REPL
-    Repl {
-        /// Run on main thread (for GUI on macOS)
-        #[arg(long = "main-thread")]
-        main_thread: bool,
-    },
+    Repl,
     /// Start extended REPL (smart, adaptive)
     Replx {
-        /// --main-thread, --warn, --silent, --no-adapt, --no-gui-detach
+        /// --warn, --silent, --no-adapt, --no-gui-detach
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -192,7 +188,7 @@ fn main() -> ExitCode {
                 commands::clean()
             }
         }
-        Command::Repl { main_thread } => commands::repl(main_thread),
+        Command::Repl => commands::repl(),
         Command::Replx { args } => commands::replx(&args),
         Command::Pack { workspace, output } => {
             if workspace {

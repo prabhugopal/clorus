@@ -13,9 +13,9 @@ pub trait Macros {
     /// The qualified name of the macro `symbol` names here, if it names one.
     fn resolve(&self, symbol: &str) -> Option<String>;
     /// Run the macro `name` on its call `form` (`args` are its arguments;
-    /// `locals` the names bound where it is called, its `&env`) and return
-    /// the form it expands to.
-    fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: &[String]) -> Result<Form, String>;
+    /// `locals` the names bound where it is called, its `&env`, `None` when
+    /// there are none) and return the form it expands to.
+    fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: Option<&[String]>) -> Result<Form, String>;
     /// One step of the built-in macro `form` calls (`when`, `->`, ...), or
     /// `None` if it calls none.
     fn expand_builtin(&mut self, form: &Form) -> Result<Option<Form>, String>;
@@ -44,6 +44,7 @@ pub fn expand_once(form: &Form, macros: &mut dyn Macros) -> Result<Form, String>
     Ok(expander.once(form, &Locals::default())?.unwrap_or_else(|| form.clone()))
 }
 
+/// The locals bound where a form is.
 #[derive(Clone, Default)]
 struct Locals(HashSet<String>);
 
@@ -55,6 +56,15 @@ impl Locals {
     }
     fn contains(&self, name: &str) -> bool {
         self.0.contains(name)
+    }
+    /// The locals as a macro's `&env` lists them, sorted; `None` when there
+    /// are none, where Clojure's `&env` is nil.
+    fn env(&self) -> Option<Vec<String>> {
+        (!self.0.is_empty()).then(|| {
+            let mut names: Vec<String> = self.0.iter().cloned().collect();
+            names.sort();
+            names
+        })
     }
 }
 
@@ -71,11 +81,7 @@ impl Expander<'_> {
             return Ok(None);
         }
         match self.macros.resolve(head) {
-            Some(name) => {
-                let mut env: Vec<String> = locals.0.iter().cloned().collect();
-                env.sort();
-                self.macros.expand(&name, form, &items[1..], &env).map(Some)
-            }
+            Some(name) => self.macros.expand(&name, form, &items[1..], locals.env().as_deref()).map(Some),
             None => Ok(None),
         }
     }
@@ -426,7 +432,7 @@ mod tests {
         fn resolve(&self, symbol: &str) -> Option<String> {
             matches!(symbol, "unless" | "twice").then(|| format!("user/{symbol}"))
         }
-        fn expand(&mut self, name: &str, _form: &Form, args: &[Form], _locals: &[String]) -> Result<Form, String> {
+        fn expand(&mut self, name: &str, _form: &Form, args: &[Form], _locals: Option<&[String]>) -> Result<Form, String> {
             let s = |n: &str| Form::Symbol(n.into());
             Ok(match name {
                 "user/unless" => Form::List(vec![s("if"), args[0].clone(), Form::Nil, args[1].clone()]),

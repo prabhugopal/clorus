@@ -57,12 +57,12 @@ pub trait Resolve {
 /// made, followed as its forms are read (`ns`, `require`), for resolving
 /// `::k` and `alias/x`. Other symbols it does not resolve; a loader that
 /// knows the namespaces' vars wraps it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FileNamespace {
     state: std::cell::RefCell<NamespaceState>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct NamespaceState {
     name: String,
     aliases: HashMap<String, String>,
@@ -119,6 +119,16 @@ impl FileNamespace {
             }
             _ => {}
         }
+    }
+
+    /// Refer `symbol` from `namespace`, as `:refer :all` does for each var.
+    pub fn refer(&self, symbol: &str, namespace: &str) {
+        self.state.borrow_mut().refers.insert(symbol.to_string(), namespace.to_string());
+    }
+
+    /// Go back to what `earlier` (a clone of this one) knew.
+    pub fn restore(&self, earlier: &FileNamespace) {
+        *self.state.borrow_mut() = earlier.state.borrow().clone();
     }
 
     /// The namespace `symbol` was referred from, if it was.
@@ -214,6 +224,28 @@ fn analyzed_head(symbol: &str) -> Option<&str> {
 }
 
 /// Read every top-level form of `source`.
+/// How the reader's errors for input that ends inside a form begin.
+pub const EOF_WHILE_READING: &str = "EOF while reading";
+
+/// Whether `source` ends inside an unfinished form (an open list, vector,
+/// map or set, a string, or a reader macro waiting for its form), so a REPL
+/// reads another line before evaluating it.
+pub fn needs_more_input(source: &str) -> bool {
+    let tokens = match Lexer::new(source).tokenize() {
+        Ok(tokens) => tokens,
+        Err(e) => return e.starts_with(crate::lexer::UNTERMINATED),
+    };
+    let file = FileNamespace::new("user");
+    let mut reader = Reader::new(tokens, &file);
+    loop {
+        match reader.read_top() {
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(e) => return e.starts_with(EOF_WHILE_READING),
+        }
+    }
+}
+
 pub fn read_all(source: &str, resolver: &dyn Resolve) -> Result<Vec<Form>, String> {
     let tokens = Lexer::new(source).tokenize()?;
     let mut reader = Reader::new(tokens, resolver);
@@ -253,7 +285,7 @@ impl<'r> Reader<'r> {
     }
 
     fn next(&mut self) -> Result<Token, String> {
-        let token = self.peek().cloned().ok_or("EOF while reading")?;
+        let token = self.peek().cloned().ok_or(EOF_WHILE_READING)?;
         self.position += 1;
         Ok(token)
     }
@@ -288,7 +320,7 @@ impl<'r> Reader<'r> {
         let mut forms = Vec::new();
         loop {
             match self.peek() {
-                None => return Err(format!("EOF while reading {what}")),
+                None => return Err(format!("{EOF_WHILE_READING} {what}")),
                 Some(t) if close(t) => {
                     self.position += 1;
                     return Ok(forms);
@@ -373,7 +405,7 @@ impl<'r> Reader<'r> {
                     Form::Tagged { tag, form: Box::new(form) }
                 }
             }
-            Token::Eof(_) => return Err("EOF while reading".into()),
+            Token::Eof(_) => return Err(EOF_WHILE_READING.into()),
         };
         Ok(Read::Form(form))
     }
@@ -928,4 +960,17 @@ mod tests {
         let direct = crate::parse_str("(defn f [x] (let [y (* x 2)] {:y y}))").unwrap();
         assert_eq!(from_forms, direct);
     }
+
+    #[test]
+    fn needs_more_input_only_inside_an_unfinished_form() {
+        use super::needs_more_input;
+        for unfinished in ["(+ 1", "[1 2", "{:a", "#{1", "\"abc", "(f \"x)", "'", "@", "(let [x 1]\n  (inc x)"] {
+            assert!(needs_more_input(unfinished), "{unfinished:?} is unfinished");
+        }
+        for whole in ["", "1", "(+ 1 2)", "(f) (g", "; comment", ")", "(f))"] {
+            let expected = whole == "(f) (g";
+            assert_eq!(needs_more_input(whole), expected, "{whole:?}");
+        }
+    }
+
 }

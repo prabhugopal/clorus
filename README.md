@@ -27,13 +27,8 @@ cd clorus
 cargo build --release
 ```
 
-This builds the workspace, including:
-
-| Binary | Crate | Purpose |
-|---|---|---|
-| `clorus` | `clorus-cli` | Main CLI: project scaffolding, build, run, REPL, packaging |
-| `repl-dev` | `clorus-repl` | Standalone development REPL |
-| `replx` | `clorus-replx` | Extended/adaptive REPL |
+This builds the `clorus` binary (crate `clorus-cli`): project scaffolding,
+build, run, the REPL and packaging.
 
 Put `target/release` on your `PATH`, or install to `~/.clorus`:
 
@@ -141,8 +136,8 @@ clorus/
 │   ├── clorus-macros/    # Rust proc-macros used internally
 │   ├── clorus/           # Library crate re-exporting the pipeline
 │   ├── clorus-cli/       # `clorus` binary
-│   ├── clorus-repl/      # `repl-dev` binary
-│   └── clorus-replx/     # `replx` binary
+│   ├── clorus-repl/      # The REPL (`clorus repl`)
+│   └── clorus-replx/     # The adaptive REPL (`clorus replx`)
 ├── stdlib/clorus/        # Standard library written in Clorus itself
 ├── examples/
 ├── tests/

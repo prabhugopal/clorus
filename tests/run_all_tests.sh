@@ -228,103 +228,36 @@ run_category() {
 }
 
 run_repl_regressions() {
-    echo -e "\n${BLUE}5. REPL REGRESSION TESTS${NC}"
+    echo -e "\n${BLUE}5. REPL TRANSCRIPT TESTS${NC}"
 
-    local repl_output_file="/tmp/clorus_repl_regression.log"
+    # Each tests/repl/NAME.in is fed to `clorus repl` (from tests/repl, so its
+    # src/ fixtures can be required); its output must be NAME.out exactly.
     local clorus_bin_abs
     clorus_bin_abs="$(cd "$(dirname "$CLORUS_BIN")" && pwd)/$(basename "$CLORUS_BIN")"
     local clorus_home_for_tests
     clorus_home_for_tests="$(cd "$(dirname "$clorus_bin_abs")/../.." && pwd)"
-    local mode
+    local repl_dir input name expected actual
+    repl_dir="$(cd "$TEST_DIR/repl" && pwd)"
 
-    for mode in $CLORUS_TEST_ENGINES; do
-        printf "%-50s" "Testing repl/core-map-defmacro [$mode]..."
-
-        if [ "$mode" = "legacy" ]; then
-            # REPL exercises JIT path; legacy mode is not applicable here.
-            echo -e "${YELLOW}⚠ SKIP${NC}"
-            ((SKIPPED+=1))
-            continue
-        fi
-
-        # Formerly skipped here on Linux: this exact script used to segfault
-        # in JIT mode on Linux only (never macOS), when the clorus-core
-        # dylib isn't pre-installed. Root-caused via live interactive gdb:
-        # MCJIT-emitted calls to `clorus-runtime`'s statically-linked
-        # `extern "C" clorus_*` functions were resolved via dlsym-style
-        # process symbol lookup, which on ELF/Linux only searches the
-        # dynamic symbol table (.dynsym) -- and by default a normal
-        # (non-cdylib) executable's own global symbols are never added
-        # there. Every runtime call therefore resolved to a NULL address,
-        # which LLVM silently baked in as a literal `movabs $0x0, %rax;
-        # call *%rax` -- a guaranteed segfault on the very first such call.
-        # Fixed by linking the `clorus`/`repl-dev`/`replx` binaries with
-        # `-rdynamic` (see crates/clorus-cli/build.rs et al.), which exports
-        # their own global symbols into .dynsym so JIT-time symbol
-        # resolution can actually find them. macOS's Mach-O/dyld already
-        # exposes a PIE executable's symbols this way, which is why this
-        # never reproduced there. This test now runs unconditionally.
-
-        # Pipe scripted input to REPL and validate key behaviors:
-        # - defmacro returns var-ish symbol name
-        # - macro expansion has usable env form
-        # - core map is callable
-        if (
-            cd /tmp && cat <<'EOF' | CLORUS_HOME="$clorus_home_for_tests" CLORUS_REPL_NO_AUTO_LOAD=1 CLORUS_REPL_LOAD_STDLIB=1 "$clorus_bin_abs" repl > "$repl_output_file" 2>&1
-(defmacro show-env [] &env)
-(show-env)
-(map #(* % 2) [1 2 3 4])
-(map (constantly 9) [1 2 3])
-(filter odd? [1 2 3 4 5])
-(take 3 [10 20 30 40])
-(drop 2 [10 20 30 40])
-(set [1 2 3 1])
-(vec '(1 2 3))
-(some (fn [x] (if (= x 2) :found nil)) [1 2 3])
-(find {:a nil} :a)
-(seq [1 2 3])
-(map-indexed (fn [i x] (+ i x)) [10 10 10])
-(keep-indexed (fn [i x] (if (even? i) x nil)) [10 20 30 40])
-(into [] (map inc [1 2 3]))
-(transduce (take 2) conj [] [1 2 3])
-(let [take-nth-fn take-nth] (take-nth-fn 2 [0 1 2 3]))
-(let [transduce-fn transduce] (transduce-fn (map identity) conj [] [1 2]))
-:q
-EOF
-        )
-        then
-            :
-        else
-            echo -e "${RED}✗ FAIL${NC}"
-            ((FAILED+=1))
-            echo "  File: repl/core-map-defmacro (mode=$mode, reason=repl-exit-nonzero)" >> test_failures.log
-            continue
-        fi
-
-        if grep -qE "#'.+/show-env" "$repl_output_file" \
-            && grep -Fq "(2 4 6 8)" "$repl_output_file" \
-            && grep -Fq "(9 9 9)" "$repl_output_file" \
-            && grep -Fq "(1 3 5)" "$repl_output_file" \
-            && grep -Fq "(10 20 30)" "$repl_output_file" \
-            && grep -Fq "(30 40)" "$repl_output_file" \
-            && grep -Fq "#{1 2 3}" "$repl_output_file" \
-            && grep -Fq "[2 3 4]" "$repl_output_file" \
-            && grep -Fq "[1 2]" "$repl_output_file" \
-            && grep -Fq ":found" "$repl_output_file" \
-            && grep -Fq ":a" "$repl_output_file" \
-            && grep -Fq "(1 2 3)" "$repl_output_file" \
-            && grep -Fq "(10 11 12)" "$repl_output_file" \
-            && grep -Fq "(10 30)" "$repl_output_file" \
-            && grep -Fq "(0 2)" "$repl_output_file" \
-            && grep -Fq "[1 2]" "$repl_output_file" \
-            && ! grep -qE "(Undefined function: (map|set|vec|some|find|seq|map-indexed|keep-indexed|into|transduce|take-nth)|Attempted to call null as function)" "$repl_output_file"; then
+    for input in "$repl_dir"/*.in; do
+        name=$(basename "$input" .in)
+        expected="${input%.in}.out"
+        actual=$(mktemp "/tmp/clorus-repl-$name.XXXXXX")
+        printf "%-50s" "Testing repl/$name..."
+        (cd "$repl_dir" && CLORUS_HOME="$clorus_home_for_tests" CLORUS_REPL_NO_AUTO_LOAD=1 \
+            $TIMEOUT_CMD "$clorus_bin_abs" repl < "$input" > "$actual" 2>&1)
+        local code=$?
+        if [ $code -eq 0 ] && diff -u "$expected" "$actual" > /dev/null; then
             echo -e "${GREEN}✓ PASS${NC}"
             ((PASSED+=1))
+            rm -f "$actual"
         else
             echo -e "${RED}✗ FAIL${NC}"
             ((FAILED+=1))
-            echo "  File: repl/core-map-defmacro (mode=$mode)" >> test_failures.log
-            echo "  Output: $repl_output_file" >> test_failures.log
+            {
+                echo "  File: repl/$name (exit $code)"
+                diff -u "$expected" "$actual" | head -40
+            } >> test_failures.log
         fi
     done
 }

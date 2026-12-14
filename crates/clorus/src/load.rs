@@ -9,6 +9,7 @@
 //! this keeps a program to a few modules rather than one per form.
 
 use clorus_codegen::CodeGen;
+use clorus_runtime::value::Value;
 use clorus_syntax::Expr;
 use inkwell::execution_engine::ExecutionEngine;
 use inkwell::module::Module;
@@ -57,20 +58,22 @@ impl<'ctx> Loader<'ctx> {
         Ok(())
     }
 
+    /// Forget the forms compiled since the last flush without running them
+    /// (their code was discarded; see `CodeGen::rollback`).
+    pub fn discard_pending(&mut self) {
+        self.pending.clear();
+    }
+
     /// Add what has been compiled since the last flush to the session and
     /// run the pending forms in order. Returns what the last of them
-    /// evaluates to (a `Value*`; null when none was pending).
-    pub fn flush(&mut self, codegen: &mut CodeGen<'ctx>) -> Result<*mut u8, String> {
+    /// evaluates to (nil when none was pending). An exception no form caught
+    /// ends the load, as in Clojure.
+    pub fn flush(&mut self, codegen: &mut CodeGen<'ctx>) -> Result<Owned, String> {
         self.add_pending(codegen)?;
-        let mut result = std::ptr::null_mut();
+        let mut result = Owned::new(std::ptr::null_mut());
         for symbol in std::mem::take(&mut self.pending) {
-            result = self.call(&symbol, |form: unsafe extern "C" fn() -> *mut u8| unsafe { form() })?;
-            // An exception no form caught ends the load, as in Clojure.
-            let value = result as *mut clorus_runtime::value::Value;
-            if clorus_runtime::value::clorus_is_exception(value) {
-                let payload = clorus_runtime::value::clorus_exception_payload(value);
-                return Err(format!("Uncaught exception: {}", printed(payload)));
-            }
+            let value = self.call(&symbol, |form: unsafe extern "C" fn() -> *mut u8| unsafe { form() })?;
+            result = Owned::new(value as *mut Value).into_result()?;
         }
         Ok(result)
     }
@@ -149,6 +152,37 @@ impl<'ctx> Loader<'ctx> {
         } else {
             Err(format!("JIT: no definition for external function(s): {}", unresolved.join(", ")))
         }
+    }
+}
+
+/// A value compiled code returned, which this holds a reference to and
+/// releases when dropped.
+pub struct Owned(*mut Value);
+
+impl Owned {
+    /// Take the reference to `value` the caller holds (null is nil).
+    pub fn new(value: *mut Value) -> Self {
+        Owned(value)
+    }
+
+    pub fn as_ptr(&self) -> *mut Value {
+        self.0
+    }
+
+    /// The value, or an error naming the exception it is (one nothing
+    /// caught).
+    pub fn into_result(self) -> Result<Owned, String> {
+        if clorus_runtime::value::clorus_is_exception(self.0) {
+            let payload = clorus_runtime::value::clorus_exception_payload(self.0);
+            return Err(format!("Uncaught exception: {}", printed(payload)));
+        }
+        Ok(self)
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        clorus_runtime::value::clorus_release(self.0);
     }
 }
 

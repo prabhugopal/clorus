@@ -14,9 +14,6 @@ pub mod load;
 pub mod macroexpand;
 pub mod program;
 
-// Module system
-pub mod module_loader;
-pub mod namespace;
 pub mod toolchain;
 
 // Re-export syntax
@@ -25,10 +22,6 @@ pub use clorus_syntax::{ast, lexer, parser, parse, parse_and_expand, expand_macr
 // Re-export codegen
 pub use clorus_codegen::{codegen, CodeGen};
 pub use clorus_codegen::codegen::{RustLibrary, RustFunction, RustParam};
-
-// Re-export module system
-pub use module_loader::ModuleLoader;
-pub use namespace::NamespaceContext;
 
 // Re-export inkwell for convenience
 pub use inkwell;

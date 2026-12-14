@@ -237,8 +237,8 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
             "()" => {
-                // Void return - return nil (0.0)
-                Ok(self.box_number(self.context.f64_type().const_float(0.0)))
+                // A void function returns nil.
+                self.nil_value()
             }
             "*mut u8" | "*const u8" => {
                 // Box pointer return value
@@ -462,18 +462,7 @@ impl<'ctx> CodeGen<'ctx> {
             .unwrap();
 
         self.builder.position_at_end(none_bb);
-        let nil_fn = self
-            .module
-            .get_function("clorus_value_nil")
-            .ok_or("clorus_value_nil not declared")?;
-        let nil_val = self
-            .builder
-            .build_call(nil_fn, &[], "opt_ret_nil")
-            .unwrap()
-            .try_as_basic_value()
-            .left()
-            .unwrap()
-            .into_pointer_value();
+        let nil_val = self.nil_value()?;
         self.builder.build_unconditional_branch(merge_bb).unwrap();
         let none_bb_end = self.builder.get_insert_block().unwrap();
 
