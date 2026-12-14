@@ -21,7 +21,14 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
 
         // Build a fresh map from every entry except the removed key. Since
         // ClorusHashMap::assoc is persistent, this never touches map_ptr.
-        let mut new_map = ClorusHashMap::empty();
+        // As in Clojure, removing a declared field of a record leaves a
+        // plain map; removing any other key keeps the record.
+        let type_info = (*map_ptr).type_info().filter(|t| {
+            let field = (*key).header().tag() == ValueTag::Keyword
+                && t.fields.iter().any(|f| f == (*key).as_keyword());
+            !(t.kind == crate::map::TypeKind::Record && field)
+        });
+        let mut new_map = ClorusHashMap::empty_typed(type_info.cloned());
         for (k, v) in (*map_ptr).entries_iter() {
             if !crate::value::clorus_equals(k, key) {
                 let next = ClorusHashMap::assoc(new_map, k, v);
@@ -77,46 +84,6 @@ pub extern "C" fn clorus_map_vals(map_val: *mut Value) -> *mut Value {
         }
 
         Value::from_ptr(ValueTag::Vector, vec as *mut u8)
-    }
-}
-
-/// Merge multiple maps together
-#[no_mangle]
-pub extern "C" fn clorus_map_merge(maps: *mut Value) -> *mut Value {
-    if maps.is_null() {
-        return crate::map::clorus_map_empty();
-    }
-
-    unsafe {
-        let mut result = ClorusHashMap::empty();
-
-        // Maps should be a vector of maps
-        if (*maps).header().tag() != ValueTag::Vector {
-            release_map(result);
-            return crate::map::clorus_map_empty();
-        }
-
-        let vec_ptr = (*maps).as_ptr() as *mut PersistentVector;
-        let count = (*vec_ptr).count();
-
-        for i in 0..count {
-            let map_val = PersistentVector::nth(vec_ptr, i);
-            if !map_val.is_null() && (*map_val).header().tag() == ValueTag::HashMap {
-                let map_ptr = (*map_val).as_ptr() as *mut ClorusHashMap;
-
-                // Copy all entries from this map (later maps' keys win, matching Clojure merge)
-                for (k, v) in (*map_ptr).entries_iter() {
-                    let next = ClorusHashMap::assoc(result, k, v);
-                    release_map(result);
-                    result = next;
-                }
-            }
-            if !map_val.is_null() {
-                crate::value::clorus_release(map_val);
-            }
-        }
-
-        Value::from_ptr(ValueTag::HashMap, result as *mut u8)
     }
 }
 

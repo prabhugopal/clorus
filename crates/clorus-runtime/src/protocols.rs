@@ -1,180 +1,359 @@
-/// Protocol dispatch runtime for Clorus
-/// Tracks which types implement which protocols for automatic method dispatch
+//! Protocols, as Clojure.
+//!
+//! An implementation is a function value registered under a method key
+//! (`"Protocol/method"`) and a type name. Calling a protocol method looks up
+//! the implementation for the first argument's type, walking its type
+//! chain (`Long`, then `Number`, then `Object`), and calls it with all the
+//! arguments. A `reify` value carries its own implementations, which are
+//! closures and so can capture locals.
+//!
+//! Built-in types are named by their Clojure class names without the
+//! package (`String`, `Long`); a record, `deftype` or `reify` by its
+//! namespace-qualified name (`user.Point`), kept in its map's `TypeInfo`.
 
+use crate::value::{clorus_release, clorus_retain, runtime_error, Value, ValueTag};
 use std::collections::HashMap;
-use std::sync::RwLock;
-use std::ffi::{CStr, c_char};
-use once_cell::sync::Lazy;
+use std::sync::{OnceLock, RwLock};
 
-/// Global protocol registry
-/// Maps (TypeName, ProtocolName, MethodName) -> FunctionPointer
-static PROTOCOL_REGISTRY: Lazy<RwLock<ProtocolRegistry>> = Lazy::new(|| {
-    RwLock::new(ProtocolRegistry::new())
-});
+/// A retained function value, shared between threads like every Value.
+struct Impl(*mut Value);
+unsafe impl Send for Impl {}
+unsafe impl Sync for Impl {}
 
-/// Protocol registry for type -> protocol -> method lookups
-pub struct ProtocolRegistry {
-    /// Maps (type_name, protocol_name, method_name) -> function pointer
-    methods: HashMap<(String, String, String), usize>,
+/// method key -> type name -> implementation
+type Registry = HashMap<String, HashMap<String, Impl>>;
+
+fn registry() -> &'static RwLock<Registry> {
+    static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-impl ProtocolRegistry {
-    pub fn new() -> Self {
-        ProtocolRegistry {
-            methods: HashMap::new(),
+use crate::map::{ClorusHashMap, TypeInfo, TypeKind};
+use std::sync::Arc;
+
+unsafe fn string_of(val: *mut Value) -> Option<&'static str> {
+    if val.is_null() || (*val).tag() != ValueTag::String {
+        return None;
+    }
+    // The string lives as long as `val`; callers use it while `val` is held.
+    Some(std::mem::transmute::<&str, &'static str>((*val).as_string()))
+}
+
+/// The type of a record, `deftype` or `reify` instance, borrowed for as
+/// long as `val` is held.
+pub(crate) unsafe fn type_info(val: *mut Value) -> Option<&'static TypeInfo> {
+    if val.is_null() || (*val).tag() != ValueTag::HashMap {
+        return None;
+    }
+    let map = (*val).as_ptr() as *mut ClorusHashMap;
+    (*map).type_info().map(|t| &*Arc::as_ptr(t))
+}
+
+/// The types `val` is an instance of, most specific first, as the classes
+/// and interfaces Clojure dispatches on.
+pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
+    if val.is_null() {
+        return vec!["nil"];
+    }
+    if let Some(t) = type_info(val) {
+        let name = t.name.as_str();
+        return match t.kind {
+            TypeKind::Record => vec![name, "IRecord", "IPersistentMap", "Associative", "Map", "Object"],
+            TypeKind::Type | TypeKind::Reify => vec![name, "Object"],
+        };
+    }
+    let builtin: &[&'static str] = match (*val).tag() {
+        ValueTag::Nil => return vec!["nil"],
+        ValueTag::Long => &["Long", "Number", "Comparable", "Object"],
+        ValueTag::Double => &["Double", "Number", "Comparable", "Object"],
+        ValueTag::Bool => &["Boolean", "Comparable", "Object"],
+        ValueTag::String => &["String", "CharSequence", "Comparable", "Object"],
+        ValueTag::Char => &["Character", "Comparable", "Object"],
+        ValueTag::Keyword => &["Keyword", "Named", "IFn", "Comparable", "Object"],
+        ValueTag::Symbol => &["Symbol", "Named", "IFn", "Comparable", "Object"],
+        ValueTag::Vector => &[
+            "PersistentVector", "IPersistentVector", "Sequential", "Associative", "IFn",
+            "Collection", "Object",
+        ],
+        ValueTag::List => &["PersistentList", "IPersistentList", "ISeq", "Sequential", "Collection", "Object"],
+        ValueTag::LazySeq => &["LazySeq", "ISeq", "Sequential", "Collection", "Object"],
+        ValueTag::SeqNode | ValueTag::VectorSeq => &["ISeq", "Sequential", "Collection", "Object"],
+        ValueTag::HashMap => &["PersistentHashMap", "IPersistentMap", "Associative", "Map", "IFn", "Object"],
+        ValueTag::HashSet => &["PersistentHashSet", "IPersistentSet", "Set", "IFn", "Collection", "Object"],
+        ValueTag::Function | ValueTag::MultiArityFunction => &["Fn", "IFn", "Object"],
+        ValueTag::Atom => &["Atom", "IDeref", "Object"],
+        ValueTag::Ref => &["Ref", "IDeref", "Object"],
+        ValueTag::Agent => &["Agent", "IDeref", "Object"],
+        ValueTag::Var => &["Var", "IDeref", "IFn", "Object"],
+        ValueTag::Channel => &["Channel", "Object"],
+        ValueTag::Exception => &["ExceptionInfo", "Throwable", "Object"],
+        ValueTag::OpaquePointer => &["OpaquePointer", "Object"],
+        ValueTag::Socket => &["Socket", "Object"],
+    };
+    builtin.to_vec()
+}
+
+/// The implementation of `key` for `val`, borrowed: the value's own
+/// (reify) methods first, then the registry along the type chain.
+/// A reify instance's own methods map, if `val` is one.
+unsafe fn own_methods(val: *mut Value) -> Option<*mut ClorusHashMap> {
+    let methods = type_info(val)?.methods;
+    if methods.is_null() || (*methods).tag() != ValueTag::HashMap {
+        return None;
+    }
+    Some((*methods).as_ptr() as *mut ClorusHashMap)
+}
+
+unsafe fn find_impl(key: &str, val: *mut Value) -> Option<*mut Value> {
+    if let Some(methods) = own_methods(val) {
+        let name = Value::string(key);
+        let found = (*methods).get_entry(name);
+        clorus_release(name);
+        if found.is_some() {
+            return found;
         }
     }
-
-    /// Register a protocol method implementation
-    pub fn register_method(
-        &mut self,
-        type_name: String,
-        protocol_name: String,
-        method_name: String,
-        fn_ptr: usize,
-    ) {
-        let key = (type_name, protocol_name, method_name);
-        self.methods.insert(key, fn_ptr);
-    }
-
-    /// Lookup a protocol method for a given type
-    pub fn lookup_method(
-        &self,
-        type_name: &str,
-        protocol_name: &str,
-        method_name: &str,
-    ) -> Option<usize> {
-        let key = (type_name.to_string(), protocol_name.to_string(), method_name.to_string());
-        self.methods.get(&key).copied()
-    }
-
-    /// Check whether a type has any method registered for a protocol.
-    pub fn type_satisfies_protocol(&self, type_name: &str, protocol_name: &str) -> bool {
-        self.methods.keys().any(|(ty, proto, _)| ty == type_name && proto == protocol_name)
-    }
+    let registry = registry().read().unwrap_or_else(|e| e.into_inner());
+    let by_type = registry.get(key)?;
+    type_chain(val).into_iter().find_map(|t| by_type.get(t).map(|f| f.0))
 }
 
-/// Register a protocol method implementation
-/// Called during compilation of deftype/extend-type
+unsafe fn items_of(coll: *mut Value) -> Vec<*mut Value> {
+    let count = crate::collections::clorus_count(coll);
+    (0..count).map(|i| crate::collections::clorus_nth(coll, i)).collect()
+}
+
+/// Register `implementation` (a function value) for `(protocol/method,
+/// type)`, replacing any earlier one, as re-extending does in Clojure.
+/// Borrows its arguments.
 #[no_mangle]
-pub extern "C" fn clorus_register_protocol_method(
-    type_name: *const c_char,
-    protocol_name: *const c_char,
-    method_name: *const c_char,
-    fn_ptr: usize,
-) {
+pub extern "C" fn clorus_protocol_extend(
+    key: *mut Value,
+    type_name: *mut Value,
+    implementation: *mut Value,
+) -> *mut Value {
     unsafe {
-        if type_name.is_null() || protocol_name.is_null() || method_name.is_null() {
-            eprintln!("ERROR: null pointer in clorus_register_protocol_method");
-            return;
+        let (Some(key), Some(type_name)) = (string_of(key), string_of(type_name)) else {
+            return runtime_error("protocol extend: method and type must be strings", Value::nil());
+        };
+        clorus_retain(implementation);
+        let mut registry = registry().write().unwrap_or_else(|e| e.into_inner());
+        let previous = registry
+            .entry(key.to_string())
+            .or_default()
+            .insert(type_name.to_string(), Impl(implementation));
+        drop(registry);
+        if let Some(previous) = previous {
+            clorus_release(previous.0);
         }
-
-        let type_str = match CStr::from_ptr(type_name).to_str() {
-            Ok(s) => s.to_string(),
-            Err(_) => {
-                eprintln!("ERROR: invalid UTF-8 in type_name");
-                return;
-            }
-        };
-
-        let protocol_str = match CStr::from_ptr(protocol_name).to_str() {
-            Ok(s) => s.to_string(),
-            Err(_) => {
-                eprintln!("ERROR: invalid UTF-8 in protocol_name");
-                return;
-            }
-        };
-
-        let method_str = match CStr::from_ptr(method_name).to_str() {
-            Ok(s) => s.to_string(),
-            Err(_) => {
-                eprintln!("ERROR: invalid UTF-8 in method_name");
-                return;
-            }
-        };
-
-        match PROTOCOL_REGISTRY.write() {
-            Ok(mut registry) => {
-                registry.register_method(type_str, protocol_str, method_str, fn_ptr);
-            }
-            Err(_) => {
-                eprintln!("ERROR: failed to acquire write lock on protocol registry");
-            }
-        }
+        Value::nil()
     }
 }
 
-/// Lookup a protocol method for a given type
-/// Returns function pointer or 0 if not found
+/// Call protocol method `key` ("Protocol/method") with the arguments in
+/// `args` (a sequential collection); the first is the dispatch value.
+/// Borrows its arguments.
 #[no_mangle]
-pub extern "C" fn clorus_lookup_protocol_method(
-    type_name: *const c_char,
-    protocol_name: *const c_char,
-    method_name: *const c_char,
-) -> usize {
+pub extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
-        if type_name.is_null() || protocol_name.is_null() || method_name.is_null() {
-            return 0;
-        }
-
-        let type_str = match CStr::from_ptr(type_name).to_str() {
-            Ok(s) => s,
-            Err(_) => return 0,
+        let Some(key) = string_of(key) else {
+            return runtime_error("protocol invoke: method key must be a string", Value::nil());
         };
-
-        let protocol_str = match CStr::from_ptr(protocol_name).to_str() {
-            Ok(s) => s,
-            Err(_) => return 0,
-        };
-
-        let method_str = match CStr::from_ptr(method_name).to_str() {
-            Ok(s) => s,
-            Err(_) => return 0,
-        };
-
-        match PROTOCOL_REGISTRY.read() {
-            Ok(registry) => {
-                let result = registry.lookup_method(type_str, protocol_str, method_str).unwrap_or(0);
-                if result == 0 {
-                    eprintln!("[PROTOCOL] Lookup FAILED: type='{}', protocol='{}', method='{}'", type_str, protocol_str, method_str);
+        let items = items_of(args);
+        let result = match items.first() {
+            None => runtime_error(&format!("Wrong number of args (0) passed to: {key}"), Value::nil()),
+            Some(&instance) => match find_impl(key, instance) {
+                Some(implementation) => crate::function::clorus_function_call(
+                    implementation,
+                    items.as_ptr(),
+                    items.len() as i32,
+                ),
+                None => {
+                    let (protocol, method) = key.split_once('/').unwrap_or(("", key));
+                    let class = type_chain(instance)[0];
+                    runtime_error(
+                        &format!(
+                            "No implementation of method: :{method} of protocol: {protocol} found for class: {class}"
+                        ),
+                        Value::nil(),
+                    )
                 }
-                result
-            }
-            Err(_) => 0,
+            },
+        };
+        for item in items {
+            clorus_release(item);
         }
+        result
     }
 }
 
-/// Check whether a type satisfies a protocol.
-/// Returns 1 when at least one protocol method is registered for (type, protocol), else 0.
+/// Does `val` satisfy `protocol` (a protocol name): is any method of it
+/// implemented for `val`'s type chain or by `val` itself?
 #[no_mangle]
-pub extern "C" fn clorus_protocol_satisfies_type_i32(
-    type_name: *const c_char,
-    protocol_name: *const c_char,
-) -> i32 {
+pub extern "C" fn clorus_protocol_satisfies(protocol: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
-        if type_name.is_null() || protocol_name.is_null() {
-            return 0;
+        let Some(protocol) = string_of(protocol) else {
+            return runtime_error("satisfies?: expected a protocol", Value::nil());
+        };
+        let prefix = format!("{protocol}/");
+        if let Some(methods) = own_methods(val) {
+            let own = (*methods)
+                .entries_iter()
+                .into_iter()
+                .any(|(k, _)| string_of(k).is_some_and(|k| k.starts_with(&prefix)));
+            if own {
+                return Value::boolean(true);
+            }
         }
+        let chain = type_chain(val);
+        let registry = registry().read().unwrap_or_else(|e| e.into_inner());
+        let found = registry
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .any(|(_, by_type)| chain.iter().any(|t| by_type.contains_key(*t)));
+        Value::boolean(found)
+    }
+}
 
-        let type_str = match CStr::from_ptr(type_name).to_str() {
-            Ok(s) => s,
-            Err(_) => return 0,
+/// Is `protocol` extended to the type named `type_name` (exactly)?
+#[no_mangle]
+pub extern "C" fn clorus_protocol_extends(protocol: *mut Value, type_name: *mut Value) -> *mut Value {
+    unsafe {
+        let (Some(protocol), Some(type_name)) = (string_of(protocol), string_of(type_name)) else {
+            return runtime_error("extends?: expected a protocol and a type", Value::nil());
         };
-        let protocol_str = match CStr::from_ptr(protocol_name).to_str() {
-            Ok(s) => s,
-            Err(_) => return 0,
-        };
+        let prefix = format!("{protocol}/");
+        let registry = registry().read().unwrap_or_else(|e| e.into_inner());
+        let found = registry
+            .iter()
+            .any(|(key, by_type)| key.starts_with(&prefix) && by_type.contains_key(type_name));
+        Value::boolean(found)
+    }
+}
 
-        match PROTOCOL_REGISTRY.read() {
-            Ok(registry) => {
-                if registry.type_satisfies_protocol(type_str, protocol_str) {
-                    1
-                } else {
-                    0
+/// The type name of `val`, as a string: its record or type name, or its
+/// Clojure class name without the package.
+#[no_mangle]
+pub extern "C" fn clorus_type_name(val: *mut Value) -> *mut Value {
+    unsafe {
+        if val.is_null() || (*val).tag() == ValueTag::Nil {
+            return Value::nil();
+        }
+        Value::string(type_chain(val)[0])
+    }
+}
+
+/// Is `val` an instance of the type named `type_name` (a string), counting
+/// the types it inherits from?
+#[no_mangle]
+pub extern "C" fn clorus_instance_of(type_name: *mut Value, val: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(type_name) = string_of(type_name) else {
+            return runtime_error("instance?: expected a type", Value::nil());
+        };
+        if val.is_null() || (*val).tag() == ValueTag::Nil {
+            return Value::boolean(false);
+        }
+        Value::boolean(type_chain(val).contains(&type_name))
+    }
+}
+
+/// A new type, as an empty instance of it: `kind` is `:record`, `:type` or
+/// `:reify`, `name` its qualified name, `fields` a vector of keywords and
+/// `methods` (reify only) a map of method key to function. Constructors
+/// merge field values into it. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_define_type(
+    kind: *mut Value,
+    name: *mut Value,
+    fields: *mut Value,
+    methods: *mut Value,
+) -> *mut Value {
+    unsafe {
+        let kind_name = (!kind.is_null() && (*kind).tag() == ValueTag::Keyword).then(|| (*kind).as_keyword());
+        let kind = match kind_name {
+            Some("record") => TypeKind::Record,
+            Some("type") => TypeKind::Type,
+            Some("reify") => TypeKind::Reify,
+            _ => return runtime_error("define type: kind must be :record, :type or :reify", Value::nil()),
+        };
+        let Some(name) = string_of(name) else {
+            return runtime_error("define type: name must be a string", Value::nil());
+        };
+        let mut field_names = Vec::new();
+        for field in items_of(fields) {
+            if !field.is_null() && (*field).tag() == ValueTag::Keyword {
+                field_names.push((*field).as_keyword().to_string());
+            }
+            clorus_release(field);
+        }
+        let methods = if methods.is_null() || (*methods).tag() == ValueTag::Nil {
+            std::ptr::null_mut()
+        } else {
+            clorus_retain(methods);
+            methods
+        };
+        let info = TypeInfo { name: name.to_string(), kind, fields: field_names, methods };
+        let map = ClorusHashMap::empty_typed(Some(Arc::new(info)));
+        Value::from_ptr(ValueTag::HashMap, map as *mut u8)
+    }
+}
+
+/// An instance of the type `prototype` (from `clorus_define_type`): each
+/// declared field from `fields` (nil when absent), then `fields`' other
+/// entries. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(info) = type_info(prototype) else {
+            return runtime_error("new instance: not a type", Value::nil());
+        };
+        let proto_map = (*prototype).as_ptr() as *mut ClorusHashMap;
+        (*proto_map).retain();
+        let mut map = proto_map;
+        let source = (!fields.is_null() && (*fields).tag() == ValueTag::HashMap)
+            .then(|| (*fields).as_ptr() as *mut ClorusHashMap);
+        let mut put = |key: *mut Value, val: *mut Value| {
+            let next = ClorusHashMap::assoc(map, key, val);
+            crate::map::release_map(map);
+            map = next;
+        };
+        for field in &info.fields {
+            let key = Value::keyword(field);
+            let val = source.and_then(|m| (*m).get_entry(key)).unwrap_or(std::ptr::null_mut());
+            if val.is_null() {
+                let nil = Value::nil();
+                put(key, nil);
+                clorus_release(nil);
+            } else {
+                put(key, val);
+            }
+            clorus_release(key);
+        }
+        if let Some(source) = source {
+            for (key, val) in (*source).entries_iter() {
+                let declared = (*key).tag() == ValueTag::Keyword && info.fields.iter().any(|f| f == (*key).as_keyword());
+                if !declared {
+                    put(key, val);
                 }
             }
-            Err(_) => 0,
+        }
+        Value::from_ptr(ValueTag::HashMap, map as *mut u8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_type_chains() {
+        unsafe {
+            let n = Value::long(1);
+            assert_eq!(type_chain(n)[..2], ["Long", "Number"]);
+            clorus_release(n);
+            assert_eq!(type_chain(std::ptr::null_mut()), vec!["nil"]);
         }
     }
+
 }

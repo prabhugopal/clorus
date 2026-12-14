@@ -7,7 +7,8 @@
 //! protocol methods into plain symbol bindings over `nth`, `nthnext` and
 //! `get`, so the code generator only ever binds symbols.
 
-use crate::ast::{CatchClause, Expr, FunctionArity, Pattern, ProtocolMethodImpl};
+use crate::protocols;
+use crate::ast::{CatchClause, Expr, FunctionArity, Pattern};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ---------------------------------------------------------------------------
@@ -332,11 +333,6 @@ fn lower_arity(arity: FunctionArity) -> FunctionArity {
     FunctionArity { params, rest_param: arity.rest_param, body }
 }
 
-fn lower_method(method: ProtocolMethodImpl) -> ProtocolMethodImpl {
-    let (params, body) = lower_params(method.params, *method.body);
-    ProtocolMethodImpl { name: method.name, params, body }
-}
-
 fn lower_box(expr: Box<Expr>) -> Box<Expr> {
     Box::new(lower(*expr))
 }
@@ -368,7 +364,6 @@ pub fn lower(expr: Expr) -> Expr {
         | Expr::Use { .. }
         | Expr::Ns { .. }
         | Expr::Require { .. }
-        | Expr::Defprotocol { .. }
         // Quoted forms are data, not code.
         | Expr::Quote { .. } => expr,
 
@@ -460,31 +455,25 @@ pub fn lower(expr: Expr) -> Expr {
             let (params, body) = lower_params(params, *body);
             Expr::Defmethod { name, dispatch_value: lower_box(dispatch_value), params, body }
         }
-        Expr::Defrecord { name, fields, protocols } => Expr::Defrecord {
-            name,
-            fields,
-            protocols: protocols
-                .into_iter()
-                .map(|(protocol, methods)| (protocol, methods.into_iter().map(lower_method).collect()))
-                .collect(),
+        // Protocols become plain definitions and runtime calls.
+        Expr::Defprotocol { name, methods } => lower(protocols::defprotocol(&name, &methods)),
+        Expr::Defrecord { name, fields, protocols: impls } => Expr::Do {
+            exprs: lower_all(protocols::define_type(protocols::TypeKind::Record, &name, &fields, &impls)),
         },
-        Expr::Deftype { name, fields, protocols } => Expr::Deftype {
-            name,
-            fields,
-            protocols: protocols
-                .into_iter()
-                .map(|(protocol, methods)| (protocol, methods.into_iter().map(lower_method).collect()))
-                .collect(),
+        Expr::Deftype { name, fields, protocols: impls } => Expr::Do {
+            exprs: lower_all(protocols::define_type(protocols::TypeKind::Type, &name, &fields, &impls)),
         },
-        Expr::ExtendType { type_name, protocol_name, methods } => Expr::ExtendType {
-            type_name,
-            protocol_name,
-            methods: methods.into_iter().map(lower_method).collect(),
-        },
+        Expr::ExtendType { type_name, protocol_name, methods } => {
+            lower(Expr::Do { exprs: protocols::extend(&type_name, &protocol_name, &methods, None) })
+        }
         // Macro bodies run in the expander, which has finished by now.
         Expr::Defmacro { .. } => expr,
 
-        Expr::Call { func, args } => Expr::Call { func, args: lower_all(args) },
+        Expr::Call { func, args } => match protocols::lower_call(&func, args) {
+            Ok(Expr::Call { func: same, args }) if same == func => Expr::Call { func, args: lower_all(args) },
+            Ok(rewritten) => lower(rewritten),
+            Err(message) => Expr::Call { func: "throw".to_string(), args: vec![Expr::String(message)] },
+        },
         Expr::If { condition, then_branch, else_branch } => Expr::If {
             condition: lower_box(condition),
             then_branch: lower_box(then_branch),

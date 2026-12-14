@@ -1207,7 +1207,13 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
             entries.sort();
             let rendered: Vec<String> =
                 entries.into_iter().map(|(k, v)| format!("{k} {v}")).collect();
-            format!("{{{}}}", rendered.join(", "))
+            match (*map_ptr).type_info() {
+                None => format!("{{{}}}", rendered.join(", ")),
+                Some(t) if t.kind == crate::map::TypeKind::Record => {
+                    format!("#{}{{{}}}", t.name, rendered.join(", "))
+                }
+                Some(t) => format!("#object[{}]", t.name),
+            }
         }
         ValueTag::HashSet => {
             let set_ptr = (*val).as_ptr() as *mut crate::set::ClorusHashSet;

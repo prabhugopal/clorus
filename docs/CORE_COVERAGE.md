@@ -8,9 +8,9 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 285 |
-| Missing, to implement | 314 |
-| Missing, JVM-only (excluded) | 80 |
+| Present in Clorus | 291 |
+| Missing, to implement | 310 |
+| Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
 cases run against JVM Clojure (see `tests/parity/`). Known defects in
@@ -49,17 +49,17 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `*ns*` `*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `all-ns` `alter-var-root` `bound-fn` `bound-fn*` `bound?` `create-ns` `defonce` `defn-` `definline` `eval` `find-keyword` `find-ns` `find-var` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-aliases` `ns-imports` `ns-interns` `ns-map` `ns-name` `ns-publics` `ns-refers` `ns-resolve` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `resolve` `special-symbol?` `test` `the-ns` `thread-bound?` `var-get` `var-set` `var?` `with-bindings` `with-bindings*` `with-local-vars` `with-redefs` `with-redefs-fn` `clojure-version`
 
-### Identity, types and keywords (23)
+### Identity, types and keywords (21)
 
-`type` `ident?` `qualified-ident?` `qualified-keyword?` `qualified-symbol?` `simple-ident?` `simple-keyword?` `simple-symbol?` `ifn?` `record?` `uuid?` `parse-uuid` `random-uuid` `uri?` `inst?` `inst-ms` `inst-ms*` `Inst` `default-data-readers` `tagged-literal` `tagged-literal?` `reader-conditional` `reader-conditional?`
+`ident?` `qualified-ident?` `qualified-keyword?` `qualified-symbol?` `simple-ident?` `simple-keyword?` `simple-symbol?` `ifn?` `uuid?` `parse-uuid` `random-uuid` `uri?` `inst?` `inst-ms` `inst-ms*` `Inst` `default-data-readers` `tagged-literal` `tagged-literal?` `reader-conditional` `reader-conditional?`
 
 ### Reader and evaluation strings (5)
 
 `read` `read-string` `read+string` `unquote` `unquote-splicing`
 
-### Functions and control (9)
+### Functions and control (7)
 
-`memoize` `time` `extend` `extend-protocol` `extenders` `make-hierarchy` `remove-all-methods` `reify` `Throwable->map`
+`memoize` `time` `extend` `extenders` `make-hierarchy` `remove-all-methods` `Throwable->map`
 
 ### Taps and files (6)
 
@@ -74,7 +74,7 @@ These name Java classes, JVM compilation or JVM-specific machinery, and
 have no meaning in a native language. Typed arrays are *not* excluded:
 they are listed above, backed by native buffers.
 
-- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `accessor` `add-classpath` `bases` `bean` `cast` `class` `class?` `construct-proxy` `create-struct` `defstruct` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `import` `init-proxy` `instance?` `iterator-seq` `memfn` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `struct` `struct-map` `supers` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
+- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `accessor` `add-classpath` `bases` `bean` `cast` `class?` `construct-proxy` `create-struct` `defstruct` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `import` `init-proxy` `iterator-seq` `memfn` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `struct` `struct-map` `supers` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
 - **JVM compilation and class loading:** `*allow-unresolved-vars*` `*compile-files*` `*compile-path*` `*compiler-options*` `*fn-loader*` `*source-path*` `*use-context-classloader*` `*verbose-defrecords*` `*warn-on-reflection*` `compile` `with-loading-context` `load-reader`
 - **Chunked sequences (a JVM performance detail):** `chunk` `chunk-append` `chunk-buffer` `chunk-cons` `chunk-first` `chunk-next` `chunk-rest` `chunked-seq?`
 - **Java streams and executors:** `stream-into!` `stream-reduce!` `stream-seq!` `stream-transduce!` `set-agent-send-executor!` `set-agent-send-off-executor!` `send-via`
@@ -90,3 +90,7 @@ they are listed above, backed by native buffers.
 - Recursion deeper than the native stack aborts the process; Clojure
   throws a catchable `StackOverflowError`.
 - The JIT prints the final value in Rust debug form (`=> Keyword(:ok)`).
+- Protocol implementations are keyed by the protocol's short name, and a
+  multimethod's dispatch function by the method's name without its
+  namespace: two protocols or multimethods of the same name in different
+  namespaces share them. Clojure keeps each in its own var.

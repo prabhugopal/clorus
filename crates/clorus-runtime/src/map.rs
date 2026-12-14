@@ -11,6 +11,7 @@
 /// if their hashes still collide once all 64 hash bits are exhausted (13
 /// levels), they fall back to a small linear collision bucket.
 
+use std::sync::Arc;
 use crate::value::Value;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -329,15 +330,66 @@ pub struct ClorusHashMap {
     refcount: AtomicU64,
     count: u64,
     root: *mut MapNode,
+    /// Set for an instance of a record, a `deftype` or a `reify`: the map
+    /// holds its fields; the type is not one of its entries.
+    type_info: Option<Arc<TypeInfo>>,
+}
+
+/// What kind of user-defined type a typed map is an instance of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeKind {
+    /// `defrecord`: a map with a type.
+    Record,
+    /// `deftype`: an object with fields, not a map.
+    Type,
+    /// `reify`: an object whose methods are its own.
+    Reify,
+}
+
+/// The type of a typed map, shared by every map derived from it.
+pub struct TypeInfo {
+    /// Namespace-qualified name, as Clojure names the class: `user.Point`.
+    pub name: String,
+    pub kind: TypeKind,
+    /// Declared fields, as keyword names.
+    pub fields: Vec<String>,
+    /// `reify` only: method key -> function (a map Value, retained).
+    pub methods: *mut Value,
+}
+
+unsafe impl Send for TypeInfo {}
+unsafe impl Sync for TypeInfo {}
+
+impl Drop for TypeInfo {
+    fn drop(&mut self) {
+        if !self.methods.is_null() {
+            unsafe { crate::value::clorus_release(self.methods) };
+        }
+    }
 }
 
 impl ClorusHashMap {
     pub fn empty() -> *mut Self {
+        Self::empty_typed(None)
+    }
+
+    /// An empty map of the given type (`None`: a plain map).
+    pub fn empty_typed(type_info: Option<Arc<TypeInfo>>) -> *mut Self {
         Box::into_raw(Box::new(ClorusHashMap {
             refcount: AtomicU64::new(1),
             count: 0,
             root: null_mut(),
+            type_info,
         }))
+    }
+
+    pub fn type_info(&self) -> Option<&Arc<TypeInfo>> {
+        self.type_info.as_ref()
+    }
+
+    /// Another reference to this map.
+    pub fn retain(&self) {
+        self.refcount.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Return a new map with `key` associated to `val`. Does not modify
@@ -356,6 +408,7 @@ impl ClorusHashMap {
             refcount: AtomicU64::new(1),
             count: new_count,
             root: new_root,
+            type_info: map_ref.type_info.clone(),
         }))
     }
 

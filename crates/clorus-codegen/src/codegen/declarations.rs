@@ -289,7 +289,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_map_dissoc", 2);
         self.declare_value_fn("clorus_map_keys", 1);
         self.declare_value_fn("clorus_map_vals", 1);
-        self.declare_value_fn("clorus_map_merge", 1);
         self.declare_value_fn("clorus_map_get_in", 2);
         self.declare_value_fn("clorus_map_get_in_or", 3);
         self.declare_value_fn("clorus_map_assoc_in", 3);
@@ -372,45 +371,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.module
             .add_function("clorus_string_data", string_data_type, None);
 
-        // ===== Protocol Dispatch =====
-        // clorus_register_protocol_method(type_name: *const c_char, protocol_name: *const c_char,
-        //                                  method_name: *const c_char, fn_ptr: usize) -> void
-        let register_proto_type = self.context.void_type().fn_type(
-            &[
-                i8_ptr_type.into(),             // type_name
-                i8_ptr_type.into(),             // protocol_name
-                i8_ptr_type.into(),             // method_name
-                self.context.i64_type().into(), // fn_ptr
-            ],
-            false,
-        );
-        self.module
-            .add_function("clorus_register_protocol_method", register_proto_type, None);
-
-        // clorus_lookup_protocol_method(type_name: *const c_char, protocol_name: *const c_char,
-        //                                method_name: *const c_char) -> usize
-        let lookup_proto_type = self.context.i64_type().fn_type(
-            &[
-                i8_ptr_type.into(), // type_name
-                i8_ptr_type.into(), // protocol_name
-                i8_ptr_type.into(), // method_name
-            ],
-            false,
-        );
-        self.module
-            .add_function("clorus_lookup_protocol_method", lookup_proto_type, None);
-        let protocol_satisfies_type = self.context.i32_type().fn_type(
-            &[
-                i8_ptr_type.into(), // type_name
-                i8_ptr_type.into(), // protocol_name
-            ],
-            false,
-        );
-        self.module.add_function(
-            "clorus_protocol_satisfies_type_i32",
-            protocol_satisfies_type,
-            None,
-        );
         self.declare_value2_to_i32_fn("clorus_includes");
         self.declare_value2_to_i64_fn("clorus_compare_strings");
         self.declare_value2_to_i64_fn("clorus_compare_values");

@@ -1,59 +1,6 @@
 use super::*;
 
 impl<'ctx> CodeGen<'ctx> {
-    /// Extracts an instance's runtime type name (the same `:__type__` map
-    /// key real protocol method dispatch reads -- see the `Defprotocol`
-    /// dispatch codegen) as a C string pointer, for `satisfies?`/
-    /// `implements?`'s value-oriented argument. A value with no `:__type__`
-    /// (e.g. a plain map) yields a null C string, which
-    /// `clorus_protocol_satisfies_type_i32` safely treats as "no match".
-    fn extract_instance_type_cstr(
-        &mut self,
-        val: PointerValue<'ctx>,
-        keyword_fn: inkwell::values::FunctionValue<'ctx>,
-        map_get_fn: inkwell::values::FunctionValue<'ctx>,
-        string_data_fn: inkwell::values::FunctionValue<'ctx>,
-    ) -> Result<PointerValue<'ctx>, String> {
-        let type_key_str = self
-            .builder
-            .build_global_string_ptr("__type__", "satisfies_type_key")
-            .unwrap();
-        let type_key = self
-            .builder
-            .build_call(
-                keyword_fn,
-                &[type_key_str.as_pointer_value().into()],
-                "satisfies_type_key_kw",
-            )
-            .unwrap()
-            .try_as_basic_value()
-            .left()
-            .unwrap()
-            .into_pointer_value();
-
-        let type_val = self
-            .builder
-            .build_call(
-                map_get_fn,
-                &[val.into(), type_key.into()],
-                "satisfies_type_val",
-            )
-            .unwrap()
-            .try_as_basic_value()
-            .left()
-            .unwrap()
-            .into_pointer_value();
-
-        Ok(self
-            .builder
-            .build_call(string_data_fn, &[type_val.into()], "satisfies_type_cstr")
-            .unwrap()
-            .try_as_basic_value()
-            .left()
-            .unwrap()
-            .into_pointer_value())
-    }
-
     /// Helper: compile string expression to C string pointer.
     /// Handles both string literals and values that evaluate to strings.
     pub(super) fn compile_string_to_ptr(
@@ -81,6 +28,13 @@ impl<'ctx> CodeGen<'ctx> {
     ) -> Result<PointerValue<'ctx>, String> {
         if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
             return self.compile_runtime_primitive(func, runtime_name, arity, args);
+        }
+        if func == Self::NS_NAME_PRIMITIVE {
+            if !args.is_empty() {
+                return Err(format!("{func} takes no arguments"));
+            }
+            let prefix = clorus_syntax::protocols::munge(&self.namespace.current);
+            return self.compile_expr(&Expr::String(prefix));
         }
         if func == "lazy-seq" {
             if args.is_empty() {
@@ -172,133 +126,6 @@ impl<'ctx> CodeGen<'ctx> {
 
         if func == "isa?" {
             return self.compile_binary_predicate_call("isa?", "clorus_isa_i32", args);
-        }
-
-        if func == "satisfies?" || func == "extends?" || func == "implements?" {
-            if args.len() != 2 {
-                return Err(format!(
-                    "{} requires 2 arguments: protocol, type-or-value",
-                    func
-                ));
-            }
-
-            let protocol_name_raw = match &args[0] {
-                Expr::Symbol(s) | Expr::String(s) | Expr::Keyword(s) => s.clone(),
-                _ => {
-                    return Err(format!(
-                        "{} requires a protocol symbol/string/keyword as first argument",
-                        func
-                    ));
-                }
-            };
-            let protocol_name = protocol_name_raw
-                .split('/')
-                .last()
-                .unwrap_or(&protocol_name_raw)
-                .to_string();
-
-            let keyword_fn = self
-                .module
-                .get_function("clorus_keyword")
-                .ok_or("clorus_keyword not declared")?;
-            let map_get_fn = self
-                .module
-                .get_function("clorus_map_get")
-                .ok_or("clorus_map_get not declared")?;
-            let string_data_fn = self
-                .module
-                .get_function("clorus_string_data")
-                .ok_or("clorus_string_data not declared")?;
-            let satisfies_fn = self
-                .module
-                .get_function("clorus_protocol_satisfies_type_i32")
-                .ok_or("clorus_protocol_satisfies_type_i32 not declared")?;
-            let bool_fn = self
-                .module
-                .get_function("clorus_value_boolean")
-                .ok_or("clorus_value_boolean not declared")?;
-            // `extends?` takes a TYPE (a bare type-name symbol/string, e.g.
-            // `(extends? P QImpl)`/`(extends? P "QImpl")` -- QImpl itself
-            // isn't a bound value, only its `->QImpl` constructor is).
-            // `implements?`/`satisfies?` take a VALUE (an instance, e.g.
-            // `(satisfies? P ok)` where `ok` is a local bound to `(->QImpl
-            // 7)`) -- `satisfies?` additionally accepts a bare type name
-            // too, as a convenience. Both conventions can use a bare
-            // `Expr::Symbol` (`QImpl` vs `ok` are syntactically identical),
-            // so a literal string/keyword is always a type name, but a
-            // symbol must be resolved dynamically: try compiling it as an
-            // ordinary (bound) expression first -- an unbound name (like a
-            // deftype's own type name, which binds no variable) fails with
-            // "Undefined variable" and *never* emits any IR before that
-            // Err (checked: every branch up to that point is a table
-            // lookup), so falling back to treating its text as a literal
-            // type name on failure is safe.
-            let type_cstr = match &args[1] {
-                Expr::String(s) | Expr::Keyword(s) => {
-                    self.builder
-                        .build_global_string_ptr(s, "protocol_type_name")
-                        .unwrap()
-                        .as_pointer_value()
-                }
-                Expr::Symbol(s) => match self.compile_expr(&args[1]) {
-                    Ok(val) => self.extract_instance_type_cstr(
-                        val,
-                        keyword_fn,
-                        map_get_fn,
-                        string_data_fn,
-                    )?,
-                    Err(_) => {
-                        let ty_name = s.split('/').last().unwrap_or(s);
-                        self.builder
-                            .build_global_string_ptr(ty_name, "protocol_type_name")
-                            .unwrap()
-                            .as_pointer_value()
-                    }
-                },
-                _ => {
-                    let val = self.compile_expr(&args[1])?;
-                    self.extract_instance_type_cstr(val, keyword_fn, map_get_fn, string_data_fn)?
-                }
-            };
-
-            let protocol_name_str = self
-                .builder
-                .build_global_string_ptr(&protocol_name, "satisfies_protocol_name")
-                .unwrap();
-            let satisfies_i32 = self
-                .builder
-                .build_call(
-                    satisfies_fn,
-                    &[
-                        type_cstr.into(),
-                        protocol_name_str.as_pointer_value().into(),
-                    ],
-                    "satisfies_i32",
-                )
-                .unwrap()
-                .try_as_basic_value()
-                .left()
-                .unwrap()
-                .into_int_value();
-            let satisfies_bool = self
-                .builder
-                .build_int_compare(
-                    IntPredicate::NE,
-                    satisfies_i32,
-                    self.context.i32_type().const_zero(),
-                    "satisfies_bool",
-                )
-                .unwrap();
-
-            let boxed = self
-                .builder
-                .build_call(bool_fn, &[satisfies_bool.into()], "satisfies_boxed")
-                .unwrap()
-                .try_as_basic_value()
-                .left()
-                .unwrap()
-                .into_pointer_value();
-            return Ok(boxed);
         }
 
         match func {
@@ -2216,33 +2043,6 @@ impl<'ctx> CodeGen<'ctx> {
                 let result = self
                     .builder
                     .build_call(ensure_fn, &[ref_val.into()], "ensure_call")
-                    .unwrap();
-
-                Ok(result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
-
-            "merge" => {
-                // (merge m1 m2 ...): idiomatic variadic call. clorus_map_merge
-                // itself takes a single vector-of-maps argument (later maps'
-                // keys win), so pack the call-site args into one here rather
-                // than requiring callers to write (merge [m1 m2 ...]).
-                let mut map_values = Vec::with_capacity(args.len());
-                for arg in args {
-                    map_values.push(self.compile_expr(arg)?);
-                }
-                let maps_vec = self.build_rest_vector_from_values(&map_values)?;
-
-                let merge_fn = self
-                    .module
-                    .get_function("clorus_map_merge")
-                    .ok_or("clorus_map_merge not declared")?;
-                let result = self
-                    .builder
-                    .build_call(merge_fn, &[maps_vec.into()], "merge_call")
                     .unwrap();
 
                 Ok(result

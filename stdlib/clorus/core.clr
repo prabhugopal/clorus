@@ -594,6 +594,52 @@
 ;; trampoline - Mutual recursion in constant stack: calls f, and while the
 ;; result is a function, calls that. Functions return a thunk instead of
 ;; making the tail call: (defn ev? [n] (if (zero? n) true #(od? (dec n)))).
+;; Types and protocols. A protocol is a value naming itself; types are
+;; named by symbols, as Clojure names classes. The java.lang classes Clojure
+;; imports into every namespace are named the same way here.
+(def Object 'Object)
+(def String 'String)
+(def CharSequence 'CharSequence)
+(def Number 'Number)
+(def Long 'Long)
+(def Integer 'Integer)
+(def Double 'Double)
+(def Boolean 'Boolean)
+(def Character 'Character)
+(def Comparable 'Comparable)
+(def Throwable 'Throwable)
+
+(defn class
+  "The type of x, as a symbol; nil for nil."
+  [x]
+  (let [n (__clorus_type_name x)]
+    (when n (symbol n))))
+
+(defn type
+  "The :type in x's metadata, else its class."
+  [x]
+  (or (get (meta x) :type) (class x)))
+
+(defn instance?
+  "Is x an instance of type c, or of a type that inherits from it?"
+  [c x]
+  (__clorus_instance_of (name c) x))
+
+(defn record?
+  "Is x a record?"
+  [x]
+  (__clorus_instance_of "IRecord" x))
+
+(defn satisfies?
+  "Does x's type, or x itself, implement protocol?"
+  [protocol x]
+  (__clorus_protocol_satisfies (get protocol :__protocol__) x))
+
+(defn extends?
+  "Is protocol extended to type t?"
+  [protocol t]
+  (__clorus_protocol_extends (get protocol :__protocol__) (name t)))
+
 (defn trampoline
   ([f]
    (let [ret (f)]
@@ -995,18 +1041,12 @@
       (recur (disj result (first remaining))
              (rest remaining)))))
 
-(defn merge [& maps]
-  (loop [result {}
-         remaining maps]
-    (if (empty? remaining)
-      result
-      (let [m (first remaining)]
-        (if (nil? m)
-          (recur result (rest remaining))
-          (if (__clorus_is_map m)
-            (recur (reduce (fn [acc entry] (conj acc entry)) result m)
-                   (rest remaining))
-            (throw "merge expects maps or nil")))))))
+(defn merge
+  "The first map with the entries of the rest added; later keys win. Keeps
+  the first map's type (a record stays a record). nil when every map is nil."
+  [& maps]
+  (when (some identity maps)
+    (reduce (fn [acc m] (if (nil? m) acc (reduce conj (or acc {}) m))) maps)))
 
 ;; set - Return a hash set containing the distinct elements of coll.
 ;; This deliberately builds through public collection operations rather than a

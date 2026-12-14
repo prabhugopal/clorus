@@ -12,7 +12,6 @@ mod go_machine;
 mod multimethods;
 mod patterns;
 mod quotes;
-mod records;
 mod rust_library;
 mod rust_methods;
 #[cfg(test)]
@@ -145,7 +144,6 @@ pub struct CodeGen<'ctx> {
     expr_count: usize,
     /// Protocol methods for automatic dispatch
     /// Maps method_name -> (protocol_name, param_count)
-    protocol_methods: HashMap<String, (String, usize)>,
     /// Multimethod dispatch expressions by multimethod name
     multimethod_dispatch: HashMap<String, Expr>,
     /// Registered multimethod methods by multimethod name
@@ -220,7 +218,6 @@ impl<'ctx> CodeGen<'ctx> {
             compile_start: Instant::now(),
             compile_timeout: Duration::from_secs(60), // 60 second default timeout
             expr_count: 0,
-            protocol_methods: HashMap::new(),
             multimethod_dispatch: HashMap::new(),
             multimethod_methods: HashMap::new(),
             multimethod_preferences: HashMap::new(),
@@ -306,6 +303,15 @@ impl<'ctx> CodeGen<'ctx> {
     /// calls the named runtime function with its arguments and returns its
     /// result; nothing else is special about them. Add a row here (and the
     /// runtime function) rather than a hand-written compiler case.
+    /// Protocol and type forms are rewritten by `clorus_syntax::protocols`
+    /// before code generation; reaching one here is a compiler bug.
+    const UNLOWERED_PROTOCOLS: &'static str =
+        "internal error: protocol and type forms must be lowered before code generation";
+
+    /// `(__clorus_ns_class_prefix)`: the namespace being compiled, as
+    /// Clojure spells it in class names (`my-ns` -> `my_ns`).
+    pub(super) const NS_NAME_PRIMITIVE: &'static str = "__clorus_ns_class_prefix";
+
     pub(super) const RUNTIME_PRIMITIVES: &'static [(&'static str, &'static str, usize)] = &[
         // (args) -> readable forms joined by spaces: pr-str, pr, prn
         ("__clorus_pr_str", "clorus_pr_str_args", 1),
@@ -327,6 +333,16 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_bit_shift_left", "clorus_bit_shift_left", 2),
         ("__clorus_bit_shift_right", "clorus_bit_shift_right", 2),
         ("__clorus_unsigned_bit_shift_right", "clorus_unsigned_bit_shift_right", 2),
+        // Protocols (see clorus_syntax::protocols)
+        ("__clorus_protocol_extend", "clorus_protocol_extend", 3),
+        ("__clorus_protocol_invoke", "clorus_protocol_invoke", 2),
+        ("__clorus_protocol_satisfies", "clorus_protocol_satisfies", 2),
+        ("__clorus_protocol_extends", "clorus_protocol_extends", 2),
+        // Types: class, instance?
+        ("__clorus_type_name", "clorus_type_name", 1),
+        ("__clorus_instance_of", "clorus_instance_of", 2),
+        ("__clorus_define_type", "clorus_define_type", 4),
+        ("__clorus_new_instance", "clorus_new_instance", 2),
     ];
 
     pub(super) fn runtime_primitive(func: &str) -> Option<(&'static str, usize)> {
@@ -337,7 +353,7 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     fn is_core_function(&self, func: &str) -> bool {
-        if Self::runtime_primitive(func).is_some() {
+        if Self::runtime_primitive(func).is_some() || func == Self::NS_NAME_PRIMITIVE {
             return true;
         }
         const CORE_FUNCTIONS: &[&str] = &[
@@ -377,9 +393,6 @@ impl<'ctx> CodeGen<'ctx> {
             "ancestors",
             "descendants",
             // Protocol introspection
-            "satisfies?",
-            "extends?",
-            "implements?",
             // Agent operations
             "agent",
             "send",
@@ -478,7 +491,6 @@ impl<'ctx> CodeGen<'ctx> {
             "lazy-seq",
             "seq",
             // Collection helpers
-            "merge",
             "get-in",
             "assoc-in",
             "update-in",
@@ -3357,479 +3369,11 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(self.box_number(self.context.f64_type().const_float(0.0)))
             }
 
-            Expr::Defrecord {
-                name,
-                fields,
-                protocols,
-            } => {
-                // Defrecord combines constructor + optional inline protocol implementations
-                // 1. Generate constructor function: ->RecordName
-                self.generate_record_constructor(name, fields)?;
-
-                self.compile_inline_protocol_impls(name, fields, protocols)?;
-
-                // defrecord returns nil (like defn)
-                let nil_fn = self
-                    .module
-                    .get_function("clorus_value_nil")
-                    .ok_or("clorus_value_nil not declared")?;
-                let nil_val = self
-                    .builder
-                    .build_call(nil_fn, &[], "defrecord_nil")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                Ok(nil_val)
-            }
-
-            Expr::Defprotocol { name, methods } => {
-                // PHASE 5.1: Track protocol methods for automatic dispatch
-                // Store each method with its protocol name and parameter count
-                for method in methods {
-                    let param_count = method.params.len();
-                    self.protocol_methods
-                        .insert(method.name.clone(), (name.clone(), param_count));
-                }
-
-                // Generate dispatch functions for each protocol method
-                // These allow cross-module calls like coral-ui.core.protocols/measure
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-
-                for method in methods {
-                    // Generate function name using current namespace (same logic as defn)
-                    let func_name = if self.namespace.current == "user" {
-                        format!("clorus_{}", method.name.replace('-', "_"))
-                    } else {
-                        Self::qualified_symbol(&self.namespace.current, &method.name)
-                    };
-
-                    // Skip if already defined (from forward declaration or previous protocol)
-                    if self.functions.contains_key(&func_name) {
-                        continue;
-                    }
-
-                    // Create parameter types (all Value*, plus env)
-                    let param_count = method.params.len();
-                    let mut param_types: Vec<_> =
-                        (0..param_count).map(|_| value_ptr_type.into()).collect();
-                    param_types.push(value_ptr_type.into()); // env parameter
-
-                    let fn_type = value_ptr_type.fn_type(&param_types, false);
-                    let function = self.module.add_function(&func_name, fn_type, None);
-                    self.functions.insert(func_name.clone(), function);
-
-                    // Save state
-                    let saved_vars = self.variables.clone();
-                    let saved_block = self.builder.get_insert_block();
-
-                    // Create entry block and generate dispatch logic
-                    let entry = self.context.append_basic_block(function, "entry");
-                    self.builder.position_at_end(entry);
-                    self.variables.clear();
-
-                    // Generate the dispatch logic (same as in compile_expr for protocol calls)
-                    // Get the first parameter (the instance)
-                    let instance = function.get_nth_param(0).unwrap().into_pointer_value();
-
-                    // Extract __type__ from first argument
-                    let map_get_fn = self
-                        .module
-                        .get_function("clorus_map_get")
-                        .ok_or("clorus_map_get not declared")?;
-
-                    let keyword_fn = self
-                        .module
-                        .get_function("clorus_keyword")
-                        .ok_or("clorus_keyword not declared")?;
-                    let type_keyword_str = self
-                        .builder
-                        .build_global_string_ptr("__type__", "proto_dispatch_type_keyword")
-                        .unwrap();
-                    let type_keyword = self
-                        .builder
-                        .build_call(
-                            keyword_fn,
-                            &[type_keyword_str.as_pointer_value().into()],
-                            "proto_dispatch_type_kw",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    let type_name_val = self
-                        .builder
-                        .build_call(
-                            map_get_fn,
-                            &[instance.into(), type_keyword.into()],
-                            "proto_dispatch_type_name",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Get string data from Value*
-                    let str_data_fn = self
-                        .module
-                        .get_function("clorus_string_data")
-                        .ok_or("clorus_string_data not declared")?;
-                    let type_name_cstr = self
-                        .builder
-                        .build_call(
-                            str_data_fn,
-                            &[type_name_val.into()],
-                            "proto_dispatch_type_cstr",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Lookup protocol method
-                    let lookup_fn = self
-                        .module
-                        .get_function("clorus_lookup_protocol_method")
-                        .ok_or("clorus_lookup_protocol_method not declared")?;
-
-                    let protocol_name_str = self
-                        .builder
-                        .build_global_string_ptr(name, "proto_dispatch_proto")
-                        .unwrap();
-                    let method_name_str = self
-                        .builder
-                        .build_global_string_ptr(&method.name, "proto_dispatch_method")
-                        .unwrap();
-
-                    let fn_ptr_int = self
-                        .builder
-                        .build_call(
-                            lookup_fn,
-                            &[
-                                type_name_cstr.into(),
-                                protocol_name_str.as_pointer_value().into(),
-                                method_name_str.as_pointer_value().into(),
-                            ],
-                            "proto_dispatch_fn_ptr",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_int_value();
-
-                    // Check if method was found
-                    let zero = self.context.i64_type().const_zero();
-                    let found = self
-                        .builder
-                        .build_int_compare(
-                            IntPredicate::NE,
-                            fn_ptr_int,
-                            zero,
-                            "proto_dispatch_found",
-                        )
-                        .unwrap();
-
-                    let found_block = self
-                        .context
-                        .append_basic_block(function, "proto_dispatch_found");
-                    let not_found_block = self
-                        .context
-                        .append_basic_block(function, "proto_dispatch_not_found");
-                    let continue_block = self
-                        .context
-                        .append_basic_block(function, "proto_dispatch_continue");
-
-                    self.builder
-                        .build_conditional_branch(found, found_block, not_found_block)
-                        .unwrap();
-
-                    // Found block: cast and call
-                    self.builder.position_at_end(found_block);
-
-                    let fn_ptr = self
-                        .builder
-                        .build_int_to_ptr(fn_ptr_int, value_ptr_type, "proto_dispatch_fn")
-                        .unwrap();
-
-                    let method_param_types: Vec<_> =
-                        (0..param_count).map(|_| value_ptr_type.into()).collect();
-                    let method_fn_type = value_ptr_type.fn_type(&method_param_types, false);
-
-                    let fn_ptr_typed = self
-                        .builder
-                        .build_pointer_cast(
-                            fn_ptr,
-                            method_fn_type.ptr_type(AddressSpace::default()),
-                            "proto_dispatch_fn_typed",
-                        )
-                        .unwrap();
-
-                    // Collect arguments (exclude env parameter)
-                    let arg_metadata: Vec<_> = (0..param_count)
-                        .map(|i| function.get_nth_param(i as u32).unwrap().into())
-                        .collect();
-
-                    let result = self
-                        .builder
-                        .build_indirect_call(
-                            method_fn_type,
-                            fn_ptr_typed,
-                            &arg_metadata,
-                            "proto_dispatch_result",
-                        )
-                        .unwrap();
-
-                    let result_val = result
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                    self.builder
-                        .build_unconditional_branch(continue_block)
-                        .unwrap();
-
-                    // Not found block: error
-                    self.builder.position_at_end(not_found_block);
-                    let error_msg = format!(
-                        "No implementation of protocol method {}.{} found for type",
-                        name, method.name
-                    );
-                    let error_str = self
-                        .builder
-                        .build_global_string_ptr(&error_msg, "proto_dispatch_error")
-                        .unwrap();
-
-                    let str_fn = self
-                        .module
-                        .get_function("clorus_value_string")
-                        .ok_or("clorus_value_string not declared")?;
-                    let error_val = self
-                        .builder
-                        .build_call(str_fn, &[error_str.as_pointer_value().into()], "error_val")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    let println_fn = self
-                        .module
-                        .get_function("clorus_println")
-                        .ok_or("clorus_println not declared")?;
-                    self.builder
-                        .build_call(println_fn, &[error_val.into()], "print_error")
-                        .unwrap();
-
-                    let nil_fn = self
-                        .module
-                        .get_function("clorus_value_nil")
-                        .ok_or("clorus_value_nil not declared")?;
-                    let error_result = self
-                        .builder
-                        .build_call(nil_fn, &[], "error_nil")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    self.builder
-                        .build_unconditional_branch(continue_block)
-                        .unwrap();
-
-                    // Continue block: merge results
-                    self.builder.position_at_end(continue_block);
-                    let phi = self
-                        .builder
-                        .build_phi(value_ptr_type, "proto_dispatch_phi")
-                        .unwrap();
-                    phi.add_incoming(&[
-                        (&result_val, found_block),
-                        (&error_result, not_found_block),
-                    ]);
-
-                    self.builder
-                        .build_return(Some(&phi.as_basic_value()))
-                        .unwrap();
-
-                    // Restore state
-                    self.variables = saved_vars;
-                    if let Some(block) = saved_block {
-                        self.builder.position_at_end(block);
-                    }
-                }
-
-                // Return nil for defprotocol form
-                let nil_fn = self
-                    .module
-                    .get_function("clorus_value_nil")
-                    .ok_or("clorus_value_nil not declared")?;
-                let nil_val = self
-                    .builder
-                    .build_call(nil_fn, &[], "defprotocol_nil")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                Ok(nil_val)
-            }
-
-            Expr::Deftype {
-                name,
-                fields,
-                protocols,
-            } => {
-                // Deftype combines defrecord + inline protocol implementations
-                // 1. Generate constructor using shared helper
-                self.generate_record_constructor(name, fields)?;
-
-                self.compile_inline_protocol_impls(name, fields, protocols)?;
-
-                // Return nil for the deftype form itself
-                let nil_fn = self
-                    .module
-                    .get_function("clorus_value_nil")
-                    .ok_or("clorus_value_nil not declared")?;
-                let nil_val = self
-                    .builder
-                    .build_call(nil_fn, &[], "deftype_nil")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                Ok(nil_val)
-            }
-
-            Expr::ExtendType {
-                type_name,
-                protocol_name,
-                methods,
-            } => {
-                // Generate functions for each protocol method implementation
-                // Function names are mangled: TypeName_ProtocolName_methodName
-                // Example: Point_Drawable_draw
-
-                // Extract protocol simple name (after / if qualified)
-                let protocol_simple_name: &str = if Self::is_qualified_name(protocol_name) {
-                    protocol_name.split('/').last().unwrap()
-                } else {
-                    protocol_name.as_str()
-                };
-
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-
-                for method in methods {
-                    // Generate mangled function name
-                    let func_name = format!("{}_{}_{}", type_name, protocol_name, method.name);
-
-                    // Create parameter types (all Value*)
-                    let param_types: Vec<_> = method
-                        .params
-                        .iter()
-                        .map(|_| value_ptr_type.into())
-                        .collect();
-
-                    let fn_type = value_ptr_type.fn_type(&param_types, false);
-                    let function = self.module.add_function(&func_name, fn_type, None);
-
-                    // Add to function table
-                    self.functions.insert(func_name.clone(), function);
-
-                    // Save current state
-                    let saved_vars = self.variables.clone();
-                    let saved_block = self.builder.get_insert_block();
-
-                    // Create entry block
-                    let entry = self.context.append_basic_block(function, "entry");
-                    self.builder.position_at_end(entry);
-
-                    // Clear variables for function scope
-                    self.variables.clear();
-
-                    // Bind parameters with destructuring support
-                    for (i, param_pattern) in method.params.iter().enumerate() {
-                        let param_val = function
-                            .get_nth_param(i as u32)
-                            .unwrap()
-                            .into_pointer_value();
-
-                        self.destructure_pattern(param_pattern, param_val)?;
-                    }
-
-                    // Compile method body
-                    let result = self.compile_expr(&method.body)?;
-                    self.builder.build_return(Some(&result)).unwrap();
-
-                    // Restore previous state
-                    self.variables = saved_vars.clone();
-                    if let Some(block) = saved_block {
-                        self.builder.position_at_end(block);
-                    }
-
-                    // PHASE 4.3: Register protocol method in runtime registry
-                    let register_fn = self
-                        .module
-                        .get_function("clorus_register_protocol_method")
-                        .ok_or("clorus_register_protocol_method not declared")?;
-
-                    // Create string constants
-                    let type_name_str = self
-                        .builder
-                        .build_global_string_ptr(type_name, "type_name_str")
-                        .unwrap();
-                    let proto_name_str = self
-                        .builder
-                        .build_global_string_ptr(protocol_simple_name, "proto_name_str")
-                        .unwrap();
-                    let method_name_str = self
-                        .builder
-                        .build_global_string_ptr(&method.name, "method_name_str")
-                        .unwrap();
-
-                    // Get function pointer as i64
-                    let fn_ptr = function.as_global_value().as_pointer_value();
-                    let fn_ptr_int = self
-                        .builder
-                        .build_ptr_to_int(fn_ptr, self.context.i64_type(), "fn_ptr_int")
-                        .unwrap();
-
-                    // Call registration function
-                    self.builder
-                        .build_call(
-                            register_fn,
-                            &[
-                                type_name_str.as_pointer_value().into(),
-                                proto_name_str.as_pointer_value().into(),
-                                method_name_str.as_pointer_value().into(),
-                                fn_ptr_int.into(),
-                            ],
-                            "register_protocol",
-                        )
-                        .unwrap();
-                }
-
-                // extend-type returns nil
-                let nil_fn = self
-                    .module
-                    .get_function("clorus_value_nil")
-                    .ok_or("clorus_value_nil not declared")?;
-                let nil_val = self
-                    .builder
-                    .build_call(nil_fn, &[], "extend_type_nil")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                Ok(nil_val)
+            Expr::Defprotocol { .. }
+            | Expr::ExtendType { .. }
+            | Expr::Defrecord { .. }
+            | Expr::Deftype { .. } => {
+                Err(Self::UNLOWERED_PROTOCOLS.to_string())
             }
 
             Expr::Defmulti {
@@ -5129,303 +4673,6 @@ impl<'ctx> CodeGen<'ctx> {
                     return Ok(phi.as_basic_value().into_pointer_value());
                 }
 
-                // PHASE 5.2: Automatic Protocol Dispatch
-                // Check if this is a protocol method call
-                if let Some((protocol_name, param_count)) = self.protocol_methods.get(func).cloned()
-                {
-                    // Verify argument count matches
-                    if args.len() != param_count {
-                        return Err(format!(
-                            "Protocol method {} expects {} arguments, got {}",
-                            func,
-                            param_count,
-                            args.len()
-                        ));
-                    }
-
-                    // Compile all arguments first
-                    let mut arg_values = Vec::new();
-                    for arg in args {
-                        arg_values.push(self.compile_expr(arg)?);
-                    }
-
-                    // Extract __type__ from first argument (the instance)
-                    let instance = arg_values[0];
-
-                    // Get map-get function to extract __type__ field
-                    let map_get_fn = self
-                        .module
-                        .get_function("clorus_map_get")
-                        .ok_or("clorus_map_get not declared")?;
-
-                    // Create __type__ keyword
-                    let keyword_fn = self
-                        .module
-                        .get_function("clorus_keyword")
-                        .ok_or("clorus_keyword not declared")?;
-                    let type_keyword_str = self
-                        .builder
-                        .build_global_string_ptr("__type__", "dispatch_type_keyword")
-                        .unwrap();
-                    let type_keyword = self
-                        .builder
-                        .build_call(
-                            keyword_fn,
-                            &[type_keyword_str.as_pointer_value().into()],
-                            "dispatch_type_kw",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Extract type name from instance
-                    let type_name_val = self
-                        .builder
-                        .build_call(
-                            map_get_fn,
-                            &[instance.into(), type_keyword.into()],
-                            "dispatch_type_name",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Get string data from Value*
-                    let str_data_fn = self
-                        .module
-                        .get_function("clorus_string_data")
-                        .ok_or("clorus_string_data not declared")?;
-                    let type_name_cstr = self
-                        .builder
-                        .build_call(str_data_fn, &[type_name_val.into()], "dispatch_type_cstr")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Lookup protocol method in registry
-                    let lookup_fn = self
-                        .module
-                        .get_function("clorus_lookup_protocol_method")
-                        .ok_or("clorus_lookup_protocol_method not declared")?;
-
-                    // Create string constants for protocol and method names
-                    let protocol_name_str = self
-                        .builder
-                        .build_global_string_ptr(&protocol_name, "dispatch_proto")
-                        .unwrap();
-                    let method_name_str = self
-                        .builder
-                        .build_global_string_ptr(func, "dispatch_method")
-                        .unwrap();
-
-                    // Call lookup function
-                    let fn_ptr_int = self
-                        .builder
-                        .build_call(
-                            lookup_fn,
-                            &[
-                                type_name_cstr.into(),
-                                protocol_name_str.as_pointer_value().into(),
-                                method_name_str.as_pointer_value().into(),
-                            ],
-                            "dispatch_fn_ptr",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_int_value();
-
-                    // Check if method was found (non-zero)
-                    let zero = self.context.i64_type().const_zero();
-                    let found = self
-                        .builder
-                        .build_int_compare(IntPredicate::NE, fn_ptr_int, zero, "dispatch_found")
-                        .unwrap();
-
-                    let current_fn = self
-                        .builder
-                        .get_insert_block()
-                        .and_then(|b| b.get_parent())
-                        .ok_or("Call must be inside a function")?;
-
-                    let found_block = self
-                        .context
-                        .append_basic_block(current_fn, "dispatch_found");
-                    let not_found_block = self
-                        .context
-                        .append_basic_block(current_fn, "dispatch_not_found");
-                    let continue_block = self
-                        .context
-                        .append_basic_block(current_fn, "dispatch_continue");
-
-                    self.builder
-                        .build_conditional_branch(found, found_block, not_found_block)
-                        .unwrap();
-
-                    // Found block: cast and call the function
-                    self.builder.position_at_end(found_block);
-
-                    let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-                    let fn_ptr = self
-                        .builder
-                        .build_int_to_ptr(fn_ptr_int, i8_ptr_type, "dispatch_fn")
-                        .unwrap();
-
-                    // Create function type: (Value*, ...) -> Value*
-                    let param_types: Vec<_> =
-                        (0..param_count).map(|_| i8_ptr_type.into()).collect();
-                    let fn_type = i8_ptr_type.fn_type(&param_types, false);
-
-                    // Cast to function pointer type
-                    let fn_ptr_typed = self
-                        .builder
-                        .build_pointer_cast(
-                            fn_ptr,
-                            fn_type.ptr_type(AddressSpace::default()),
-                            "dispatch_fn_typed",
-                        )
-                        .unwrap();
-
-                    // Call the function
-                    let arg_metadata: Vec<_> = arg_values.iter().map(|&v| v.into()).collect();
-
-                    let result = self
-                        .builder
-                        .build_indirect_call(
-                            fn_type,
-                            fn_ptr_typed,
-                            &arg_metadata,
-                            "dispatch_result",
-                        )
-                        .unwrap();
-
-                    let result_val = result
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                    self.builder
-                        .build_unconditional_branch(continue_block)
-                        .unwrap();
-
-                    // Not found block: error
-                    self.builder.position_at_end(not_found_block);
-
-                    // Build error message that includes the actual type name
-                    let println_fn = self
-                        .module
-                        .get_function("clorus_println_variadic")
-                        .ok_or("clorus_println_variadic not declared")?;
-                    let str_fn = self
-                        .module
-                        .get_function("clorus_value_string")
-                        .ok_or("clorus_value_string not declared")?;
-                    let vec_empty_fn = self
-                        .module
-                        .get_function("clorus_vector_empty")
-                        .ok_or("clorus_vector_empty not declared")?;
-                    let vec_conj_fn = self
-                        .module
-                        .get_function("clorus_vector_conj")
-                        .ok_or("clorus_vector_conj not declared")?;
-
-                    // Create error message parts
-                    let error_msg1 = format!(
-                        "No implementation of protocol method {}.{} found for type: ",
-                        protocol_name, func
-                    );
-                    let error_str1 = self
-                        .builder
-                        .build_global_string_ptr(&error_msg1, "dispatch_error1")
-                        .unwrap();
-                    let error_val1 = self
-                        .builder
-                        .build_call(
-                            str_fn,
-                            &[error_str1.as_pointer_value().into()],
-                            "error_val1",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Create vector with error message and type name
-                    let vec_empty = self
-                        .builder
-                        .build_call(vec_empty_fn, &[], "error_vec_empty")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    let vec_one = self
-                        .builder
-                        .build_call(
-                            vec_conj_fn,
-                            &[vec_empty.into(), error_val1.into()],
-                            "error_vec_one",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    let vec_val = self
-                        .builder
-                        .build_call(
-                            vec_conj_fn,
-                            &[vec_one.into(), type_name_val.into()],
-                            "error_vec",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    self.builder
-                        .build_call(println_fn, &[vec_val.into()], "print_error")
-                        .unwrap();
-
-                    // Return nil for error case
-                    let nil_fn = self
-                        .module
-                        .get_function("clorus_value_nil")
-                        .ok_or("clorus_value_nil not declared")?;
-                    let error_result = self
-                        .builder
-                        .build_call(nil_fn, &[], "error_nil")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    self.builder
-                        .build_unconditional_branch(continue_block)
-                        .unwrap();
-
-                    // Continue block: merge results
-                    self.builder.position_at_end(continue_block);
-                    let phi = self.builder.build_phi(i8_ptr_type, "dispatch_phi").unwrap();
-                    phi.add_incoming(&[
-                        (&result_val, found_block),
-                        (&error_result, not_found_block),
-                    ]);
-
-                    return Ok(phi.as_basic_value().into_pointer_value());
-                }
 
                 // Handle arithmetic operators (can come from macro expansion)
                 if let Some((binary, variadic)) = Self::numeric_op(func) {

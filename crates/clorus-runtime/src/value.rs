@@ -1166,7 +1166,12 @@ pub extern "C" fn clorus_is_map(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::HashMap
+        if (*val).header().tag() != ValueTag::HashMap {
+            return false;
+        }
+        // A deftype or reify instance keeps its fields in a map, but is not one.
+        let map = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
+        (*map).type_info().is_none_or(|t| t.kind == crate::map::TypeKind::Record)
     }
 }
 
@@ -1445,6 +1450,14 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::HashMap => {
                 let left_ptr = (*left).as_ptr() as *mut crate::map::ClorusHashMap;
                 let right_ptr = (*right).as_ptr() as *mut crate::map::ClorusHashMap;
+                // Records equal only records of the same type; deftype and
+                // reify instances only themselves (checked above).
+                match ((*left_ptr).type_info(), (*right_ptr).type_info()) {
+                    (None, None) => {}
+                    (Some(l), Some(r))
+                        if l.kind == crate::map::TypeKind::Record && r.kind == l.kind && l.name == r.name => {}
+                    _ => return false,
+                }
                 if (*left_ptr).count() != (*right_ptr).count() {
                     return false;
                 }

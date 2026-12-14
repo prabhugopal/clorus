@@ -35,8 +35,8 @@ static FORCE_LINK_ANCESTORS: extern "C" fn(*mut Value) -> *mut Value = clorus_ru
 #[used]
 static FORCE_LINK_DESCENDANTS: extern "C" fn(*mut Value) -> *mut Value = clorus_runtime::hierarchy::clorus_descendants;
 #[used]
-static FORCE_LINK_PROTOCOL_SATISFIES: extern "C" fn(*const std::ffi::c_char, *const std::ffi::c_char) -> i32 =
-    clorus_runtime::protocols::clorus_protocol_satisfies_type_i32;
+static FORCE_LINK_PROTOCOL_INVOKE: extern "C" fn(*mut Value, *mut Value) -> *mut Value =
+    clorus_runtime::protocols::clorus_protocol_invoke;
 #[used]
 static FORCE_LINK_GENSYM: extern "C" fn(*const std::ffi::c_char) -> *mut Value =
     clorus_runtime::value::clorus_gensym;
