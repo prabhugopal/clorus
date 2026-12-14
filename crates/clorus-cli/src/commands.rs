@@ -32,16 +32,75 @@ fn wrap_forms(origin: impl Into<String>, exprs: Vec<Expr>) -> Vec<LoadedForm> {
         .collect()
 }
 
+/// A program's source files, macro-expanded with one expander: a required
+/// namespace is expanded before the files that require it, so its macros
+/// are usable there, as Clojure's macro vars are. Expanded modules are kept
+/// by namespace for the loaders.
+struct ProgramSource {
+    expander: clorus::Expander,
+    modules: HashMap<String, (PathBuf, Vec<Expr>)>,
+    loading: HashSet<String>,
+    project_root: PathBuf,
+    source_dirs: Vec<String>,
+    /// Namespace prefixes provided by .clip packages (already compiled).
+    precompiled: HashSet<String>,
+}
+
+impl ProgramSource {
+    fn new(project_root: PathBuf, source_dirs: Vec<String>, precompiled: HashSet<String>) -> Self {
+        Self {
+            expander: clorus::Expander::new(),
+            modules: HashMap::new(),
+            loading: HashSet::new(),
+            project_root,
+            source_dirs,
+            precompiled,
+        }
+    }
+
+    /// Parse a file, expand the namespaces it requires, then expand it.
+    fn expand_file(&mut self, path: &Path, source: &str) -> Result<Vec<Expr>, String> {
+        let parsed = clorus::parse(source).map_err(|e| format!("Parse error in {}: {}", path.display(), e))?;
+        for module in extract_required_modules(&parsed) {
+            self.load_module(&module)?;
+        }
+        Ok(self.expander.expand_file(&parsed))
+    }
+
+    fn load_module(&mut self, namespace: &str) -> Result<(), String> {
+        if self.modules.contains_key(namespace)
+            || self.loading.contains(namespace)
+            || self.precompiled.iter().any(|prefix| namespace.starts_with(prefix.as_str()))
+        {
+            return Ok(());
+        }
+        self.loading.insert(namespace.to_string());
+        let path = clorus::toolchain::resolve_namespace(namespace, &self.project_root, &self.source_dirs)?;
+        let source = fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read module {}: {}", namespace, e))?;
+        let forms = self.expand_file(&path, &source)?;
+        self.loading.remove(namespace);
+        self.modules.insert(namespace.to_string(), (path, forms));
+        Ok(())
+    }
+
+    /// The expanded forms of a required namespace and its file.
+    fn module(&self, namespace: &str) -> Result<&(PathBuf, Vec<Expr>), String> {
+        self.modules
+            .get(namespace)
+            .ok_or_else(|| format!("Module {namespace} was not loaded"))
+    }
+}
+
 /// Parse the startup stdlib (`clorus.core`, then `clorus.transducers`) into
 /// loaded forms. The files come from the compiler's own stdlib root.
-fn load_startup_stdlib(debug: bool) -> Result<Vec<LoadedForm>, String> {
+fn load_startup_stdlib(debug: bool, program: &mut ProgramSource) -> Result<Vec<LoadedForm>, String> {
     let mut forms = Vec::new();
     for relative in clorus::toolchain::STARTUP_STDLIB {
         let path = clorus::toolchain::stdlib_file(relative)?;
         let source = fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-        let exprs = clorus::parse_and_expand(&source)
-            .map_err(|e| format!("Parse error in {}: {}", path.display(), e))?;
+        let exprs = program.expand_file(&path, &source)?;
         if debug {
             println!("   [DEBUG] Loaded {} expressions from {}", exprs.len(), path.display());
         }
@@ -183,8 +242,7 @@ libm = {{ version = "0.2", interface = "interfaces/libm.clri" }}
 fn load_module_recursive(
     namespace: &str,
     loaded_modules: &mut HashSet<String>,
-    base_path: &Path,
-    source_dirs: &[String],
+    program: &ProgramSource,
     clip_namespaces: &HashSet<String>,
     debug: bool,
 ) -> Result<Vec<LoadedForm>, String> {
@@ -196,21 +254,12 @@ fn load_module_recursive(
     // Mark as loaded (before recursion to handle circular deps)
     loaded_modules.insert(namespace.to_string());
 
-    // Convert namespace to file path
-    // coral.widgets → src/coral/widgets.clrs
-    let file_path = clorus::toolchain::resolve_namespace(namespace, base_path, source_dirs)?;
+    let (file_path, exprs) = program.module(namespace)?;
+    let (file_path, exprs) = (file_path.clone(), exprs.clone());
 
     if debug {
         println!("     → Found: {}", file_path.display());
     }
-
-    // Read the file
-    let source = fs::read_to_string(&file_path)
-        .map_err(|e| format!("Failed to read module {}: {}", namespace, e))?;
-
-    // Parse (with macro expansion)
-    let exprs = clorus::parse_and_expand(&source)
-        .map_err(|e| format!("Parse error in {}: {}", file_path.display(), e))?;
 
     // Find all :require statements and recursively load dependencies
     let mut all_forms = Vec::new();
@@ -226,7 +275,7 @@ fn load_module_recursive(
                 if is_clip {
                     continue;
                 }
-                let dep_exprs = load_module_recursive(&spec.module, loaded_modules, base_path, source_dirs, clip_namespaces, debug)?;
+                let dep_exprs = load_module_recursive(&spec.module, loaded_modules, program, clip_namespaces, debug)?;
                 all_forms.extend(dep_exprs);
             }
         }
@@ -241,7 +290,7 @@ fn load_module_recursive(
                 if is_clip {
                     continue;
                 }
-                let dep_exprs = load_module_recursive(&spec.module, loaded_modules, base_path, source_dirs, clip_namespaces, debug)?;
+                let dep_exprs = load_module_recursive(&spec.module, loaded_modules, program, clip_namespaces, debug)?;
                 all_forms.extend(dep_exprs);
             }
         }
@@ -430,36 +479,30 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
 
     println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
 
+    let base_path = std::env::current_dir()
+        .map_err(|e| format!("Failed to get current directory: {}", e))?;
+    let source_dirs = manifest.source_dirs();
+    // Namespace prefixes of .clip packages (already compiled; not loaded).
+    let clip_namespace_prefixes: HashSet<String> =
+        clip_packages.iter().map(|package| package.name.clone()).collect();
+    let mut program = ProgramSource::new(base_path.clone(), source_dirs.clone(), clip_namespace_prefixes.clone());
+
     // Startup stdlib first, so user code and modules can use it.
     let mut all_forms = Vec::new();
     if manifest.build.stdlib {
-        all_forms.extend(load_startup_stdlib(debug)?);
+        all_forms.extend(load_startup_stdlib(debug, &mut program)?);
     } else if debug {
         println!("   [DEBUG] Stdlib loading disabled (build.stdlib = false)");
     }
     let stdlib_form_count = all_forms.len();
 
-    // Load and parse the user's entry file with module resolution
+    // The entry file, expanded after the modules it requires.
     let source = fs::read_to_string(entry_path)
         .map_err(|e| format!("Failed to read {}: {}", entry, e))?;
-
-    // Parse entry file to find dependencies
-    let entry_exprs = clorus::parse_and_expand(&source)
-        .map_err(|e| format!("Parse error in {}: {}", entry, e))?;
-
-    // Load all required modules recursively (skip .clip namespaces)
-    let base_path = std::env::current_dir()
-        .map_err(|e| format!("Failed to get current directory: {}", e))?;
-    let source_dirs = manifest.source_dirs();
+    let entry_exprs = program.expand_file(entry_path, &source)?;
 
     let mut loaded_modules = HashSet::new();
     let mut module_forms = Vec::new();
-
-    // Build set of .clip namespace prefixes for fast lookup
-    let mut clip_namespace_prefixes: HashSet<String> = HashSet::new();
-    for package in &clip_packages {
-        clip_namespace_prefixes.insert(package.name.clone());
-    }
 
     // First pass: collect all modules to load (for summary)
     let mut modules_to_load = Vec::new();
@@ -514,7 +557,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
                     continue;
                 }
 
-                let dep_exprs = load_module_recursive(&spec.module, &mut loaded_modules, &base_path, &source_dirs, &clip_namespace_prefixes, debug)?;
+                let dep_exprs = load_module_recursive(&spec.module, &mut loaded_modules, &program, &clip_namespace_prefixes, debug)?;
                 module_forms.extend(dep_exprs);
             }
         }
@@ -534,7 +577,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
                     continue;
                 }
 
-                let dep_exprs = load_module_recursive(&spec.module, &mut loaded_modules, &base_path, &source_dirs, &clip_namespace_prefixes, debug)?;
+                let dep_exprs = load_module_recursive(&spec.module, &mut loaded_modules, &program, &clip_namespace_prefixes, debug)?;
                 module_forms.extend(dep_exprs);
             }
         }
@@ -942,13 +985,29 @@ fn extract_required_modules(exprs: &[Expr]) -> Vec<String> {
     modules
 }
 
+/// Every function the module only declares must resolve in this process,
+/// as the JIT resolves it: one that does not would be called at address 0.
+fn check_external_functions_resolve(module: &inkwell::module::Module) -> Result<(), String> {
+    let unresolved: Vec<String> = module
+        .get_functions()
+        .filter(|f| f.count_basic_blocks() == 0)
+        .map(|f| f.get_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with("llvm."))
+        .filter(|name| inkwell::support::search_for_address_of_symbol(name).is_none())
+        .collect();
+    if unresolved.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("JIT: no definition for external function(s): {}", unresolved.join(", ")))
+    }
+}
+
 /// Recursively load and compile required modules
 fn load_and_compile_modules<'ctx>(
     modules: &[String],
     codegen: &mut clorus::CodeGen<'ctx>,
     loaded: &mut HashSet<String>,
-    project_root: &Path,
-    source_dirs: &[String],
+    program: &ProgramSource,
 ) -> Result<Vec<String>, String> {
     use clorus_codegen::namespace_context::{ImportBinding, NamespaceContext};
 
@@ -964,14 +1023,8 @@ fn load_and_compile_modules<'ctx>(
             continue; // Already loaded
         }
 
-        let module_file = clorus::toolchain::resolve_namespace(module_name, project_root, source_dirs)?;
-
-        // Read and parse the module
-        let source = fs::read_to_string(&module_file)
-            .map_err(|e| format!("Failed to read {}: {}", module_file.display(), e))?;
-
-        let exprs = clorus::parse_and_expand(&source)
-            .map_err(|e| format!("Parse error in {}: {}", module_file.display(), e))?;
+        let (module_file, exprs) = program.module(module_name)?;
+        let (module_file, exprs) = (module_file.clone(), exprs.clone());
 
         // Extract and load transitive dependencies first
         let sub_modules = extract_required_modules(&exprs);
@@ -980,8 +1033,7 @@ fn load_and_compile_modules<'ctx>(
                 &sub_modules,
                 codegen,
                 loaded,
-                project_root,
-                source_dirs,
+                program,
             )?);
         }
 
@@ -1222,22 +1274,28 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
 
     println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
 
+    let project_root = std::env::current_dir()
+        .map_err(|e| format!("Failed to get current directory: {}", e))?;
+    // Get source directories from manifest, default to ["src"] if not specified
+    let source_dirs = manifest.source_dirs();
+    // Namespace prefixes of .clip packages (already compiled; not loaded).
+    let clip_namespace_prefixes: HashSet<String> =
+        clip_packages.iter().map(|package| package.name.clone()).collect();
+    let mut program = ProgramSource::new(project_root.clone(), source_dirs.clone(), clip_namespace_prefixes.clone());
+
     // Startup stdlib first, so user code and modules can use it.
     let mut all_forms = Vec::new();
     if manifest.build.stdlib {
-        all_forms.extend(load_startup_stdlib(debug)?);
+        all_forms.extend(load_startup_stdlib(debug, &mut program)?);
     } else if debug {
         println!("   [DEBUG] Stdlib loading disabled (build.stdlib = false)");
     }
     let stdlib_form_count = all_forms.len();
 
-    // Load entry file
+    // The entry file, expanded after the modules it requires.
     let source = fs::read_to_string(entry_path)
         .map_err(|e| format!("Failed to read {}: {}", entry, e))?;
-
-    // Parse and expand macros
-    let exprs = clorus::parse_and_expand(&source)
-        .map_err(|e| format!("Parse error in {}: {}", entry, e))?;
+    let exprs = program.expand_file(entry_path, &source)?;
 
     all_forms.extend(wrap_forms(entry_path.display().to_string(), exprs));
 
@@ -1464,16 +1522,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         println!("   [DEBUG] Stdlib expressions compiled successfully");
     }
 
-    // Build set of .clip namespace prefixes for fast lookup
-    let mut clip_namespace_prefixes: HashSet<String> = HashSet::new();
-    for package in &clip_packages {
-        clip_namespace_prefixes.insert(package.name.clone());
-    }
-
     // Load and compile required modules (they can now use stdlib functions)
-    let project_root = std::env::current_dir()
-        .map_err(|e| format!("Failed to get current directory: {}", e))?;
-
     let required_modules = extract_required_modules(&all_exprs);
 
     // Filter out .clip namespaces (they're already compiled in .clip packages)
@@ -1494,16 +1543,12 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
 
     let mut loaded_modules = HashSet::new();
 
-    // Get source directories from manifest, default to ["src"] if not specified
-    let source_dirs = manifest.source_dirs();
-
     if !source_modules.is_empty() {
         prelude_fn_names.extend(load_and_compile_modules(
             &source_modules,
             &mut codegen,
             &mut loaded_modules,
-            &project_root,
-            &source_dirs,
+            &program,
         )?);
     }
 
@@ -1636,6 +1681,8 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     let engine = codegen.get_module()
         .create_jit_execution_engine(OptimizationLevel::None)
         .map_err(|e| format!("JIT error: {}", e))?;
+    // The engine has made this process's symbols searchable; check against them.
+    check_external_functions_resolve(codegen.get_module())?;
 
     // First, call initialization functions of all loaded .clip packages
     // This ensures protocol registrations and other top-level code executes

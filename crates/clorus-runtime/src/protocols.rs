@@ -90,6 +90,10 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::OpaquePointer => &["OpaquePointer", "Object"],
         ValueTag::Socket => &["Socket", "Object"],
         ValueTag::Regex => &["Pattern", "Object"],
+        ValueTag::Deferred => {
+            let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
+            return vec![d.class_name(), "clojure.lang.IDeref", "Object"];
+        }
     };
     builtin.to_vec()
 }
@@ -117,6 +121,14 @@ unsafe fn find_impl(key: &str, val: *mut Value) -> Option<*mut Value> {
     let registry = registry().read().unwrap_or_else(|e| e.into_inner());
     let by_type = registry.get(key)?;
     type_chain(val).into_iter().find_map(|t| by_type.get(t).map(|f| f.0))
+}
+
+/// Call `target`'s implementation of a host interface method (`key` such as
+/// "clojure.lang.IDeref/deref", implemented by a deftype or reify), if it
+/// has one: the runtime's deref and realized? consult these.
+pub(crate) unsafe fn invoke_host(key: &str, target: *mut Value) -> Option<*mut Value> {
+    let implementation = find_impl(key, target)?;
+    Some(crate::function::clorus_function_call(implementation, &target, 1))
 }
 
 unsafe fn items_of(coll: *mut Value) -> Vec<*mut Value> {

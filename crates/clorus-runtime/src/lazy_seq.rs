@@ -3,137 +3,58 @@
 //! This is intentionally not public language surface yet.  The `LazySeq`
 //! `ValueTag` wrapper is added only after this cell's lifecycle is tested.
 
-use std::sync::{Condvar, Mutex};
-use std::thread::{self, ThreadId};
-
 use crate::collections::clorus_seq;
-use crate::function::clorus_function_call;
-use crate::value::{clorus_is_exception, clorus_release, clorus_retain, Value, ValueTag};
+use crate::once::{Completion, OnceCell};
+use crate::value::{clorus_is_exception, clorus_release, Value, ValueTag};
 
-#[derive(Debug)]
-enum State {
-    Unforced,
-    Forcing(ThreadId),
-    Realized(*mut Value),
-}
-
-/// A memoized zero-arity Clorus thunk.
-///
-/// The thunk and cached result are owned references. `force` returns its own
-/// reference, so callers may release it independently of this cell.
-pub(crate) struct LazySeqCell {
-    thunk: Mutex<*mut Value>,
-    state: Mutex<State>,
-    realized: Condvar,
-}
+/// A lazy sequence's cell: its thunk runs once, its result normalized to a
+/// seq. An exception is not cached: the next force runs the thunk again.
+pub(crate) struct LazySeqCell(OnceCell);
 
 impl LazySeqCell {
     pub(crate) unsafe fn new(thunk: *mut Value) -> Self {
-        if !thunk.is_null() {
-            clorus_retain(thunk);
-        }
-        Self {
-            thunk: Mutex::new(thunk),
-            state: Mutex::new(State::Unforced),
-            realized: Condvar::new(),
-        }
+        Self(OnceCell::new(thunk))
     }
 
-    /// Force once, memoizing a successful result.
-    ///
-    /// A second thread waits for the thread currently evaluating the thunk and
-    /// then observes its cached result (or retries after an exception). A thunk
-    /// which recursively forces its own cell is rejected rather than deadlocking.
-    /// The public wrapper turns that rejection into a Clorus exception.
+    pub(crate) fn is_realized(&self) -> bool {
+        self.0.is_realized()
+    }
+
+    /// The realized seq (owned by the caller), or `Err` when the thunk
+    /// forced its own cell.
     pub(crate) unsafe fn force(&self) -> Result<*mut Value, ()> {
-        let current_thread = thread::current().id();
-        let mut state = self.state.lock().expect("lazy sequence state poisoned");
-        loop {
-            match *state {
-                State::Unforced => {
-                    *state = State::Forcing(current_thread);
-                    break;
-                }
-                State::Realized(value) => {
-                    if !value.is_null() {
-                        clorus_retain(value);
-                    }
-                    return Ok(value);
-                }
-                State::Forcing(owner) if owner == current_thread => return Err(()),
-                State::Forcing(_) => {
-                    state = self.realized.wait(state).expect("lazy sequence state poisoned");
-                }
+        self.0.force(|result| unsafe {
+            if clorus_is_exception(result) {
+                return Completion::Retry(result);
             }
-        }
-        drop(state);
-
-        let thunk = *self.thunk.lock().expect("lazy sequence thunk poisoned");
-        let result = clorus_function_call(thunk, std::ptr::null(), 0);
-
-        let mut state = self.state.lock().expect("lazy sequence state poisoned");
-        if clorus_is_exception(result) {
-            *state = State::Unforced;
-            self.realized.notify_all();
-            return Ok(result);
-        }
-
-        // A lazy-seq thunk has the same contract as `seq`: it returns nil or
-        // something sequenceable. Normalize finite collections here, once,
-        // so `(seq lazy-value)` always yields the canonical list sequence.
-        let sequenceable = result.is_null() || matches!(
-            (*result).tag(),
-            ValueTag::Nil
-                | ValueTag::List
-                | ValueTag::Vector
-                | ValueTag::HashMap
-                | ValueTag::HashSet
-                | ValueTag::LazySeq
-                | ValueTag::SeqNode
-                | ValueTag::VectorSeq
-        );
-        if !sequenceable {
-            let exception =
-                crate::value::runtime_error("lazy-seq body must return a sequence or nil", Value::nil());
-            clorus_release(result);
-            *state = State::Unforced;
-            self.realized.notify_all();
-            return Ok(exception);
-        }
-        let sequence = clorus_seq(result);
-        if !result.is_null() {
-            clorus_release(result);
-        }
-        let result = sequence;
-
-        if !result.is_null() {
-            clorus_retain(result);
-        }
-        *state = State::Realized(result);
-        self.realized.notify_all();
-
-        let mut thunk_slot = self.thunk.lock().expect("lazy sequence thunk poisoned");
-        if !(*thunk_slot).is_null() {
-            clorus_release(*thunk_slot);
-            *thunk_slot = std::ptr::null_mut();
-        }
-        Ok(result)
-    }
-}
-
-impl Drop for LazySeqCell {
-    fn drop(&mut self) {
-        unsafe {
-            let thunk = *self.thunk.get_mut().expect("lazy sequence thunk poisoned");
-            if !thunk.is_null() {
-                clorus_release(thunk);
+            // A lazy-seq thunk has the same contract as `seq`: it returns nil
+            // or something sequenceable. Normalize it here, once, so
+            // `(seq lazy-value)` always yields the canonical sequence.
+            let sequenceable = result.is_null()
+                || matches!(
+                    (*result).tag(),
+                    ValueTag::Nil
+                        | ValueTag::List
+                        | ValueTag::Vector
+                        | ValueTag::HashMap
+                        | ValueTag::HashSet
+                        | ValueTag::LazySeq
+                        | ValueTag::SeqNode
+                        | ValueTag::VectorSeq
+                );
+            if !sequenceable {
+                clorus_release(result);
+                return Completion::Retry(crate::value::runtime_error(
+                    "lazy-seq body must return a sequence or nil",
+                    Value::nil(),
+                ));
             }
-            if let State::Realized(value) = *self.state.get_mut().expect("lazy sequence state poisoned") {
-                if !value.is_null() {
-                    clorus_release(value);
-                }
+            let sequence = clorus_seq(result);
+            if !result.is_null() {
+                clorus_release(result);
             }
-        }
+            Completion::Cache(sequence)
+        })
     }
 }
 

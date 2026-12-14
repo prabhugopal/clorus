@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 292 |
-| Missing, to implement | 309 |
+| Present in Clorus | 313 |
+| Missing, to implement | 288 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -29,9 +29,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `double` `float` `long` `int?` `byte` `short` `char` `num` `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint` `integer?` `double?` `float?` `NaN?` `infinite?` `nat-int?` `neg-int?` `pos-int?` `parse-boolean` `parse-double` `parse-long` `rand` `rand-int` `unchecked-add` `unchecked-add-int` `unchecked-byte` `unchecked-char` `unchecked-dec` `unchecked-dec-int` `unchecked-divide-int` `unchecked-double` `unchecked-float` `unchecked-inc` `unchecked-inc-int` `unchecked-int` `unchecked-long` `unchecked-multiply` `unchecked-multiply-int` `unchecked-negate` `unchecked-negate-int` `unchecked-remainder-int` `unchecked-short` `unchecked-subtract` `unchecked-subtract-int` `*unchecked-math*` `max-key` `min-key`
 
-### Collections and sequences (50)
+### Collections and sequences (47)
 
-`any?` `array-map` `associative?` `bounded-count` `counted?` `distinct?` `hash` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `identical?` `indexed?` `key` `val` `list*` `map-entry?` `nthnext` `nthrest` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `reversible?` `rseq` `rsubseq` `subseq` `seqable?` `sequence` `shuffle` `sorted-map` `sorted-map-by` `sorted-set` `sorted-set-by` `sorted?` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `lazy-cat` `seque` `to-array` `to-array-2d` `into-array` `object-array` `comparator` `seq-to-map-for-destructuring` `destructure`
+`any?` `array-map` `associative?` `bounded-count` `counted?` `distinct?` `hash` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `indexed?` `key` `val` `list*` `map-entry?` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `reversible?` `rseq` `rsubseq` `subseq` `seqable?` `sequence` `shuffle` `sorted-map` `sorted-map-by` `sorted-set` `sorted-set-by` `sorted?` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `lazy-cat` `seque` `to-array` `to-array-2d` `into-array` `object-array` `comparator` `seq-to-map-for-destructuring` `destructure`
 
 ### Typed arrays (the engine data path) (32)
 
@@ -41,13 +41,13 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `transient` `persistent!` `conj!` `assoc!` `dissoc!` `disj!` `pop!`
 
-### State, concurrency and references (43)
+### State, concurrency and references (27)
 
-`add-watch` `remove-watch` `get-validator` `set-validator!` `swap-vals!` `reset-vals!` `volatile!` `volatile?` `vreset!` `vswap!` `delay` `delay?` `force` `realized?` `promise` `deliver` `future` `future-call` `future-cancel` `future-cancelled?` `future-done?` `future?` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `shutdown-agents` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*`
+`add-watch` `remove-watch` `get-validator` `set-validator!` `swap-vals!` `reset-vals!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `shutdown-agents` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*`
 
-### Vars, namespaces and evaluation (66)
+### Vars, namespaces and evaluation (64)
 
-`*ns*` `*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `all-ns` `alter-var-root` `bound-fn` `bound-fn*` `bound?` `create-ns` `defonce` `defn-` `definline` `eval` `find-keyword` `find-ns` `find-var` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-aliases` `ns-imports` `ns-interns` `ns-map` `ns-name` `ns-publics` `ns-refers` `ns-resolve` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `resolve` `special-symbol?` `test` `the-ns` `thread-bound?` `var-get` `var-set` `var?` `with-bindings` `with-bindings*` `with-local-vars` `with-redefs` `with-redefs-fn` `clojure-version`
+`*ns*` `*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `all-ns` `alter-var-root` `bound-fn` `bound-fn*` `bound?` `create-ns` `definline` `eval` `find-keyword` `find-ns` `find-var` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-aliases` `ns-imports` `ns-interns` `ns-map` `ns-name` `ns-publics` `ns-refers` `ns-resolve` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `resolve` `special-symbol?` `test` `the-ns` `thread-bound?` `var-get` `var-set` `var?` `with-bindings` `with-bindings*` `with-local-vars` `with-redefs` `with-redefs-fn` `clojure-version`
 
 ### Identity, types and keywords (21)
 
@@ -70,7 +70,7 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 ## Other namespaces
 
-`clojure.*` namespaces are Clorus' `clorus.*` standard library: the reader
+`clojure.*` `clorus.*`
 maps `clojure.string` to `clorus.string`, and so on, in `require` and in
 qualified symbols.
 
@@ -106,3 +106,13 @@ they are listed above, backed by native buffers.
   `make-hierarchy` yet.
 - `isa?` relates types only through `derive`: `(isa? Long Number)` is
   false, where Clojure follows the class hierarchy.
+- Macros are templates, not code. A `defmacro` body is a syntax-quoted
+  form whose `~x`, `~@xs` and `name#` are filled in; Clojure runs the body
+  as ordinary code at expansion time. Macros that compute their expansion
+  (`reduce`, `cons`, `let` in the body) fail, and so do templates that put
+  `~x` where the parser expects a binding (`` `(let [~name ...]) ``).
+  `defmacro` parameters cannot be destructured.
+- Syntax-quote does not qualify symbols: Clojure reads `` `(helper ~x) ``
+  in namespace `a` as `(a/helper x)`, so the expansion calls `a`'s
+  function wherever the macro is used. In Clorus the expansion only works
+  where `helper` is visible.

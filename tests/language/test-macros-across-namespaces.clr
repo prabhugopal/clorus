@@ -1,0 +1,23 @@
+;; Macros are owned by their namespace, as Clojure's macro vars: usable
+;; through an alias, a :refer or a fully qualified name, and a macro of the
+;; same name in another namespace stays separate. Core macros (delay,
+;; future, vswap!, ...) are visible everywhere.
+
+(ns tests.language.test-macros-across-namespaces
+  (:require [fixtures.macros-a :as a :refer [total-then]]
+            [fixtures.macros-b :as b]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  (assert-eq "alias" (a/unless false 1 2) 2)
+  (assert-eq "alias falsy" (a/unless true 1) nil)
+  (assert-eq "other ns same name" (b/unless true 1) :b-said-no)
+  (assert-eq "qualified" (fixtures.macros-a/unless false :q) :q)
+  (assert-eq "refer" (total-then [1 2 3] #(* % 10)) 60)
+  (assert-eq "core macro" @(delay (+ 1 2)) 3)
+  (assert-eq "template fn body splice" ((fn [] (a/unless false :x :y))) :y)
+  :PASS)

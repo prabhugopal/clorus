@@ -1,0 +1,50 @@
+;; delay, promise, future and volatile, with Clojure 1.12's results.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  ;; delay: runs once, caches, and caches an exception too.
+  (let [n (atom 0)
+        d (delay (swap! n inc) :done)]
+    (assert-eq "delay pending" (realized? d) false)
+    (assert-eq "delay deref" @d :done)
+    (assert-eq "delay force" (force d) :done)
+    (assert-eq "delay runs once" @n 1)
+    (assert-eq "delay realized" (realized? d) true)
+    (assert-eq "delay?" [(delay? d) (delay? 1)] [true false])
+    (assert-eq "force non-delay" (force 5) 5))
+  (let [calls (atom 0)
+        d (delay (swap! calls inc) (throw (ex-info "boom" {})))]
+    (assert-eq "delay throws" (try @d (catch e (ex-message e))) "boom")
+    (assert-eq "delay throws again" (try @d (catch e (ex-message e))) "boom")
+    (assert-eq "failed delay ran once" @calls 1))
+  ;; promise
+  (let [p (promise)]
+    (assert-eq "promise pending" (realized? p) false)
+    (assert-eq "promise timeout" (deref p 10 :timeout) :timeout)
+    (assert-eq "deliver returns promise" (identical? (deliver p 1) p) true)
+    (assert-eq "second deliver" (deliver p 2) nil)
+    (assert-eq "promise value" @p 1)
+    (assert-eq "promise realized" (realized? p) true))
+  ;; future
+  (let [f (future (+ 1 2))]
+    (assert-eq "future value" @f 3)
+    (assert-eq "future done" (future-done? f) true)
+    (assert-eq "future?" (future? f) true)
+    (assert-eq "future not cancelled" (future-cancelled? f) false))
+  (let [results (map (fn [i] (future (* i i))) (range 10))]
+    (assert-eq "many futures" (map deref results) [0 1 4 9 16 25 36 49 64 81]))
+  (let [f (future (throw (ex-info "in future" {})))]
+    (assert-eq "future exception" (try @f (catch e :caught)) :caught))
+  ;; volatile
+  (let [v (volatile! 1)]
+    (assert-eq "vswap!" (vswap! v + 10 20) 31)
+    (assert-eq "vreset!" (vreset! v 40) 40)
+    (assert-eq "volatile value" @v 40)
+    (assert-eq "volatile?" [(volatile? v) (volatile? (atom 1))] [true false]))
+  ;; deref of a non-reference throws, as Clojure's ClassCastException
+  (assert-eq "deref non-ref" (try @5 (catch e :cannot-deref)) :cannot-deref)
+  :PASS)

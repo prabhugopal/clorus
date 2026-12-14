@@ -33,6 +33,9 @@ pub enum Token {
     ShorthandFnStart(Span),  // #(
     HashSetStart(Span),      // #{
     ReaderDiscard(Span),     // #_ (discard next form)
+    ReaderCond(Span),        // #? (reader conditional)
+    ReaderCondSplice(Span),  // #?@ (splicing reader conditional)
+    Tag(String, Span),       // #tag (tagged literal: #uuid, #inst, ...)
     VarQuote(Span),          // #' (var quote)
     Meta(Span),              // ^ (metadata prefix)
     Quote(Span),             // '
@@ -61,11 +64,13 @@ impl Token {
         match self {
             Token::LParen(s) | Token::RParen(s) | Token::LBracket(s) | Token::RBracket(s)
             | Token::LBrace(s) | Token::RBrace(s) | Token::ShorthandFnStart(s)
-            | Token::HashSetStart(s) | Token::ReaderDiscard(s) | Token::VarQuote(s) | Token::Meta(s) | Token::Quote(s)
+            | Token::HashSetStart(s) | Token::ReaderDiscard(s) | Token::ReaderCond(s)
+            | Token::ReaderCondSplice(s) | Token::VarQuote(s) | Token::Meta(s) | Token::Quote(s)
             | Token::SyntaxQuote(s) | Token::Unquote(s) | Token::UnquoteSplicing(s)
             | Token::Deref(s) | Token::Nil(s) | Token::Eof(s) => *s,
             Token::Long(_, s) | Token::Double(_, s) | Token::String(_, s) | Token::Char(_, s)
-            | Token::Regex(_, s) | Token::Symbol(_, s) | Token::Keyword(_, s) | Token::Bool(_, s) => *s,
+            | Token::Regex(_, s) | Token::Symbol(_, s) | Token::Keyword(_, s) | Token::Bool(_, s)
+            | Token::Tag(_, s) => *s,
         }
     }
 }
@@ -502,8 +507,36 @@ impl Lexer {
                     // Regex literal: #"pattern"
                     let (pattern, span) = self.read_regex_literal()?;
                     Ok(Token::Regex(pattern, span))
+                } else if self.peek_char(1) == Some('?') {
+                    // Reader conditional: #?(...) or splicing #?@(...)
+                    let start_pos = self.position;
+                    let start_line = self.line;
+                    let start_col = self.column;
+                    self.advance(); // skip #
+                    self.advance(); // skip ?
+                    let splice = self.peek_char(0) == Some('@');
+                    if splice {
+                        self.advance();
+                    }
+                    let span = self.make_span(start_pos, start_line, start_col);
+                    Ok(if splice { Token::ReaderCondSplice(span) } else { Token::ReaderCond(span) })
+                } else if self.peek_char(1).is_some_and(|c| c.is_alphabetic()) {
+                    // Tagged literal: #tag form
+                    let start_pos = self.position;
+                    let start_line = self.line;
+                    let start_col = self.column;
+                    self.advance(); // skip #
+                    let mut tag = String::new();
+                    while let Some(ch) = self.peek_char(0) {
+                        if ch.is_whitespace() || "()[]{}\",;".contains(ch) {
+                            break;
+                        }
+                        tag.push(ch);
+                        self.advance();
+                    }
+                    let span = self.make_span(start_pos, start_line, start_col);
+                    Ok(Token::Tag(tag, span))
                 } else {
-                    // Other # forms not yet supported
                     return Err(format!("Unsupported reader macro: #{:?}", self.peek_char(1)));
                 }
             }

@@ -686,6 +686,11 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
             }
         }
         ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),
+        ValueTag::Deferred => {
+            let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
+            let state = if d.is_realized() { ":ready" } else { ":pending" };
+            format!("#object[{} {{:status {state}}}]", d.class_name())
+        }
         ValueTag::Regex => {
             let pattern = (*val).as_ptr() as *const crate::regex::Pattern;
             format!("#\"{}\"", (*pattern).source)

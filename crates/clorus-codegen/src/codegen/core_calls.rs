@@ -29,6 +29,9 @@ impl<'ctx> CodeGen<'ctx> {
         if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
             return self.compile_runtime_primitive(func, runtime_name, arity, args);
         }
+        if func == clorus_syntax::parser::DEFONCE_VALUE {
+            return self.compile_defonce_value(args);
+        }
         if func == clorus_syntax::protocols::NS_CLASS_PREFIX {
             if !args.is_empty() {
                 return Err(format!("{func} takes no arguments"));
@@ -2957,6 +2960,52 @@ impl<'ctx> CodeGen<'ctx> {
         println!("{}", self.module.print_to_string().to_string());
     }
 
+
+    /// `defonce`'s value: the global's current value when it has one (the
+    /// init form is then not evaluated), otherwise the init form's value.
+    fn compile_defonce_value(&mut self, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let [Expr::Symbol(name), init] = args else {
+            return Err("defonce requires a name and an init form".to_string());
+        };
+        let mangled = Self::mangle_symbol(&self.namespace.current, name);
+        let global = *self
+            .globals
+            .get(&mangled)
+            .ok_or_else(|| format!("defonce: {name} is not interned"))?;
+        let ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
+        let current = self
+            .builder
+            .build_load(ptr_type, global.as_pointer_value(), "defonce_current")
+            .unwrap()
+            .into_pointer_value();
+        let unbound = self.builder.build_is_null(current, "defonce_unbound").unwrap();
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or("defonce outside a function")?;
+        let init_block = self.context.append_basic_block(function, "defonce_init");
+        let keep_block = self.context.append_basic_block(function, "defonce_keep");
+        let done_block = self.context.append_basic_block(function, "defonce_done");
+        self.builder
+            .build_conditional_branch(unbound, init_block, keep_block)
+            .unwrap();
+
+        self.builder.position_at_end(init_block);
+        let initial = self.compile_expr(init)?;
+        let init_end = self.builder.get_insert_block().unwrap();
+        self.builder.build_unconditional_branch(done_block).unwrap();
+
+        self.builder.position_at_end(keep_block);
+        let retain = self.module.get_function("clorus_retain").ok_or("clorus_retain not declared")?;
+        self.builder.build_call(retain, &[current.into()], "").unwrap();
+        self.builder.build_unconditional_branch(done_block).unwrap();
+
+        self.builder.position_at_end(done_block);
+        let phi = self.builder.build_phi(ptr_type, "defonce_value").unwrap();
+        phi.add_incoming(&[(&initial, init_end), (&current, keep_block)]);
+        Ok(phi.as_basic_value().into_pointer_value())
+    }
 
     /// A call to a runtime primitive: the runtime function borrows its
     /// arguments, so each one is owned here for the call and released after.

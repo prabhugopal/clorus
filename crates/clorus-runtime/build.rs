@@ -106,15 +106,16 @@ fn collect_no_mangle_fn_paths(dir: &Path, module_path: &str, paths: &mut Vec<Str
     }
 }
 
-/// Extracts `foo` from a line like `pub extern "C" fn foo(...) -> ... {`.
+/// Extracts `foo` from a line like `pub extern "C" fn foo(...) -> ... {` or
+/// `pub unsafe extern "C" fn foo(...)`.
 /// Only matches crate-root-visible items (`pub`, not `pub(crate)` etc. --
 /// those can't be reached via `crate::name` from the generated function if
 /// they're nested in a private module, but every symbol JIT code calls by
 /// name must already be `pub extern "C"` to be linkable at all).
 fn extract_extern_c_fn_name(line: &str) -> Option<String> {
-    let marker = "pub extern \"C\" fn ";
-    let idx = line.find(marker)?;
-    let rest = &line[idx + marker.len()..];
+    let rest = ["pub extern \"C\" fn ", "pub unsafe extern \"C\" fn "]
+        .iter()
+        .find_map(|marker| line.find(marker).map(|idx| &line[idx + marker.len()..]))?;
     let name_end = rest.find(['(', '<', ' '])?;
     let name = &rest[..name_end];
     if name.is_empty() {

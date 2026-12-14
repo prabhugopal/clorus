@@ -326,6 +326,19 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_new_instance", "clorus_new_instance", 2),
         // Atoms
         ("__clorus_compare_and_set", "clorus_compare_and_set", 3),
+        ("__clorus_identical", "clorus_identical", 2),
+        // delay, promise, future, volatile! (see clorus_runtime::deferred)
+        ("__clorus_delay_new", "clorus_delay_new", 1),
+        ("__clorus_promise_new", "clorus_promise_new", 0),
+        ("__clorus_promise_deliver", "clorus_promise_deliver", 2),
+        ("__clorus_future_new", "clorus_future_new", 1),
+        ("__clorus_future_cancel", "clorus_future_cancel", 1),
+        ("__clorus_future_cancelled", "clorus_future_cancelled", 1),
+        ("__clorus_volatile_new", "clorus_volatile_new", 1),
+        ("__clorus_vreset", "clorus_vreset", 2),
+        ("__clorus_deref_timeout", "clorus_deref_timeout", 3),
+        ("__clorus_realized", "clorus_realized", 1),
+        ("__clorus_deferred_kind", "clorus_deferred_kind", 1),
         // Regular expressions (see clorus_runtime::regex)
         ("__clorus_re_pattern", "clorus_re_pattern", 1),
         ("__clorus_re_find", "clorus_re_find", 2),
@@ -352,6 +365,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     fn is_core_function(&self, func: &str) -> bool {
         if Self::runtime_primitive(func).is_some()
+            || func == clorus_syntax::parser::DEFONCE_VALUE
             || func == clorus_syntax::protocols::NS_CLASS_PREFIX
             || func == clorus_syntax::protocols::NS_QUALIFIED
         {

@@ -6,16 +6,28 @@
 /// - `->>` (thread-last)
 /// - User-defined macros via defmacro
 
-use crate::ast::{Expr, Pattern};
+use crate::ast::{CatchClause, Expr, FunctionArity, Pattern, ProtocolMethodImpl};
 use std::collections::HashMap;
 
 /// Registry for user-defined macros
+/// The macros of a program, as Clojure's macro vars: each is owned by the
+/// namespace that defines it (`ns/name`), and a name resolves in the
+/// namespace being expanded through its own macros, its `:refer`s, its
+/// aliases and finally the core macros (those of the root namespace, where
+/// the startup stdlib is defined).
 #[derive(Debug, Clone)]
 pub struct MacroRegistry {
     macros: HashMap<String, MacroDefinition>,
     gensym_counter: u64, // Counter for generating unique symbols
     local_env: Vec<String>, // Current lexical locals for &env
+    /// The namespace being expanded, and its aliases and referred macros.
+    namespace: String,
+    aliases: HashMap<String, String>,
+    refers: HashMap<String, String>,
 }
+
+/// The namespace of the startup stdlib, whose macros every namespace sees.
+const CORE_NAMESPACE: &str = "user";
 
 #[derive(Debug, Clone)]
 pub(crate) struct MacroDefinition {
@@ -30,19 +42,79 @@ impl MacroRegistry {
             macros: HashMap::new(),
             gensym_counter: 0,
             local_env: Vec::new(),
+            namespace: CORE_NAMESPACE.to_string(),
+            aliases: HashMap::new(),
+            refers: HashMap::new(),
         }
     }
 
+    /// Start expanding a new file: it is in the root namespace until its
+    /// `ns` form says otherwise.
+    pub fn enter_file(&mut self) {
+        self.namespace = CORE_NAMESPACE.to_string();
+        self.aliases.clear();
+        self.refers.clear();
+    }
+
+    /// Define a macro in the namespace being expanded.
     pub fn register(&mut self, name: String, params: Vec<String>, rest_param: Option<String>, body: Box<Expr>) {
-        self.macros.insert(name, MacroDefinition {
+        self.macros.insert(format!("{}/{}", self.namespace, name), MacroDefinition {
             params,
             rest_param,
             body,
         });
     }
 
-    pub fn get(&self, name: &str) -> Option<&MacroDefinition> {
-        self.macros.get(name)
+    /// The macro `name` (`m`, `alias/m` or `ns/m`) names in the namespace
+    /// being expanded, if it names one.
+    pub(crate) fn get(&self, name: &str) -> Option<&MacroDefinition> {
+        match name.split_once('/') {
+            Some((ns, short)) if !ns.is_empty() && !short.is_empty() => {
+                let ns = self.aliases.get(ns).map(String::as_str).unwrap_or(ns);
+                let ns = if ns == "clorus.core" { CORE_NAMESPACE } else { ns };
+                self.macros.get(&format!("{ns}/{short}"))
+            }
+            _ => self
+                .macros
+                .get(&format!("{}/{name}", self.namespace))
+                .or_else(|| self.refers.get(name).and_then(|q| self.macros.get(q)))
+                .or_else(|| self.macros.get(&format!("{CORE_NAMESPACE}/{name}"))),
+        }
+    }
+
+    /// Note the namespace a file declares (`ns`) or the namespaces it
+    /// requires, for resolving macro names.
+    fn note_namespace_form(&mut self, expr: &Expr) {
+        let specs = match expr {
+            Expr::Ns { name, requires, .. } => {
+                self.namespace = name.clone();
+                requires
+            }
+            Expr::Require { specs } => specs,
+            _ => return,
+        };
+        for spec in specs {
+            if let Some(alias) = &spec.alias {
+                self.aliases.insert(alias.clone(), spec.module.clone());
+            }
+            for name in &spec.refer {
+                self.refers.insert(name.clone(), format!("{}/{name}", spec.module));
+            }
+            for (from, to) in &spec.rename {
+                self.refers.insert(to.clone(), format!("{}/{from}", spec.module));
+            }
+            if spec.refer_all {
+                let prefix = format!("{}/", spec.module);
+                let names: Vec<String> = self
+                    .macros
+                    .keys()
+                    .filter_map(|k| k.strip_prefix(&prefix).map(str::to_string))
+                    .collect();
+                for name in names {
+                    self.refers.insert(name.clone(), format!("{prefix}{name}"));
+                }
+            }
+        }
     }
 
     fn current_env_expr(&self) -> Expr {
@@ -256,10 +328,12 @@ fn expand_macros_once_with_registry(expr: &Expr, registry: &mut MacroRegistry) -
             expand_lazy_seq_once(args, registry)
         }
 
+
+
         // User-defined macro call
         Expr::Call { func, args } => {
             // Check if it's a user-defined macro
-            if let Some(macro_def) = registry.macros.get(func).cloned() {
+            if let Some(macro_def) = registry.get(func).cloned() {
                 // Expand the macro once (without recursing into result)
                 apply_user_macro(&macro_def, func, args, registry)
             } else {
@@ -507,7 +581,34 @@ fn expand_binding_impl(args: &[Expr], _recurse: bool) -> Expr {
 /// Expand every macro in `expr`, then lower destructuring (see
 /// `destructure::lower`). Every compile path goes through here.
 pub fn expand_macros_with_registry(expr: &Expr, registry: &mut MacroRegistry) -> Expr {
+    registry.note_namespace_form(expr);
     crate::destructure::lower(expand_form(expr, registry))
+}
+
+/// Macro expansion for a whole program: one registry across its files, so
+/// a namespace's macros are usable from the namespaces that require it.
+/// Expand each file after the files it requires.
+#[derive(Debug, Clone, Default)]
+pub struct Expander {
+    registry: MacroRegistry,
+}
+
+impl Default for MacroRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Expander {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Expand one file's top-level forms.
+    pub fn expand_file(&mut self, exprs: &[Expr]) -> Vec<Expr> {
+        self.registry.enter_file();
+        exprs.iter().map(|e| expand_macros_with_registry(e, &mut self.registry)).collect()
+    }
 }
 
 fn expand_form(expr: &Expr, registry: &mut MacroRegistry) -> Expr {
@@ -1617,193 +1718,218 @@ fn substitute_params(
 
 /// Substitute params within syntax-quote (process unquotes).
 /// Also supports auto-gensym symbols (`foo#`) with per-expansion stability.
+/// Instantiate a syntax-quote template: `~x` becomes the substituted form,
+/// `~@xs` splices its elements into the enclosing sequence (or, in a single
+/// body position, becomes a `do` of them), and `name#` symbols become one
+/// fresh symbol per template. The match is exhaustive on purpose: every
+/// form a template can contain is walked.
 fn substitute_in_syntax_quote(
     expr: &Expr,
     substitutions: &HashMap<String, Expr>,
     registry: &mut MacroRegistry,
     auto_gensyms: &mut HashMap<String, String>,
 ) -> Expr {
-    match expr {
-        Expr::Unquote { expr: inner } => {
-            // Inside syntax-quote, unquote evaluates to the substituted value
-            substitute_params(inner, substitutions, registry)
-        }
+    let mut t = Template { substitutions, registry, auto_gensyms };
+    t.form(expr)
+}
 
-        Expr::UnquoteSplicing { expr: inner } => {
-            // Keep the unquote-splicing for parent to handle
-            Expr::UnquoteSplicing {
-                expr: Box::new(substitute_params(inner, substitutions, registry))
+struct Template<'a> {
+    substitutions: &'a HashMap<String, Expr>,
+    registry: &'a mut MacroRegistry,
+    auto_gensyms: &'a mut HashMap<String, String>,
+}
+
+impl Template<'_> {
+    fn unquoted(&mut self, inner: &Expr) -> Expr {
+        substitute_params(inner, self.substitutions, self.registry)
+    }
+
+    fn name(&mut self, name: &str) -> String {
+        if name.ends_with('#') {
+            resolve_auto_gensym_symbol(name, self.registry, self.auto_gensyms)
+        } else {
+            name.to_string()
+        }
+    }
+
+    fn opt_name(&mut self, name: &Option<String>) -> Option<String> {
+        name.as_ref().map(|n| self.name(n))
+    }
+
+    fn pattern(&mut self, pattern: &Pattern) -> Pattern {
+        rewrite_pattern_auto_gensym(pattern, self.registry, self.auto_gensyms)
+    }
+
+    fn patterns(&mut self, patterns: &[Pattern]) -> Vec<Pattern> {
+        patterns.iter().map(|p| self.pattern(p)).collect()
+    }
+
+    /// A sequence of forms, splicing `~@` elements in place.
+    fn forms(&mut self, items: &[Expr]) -> Vec<Expr> {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                Expr::UnquoteSplicing { expr: inner } => match self.unquoted(inner) {
+                    Expr::List(spliced) | Expr::Vector(spliced) => out.extend(spliced),
+                    Expr::Nil => {}
+                    other => out.push(Expr::UnquoteSplicing { expr: Box::new(other) }),
+                },
+                _ => out.push(self.form(item)),
             }
         }
+        out
+    }
 
-        Expr::List(items) => {
-            let mut result = Vec::new();
-            for item in items {
-                match item {
-                    Expr::UnquoteSplicing { expr: inner } => {
-                        // Splice: if inner evaluates to a list, splice its elements
-                        let substituted = substitute_params(inner, substitutions, registry);
-                        if let Expr::List(splice_items) = substituted {
-                            result.extend(splice_items);
-                        } else {
-                            // Not a list, just add as-is
-                            result.push(Expr::UnquoteSplicing { expr: Box::new(substituted) });
-                        }
-                    }
-                    _ => result.push(substitute_in_syntax_quote(item, substitutions, registry, auto_gensyms))
-                }
-            }
-            Expr::List(result)
+    fn boxed(&mut self, expr: &Expr) -> Box<Expr> {
+        Box::new(self.form(expr))
+    }
+
+    fn pairs(&mut self, pairs: &[(Expr, Expr)]) -> Vec<(Expr, Expr)> {
+        pairs.iter().map(|(k, v)| (self.form(k), self.form(v))).collect()
+    }
+
+    fn meta(&mut self, meta: &Option<Vec<(Expr, Expr)>>) -> Option<Vec<(Expr, Expr)>> {
+        meta.as_ref().map(|m| self.pairs(m))
+    }
+
+    fn bindings(&mut self, bindings: &[(Pattern, Box<Expr>)]) -> Vec<(Pattern, Box<Expr>)> {
+        bindings.iter().map(|(p, v)| (self.pattern(p), self.boxed(v))).collect()
+    }
+
+    fn arity(&mut self, arity: &FunctionArity) -> FunctionArity {
+        FunctionArity {
+            params: self.patterns(&arity.params),
+            rest_param: self.opt_name(&arity.rest_param),
+            body: self.boxed(&arity.body),
         }
+    }
 
-        Expr::Vector(items) => {
-            Expr::Vector(
-                items
+    fn method(&mut self, m: &ProtocolMethodImpl) -> ProtocolMethodImpl {
+        ProtocolMethodImpl { name: m.name.clone(), params: self.patterns(&m.params), body: self.boxed(&m.body) }
+    }
+
+    fn impls(&mut self, impls: &[(String, Vec<ProtocolMethodImpl>)]) -> Vec<(String, Vec<ProtocolMethodImpl>)> {
+        impls.iter().map(|(p, ms)| (p.clone(), ms.iter().map(|m| self.method(m)).collect())).collect()
+    }
+
+    fn form(&mut self, expr: &Expr) -> Expr {
+        match expr {
+            Expr::Unquote { expr: inner } => self.unquoted(inner),
+            // `~@xs` alone in a single-form position: the forms in order.
+            Expr::UnquoteSplicing { expr: inner } => match self.unquoted(inner) {
+                Expr::List(items) | Expr::Vector(items) => Expr::Do { exprs: items },
+                Expr::Nil => Expr::Nil,
+                other => Expr::UnquoteSplicing { expr: Box::new(other) },
+            },
+            Expr::Symbol(name) => Expr::Symbol(self.name(name)),
+            Expr::Long(_)
+            | Expr::Double(_)
+            | Expr::String(_)
+            | Expr::Char(_)
+            | Expr::Keyword(_)
+            | Expr::Bool(_)
+            | Expr::Nil
+            | Expr::Var { .. }
+            | Expr::Use { .. }
+            | Expr::Ns { .. }
+            | Expr::Require { .. }
+            | Expr::Defprotocol { .. } => expr.clone(),
+            Expr::Declare { names } => Expr::Declare { names: names.iter().map(|n| self.name(n)).collect() },
+            Expr::List(items) => Expr::List(self.forms(items)),
+            Expr::Vector(items) => Expr::Vector(self.forms(items)),
+            Expr::Set(items) => Expr::Set(self.forms(items)),
+            Expr::Map(entries) => Expr::Map(self.pairs(entries)),
+            Expr::Call { func, args } => Expr::Call { func: self.name(func), args: self.forms(args) },
+            Expr::Do { exprs } => Expr::Do { exprs: self.forms(exprs) },
+            Expr::Dosync { exprs } => Expr::Dosync { exprs: self.forms(exprs) },
+            Expr::Recur { args } => Expr::Recur { args: self.forms(args) },
+            Expr::If { condition, then_branch, else_branch } => Expr::If {
+                condition: self.boxed(condition),
+                then_branch: self.boxed(then_branch),
+                else_branch: self.boxed(else_branch),
+            },
+            Expr::Let { bindings, body } => Expr::Let { bindings: self.bindings(bindings), body: self.boxed(body) },
+            Expr::Loop { bindings, body } => Expr::Loop { bindings: self.bindings(bindings), body: self.boxed(body) },
+            Expr::Letfn { bindings, body } => Expr::Letfn {
+                bindings: bindings
                     .iter()
-                    .map(|e| substitute_in_syntax_quote(e, substitutions, registry, auto_gensyms))
+                    .map(|(name, params, rest, fn_body)| {
+                        (self.name(name), self.patterns(params), self.opt_name(rest), self.boxed(fn_body))
+                    })
                     .collect(),
-            )
-        }
-
-        Expr::Call { func, args } => {
-            Expr::Call {
-                func: func.clone(),
-                args: args
+                body: self.boxed(body),
+            },
+            Expr::Def { name, value, metadata } => {
+                Expr::Def { name: self.name(name), value: self.boxed(value), metadata: self.meta(metadata) }
+            }
+            Expr::Defn { name, params, rest_param, body, metadata } => Expr::Defn {
+                name: self.name(name),
+                params: self.patterns(params),
+                rest_param: self.opt_name(rest_param),
+                body: self.boxed(body),
+                metadata: self.meta(metadata),
+            },
+            Expr::DefnMulti { name, arities, metadata } => Expr::DefnMulti {
+                name: self.name(name),
+                arities: arities.iter().map(|a| self.arity(a)).collect(),
+                metadata: self.meta(metadata),
+            },
+            Expr::Fn { params, rest_param, body } => Expr::Fn {
+                params: self.patterns(params),
+                rest_param: self.opt_name(rest_param),
+                body: self.boxed(body),
+            },
+            Expr::FnMulti { arities } => Expr::FnMulti { arities: arities.iter().map(|a| self.arity(a)).collect() },
+            Expr::Quote { expr: inner } => Expr::Quote { expr: self.boxed(inner) },
+            Expr::SyntaxQuote { expr: inner } => Expr::SyntaxQuote { expr: self.boxed(inner) },
+            Expr::Deref { expr: inner } => Expr::Deref { expr: self.boxed(inner) },
+            Expr::Throw { expr: inner } => Expr::Throw { expr: self.boxed(inner) },
+            Expr::Binding { bindings, body } => Expr::Binding {
+                bindings: bindings.iter().map(|(n, v)| (self.name(n), self.boxed(v))).collect(),
+                body: self.boxed(body),
+            },
+            Expr::SetBang { target, value } => Expr::SetBang { target: self.name(target), value: self.boxed(value) },
+            Expr::Defmacro { name, params, rest_param, body } => Expr::Defmacro {
+                name: name.clone(),
+                params: params.clone(),
+                rest_param: rest_param.clone(),
+                body: self.boxed(body),
+            },
+            Expr::Defrecord { name, fields, protocols } => {
+                Expr::Defrecord { name: name.clone(), fields: fields.clone(), protocols: self.impls(protocols) }
+            }
+            Expr::Deftype { name, fields, protocols } => {
+                Expr::Deftype { name: name.clone(), fields: fields.clone(), protocols: self.impls(protocols) }
+            }
+            Expr::ExtendType { type_name, protocol_name, methods } => Expr::ExtendType {
+                type_name: type_name.clone(),
+                protocol_name: protocol_name.clone(),
+                methods: methods.iter().map(|m| self.method(m)).collect(),
+            },
+            Expr::Defmulti { name, dispatch_fn, options, metadata } => Expr::Defmulti {
+                name: self.name(name),
+                dispatch_fn: self.boxed(dispatch_fn),
+                options: options.iter().map(|(k, v)| (k.clone(), self.form(v))).collect(),
+                metadata: self.meta(metadata),
+            },
+            Expr::Defmethod { name, dispatch_value, method } => Expr::Defmethod {
+                name: self.name(name),
+                dispatch_value: self.boxed(dispatch_value),
+                method: self.boxed(method),
+            },
+            Expr::Try { body, catch_clauses, finally_block } => Expr::Try {
+                body: self.boxed(body),
+                catch_clauses: catch_clauses
                     .iter()
-                    .map(|e| substitute_in_syntax_quote(e, substitutions, registry, auto_gensyms))
+                    .map(|c| CatchClause {
+                        exception_type: c.exception_type.clone(),
+                        binding: self.name(&c.binding),
+                        handler: self.boxed(&c.handler),
+                    })
                     .collect(),
-            }
+                finally_block: finally_block.as_ref().map(|f| self.boxed(f)),
+            },
         }
-
-        Expr::If { condition, then_branch, else_branch } => {
-            Expr::If {
-                condition: Box::new(substitute_in_syntax_quote(
-                    condition,
-                    substitutions,
-                    registry,
-                    auto_gensyms,
-                )),
-                then_branch: Box::new(substitute_in_syntax_quote(
-                    then_branch,
-                    substitutions,
-                    registry,
-                    auto_gensyms,
-                )),
-                else_branch: Box::new(substitute_in_syntax_quote(
-                    else_branch,
-                    substitutions,
-                    registry,
-                    auto_gensyms,
-                )),
-            }
-        }
-
-        Expr::Do { exprs } => {
-            let mut result = Vec::new();
-            for expr in exprs {
-                match expr {
-                    Expr::UnquoteSplicing { expr: inner } => {
-                        // Splice: if inner evaluates to a list, splice its elements
-                        let substituted = substitute_params(inner, substitutions, registry);
-                        if let Expr::List(splice_items) = substituted {
-                            result.extend(splice_items);
-                        } else {
-                            // Not a list, just add as-is
-                            result.push(Expr::UnquoteSplicing { expr: Box::new(substituted) });
-                        }
-                    }
-                    _ => result.push(substitute_in_syntax_quote(
-                        expr,
-                        substitutions,
-                        registry,
-                        auto_gensyms,
-                    ))
-                }
-            }
-            Expr::Do { exprs: result }
-        }
-
-        Expr::Let { bindings, body } => {
-            let rewritten_bindings = bindings
-                .iter()
-                .map(|(pattern, value)| {
-                    (
-                        rewrite_pattern_auto_gensym(pattern, registry, auto_gensyms),
-                        Box::new(substitute_in_syntax_quote(
-                            value,
-                            substitutions,
-                            registry,
-                            auto_gensyms,
-                        )),
-                    )
-                })
-                .collect();
-            Expr::Let {
-                bindings: rewritten_bindings,
-                body: Box::new(substitute_in_syntax_quote(
-                    body,
-                    substitutions,
-                    registry,
-                    auto_gensyms,
-                )),
-            }
-        }
-
-        Expr::Loop { bindings, body } => {
-            let rewritten_bindings = bindings
-                .iter()
-                .map(|(pattern, value)| {
-                    (
-                        rewrite_pattern_auto_gensym(pattern, registry, auto_gensyms),
-                        Box::new(substitute_in_syntax_quote(
-                            value,
-                            substitutions,
-                            registry,
-                            auto_gensyms,
-                        )),
-                    )
-                })
-                .collect();
-            Expr::Loop {
-                bindings: rewritten_bindings,
-                body: Box::new(substitute_in_syntax_quote(
-                    body,
-                    substitutions,
-                    registry,
-                    auto_gensyms,
-                )),
-            }
-        }
-
-        Expr::Quote { expr: inner } => {
-            Expr::Quote {
-                expr: Box::new(substitute_in_syntax_quote(
-                    inner,
-                    substitutions,
-                    registry,
-                    auto_gensyms,
-                )),
-            }
-        }
-
-        Expr::SyntaxQuote { expr: inner } => {
-            Expr::SyntaxQuote {
-                expr: Box::new(substitute_in_syntax_quote(
-                    inner,
-                    substitutions,
-                    registry,
-                    auto_gensyms,
-                )),
-            }
-        }
-
-        Expr::Symbol(name) if name.ends_with('#') => {
-            let resolved = resolve_auto_gensym_symbol(name, registry, auto_gensyms);
-            Expr::Symbol(resolved)
-        }
-
-        // Everything else stays as-is (quoted)
-        _ => expr.clone()
     }
 }
 
@@ -1941,68 +2067,66 @@ fn expand_cond_pairs(args: &[Expr], index: usize, registry: &mut MacroRegistry) 
 
 /// Expand case macro: (case x 1 "one" 2 "two" "default")
 /// Expands to: (let [__case_expr__ x] (cond (= __case_expr__ 1) "one" (= __case_expr__ 2) "two" :else "default"))
+/// `(case expr const result ... default?)`, as Clojure's: the test
+/// constants are not evaluated (a symbol is the symbol), a list groups
+/// several constants for one result, and with no default an unmatched value
+/// throws "No matching clause: <value>".
 fn expand_case(args: &[Expr], registry: &mut MacroRegistry) -> Expr {
-    if args.is_empty() {
-        // Empty case returns nil
-        return Expr::Nil;
-    }
-
-    // First arg is the expression to test
-    let test_expr = &args[0];
-    let case_pairs = &args[1..];
-
-    // Determine if there's a default value (odd number of remaining args)
-    let has_default = case_pairs.len() % 2 != 0;
-    let default_expr = if has_default {
-        Some(&case_pairs[case_pairs.len() - 1])
+    let Some((test_expr, clauses)) = args.split_first() else {
+        return Expr::Throw {
+            expr: Box::new(Expr::String("Wrong number of args (0) passed to: case".to_string())),
+        };
+    };
+    let value = Expr::Symbol("__case_expr__".to_string());
+    let (pairs, default) = if clauses.len() % 2 == 1 {
+        (&clauses[..clauses.len() - 1], clauses.last().cloned())
     } else {
-        None
+        (clauses, None)
     };
 
-    // Build cond clauses: (= __case_expr__ val) result
     let mut cond_args = Vec::new();
-
-    // Process pairs
-    let pair_count = if has_default {
-        case_pairs.len() - 1
-    } else {
-        case_pairs.len()
-    };
-
-    for i in (0..pair_count).step_by(2) {
-        let test_val = &case_pairs[i];
-        let result_expr = &case_pairs[i + 1];
-
-        // Build (= __case_expr__ test_val)
-        let equality_test = Expr::List(vec![
-            Expr::Symbol("=".to_string()),
-            Expr::Symbol("__case_expr__".to_string()),
-            test_val.clone(),
-        ]);
-
-        cond_args.push(equality_test);
-        cond_args.push(result_expr.clone());
+    for pair in pairs.chunks(2) {
+        let constants = match &pair[0] {
+            Expr::List(items) => items.clone(),
+            Expr::Call { func, args } => {
+                std::iter::once(Expr::Symbol(func.clone())).chain(args.iter().cloned()).collect()
+            }
+            constant => vec![constant.clone()],
+        };
+        let tests: Vec<Expr> = constants
+            .into_iter()
+            .map(|constant| {
+                Expr::List(vec![
+                    Expr::Symbol("=".to_string()),
+                    value.clone(),
+                    Expr::Quote { expr: Box::new(constant) },
+                ])
+            })
+            .collect();
+        cond_args.push(match tests.len() {
+            1 => tests.into_iter().next().unwrap(),
+            _ => Expr::Call { func: "or".to_string(), args: tests },
+        });
+        cond_args.push(pair[1].clone());
     }
+    cond_args.push(Expr::Keyword("else".to_string()));
+    cond_args.push(default.unwrap_or_else(|| Expr::Throw {
+        expr: Box::new(Expr::Call {
+            func: "ex-info".to_string(),
+            args: vec![
+                Expr::Call {
+                    func: "str".to_string(),
+                    args: vec![Expr::String("No matching clause: ".to_string()), value.clone()],
+                },
+                Expr::Map(vec![]),
+            ],
+        }),
+    }));
 
-    // Add default if present
-    if let Some(default) = default_expr {
-        cond_args.push(Expr::Keyword("else".to_string()));
-        cond_args.push(default.clone());
-    }
-
-    // Build the cond expression
-    let cond_call = Expr::Call {
-        func: "cond".to_string(),
-        args: cond_args,
-    };
-
-    // Wrap in let binding: (let [__case_expr__ test_expr] cond_call)
     let let_expr = Expr::Let {
         bindings: vec![(crate::ast::Pattern::Symbol("__case_expr__".to_string()), Box::new(test_expr.clone()))],
-        body: Box::new(cond_call),
+        body: Box::new(Expr::Call { func: "cond".to_string(), args: cond_args }),
     };
-
-    // Expand the let (which will expand the nested cond)
     expand_form(&let_expr, registry)
 }
 

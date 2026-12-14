@@ -18,16 +18,33 @@ fn get_symbol_table() -> std::sync::MutexGuard<'static, Option<HashMap<String, u
     table
 }
 
-/// Intern a symbol - returns the same pointer for the same symbol string.
+/// Intern a symbol: the same pointer for the same name. The table keeps
+/// one reference of its own, and the caller owns the reference returned.
 pub fn intern_symbol(name: &str) -> *mut Value {
     let mut table_guard = get_symbol_table();
     let table = table_guard.as_mut().unwrap();
+    let symbol = *table
+        .entry(name.to_string())
+        .or_insert_with(|| Value::symbol(name) as usize) as *mut Value;
+    crate::value::clorus_retain(symbol);
+    symbol
+}
 
-    if let Some(&existing) = table.get(name) {
-        existing as *mut Value
-    } else {
-        let symbol_val = Value::symbol(name);
-        table.insert(name.to_string(), symbol_val as usize);
-        symbol_val
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::{clorus_refcount, clorus_release};
+
+    #[test]
+    fn interned_symbols_hand_out_owned_references() {
+        let a = intern_symbol("interned-test-symbol");
+        let b = intern_symbol("interned-test-symbol");
+        assert_eq!(a, b);
+        let held = clorus_refcount(a);
+        clorus_release(a);
+        clorus_release(b);
+        // The table's own reference keeps the symbol alive.
+        assert_eq!(clorus_refcount(a), held - 2);
+        assert!(clorus_refcount(a) >= 1);
     }
 }

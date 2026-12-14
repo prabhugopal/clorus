@@ -169,9 +169,9 @@ pub fn stdlib_relative_path(namespace: &str) -> String {
 pub const DEFAULT_SOURCE_DIRS: &[&str] = &["src"];
 
 /// The source file of `namespace`, the one rule every engine loads by:
-/// `clorus.*` from the stdlib; any other `a.b-c` as `a/b-c.clrs`, else
-/// `a/b-c.clr`, under each of `source_dirs` (relative to `project_root`) in
-/// order.
+/// `clorus.*` from the stdlib; any other `a.b-c` as Clojure names its file,
+/// `a/b_c.clrs` or `a/b_c.clr`, else as `a/b-c.clrs` or `a/b-c.clr`, under
+/// each of `source_dirs` (relative to `project_root`) in order.
 pub fn resolve_namespace(namespace: &str, project_root: &Path, source_dirs: &[String]) -> Result<PathBuf, String> {
     if namespace.is_empty() {
         return Err("Invalid namespace: empty name".to_string());
@@ -181,14 +181,21 @@ pub fn resolve_namespace(namespace: &str, project_root: &Path, source_dirs: &[St
             .map_err(|e| format!("Stdlib module not found: {namespace} ({e})"));
     }
     let module_path = namespace.replace('.', "/");
+    let munged = module_path.replace('-', "_");
+    let mut paths = vec![munged];
+    if !paths.contains(&module_path) {
+        paths.push(module_path);
+    }
     let mut searched = Vec::new();
     for dir in source_dirs {
-        for ext in ["clrs", "clr"] {
-            let candidate = project_root.join(dir).join(format!("{module_path}.{ext}"));
-            if candidate.is_file() {
-                return Ok(candidate);
+        for path in &paths {
+            for ext in ["clrs", "clr"] {
+                let candidate = project_root.join(dir).join(format!("{path}.{ext}"));
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+                searched.push(candidate.display().to_string());
             }
-            searched.push(candidate.display().to_string());
         }
     }
     Err(format!("Module '{namespace}' not found. Searched: {}", searched.join(", ")))

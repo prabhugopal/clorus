@@ -19,7 +19,7 @@ pub mod protocols;
 pub use ast::{Expr, RequireSpec, RustImport, Pattern};
 pub use lexer::{Lexer, Token};
 pub use parser::{parse_str, Parser};
-pub use macros::{expand_macros, expand_macros_sequence};
+pub use macros::{expand_macros, expand_macros_sequence, Expander};
 
 /// Convenience function to parse source code
 pub fn parse(source: &str) -> Result<Vec<Expr>, String> {

@@ -38,7 +38,20 @@ pub const NS_CLASS_PREFIX: &str = "__clorus_ns_class_prefix";
 /// The key implementations of `method` are registered under:
 /// `"<protocol's ns>/<protocol>/<method>"`, from the protocol value named
 /// by `protocol` as written (`Shape`, `geo/Shape`).
+/// Clojure's host interfaces a type can implement, which the runtime
+/// consults (deref calls IDeref's deref, realized? IPending's isRealized):
+/// their methods are keyed by the interface's class name, not a protocol var.
+const HOST_INTERFACES: &[&str] = &["IDeref", "IPending"];
+
+fn host_interface(protocol: &str) -> Option<&str> {
+    let short = protocol.strip_prefix("clojure.lang.").unwrap_or(protocol);
+    HOST_INTERFACES.iter().copied().find(|name| *name == short)
+}
+
 fn method_key(protocol: &str, method: &str) -> Expr {
+    if let Some(interface) = host_interface(protocol) {
+        return Expr::String(format!("clojure.lang.{interface}/{method}"));
+    }
     call(
         "str",
         vec![

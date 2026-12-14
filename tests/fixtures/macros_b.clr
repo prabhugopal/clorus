@@ -1,0 +1,5 @@
+;; A namespace with a macro of the same name as fixtures.macros-a/unless.
+(ns fixtures.macros-b)
+
+(defmacro unless [test & body]
+  `(if ~test :b-said-no (do ~@body)))

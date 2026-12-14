@@ -2276,7 +2276,9 @@
 (defn ancestors [tag] (ancestors tag))
 (defn descendants [tag] (descendants tag))
 (defn atom [x] (atom x))
-(defn deref [r] @r)
+(defn deref
+  ([r] @r)
+  ([r timeout-ms timeout-val] (__clorus_deref_timeout r timeout-ms timeout-val)))
 (defn reset! [a v] (reset! a v))
 (defn compare-and-set! [a old new] (__clorus_compare_and_set a old new))
 (defn swap!
@@ -2314,3 +2316,84 @@
 (defn tcp-read [conn n] (tcp-read conn n))
 (defn tcp-write [conn data] (tcp-write conn data))
 (defn tcp-close [conn] (tcp-close conn))
+;; ---------------------------------------------------------------------------
+;; Delays, promises, futures and volatiles (the runtime kernel holds the
+;; synchronization: clorus-runtime/src/deferred.rs).
+;; ---------------------------------------------------------------------------
+
+(defmacro delay
+  "Takes a body of expressions and yields a Delay object that will invoke
+  the body only the first time it is forced (with force or deref/@), and
+  will cache the result and return it on all subsequent force calls."
+  [& body]
+  `(__clorus_delay_new (fn [] ~@body)))
+
+(defn identical?
+  "Tests if 2 arguments are the same object."
+  [x y]
+  (__clorus_identical x y))
+
+(defn delay? [x] (= (__clorus_deferred_kind x) :delay))
+
+(defn force
+  "If x is a Delay, returns the (possibly cached) value of its expression,
+  else returns x."
+  [x]
+  (if (delay? x) @x x))
+
+(defn realized?
+  "Returns true if a value has been produced for a promise, delay, future or
+  lazy sequence."
+  [x]
+  (__clorus_realized x))
+
+(defn promise
+  "Returns a promise object that can be read with deref/@, and set, once
+  only, with deliver. Calls to deref/@ prior to delivery will block."
+  []
+  (__clorus_promise_new))
+
+(defn deliver
+  "Delivers the supplied value to the promise, releasing any pending derefs.
+  A subsequent call to deliver on a promise will have no effect."
+  [promise val]
+  (__clorus_promise_deliver promise val))
+
+(defn future-call
+  "Takes a function of no args and yields a future object that will invoke
+  the function in another thread, and will cache the result and return it
+  on all subsequent calls to deref/@."
+  [f]
+  (__clorus_future_new f))
+
+
+(defmacro future
+  "Takes a body of expressions and yields a future object that will invoke
+  the body in another thread, and will cache the result and return it on
+  all subsequent calls to deref/@."
+  [& body]
+  `(future-call (fn [] ~@body)))
+
+(defn future? [x] (= (__clorus_deferred_kind x) :future))
+(defn future-cancel [f] (__clorus_future_cancel f))
+(defn future-cancelled? [f] (__clorus_future_cancelled f))
+(defn future-done? [f] (or (future-cancelled? f) (realized? f)))
+
+(defn volatile!
+  "Creates and returns a Volatile with an initial value of val."
+  [val]
+  (__clorus_volatile_new val))
+
+(defn volatile? [x] (= (__clorus_deferred_kind x) :volatile))
+
+(defn vreset!
+  "Sets the value of volatile to newval without regard for the current
+  value. Returns newval."
+  [vol newval]
+  (__clorus_vreset vol newval))
+
+(defmacro vswap!
+  "Non-atomically swaps the value of the volatile as if:
+  (apply f current-value-of-vol args). Returns the value that was swapped in."
+  [vol f & args]
+  `(let [v# ~vol] (vreset! v# (~f @v# ~@args))))

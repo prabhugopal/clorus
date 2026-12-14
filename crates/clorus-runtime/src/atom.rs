@@ -103,7 +103,7 @@ impl ClorusAtom {
     pub unsafe fn compare_and_set(&self, old: *mut Value, new: *mut Value) -> bool {
         let replaced = {
             let mut slot = self.slot();
-            if !same_value(slot.0, old) {
+            if !crate::value::identical(slot.0, old) {
                 None
             } else {
                 if !new.is_null() {
@@ -122,22 +122,6 @@ impl ClorusAtom {
             None => false,
         }
     }
-}
-
-unsafe fn same_value(current: *mut Value, expected: *mut Value) -> bool {
-    if current == expected {
-        return true;
-    }
-    if current.is_null() || expected.is_null() {
-        return false;
-    }
-    let scalar = |v: *mut Value| {
-        matches!(
-            (*v).tag(),
-            ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword
-        )
-    };
-    scalar(current) && scalar(expected) && crate::value::clorus_equals(current, expected)
 }
 
 /// Release an atom and its contents
@@ -191,8 +175,26 @@ pub extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
             return crate::agent::clorus_agent_deref(atom_val);
         }
 
-        // Not a deref-able type
-        Value::nil()
+        if let Some(d) = crate::deferred::deferred_of(atom_val) {
+            return match crate::deferred::deref(d, None) {
+                Ok(Some(v)) => v,
+                Ok(None) => Value::nil(),
+                Err(error) => error,
+            };
+        }
+
+        // A deftype or reify implementing IDeref.
+        if let Some(v) = crate::protocols::invoke_host("clojure.lang.IDeref/deref", atom_val) {
+            return v;
+        }
+
+        crate::value::runtime_error(
+            &format!(
+                "class {} cannot be cast to class clojure.lang.IDeref",
+                crate::protocols::type_chain(atom_val)[0]
+            ),
+            Value::nil(),
+        )
     }
 }
 

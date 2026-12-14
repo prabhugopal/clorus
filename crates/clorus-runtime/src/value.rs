@@ -69,6 +69,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Exception => "exception",
         ValueTag::Socket => "socket",
         ValueTag::Regex => "regex",
+        ValueTag::Deferred => "deferred",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
         ValueTag::VectorSeq => "seq",
@@ -191,6 +192,8 @@ pub enum ValueTag {
     VectorSeq = 24,
     /// A compiled regular expression (see crate::regex).
     Regex = 25,
+    /// A delay, promise, future or volatile (see crate::deferred).
+    Deferred = 26,
 }
 
 /// Header for all heap-allocated values
@@ -1064,6 +1067,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             crate::regex::release_pattern((*val).as_ptr() as *mut crate::regex::Pattern);
             drop(Box::from_raw(val));
         }
+        ValueTag::Deferred => {
+            crate::deferred::release_deferred((*val).as_ptr() as *mut crate::deferred::Deferred);
+            drop(Box::from_raw(val));
+        }
         ValueTag::Socket => {
             // Refcount-based cleanup is a safety net, not the primary
             // mechanism -- Clorus code is expected to call (net/close!)
@@ -1496,8 +1503,8 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
 
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
-            ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex =>
-                (*left).as_ptr() == (*right).as_ptr(),
+            ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex
+            | ValueTag::Deferred => (*left).as_ptr() == (*right).as_ptr(),
         }
     }
 }
@@ -1855,4 +1862,27 @@ mod tests {
             clorus_release(v2b);
         }
     }
+}
+
+/// Clojure's `identical?`: the same object. Values that Clojure keeps as
+/// one object per value (nil, booleans, characters, keywords, and the long
+/// a program sees as a literal) are identical when they are equal; every
+/// other value only to itself.
+pub(crate) unsafe fn identical(a: *mut Value, b: *mut Value) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_null() || b.is_null() {
+        return false;
+    }
+    let scalar = |v: *mut Value| {
+        matches!((*v).tag(), ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword)
+    };
+    scalar(a) && scalar(b) && clorus_equals(a, b)
+}
+
+/// `(identical? a b)`. Borrows both arguments.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_identical(a: *mut Value, b: *mut Value) -> *mut Value {
+    Value::boolean(identical(a, b))
 }

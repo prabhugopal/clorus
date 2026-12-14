@@ -1,0 +1,330 @@
+//! Clojure's delays, promises, futures and volatiles: values read with
+//! `deref`. A delay runs its thunk once, on first deref, and caches the
+//! result (an exception too, as Clojure's Delay does); a promise is
+//! delivered once and deref blocks until then; a future runs its thunk on
+//! another thread; a volatile is a mutable box without atomic updates.
+
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+use crate::once::{Completion, OnceCell};
+use crate::value::{clorus_release, clorus_retain, runtime_error, Value, ValueTag};
+
+/// A value set at most once, which readers can wait for.
+pub struct Slot {
+    value: Mutex<Option<*mut Value>>,
+    set: Condvar,
+}
+
+impl Slot {
+    fn new() -> Self {
+        Self { value: Mutex::new(None), set: Condvar::new() }
+    }
+
+    /// Set the value (the slot retains it) unless it was set: whether it was.
+    unsafe fn fill(&self, v: *mut Value) -> bool {
+        let mut value = self.value.lock().unwrap_or_else(|e| e.into_inner());
+        if value.is_some() {
+            return false;
+        }
+        if !v.is_null() {
+            clorus_retain(v);
+        }
+        *value = Some(v);
+        self.set.notify_all();
+        true
+    }
+
+    fn is_set(&self) -> bool {
+        self.value.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// The value (owned by the caller), waiting at most `timeout` for it.
+    unsafe fn wait(&self, timeout: Option<Duration>) -> Option<*mut Value> {
+        let guard = self.value.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = match timeout {
+            None => self.set.wait_while(guard, |v| v.is_none()).unwrap_or_else(|e| e.into_inner()),
+            Some(limit) => {
+                self.set.wait_timeout_while(guard, limit, |v| v.is_none()).unwrap_or_else(|e| e.into_inner()).0
+            }
+        };
+        let v = (*guard)?;
+        if !v.is_null() {
+            clorus_retain(v);
+        }
+        Some(v)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(v) = *self.value.get_mut().unwrap_or_else(|e| e.into_inner()) {
+            if !v.is_null() {
+                clorus_release(v);
+            }
+        }
+    }
+}
+
+pub(crate) enum Deferred {
+    Delay(OnceCell),
+    Promise(Slot),
+    /// The result, and whether the future was cancelled before it finished.
+    Future(Slot, Mutex<bool>),
+    Volatile(Mutex<*mut Value>),
+}
+
+// The payloads are reference-counted values guarded by their locks.
+unsafe impl Send for Deferred {}
+unsafe impl Sync for Deferred {}
+
+impl Deferred {
+    /// Its class, as Clojure names it.
+    pub fn class_name(&self) -> &'static str {
+        match self {
+            Deferred::Delay(_) => "clojure.lang.Delay",
+            Deferred::Promise(_) => "clojure.lang.Promise",
+            Deferred::Future(..) => "clojure.lang.Future",
+            Deferred::Volatile(_) => "clojure.lang.Volatile",
+        }
+    }
+
+    /// Is the value available without blocking (Clojure's `realized?`)?
+    pub fn is_realized(&self) -> bool {
+        match self {
+            Deferred::Delay(cell) => cell.is_realized(),
+            Deferred::Promise(slot) | Deferred::Future(slot, _) => slot.is_set(),
+            Deferred::Volatile(_) => true,
+        }
+    }
+}
+
+impl Drop for Deferred {
+    fn drop(&mut self) {
+        if let Deferred::Volatile(v) = self {
+            let v = *v.get_mut().unwrap_or_else(|e| e.into_inner());
+            if !v.is_null() {
+                clorus_release(v);
+            }
+        }
+    }
+}
+
+pub(crate) unsafe fn release_deferred(ptr: *mut Deferred) {
+    if !ptr.is_null() {
+        drop(Box::from_raw(ptr));
+    }
+}
+
+fn deferred_value(d: Deferred) -> *mut Value {
+    Value::from_ptr(ValueTag::Deferred, Box::into_raw(Box::new(d)) as *mut u8)
+}
+
+/// The deferred value `val` holds, if it is one.
+pub(crate) unsafe fn deferred_of(val: *mut Value) -> Option<&'static Deferred> {
+    if val.is_null() || (*val).tag() != ValueTag::Deferred {
+        return None;
+    }
+    Some(&*((*val).as_ptr() as *const Deferred))
+}
+
+/// `(delay body)` is `(__clorus_delay_new (fn [] body))`.
+#[no_mangle]
+pub extern "C" fn clorus_delay_new(thunk: *mut Value) -> *mut Value {
+    unsafe { deferred_value(Deferred::Delay(OnceCell::new(thunk))) }
+}
+
+/// `(promise)`
+#[no_mangle]
+pub extern "C" fn clorus_promise_new() -> *mut Value {
+    deferred_value(Deferred::Promise(Slot::new()))
+}
+
+/// `(deliver p v)`: the promise when this delivered it, nil when it had
+/// already been delivered.
+#[no_mangle]
+pub extern "C" fn clorus_promise_deliver(promise: *mut Value, v: *mut Value) -> *mut Value {
+    unsafe {
+        match deferred_of(promise) {
+            Some(Deferred::Promise(slot)) => {
+                if slot.fill(v) {
+                    clorus_retain(promise);
+                    promise
+                } else {
+                    Value::nil()
+                }
+            }
+            _ => runtime_error("deliver expects a promise", Value::nil()),
+        }
+    }
+}
+
+/// `(future body)` is `(__clorus_future_new (fn [] body))`: the thunk runs
+/// on its own thread; deref waits for its result (or rethrows its exception).
+#[no_mangle]
+pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
+    unsafe {
+        let future = deferred_value(Deferred::Future(Slot::new(), Mutex::new(false)));
+        clorus_retain(future);
+        clorus_retain(thunk);
+        let (future_addr, thunk_addr) = (future as usize, thunk as usize);
+        std::thread::Builder::new()
+            .name("clorus-future".to_string())
+            .spawn(move || {
+                let (future, thunk) = (future_addr as *mut Value, thunk_addr as *mut Value);
+                let result = crate::function::clorus_function_call(thunk, std::ptr::null(), 0);
+                if let Some(Deferred::Future(slot, _)) = deferred_of(future) {
+                    slot.fill(result);
+                }
+                clorus_release(result);
+                clorus_release(thunk);
+                clorus_release(future);
+            })
+            .expect("could not start a future thread");
+        future
+    }
+}
+
+/// `(future-cancel f)`: true when `f` had not finished; its deref then
+/// throws. (The thread is not interrupted: it runs to completion and its
+/// result is discarded.)
+#[no_mangle]
+pub extern "C" fn clorus_future_cancel(future: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(Deferred::Future(slot, cancelled)) = deferred_of(future) else {
+            return runtime_error("future-cancel expects a future", Value::nil());
+        };
+        let mut cancelled = cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        if *cancelled || slot.is_set() {
+            return Value::boolean(false);
+        }
+        *cancelled = true;
+        Value::boolean(true)
+    }
+}
+
+/// `(future-cancelled? f)`
+#[no_mangle]
+pub extern "C" fn clorus_future_cancelled(future: *mut Value) -> *mut Value {
+    unsafe {
+        match deferred_of(future) {
+            Some(Deferred::Future(_, cancelled)) => {
+                Value::boolean(*cancelled.lock().unwrap_or_else(|e| e.into_inner()))
+            }
+            _ => runtime_error("future-cancelled? expects a future", Value::nil()),
+        }
+    }
+}
+
+/// `(volatile! v)`
+#[no_mangle]
+pub extern "C" fn clorus_volatile_new(v: *mut Value) -> *mut Value {
+    if !v.is_null() {
+        clorus_retain(v);
+    }
+    deferred_value(Deferred::Volatile(Mutex::new(v)))
+}
+
+/// `(vreset! vol v)`: sets and returns `v`.
+#[no_mangle]
+pub extern "C" fn clorus_vreset(volatile: *mut Value, v: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(Deferred::Volatile(slot)) = deferred_of(volatile) else {
+            return runtime_error("vreset! expects a volatile", Value::nil());
+        };
+        if !v.is_null() {
+            clorus_retain(v); // the volatile's reference
+            clorus_retain(v); // the caller's
+        }
+        let old = std::mem::replace(&mut *slot.lock().unwrap_or_else(|e| e.into_inner()), v);
+        if !old.is_null() {
+            clorus_release(old);
+        }
+        v
+    }
+}
+
+/// `deref` of a deferred value, waiting at most `timeout` (None: no limit);
+/// `Ok(None)` when the wait timed out.
+pub(crate) unsafe fn deref(d: &Deferred, timeout: Option<Duration>) -> Result<Option<*mut Value>, *mut Value> {
+    match d {
+        Deferred::Delay(cell) => match cell.force(|r| Completion::Cache(r)) {
+            Ok(v) => Ok(Some(v)),
+            Err(()) => Err(runtime_error("recursive delay realization", Value::nil())),
+        },
+        Deferred::Promise(slot) => Ok(slot.wait(timeout)),
+        Deferred::Future(slot, cancelled) => {
+            if *cancelled.lock().unwrap_or_else(|e| e.into_inner()) {
+                return Err(runtime_error("java.util.concurrent.CancellationException", Value::nil()));
+            }
+            Ok(slot.wait(timeout))
+        }
+        Deferred::Volatile(slot) => {
+            let v = *slot.lock().unwrap_or_else(|e| e.into_inner());
+            if !v.is_null() {
+                clorus_retain(v);
+            }
+            Ok(Some(v))
+        }
+    }
+}
+
+/// `(deref ref timeout-ms timeout-val)` for promises and futures.
+#[no_mangle]
+pub extern "C" fn clorus_deref_timeout(r: *mut Value, ms: *mut Value, timeout_val: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(d) = deferred_of(r).filter(|d| matches!(d, Deferred::Promise(_) | Deferred::Future(..))) else {
+            return runtime_error("deref with a timeout expects a promise or a future", Value::nil());
+        };
+        if ms.is_null() || (*ms).tag() != ValueTag::Long {
+            return runtime_error("deref timeout must be a number of milliseconds", Value::nil());
+        }
+        let limit = Duration::from_millis((*ms).as_long().max(0) as u64);
+        match deref(d, Some(limit)) {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                if !timeout_val.is_null() {
+                    clorus_retain(timeout_val);
+                }
+                timeout_val
+            }
+            Err(error) => error,
+        }
+    }
+}
+
+/// `(realized? x)`: delays, promises, futures and lazy sequences.
+#[no_mangle]
+pub extern "C" fn clorus_realized(x: *mut Value) -> *mut Value {
+    unsafe {
+        if let Some(d) = deferred_of(x) {
+            return Value::boolean(d.is_realized());
+        }
+        if !x.is_null() && (*x).tag() == ValueTag::LazySeq {
+            let cell = (*x).as_lazy_seq();
+            return Value::boolean((*cell).is_realized());
+        }
+        if let Some(result) = crate::protocols::invoke_host("clojure.lang.IPending/isRealized", x) {
+            return result;
+        }
+        runtime_error(
+            &format!("realized? is not supported on {}", crate::protocols::type_chain(x)[0]),
+            Value::nil(),
+        )
+    }
+}
+
+/// `(__clorus_deferred_kind x)`: :delay, :promise, :future, :volatile or nil.
+#[no_mangle]
+pub extern "C" fn clorus_deferred_kind(x: *mut Value) -> *mut Value {
+    unsafe {
+        let name = match deferred_of(x) {
+            Some(Deferred::Delay(_)) => "delay",
+            Some(Deferred::Promise(_)) => "promise",
+            Some(Deferred::Future(..)) => "future",
+            Some(Deferred::Volatile(_)) => "volatile",
+            None => return Value::nil(),
+        };
+        crate::keyword::intern_keyword(name)
+    }
+}

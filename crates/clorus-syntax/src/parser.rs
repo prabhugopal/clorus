@@ -37,7 +37,19 @@ pub struct Parser {
     /// the reader resolves `::kw` and `::alias/kw` against them.
     namespace: String,
     aliases: std::collections::HashMap<String, String>,
+    /// Depth inside reader-conditional branches that are not selected:
+    /// their forms are read but not evaluated, so tags need no reader.
+    unselected: usize,
 }
+
+/// The platform features reader conditionals select, besides `:default`:
+/// Clorus is its own platform, as ClojureCLR (`:cljr`) and jank (`:jank`)
+/// are.
+pub const READER_FEATURES: &[&str] = &["clorus"];
+
+/// `(__clorus_defonce_value name init)`: the current value of the global
+/// `name` when it has one, otherwise `init`. `defonce` reads as a `def` of it.
+pub const DEFONCE_VALUE: &str = "__clorus_defonce_value";
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
@@ -47,6 +59,7 @@ impl Parser {
             eof_token: Token::Eof(Span::dummy()),
             namespace: "user".to_string(),
             aliases: std::collections::HashMap::new(),
+            unselected: 0,
         }
     }
 
@@ -167,6 +180,27 @@ impl Parser {
                 // Reader discard (#_) drops one form and continues with the following form.
                 self.skip_reader_discard()?;
                 self.parse_expr()
+            }
+
+            // A conditional that selects nothing reads as nothing: the
+            // following form is read instead, as after #_.
+            Token::ReaderCond(_) => match self.read_conditional(false)?.pop() {
+                Some(form) => Ok(form),
+                None => self.parse_expr(),
+            },
+
+            Token::ReaderCondSplice(_) => {
+                Err("Reader conditional splicing is only allowed inside a collection".to_string())
+            }
+
+            Token::Tag(tag, _) => {
+                let tag = tag.clone();
+                self.advance();
+                let form = self.parse_expr()?;
+                if self.unselected > 0 {
+                    return Ok(Expr::Nil);
+                }
+                Self::tagged_literal(&tag, form)
             }
 
             Token::Quote(_) => {
@@ -364,7 +398,8 @@ impl Parser {
                 "let" => return self.parse_let(),
                 "letfn" => return self.parse_letfn(),
                 "def" => return self.parse_def(),
-                "defn" => return self.parse_defn(),
+                "defn" | "defn-" => return self.parse_defn(),
+                "defonce" => return self.parse_defonce(),
                 "defmacro" => return self.parse_defmacro(),
                 "defrecord" => return self.parse_defrecord(),
                 "deftype" => return self.parse_deftype(),
@@ -394,11 +429,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed list".to_string());
             }
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
-            }
-            elements.push(self.parse_expr()?);
+            self.read_into(&mut elements)?;
         }
 
         self.expect(Token::RParen(Span::dummy()))?;
@@ -421,10 +452,31 @@ impl Parser {
         Ok(Expr::List(elements))
     }
 
+    /// `(defonce name expr)`: defines `name` as `expr` unless it already has
+    /// a value, in which case `expr` is not evaluated.
+    fn parse_defonce(&mut self) -> Result<Expr, String> {
+        self.advance(); // defonce
+        let Token::Symbol(name, _) = self.current_token() else {
+            return Err("defonce requires a name".to_string());
+        };
+        let name = name.clone();
+        self.advance();
+        let init = self.parse_expr()?;
+        self.expect(Token::RParen(Span::dummy()))?;
+        Ok(Expr::Def {
+            name: name.clone(),
+            value: Box::new(Expr::Call {
+                func: DEFONCE_VALUE.to_string(),
+                args: vec![Expr::Symbol(name), init],
+            }),
+            metadata: None,
+        })
+    }
+
     fn parse_defn(&mut self) -> Result<Expr, String> {
         // Already saw 'defn', consume it
         if let Token::Symbol(s, _) = self.current_token() {
-            if s == "defn" {
+            if s == "defn" || s == "defn-" {
                 self.advance();
             }
         }
@@ -633,6 +685,14 @@ impl Parser {
             _ => return Err("defmacro requires a macro name".to_string()),
         };
         self.advance();
+
+        // Optional docstring and attr-map, as defn.
+        if matches!(self.current_token(), Token::String(..)) {
+            self.advance();
+        }
+        if matches!(self.current_token(), Token::LBrace(_)) {
+            self.parse_expr()?;
+        }
 
         // Expect parameter vector: [x y z] or [x & rest]
         if !matches!(self.current_token(), Token::LBracket(_)) {
@@ -2615,11 +2675,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed vector".to_string());
             }
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
-            }
-            elements.push(self.parse_expr()?);
+            self.read_into(&mut elements)?;
         }
 
         self.expect(Token::RBracket(Span::dummy()))?;
@@ -2629,26 +2685,23 @@ impl Parser {
     fn parse_map(&mut self) -> Result<Expr, String> {
         self.expect(Token::LBrace(Span::dummy()))?;
         let mut pairs = Vec::new();
+        let mut elements = Vec::new();
 
         while !matches!(self.current_token(), Token::RBrace(_)) {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed map".to_string());
             }
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
-            }
-
-            let key = self.parse_expr()?;
-            if matches!(self.current_token(), Token::RBrace(_)) {
-                return Err("Map has odd number of elements".to_string());
-            }
-            let value = self.parse_expr()?;
-
-            pairs.push((key, value));
+            self.read_into(&mut elements)?;
         }
 
         self.expect(Token::RBrace(Span::dummy()))?;
+        if elements.len() % 2 != 0 {
+            return Err("Map has odd number of elements".to_string());
+        }
+        let mut items = elements.into_iter();
+        while let (Some(key), Some(value)) = (items.next(), items.next()) {
+            pairs.push((key, value));
+        }
         Ok(Expr::Map(pairs))
     }
 
@@ -2660,11 +2713,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed set".to_string());
             }
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
-            }
-            elements.push(self.parse_expr()?);
+            self.read_into(&mut elements)?;
         }
 
         self.expect(Token::RBrace(Span::dummy()))?;
@@ -2675,11 +2724,10 @@ impl Parser {
         let mut expressions = Vec::new();
 
         while !matches!(self.current_token(), Token::Eof(_)) {
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
+            if matches!(self.current_token(), Token::ReaderCondSplice(_)) {
+                return Err("Reader conditional splicing is not allowed at the top level".to_string());
             }
-            expressions.push(self.parse_expr()?);
+            self.read_into(&mut expressions)?;
         }
 
         Ok(expressions)
@@ -2689,6 +2737,72 @@ impl Parser {
         self.advance(); // consume #_
         let _ = self.parse_expr()?;
         Ok(())
+    }
+
+    /// Read the forms at the current token into `out`: none for `#_` or a
+    /// reader conditional that selects nothing, several for `#?@`.
+    fn read_into(&mut self, out: &mut Vec<Expr>) -> Result<(), String> {
+        match self.current_token() {
+            Token::ReaderDiscard(_) => self.skip_reader_discard(),
+            Token::ReaderCond(_) => {
+                out.extend(self.read_conditional(false)?);
+                Ok(())
+            }
+            Token::ReaderCondSplice(_) => {
+                out.extend(self.read_conditional(true)?);
+                Ok(())
+            }
+            _ => {
+                out.push(self.parse_expr()?);
+                Ok(())
+            }
+        }
+    }
+
+    /// `#?(feature form ...)`: the form of the first feature this platform
+    /// has (`READER_FEATURES` or `:default`), if any. Spliced (`#?@`), the
+    /// form must be a sequential collection and its elements are returned.
+    fn read_conditional(&mut self, splice: bool) -> Result<Vec<Expr>, String> {
+        self.advance(); // #? or #?@
+        self.expect(Token::LParen(Span::dummy()))?;
+        let mut chosen = None;
+        while !matches!(self.current_token(), Token::RParen(_)) {
+            if self.current_token() == &self.eof_token {
+                return Err("Unclosed reader conditional".to_string());
+            }
+            let Token::Keyword(feature, _) = self.current_token() else {
+                return Err("Feature should be a keyword in a reader conditional".to_string());
+            };
+            let selected = chosen.is_none()
+                && (feature == "default" || READER_FEATURES.contains(&feature.as_str()));
+            self.advance();
+            if matches!(self.current_token(), Token::RParen(_)) {
+                return Err("Reader conditional requires an even number of forms".to_string());
+            }
+            if selected {
+                chosen = Some(self.parse_expr()?);
+            } else {
+                self.unselected += 1;
+                let skipped = self.parse_expr();
+                self.unselected -= 1;
+                skipped?;
+            }
+        }
+        self.expect(Token::RParen(Span::dummy()))?;
+        match chosen {
+            None => Ok(Vec::new()),
+            Some(form) if !splice => Ok(vec![form]),
+            Some(Expr::Vector(items)) | Some(Expr::List(items)) => Ok(items),
+            Some(Expr::Call { func, args }) => {
+                Ok(std::iter::once(Expr::Symbol(func)).chain(args).collect())
+            }
+            Some(_) => Err("Spliced form in a reader conditional must be a list or vector".to_string()),
+        }
+    }
+
+    /// A tagged literal `#tag form`, as Clojure's default data readers.
+    fn tagged_literal(tag: &str, form: Expr) -> Result<Expr, String> {
+        Err(format!("No reader function for tag {tag} ({form:?})"))
     }
 }
 
