@@ -1,7 +1,7 @@
 // Auto-generated FFI wrappers by clorus-ffi-gen
 use super::*;
 // Auto-generated FFI wrappers
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::os::raw::c_char;
 
 // Note: Async functions can't be called directly from C FFI

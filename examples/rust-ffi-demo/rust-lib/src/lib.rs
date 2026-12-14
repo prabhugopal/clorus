@@ -94,7 +94,9 @@ pub fn make_counter_checked(start: i64, refused: bool) -> Result<*mut Counter, S
     }
 }
 
-// Private function - should NOT be wrapped
+// Private function - should NOT be wrapped. Unused on purpose: it is the
+// fixture showing the binding generator skips private functions.
+#[allow(dead_code)]
 fn internal_helper(x: f64) -> f64 {
     x * 2.0
 }

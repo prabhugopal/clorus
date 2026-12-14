@@ -53,7 +53,7 @@ impl ParkedPut {
 impl Drop for ParkedPut {
     fn drop(&mut self) {
         if let Some(value) = self.value.take() {
-            unsafe { crate::value::clorus_release(value) }
+            crate::value::clorus_release(value)
         }
     }
 }
@@ -384,10 +384,8 @@ impl ClorusChannel {
     }
 
     fn transfer_taken_value(&self, value: *mut Value) -> *mut Value {
-        unsafe {
-            crate::value::clorus_retain(value);
-            crate::value::clorus_release(value);
-        }
+        crate::value::clorus_retain(value);
+        crate::value::clorus_release(value);
         self.not_full.notify_one();
         notify_alts_waiters();
         value
@@ -564,9 +562,7 @@ impl Drop for ClorusChannel {
         // Release all values in buffer
         let state = self.state.lock().unwrap();
         for value in state.buffer.iter() {
-            unsafe {
-                crate::value::clorus_release(*value);
-            }
+            crate::value::clorus_release(*value);
         }
     }
 
@@ -956,12 +952,10 @@ mod tests {
                 started_tx.send(()).unwrap();
                 let value = Value::long(42);
                 let result = clorus_chan_put(chan, value);
-                unsafe {
-                    assert!((*result).as_bool());
-                    crate::value::clorus_release(result);
-                    crate::value::clorus_release(value);
-                    crate::value::clorus_release(chan);
-                }
+                assert!((*result).as_bool());
+                crate::value::clorus_release(result);
+                crate::value::clorus_release(value);
+                crate::value::clorus_release(chan);
                 finished_tx.send(()).unwrap();
             });
 

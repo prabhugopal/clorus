@@ -14,13 +14,12 @@ fn main() {
     println!("=== Clorus Runtime Integration Example ===\n");
 
     let context = Context::create();
-    let mut codegen = CodeGen::new(&context, "runtime_test");
+    let codegen = CodeGen::new(&context, "runtime_test");
 
     // Get the runtime functions
     let vec_empty_fn = codegen.get_module().get_function("clorus_vector_empty").unwrap();
     let vec_conj_fn = codegen.get_module().get_function("clorus_vector_conj").unwrap();
     let vec_nth_fn = codegen.get_module().get_function("clorus_vector_nth").unwrap();
-    let vec_count_fn = codegen.get_module().get_function("clorus_vector_count").unwrap();
     let value_number_fn = codegen.get_module().get_function("clorus_value_number").unwrap();
     let value_as_number_fn = codegen.get_module().get_function("clorus_value_as_number").unwrap();
     let release_fn = codegen.get_module().get_function("clorus_release").unwrap();

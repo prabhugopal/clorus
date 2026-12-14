@@ -74,11 +74,6 @@ impl VectorNode {
 
         new_node
     }
-
-    #[inline]
-    fn refcount(&self) -> u64 {
-        self.refcount.load(Ordering::Relaxed)
-    }
 }
 
 /// Tail array - optimization for the last 32 elements

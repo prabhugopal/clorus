@@ -45,7 +45,7 @@ impl ListNode {
         Box::into_raw(node)
     }
 
-    #[inline]
+    #[cfg(test)]
     fn refcount(&self) -> u64 {
         self.refcount.load(Ordering::Relaxed)
     }
@@ -323,19 +323,17 @@ pub extern "C" fn clorus_list_count(list_val: *mut Value) -> u64 {
 /// polymorphic accessors used elsewhere for cross-type sequence ops.
 #[no_mangle]
 pub extern "C" fn clorus_vector_to_list(coll_val: *mut Value) -> *mut Value {
-    unsafe {
-        let count = crate::collections::clorus_count(coll_val);
-        let mut result = PersistentList::empty();
-        for i in (0..count).rev() {
-            let item = crate::collections::clorus_nth(coll_val, i);
-            result = result.cons(item);
-            if !item.is_null() {
-                crate::value::clorus_release(item);
-            }
+    let count = crate::collections::clorus_count(coll_val);
+    let mut result = PersistentList::empty();
+    for i in (0..count).rev() {
+        let item = crate::collections::clorus_nth(coll_val, i);
+        result = result.cons(item);
+        if !item.is_null() {
+            crate::value::clorus_release(item);
         }
-        let new_ptr = Box::into_raw(Box::new(result)) as *mut u8;
-        Value::from_ptr(ValueTag::List, new_ptr)
     }
+    let new_ptr = Box::into_raw(Box::new(result)) as *mut u8;
+    Value::from_ptr(ValueTag::List, new_ptr)
 }
 
 /// Materialize a list as a vector.

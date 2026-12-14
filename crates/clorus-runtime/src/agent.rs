@@ -118,9 +118,6 @@ struct Action {
 struct AgentError {
     /// The error value
     error: ValuePtr,
-
-    /// The action that caused the error
-    action_name: String,
 }
 
 impl ClorusAgent {
@@ -246,9 +243,7 @@ impl ClorusAgent {
         let old_value = value_guard.get();
         *value_guard = ValuePtr::new(new_value);
 
-        unsafe {
-            crate::value::clorus_release(old_value);
-        }
+        crate::value::clorus_release(old_value);
     }
 
     /// Wait for all queued actions to complete
@@ -320,11 +315,9 @@ impl ClorusAgent {
             // Check if there's an error
             if error.read().unwrap().is_some() {
                 // Skip actions if in error state
-                unsafe {
-                    crate::value::clorus_release(action.func.get());
-                    for arg in action.args {
-                        crate::value::clorus_release(arg.get());
-                    }
+                crate::value::clorus_release(action.func.get());
+                for arg in action.args {
+                    crate::value::clorus_release(arg.get());
                 }
 
                 finish_action(&pending_count, &completion_notify);
@@ -349,7 +342,6 @@ impl ClorusAgent {
                         // Function call failed - store error and keep current value
                         *error.write().unwrap() = Some(AgentError {
                             error: ValuePtr::new(crate::value::Value::string("Function call failed")),
-                            action_name: "send".to_string(),
                         });
                         current
                     }
@@ -369,13 +361,11 @@ impl ClorusAgent {
             }
 
             // Release retained inputs for this action
-            unsafe {
-                crate::value::clorus_release(action.func.get());
-                for arg in action.args {
-                    crate::value::clorus_release(arg.get());
-                }
-                crate::value::clorus_release(current);
+            crate::value::clorus_release(action.func.get());
+            for arg in action.args {
+                crate::value::clorus_release(arg.get());
             }
+            crate::value::clorus_release(current);
 
             finish_action(&pending_count, &completion_notify);
         }
@@ -558,13 +548,11 @@ pub extern "C" fn clorus_await_for(agent_val: *mut Value, timeout_ms: i64) -> *m
 
 impl Drop for ClorusAgent {
     fn drop(&mut self) {
-        unsafe {
-            let guard = self.value.read().unwrap();
-            let val = guard.get();
+        let guard = self.value.read().unwrap();
+        let val = guard.get();
 
-            if !val.is_null() {
-                crate::value::clorus_release(val);
-            }
+        if !val.is_null() {
+            crate::value::clorus_release(val);
         }
 
         // Worker thread will exit when channel closes

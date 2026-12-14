@@ -388,7 +388,7 @@ impl<'ctx> CodeGen<'ctx> {
             .unwrap();
 
         self.builder.position_at_end(none_bb);
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let none_val = i8_ptr_type.const_null();
         self.builder.build_unconditional_branch(merge_bb).unwrap();
         let none_bb_end = self.builder.get_insert_block().unwrap();
@@ -442,7 +442,7 @@ impl<'ctx> CodeGen<'ctx> {
         raw_ptr: PointerValue<'ctx>,
         inner_type: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let is_null = self
             .builder
             .build_is_null(raw_ptr, "opt_ret_is_null")
@@ -502,7 +502,7 @@ impl<'ctx> CodeGen<'ctx> {
         ok_type: &str,
         lib_name: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let is_null = self
             .builder
             .build_is_null(raw_ptr, "result_ret_is_null")
@@ -565,160 +565,4 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(phi.as_basic_value().into_pointer_value())
     }
 
-    /// Compile a Rust FFI function call using canonical FfiFunction type
-    /// This is the modern, type-safe version that handles pointers correctly
-    pub(super) fn compile_ffi_function_call(
-        &mut self,
-        func: &FfiFunction,
-        args: &[Expr],
-    ) -> Result<PointerValue<'ctx>, String> {
-        // Check argument count
-        if args.len() != func.params.len() {
-            return Err(format!(
-                "{} requires {} arguments, got {}",
-                func.name,
-                func.params.len(),
-                args.len()
-            ));
-        }
-
-        // Compile and convert arguments based on canonical FFI types
-        let mut ffi_args = Vec::new();
-        let mut owned_cstrings_to_free = Vec::new();
-        for (arg_expr, param) in args.iter().zip(&func.params) {
-            let arg_val = self.compile_expr(arg_expr)?;
-
-            let ffi_arg = match &param.ty {
-                FfiType::F64 => {
-                    // Unbox number from Value*
-                    self.unbox_number(arg_val).into()
-                }
-                FfiType::I64 => {
-                    // Unbox number and convert to i64
-                    let f64_val = self.unbox_number(arg_val);
-                    self.builder
-                        .build_float_to_signed_int(f64_val, self.context.i64_type(), "f64_to_i64")
-                        .unwrap()
-                        .into()
-                }
-                FfiType::Bool => {
-                    // Unbox number and convert to bool (non-zero = true)
-                    let f64_val = self.unbox_number(arg_val);
-                    let zero = self.context.f64_type().const_float(0.0);
-                    self.builder
-                        .build_float_compare(
-                            FloatPredicate::ONE, // Ordered and Not Equal
-                            f64_val,
-                            zero,
-                            "f64_to_bool",
-                        )
-                        .unwrap()
-                        .into()
-                }
-                FfiType::String => {
-                    // Extract C string from Value*. clorus_value_as_cstring allocates a
-                    // fresh CString for this call; it must be freed after the FFI call.
-                    let cstr_ptr = self.extract_cstring_from_value(arg_val);
-                    owned_cstrings_to_free.push(cstr_ptr);
-                    cstr_ptr.into()
-                }
-                FfiType::OpaquePointer { .. } => {
-                    // Extract raw pointer from Value*
-                    // Pointers are stored as i8* in the Value's data field
-                    self.extract_pointer_from_value(arg_val).into()
-                }
-                FfiType::Void => {
-                    return Err("Void cannot be a parameter type".to_string());
-                }
-                _ => {
-                    return Err(format!(
-                        "Unsupported parameter type: {}",
-                        param.ty.display_name()
-                    ));
-                }
-            };
-
-            ffi_args.push(ffi_arg);
-        }
-
-        // Call the FFI function
-        let ffi_func_name = format!("clorus_{}", func.name);
-        let ffi_func = self
-            .module
-            .get_function(&ffi_func_name)
-            .ok_or_else(|| format!("FFI function {} not found", ffi_func_name))?;
-
-        let call_result = self
-            .builder
-            .build_call(ffi_func, &ffi_args, &format!("call_{}", func.name))
-            .unwrap();
-
-        // Free the C strings allocated for string arguments now that the call is done.
-        for cstr_ptr in owned_cstrings_to_free {
-            self.free_c_string(cstr_ptr);
-        }
-
-        // Convert return value based on canonical FFI type
-        match &func.return_type {
-            FfiType::Void => {
-                // Void return - return nil (0.0)
-                Ok(self.box_number(self.context.f64_type().const_float(0.0)))
-            }
-            FfiType::F64 => {
-                let f64_val = call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_float_value();
-                Ok(self.box_number(f64_val))
-            }
-            FfiType::I64 => {
-                let i64_val = call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-                let f64_val = self
-                    .builder
-                    .build_signed_int_to_float(i64_val, self.context.f64_type(), "i64_to_f64")
-                    .unwrap();
-                Ok(self.box_number(f64_val))
-            }
-            FfiType::Bool => {
-                let bool_val = call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-                let f64_val = self
-                    .builder
-                    .build_unsigned_int_to_float(bool_val, self.context.f64_type(), "bool_to_f64")
-                    .unwrap();
-                Ok(self.box_number(f64_val))
-            }
-            FfiType::String => {
-                // Wrapper returns an owned *mut c_char (CString::into_raw()); box it
-                // and free the source buffer.
-                let str_ptr = call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                Ok(self.box_owned_c_string(str_ptr))
-            }
-            FfiType::OpaquePointer { .. } => {
-                // Box raw pointer into Value*
-                let ptr = call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                Ok(self.box_pointer(ptr))
-            }
-            _ => Err(format!(
-                "Unsupported return type: {}",
-                func.return_type.display_name()
-            )),
-        }
-    }
 }

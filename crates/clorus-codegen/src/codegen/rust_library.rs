@@ -82,7 +82,7 @@ impl<'ctx> CodeGen<'ctx> {
         let f64_type = self.context.f64_type();
         let i32_type = self.context.i32_type();
         let i64_type = self.context.i64_type();
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
 
         for func in &lib.functions {
             // Convert parameter types

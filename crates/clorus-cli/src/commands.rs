@@ -3,7 +3,6 @@ use std::time::Instant;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::collections::{HashSet, HashMap};
-use std::io::{Write, Read};
 use crate::manifest::Manifest;
 use clorus_syntax::Expr;
 
@@ -494,7 +493,6 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     } else if debug {
         println!("   [DEBUG] Stdlib loading disabled (build.stdlib = false)");
     }
-    let stdlib_form_count = all_forms.len();
 
     // The entry file, expanded after the modules it requires.
     let source = fs::read_to_string(entry_path)
@@ -597,8 +595,6 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         return Err("No expressions to compile".to_string());
     }
 
-    let all_exprs: Vec<Expr> = all_forms.iter().map(|form| form.expr.clone()).collect();
-
     // Compile to LLVM IR and create executable
     use inkwell::context::Context;
     use inkwell::targets::{Target, InitializationConfig, TargetMachine, RelocMode, CodeModel, FileType};
@@ -661,7 +657,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     // This ensures protocol registrations and other top-level code executes
     if lib_mode {
         let init_fn_name = format!("clorus_{}_init", manifest.package.name.replace('-', "_"));
-        let value_ptr_type = context.i8_type().ptr_type(inkwell::AddressSpace::default());
+        let value_ptr_type = context.ptr_type(inkwell::AddressSpace::default());
         let init_fn_type = value_ptr_type.fn_type(&[], false);
         let init_fn = codegen.get_module().add_function(&init_fn_name, init_fn_type, None);
 
@@ -700,23 +696,13 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     let builder = codegen.get_builder();
     builder.position_at_end(entry_block);
 
-    // Declare printf for output
-    let i8_ptr_type = context.i8_type().ptr_type(inkwell::AddressSpace::default());
-    let printf_type = context.i32_type().fn_type(&[i8_ptr_type.into()], true);
-    let printf_fn = codegen.get_module().add_function("printf", printf_type, None);
-
-    // Create format strings for printing
-    let float_format = builder.build_global_string_ptr("=> %g\n", "float_fmt").unwrap();
-
-    let i8_ptr_type = context.i8_type().ptr_type(inkwell::AddressSpace::default());
-
     // First, call initialization functions of all loaded .clip packages
     // This ensures protocol registrations and other top-level code executes
     for package in &clip_packages {
         let init_fn_name = format!("clorus_{}_init", package.name.replace('-', "_"));
 
         // Declare the init function (it's external from the .clip package)
-        let value_ptr_type = context.i8_type().ptr_type(inkwell::AddressSpace::default());
+        let value_ptr_type = context.ptr_type(inkwell::AddressSpace::default());
         let init_fn_type = value_ptr_type.fn_type(&[], false);
 
         if codegen.get_module().get_function(&init_fn_name).is_none() {
@@ -735,7 +721,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     // Call each compiled expression (defines functions, globals, etc.)
     let mut last_result: Option<inkwell::values::PointerValue> = None;
 
-    for (i, fn_name) in function_names.iter().enumerate() {
+    for fn_name in &function_names {
         // Get the function from the module
         if let Some(func) = codegen.get_module().get_function(fn_name) {
             let result = builder.build_call(func, &[], "call").unwrap();
@@ -1349,10 +1335,8 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     use clorus_runtime::value::{clorus_value_long, clorus_release};
 
     // Ensure runtime symbols are linked by touching them
-    unsafe {
-        let _dummy = clorus_value_long(0);
-        clorus_release(_dummy);
-    }
+    let _dummy = clorus_value_long(0);
+    clorus_release(_dummy);
 
     let context = Context::create();
     let mut codegen = CodeGen::new(&context, &manifest.package.name);
@@ -1747,7 +1731,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         // Build a vector of string Values from extra_args
         unsafe {
             use clorus_runtime::vector::{clorus_vector_empty, clorus_vector_conj};
-            use clorus_runtime::value::{Value, clorus_value_string};
+            use clorus_runtime::value::clorus_value_string;
 
             // Create empty vector
             let mut args_vec = clorus_vector_empty();

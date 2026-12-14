@@ -1750,117 +1750,109 @@ mod tests {
 
     #[test]
     fn test_vector_structural_equals_and_hash() {
-        unsafe {
-            let vec1 = crate::vector::clorus_vector_empty();
-            let vec2 = crate::vector::clorus_vector_empty();
+        let vec1 = crate::vector::clorus_vector_empty();
+        let vec2 = crate::vector::clorus_vector_empty();
 
-            let v1 = Value::long(1);
-            let v2 = Value::long(2);
+        let v1 = Value::long(1);
+        let v2 = Value::long(2);
 
-            let vec1 = crate::vector::clorus_vector_conj(vec1, v1);
-            let vec1 = crate::vector::clorus_vector_conj(vec1, v2);
+        let vec1 = crate::vector::clorus_vector_conj(vec1, v1);
+        let vec1 = crate::vector::clorus_vector_conj(vec1, v2);
 
-            let v1b = Value::long(1);
-            let v2b = Value::long(2);
+        let v1b = Value::long(1);
+        let v2b = Value::long(2);
 
-            let vec2 = crate::vector::clorus_vector_conj(vec2, v1b);
-            let vec2 = crate::vector::clorus_vector_conj(vec2, v2b);
+        let vec2 = crate::vector::clorus_vector_conj(vec2, v1b);
+        let vec2 = crate::vector::clorus_vector_conj(vec2, v2b);
 
-            assert!(clorus_equals(vec1, vec2));
-            assert_eq!(crate::hash::clorus_hash(vec1), crate::hash::clorus_hash(vec2));
+        assert!(clorus_equals(vec1, vec2));
+        assert_eq!(crate::hash::clorus_hash(vec1), crate::hash::clorus_hash(vec2));
 
-            clorus_release(vec1);
-            clorus_release(vec2);
-            clorus_release(v1);
-            clorus_release(v2);
-            clorus_release(v1b);
-            clorus_release(v2b);
-        }
+        clorus_release(vec1);
+        clorus_release(vec2);
+        clorus_release(v1);
+        clorus_release(v2);
+        clorus_release(v1b);
+        clorus_release(v2b);
     }
 
     #[test]
     fn test_vector_and_list_share_sequential_equality_and_hash() {
-        unsafe {
-            let vector = crate::vector::clorus_vector_empty();
-            let one = Value::long(1);
-            let two = Value::long(2);
-            let vector = crate::vector::clorus_vector_conj(vector, one);
-            let vector = crate::vector::clorus_vector_conj(vector, two);
-            let list = crate::list::clorus_vector_to_list(vector);
+        let vector = crate::vector::clorus_vector_empty();
+        let one = Value::long(1);
+        let two = Value::long(2);
+        let vector = crate::vector::clorus_vector_conj(vector, one);
+        let vector = crate::vector::clorus_vector_conj(vector, two);
+        let list = crate::list::clorus_vector_to_list(vector);
 
-            assert!(clorus_equals(vector, list));
-            assert!(clorus_equals(list, vector));
-            assert_eq!(crate::hash::clorus_hash(vector), crate::hash::clorus_hash(list));
+        assert!(clorus_equals(vector, list));
+        assert!(clorus_equals(list, vector));
+        assert_eq!(crate::hash::clorus_hash(vector), crate::hash::clorus_hash(list));
 
-            clorus_release(vector);
-            clorus_release(list);
-            clorus_release(one);
-            clorus_release(two);
-        }
+        clorus_release(vector);
+        clorus_release(list);
+        clorus_release(one);
+        clorus_release(two);
     }
 
     #[test]
     fn test_general_sequence_step_shares_sequential_equality_and_hash() {
-        unsafe {
-            let vector = crate::vector::clorus_vector_empty();
-            let one = Value::long(1);
-            let two = Value::long(2);
-            let vector = crate::vector::clorus_vector_conj(vector, one);
-            let vector = crate::vector::clorus_vector_conj(vector, two);
+        let vector = crate::vector::clorus_vector_empty();
+        let one = Value::long(1);
+        let two = Value::long(2);
+        let vector = crate::vector::clorus_vector_conj(vector, one);
+        let vector = crate::vector::clorus_vector_conj(vector, two);
 
-            let empty = Value::nil();
-            let second = crate::seq_node::clorus_seq_cons(two, empty);
-            clorus_release(empty);
-            let sequence = crate::seq_node::clorus_seq_cons(one, second);
-            clorus_release(second);
+        let empty = Value::nil();
+        let second = crate::seq_node::clorus_seq_cons(two, empty);
+        clorus_release(empty);
+        let sequence = crate::seq_node::clorus_seq_cons(one, second);
+        clorus_release(second);
 
-            assert!(clorus_equals(vector, sequence));
-            assert!(clorus_equals(sequence, vector));
-            assert_eq!(crate::hash::clorus_hash(vector), crate::hash::clorus_hash(sequence));
+        assert!(clorus_equals(vector, sequence));
+        assert!(clorus_equals(sequence, vector));
+        assert_eq!(crate::hash::clorus_hash(vector), crate::hash::clorus_hash(sequence));
 
-            clorus_release(vector);
-            clorus_release(sequence);
-            clorus_release(one);
-            clorus_release(two);
-        }
+        clorus_release(vector);
+        clorus_release(sequence);
+        clorus_release(one);
+        clorus_release(two);
     }
 
     #[test]
     fn test_map_structural_equals_and_hash() {
-        unsafe {
-            let map1 = crate::map::clorus_map_empty();
-            let map2 = crate::map::clorus_map_empty();
+        let map1 = crate::map::clorus_map_empty();
+        let map2 = crate::map::clorus_map_empty();
 
-            let k1 = Value::string("a");
-            let v1 = Value::long(1);
-            let k2 = Value::string("b");
-            let v2 = Value::long(2);
+        let k1 = Value::string("a");
+        let v1 = Value::long(1);
+        let k2 = Value::string("b");
+        let v2 = Value::long(2);
 
-            let map1 = crate::map::clorus_map_assoc(map1, k1, v1);
-            let map1 = crate::map::clorus_map_assoc(map1, k2, v2);
+        let map1 = crate::map::clorus_map_assoc(map1, k1, v1);
+        let map1 = crate::map::clorus_map_assoc(map1, k2, v2);
 
-            let k1b = Value::string("a");
-            let v1b = Value::long(1);
-            let k2b = Value::string("b");
-            let v2b = Value::long(2);
+        let k1b = Value::string("a");
+        let v1b = Value::long(1);
+        let k2b = Value::string("b");
+        let v2b = Value::long(2);
 
-            let map2 = crate::map::clorus_map_assoc(map2, k1b, v1b);
-            let map2 = crate::map::clorus_map_assoc(map2, k2b, v2b);
+        let map2 = crate::map::clorus_map_assoc(map2, k1b, v1b);
+        let map2 = crate::map::clorus_map_assoc(map2, k2b, v2b);
 
-            assert!(clorus_equals(map1, map2));
-            assert_eq!(crate::hash::clorus_hash(map1), crate::hash::clorus_hash(map2));
+        assert!(clorus_equals(map1, map2));
+        assert_eq!(crate::hash::clorus_hash(map1), crate::hash::clorus_hash(map2));
 
-            clorus_release(map1);
-            clorus_release(map2);
-            clorus_release(k1);
-            clorus_release(v1);
-            clorus_release(k2);
-            clorus_release(v2);
-            clorus_release(k1b);
-            clorus_release(v1b);
-            clorus_release(k2b);
-            clorus_release(v2b);
-        }
+        clorus_release(map1);
+        clorus_release(map2);
+        clorus_release(k1);
+        clorus_release(v1);
+        clorus_release(k2);
+        clorus_release(v2);
+        clorus_release(k1b);
+        clorus_release(v1b);
+        clorus_release(k2b);
+        clorus_release(v2b);
     }
 }
 

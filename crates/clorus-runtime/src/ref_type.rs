@@ -337,14 +337,12 @@ pub extern "C" fn clorus_ensure(ref_val: *mut Value) -> *mut Value {
 
 impl Drop for ClorusRef {
     fn drop(&mut self) {
-        unsafe {
-            let guard = self.value.lock().unwrap();
-            let val = guard.value;
+        let guard = self.value.lock().unwrap();
+        let val = guard.value;
 
-            if !val.is_null() {
-                // Release the stored value
-                crate::value::clorus_release(val);
-            }
+        if !val.is_null() {
+            // Release the stored value
+            crate::value::clorus_release(val);
         }
     }
 }

@@ -113,29 +113,25 @@ mod tests {
 
     #[test]
     fn native_wrapper_forces_and_releases_cached_result() {
-        unsafe {
-            let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
-            assert_eq!(clorus_is_lazy_seq_i32(lazy), 1);
-            assert!(clorus_is_seq(lazy));
-            let first = clorus_lazy_seq_force(lazy);
-            let second = clorus_lazy_seq_force(lazy);
-            clorus_release(first);
-            clorus_release(second);
-            clorus_release(lazy);
-        }
+        let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
+        assert_eq!(clorus_is_lazy_seq_i32(lazy), 1);
+        assert!(clorus_is_seq(lazy));
+        let first = clorus_lazy_seq_force(lazy);
+        let second = clorus_lazy_seq_force(lazy);
+        clorus_release(first);
+        clorus_release(second);
+        clorus_release(lazy);
     }
 
     #[test]
     fn core_sequence_boundary_accepts_an_empty_native_lazy_sequence() {
-        unsafe {
-            let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
-            let seq = clorus_seq(lazy);
-            let first = clorus_first(lazy);
-            let rest = clorus_rest(lazy);
-            clorus_release(seq);
-            clorus_release(first);
-            clorus_release(rest);
-            clorus_release(lazy);
-        }
+        let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
+        let seq = clorus_seq(lazy);
+        let first = clorus_first(lazy);
+        let rest = clorus_rest(lazy);
+        clorus_release(seq);
+        clorus_release(first);
+        clorus_release(rest);
+        clorus_release(lazy);
     }
 }

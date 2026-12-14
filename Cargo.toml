@@ -17,5 +17,4 @@ members = [
 resolver = "2"
 
 [workspace.dependencies]
-anyhow = "1.0.99"
 inkwell = { version = "0.6.0", features = ["llvm18-1"] }

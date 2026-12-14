@@ -1067,23 +1067,21 @@ mod tests {
 
     #[test]
     fn test_count_vector() {
-        unsafe {
-            let vec = crate::vector::clorus_vector_empty();
-            let val1 = Value::double(1.0);
-            let val2 = Value::double(2.0);
+        let vec = crate::vector::clorus_vector_empty();
+        let val1 = Value::double(1.0);
+        let val2 = Value::double(2.0);
 
-            assert_eq!(clorus_count(vec), 0);
+        assert_eq!(clorus_count(vec), 0);
 
-            let vec1 = crate::vector::clorus_vector_conj(vec, val1);
-            assert_eq!(clorus_count(vec1), 1);
+        let vec1 = crate::vector::clorus_vector_conj(vec, val1);
+        assert_eq!(clorus_count(vec1), 1);
 
-            let vec2 = crate::vector::clorus_vector_conj(vec1, val2);
-            assert_eq!(clorus_count(vec2), 2);
+        let vec2 = crate::vector::clorus_vector_conj(vec1, val2);
+        assert_eq!(clorus_count(vec2), 2);
 
-            crate::value::clorus_release(vec);
-            crate::value::clorus_release(vec1);
-            crate::value::clorus_release(vec2);
-        }
+        crate::value::clorus_release(vec);
+        crate::value::clorus_release(vec1);
+        crate::value::clorus_release(vec2);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, Ident, ItemFn, ReturnType, Type};
+use syn::{parse_macro_input, Ident, ItemFn};
 
 /// Wrap a Rust function for use in Clorus
 ///
@@ -33,7 +33,7 @@ pub fn export_to_clorus(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let inputs = &input_fn.sig.inputs;
     let output = &input_fn.sig.output;
-    let block = &input_fn.block;
+    let _block = &input_fn.block;
 
     // Extract parameter names for forwarding
     let param_names: Vec<_> = input_fn.sig.inputs.iter().filter_map(|arg| {
@@ -70,7 +70,7 @@ pub fn export_to_clorus(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 #[proc_macro]
-pub fn wrap_rust_module(input: TokenStream) -> TokenStream {
+pub fn wrap_rust_module(_input: TokenStream) -> TokenStream {
     // For now, just return empty
     // We'll implement the full parser in next iteration
     TokenStream::new()

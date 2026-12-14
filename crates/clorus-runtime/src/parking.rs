@@ -80,13 +80,11 @@ impl ParkedTask {
 
 impl Drop for ParkedTask {
     fn drop(&mut self) {
-        unsafe {
-            if !self.captures.is_null() {
-                clorus_release(self.captures);
-            }
-            if !self.result_channel.is_null() {
-                clorus_release(self.result_channel);
-            }
+        if !self.captures.is_null() {
+            clorus_release(self.captures);
+        }
+        if !self.result_channel.is_null() {
+            clorus_release(self.result_channel);
         }
     }
 }

@@ -527,7 +527,7 @@ fn run_repl_impl(config: ReplConfig) -> Result<(), String> {
 
     // Load .clip dependencies if in a project directory
     let mut _clip_libs = Vec::new();  // Keep loaded .dylibs alive
-    if let Some(ref proj_config) = project {
+    if project.is_some() {
         // Try to load Clorus.toml manifest for dependencies
         if std::path::Path::new("Clorus.toml").exists() {
             // Load manifest using clorus-cli's manifest loader
@@ -1133,7 +1133,7 @@ pub fn parse_wrapper_source(content: &str, lib_name: &str) -> Result<clorus::cod
 /// Parse a .clorus-ffi interface file and create a RustLibrary
 /// Format: (interface lib-name (fn func-name [param :type ...] :return-type "doc"))
 pub fn parse_interface_file(content: &str, lib_name: &str) -> Result<clorus::codegen::RustLibrary, String> {
-    use clorus::codegen::{RustLibrary, RustFunction, RustParam};
+    use clorus::codegen::RustLibrary;
 
     let mut functions = Vec::new();
 
@@ -1287,7 +1287,6 @@ struct ClipPackage {
     rust_ffi_libs: Vec<std::path::PathBuf>,  // Rust FFI static libraries to link
     frameworks: Vec<String>,  // macOS frameworks to link (from [link] section)
     modules: Vec<String>,  // Discovered modules (e.g., ["components.button", "utils.text"])
-    clip_path: String,  // Original .clip file path (for module discovery)
 }
 
 /// Load .clip dependencies for REPL
@@ -1513,15 +1512,13 @@ fn extract_clip_package(clip_path: &str) -> Result<ClipPackage, String> {
         rust_ffi_libs: Vec::new(),  // Will be populated by caller
         frameworks: Vec::new(),  // Will be populated by caller
         modules: Vec::new(),  // Will be populated by caller after module discovery
-        clip_path: clip_path.to_string(),  // Store original path for module discovery
     })
 }
 
 /// Discover modules from source directory for a .clip package
 /// Returns list of module paths like ["components.button", "components.textfield", "utils.text"]
 fn discover_clip_modules(clip_path: &str, package_name: &str) -> Result<Vec<String>, String> {
-    use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     let clip_path_buf = PathBuf::from(clip_path);
 
@@ -1697,6 +1694,3 @@ fn build_dylib_for_package(package: &ClipPackage) -> Result<std::path::PathBuf, 
     Ok(dylib_path)
 }
 
-fn find_runtime_lib() -> Result<String, String> {
-    clorus::toolchain::runtime_archive().map(|p| p.to_string_lossy().into_owned())
-}

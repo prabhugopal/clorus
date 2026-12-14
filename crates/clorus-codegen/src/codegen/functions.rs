@@ -17,8 +17,8 @@ impl<'ctx> CodeGen<'ctx> {
         has_rest_param: bool,
     ) -> Result<FunctionValue<'ctx>, String> {
         let saved_block = self.builder.get_insert_block();
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let args_ptr_type = value_ptr_type.ptr_type(AddressSpace::default());
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
+        let args_ptr_type = self.context.ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
         let adapter_type = value_ptr_type.fn_type(
             &[args_ptr_type.into(), i32_type.into(), value_ptr_type.into()],
@@ -129,7 +129,7 @@ impl<'ctx> CodeGen<'ctx> {
         param_count: usize,
         has_rest: bool,
     ) -> (Vec<PointerValue<'ctx>>, Option<PointerValue<'ctx>>) {
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
 
         let mut param_values = Vec::with_capacity(param_count);
         for i in 0..param_count {
@@ -173,23 +173,9 @@ impl<'ctx> CodeGen<'ctx> {
             (None, None)
         };
 
-        // LoopContext requires a loop_end block, but a function body returns
-        // directly from wherever it ends up (see callers below) rather than
-        // routing through a value-merging exit like Expr::Loop does -- so
-        // this block is provably unreachable. Give it a terminator so LLVM's
-        // verifier is satisfied, then never target it.
-        let loop_end = self.context.append_basic_block(function, "fn_recur_unused_end");
-        let resume = self.builder.get_insert_block();
-        self.builder.position_at_end(loop_end);
-        self.builder.build_unreachable().unwrap();
-        if let Some(block) = resume {
-            self.builder.position_at_end(block);
-        }
-
         let binding_names = (0..param_count).map(|i| format!("__fn_recur_{}", i)).collect();
         self.loop_context = Some(LoopContext {
             loop_start,
-            loop_end,
             binding_names,
             phi_nodes,
             rest_phi,
@@ -211,7 +197,7 @@ impl<'ctx> CodeGen<'ctx> {
         let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
 
         // Create function type: all parameters are Value*, return is Value*
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
 
         // Fixed parameters
         let mut param_types: Vec<_> =
@@ -321,8 +307,7 @@ impl<'ctx> CodeGen<'ctx> {
                 .context
                 .i32_type()
                 .const_int(runtime_arity as u64, true);
-            let null_env = value_ptr_type
-                .ptr_type(AddressSpace::default())
+            let null_env = self.context.ptr_type(AddressSpace::default())
                 .const_null();
             let env_size = self.context.i32_type().const_zero();
             self.builder
@@ -546,7 +531,7 @@ impl<'ctx> CodeGen<'ctx> {
 
         let base_name = Self::mangle_symbol(&self.namespace.current, &name);
 
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
 
         // STEP 1: Create all LLVM function declarations first (for mutual/self recursion)
         let mut arity_functions = Vec::new();
@@ -735,8 +720,7 @@ impl<'ctx> CodeGen<'ctx> {
                 .get_function("clorus_multi_arity_function_new_call_frame")
                 .ok_or("clorus_multi_arity_function_new_call_frame not declared")?;
             let arity_count = i32_type.const_int(arity_functions.len() as u64, false);
-            let env_ptr = value_ptr_type
-                .ptr_type(AddressSpace::default())
+            let env_ptr = self.context.ptr_type(AddressSpace::default())
                 .const_null();
             let env_size = i32_type.const_zero();
             self.builder

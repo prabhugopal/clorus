@@ -44,7 +44,7 @@ impl VectorSeq {
 
 impl Drop for VectorSeq {
     fn drop(&mut self) {
-        unsafe { clorus_release(self.vector) }
+        clorus_release(self.vector)
     }
 }
 

@@ -471,9 +471,7 @@ mod tests {
             let set_ptr = (*set).as_ptr() as *mut ClorusHashSet;
             assert_eq!((*set_ptr).count(), 0);
         }
-        unsafe {
-            crate::value::clorus_release(set);
-        }
+        crate::value::clorus_release(set);
     }
 
     #[test]
@@ -492,13 +490,11 @@ mod tests {
             assert!((*set_ptr).contains(val2));
         }
 
-        unsafe {
-            crate::value::clorus_release(set);
-            crate::value::clorus_release(set2);
-            crate::value::clorus_release(set3);
-            crate::value::clorus_release(val1);
-            crate::value::clorus_release(val2);
-        }
+        crate::value::clorus_release(set);
+        crate::value::clorus_release(set2);
+        crate::value::clorus_release(set3);
+        crate::value::clorus_release(val1);
+        crate::value::clorus_release(val2);
     }
 
     #[test]
@@ -517,13 +513,11 @@ mod tests {
             assert!((*contains_after).as_bool());
         }
 
-        unsafe {
-            crate::value::clorus_release(set);
-            crate::value::clorus_release(set2);
-            crate::value::clorus_release(val);
-            crate::value::clorus_release(contains_before);
-            crate::value::clorus_release(contains_after);
-        }
+        crate::value::clorus_release(set);
+        crate::value::clorus_release(set2);
+        crate::value::clorus_release(val);
+        crate::value::clorus_release(contains_before);
+        crate::value::clorus_release(contains_after);
     }
 
     #[test]

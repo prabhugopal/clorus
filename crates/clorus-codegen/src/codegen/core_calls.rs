@@ -144,9 +144,7 @@ impl<'ctx> CodeGen<'ctx> {
                 }
 
                 let prefix_cstr = if args.is_empty() {
-                    self.context
-                        .i8_type()
-                        .ptr_type(inkwell::AddressSpace::default())
+                    self.context.ptr_type(inkwell::AddressSpace::default())
                         .const_null()
                 } else {
                     self.compile_string_to_ptr(&args[0])?
@@ -356,14 +354,14 @@ impl<'ctx> CodeGen<'ctx> {
                     "update_in_current",
                 )?;
 
-                let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut call_args: Vec<PointerValue<'ctx>> = vec![current_value];
                 for arg in args.iter().skip(3) {
                     call_args.push(self.compile_expr(arg)?);
                 }
 
                 let args_array_ptr = if call_args.is_empty() {
-                    i8_ptr_type.ptr_type(AddressSpace::default()).const_null()
+                    self.context.ptr_type(AddressSpace::default()).const_null()
                 } else {
                     let array_type = i8_ptr_type.array_type(call_args.len() as u32);
                     let array_alloca = self.builder.build_alloca(array_type, "update_in_args_array").unwrap();
@@ -386,7 +384,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.builder
                         .build_pointer_cast(
                             array_alloca,
-                            i8_ptr_type.ptr_type(AddressSpace::default()),
+                            self.context.ptr_type(AddressSpace::default()),
                             "update_in_args_array_cast",
                         )
                         .unwrap()
@@ -504,7 +502,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                     self.builder.position_at_end(merge_block);
                     let phi = self.builder.build_phi(
-                        self.context.i8_type().ptr_type(AddressSpace::default()),
+                        self.context.ptr_type(AddressSpace::default()),
                         "nth_result",
                     ).unwrap();
                     phi.add_incoming(&[(&default_ptr, then_block), (&result_ptr, else_block)]);
@@ -609,15 +607,14 @@ impl<'ctx> CodeGen<'ctx> {
                     .unwrap()
                     .into_pointer_value();
 
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut dynamic_args: Vec<PointerValue> = vec![current_meta];
                 for arg in &args[2..] {
                     dynamic_args.push(self.compile_expr(arg)?);
                 }
 
                 let args_array_ptr = if dynamic_args.is_empty() {
-                    value_ptr_type
-                        .ptr_type(AddressSpace::default())
+                    self.context.ptr_type(AddressSpace::default())
                         .const_null()
                 } else {
                     let array_type = value_ptr_type.array_type(dynamic_args.len() as u32);
@@ -646,7 +643,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.builder
                         .build_pointer_cast(
                             array_alloca,
-                            value_ptr_type.ptr_type(AddressSpace::default()),
+                            self.context.ptr_type(AddressSpace::default()),
                             "vary_meta_args_cast",
                         )
                         .unwrap()
@@ -785,7 +782,7 @@ impl<'ctx> CodeGen<'ctx> {
                 let phi = self
                     .builder
                     .build_phi(
-                        self.context.i8_type().ptr_type(AddressSpace::default()),
+                        self.context.ptr_type(AddressSpace::default()),
                         "reset_meta_result",
                     )
                     .unwrap();
@@ -816,15 +813,14 @@ impl<'ctx> CodeGen<'ctx> {
                     .unwrap()
                     .into_pointer_value();
 
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut dynamic_args: Vec<PointerValue> = vec![current_meta];
                 for arg in &args[2..] {
                     dynamic_args.push(self.compile_expr(arg)?);
                 }
 
                 let args_array_ptr = if dynamic_args.is_empty() {
-                    value_ptr_type
-                        .ptr_type(AddressSpace::default())
+                    self.context.ptr_type(AddressSpace::default())
                         .const_null()
                 } else {
                     let array_type = value_ptr_type.array_type(dynamic_args.len() as u32);
@@ -853,7 +849,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.builder
                         .build_pointer_cast(
                             array_alloca,
-                            value_ptr_type.ptr_type(AddressSpace::default()),
+                            self.context.ptr_type(AddressSpace::default()),
                             "alter_meta_args_cast",
                         )
                         .unwrap()
@@ -960,7 +956,7 @@ impl<'ctx> CodeGen<'ctx> {
                 let phi = self
                     .builder
                     .build_phi(
-                        self.context.i8_type().ptr_type(AddressSpace::default()),
+                        self.context.ptr_type(AddressSpace::default()),
                         "alter_meta_result",
                     )
                     .unwrap();
@@ -1460,7 +1456,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .get_function("clorus_function_call")
                     .ok_or("clorus_function_call not declared")?;
 
-                let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let args_array_type = i8_ptr_type.array_type(2);
                 let args_array = self
                     .builder
@@ -1503,7 +1499,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .builder
                     .build_pointer_cast(
                         args_array,
-                        i8_ptr_type.ptr_type(AddressSpace::default()),
+                        self.context.ptr_type(AddressSpace::default()),
                         "args_cast",
                     )
                     .unwrap();
@@ -1692,7 +1688,7 @@ impl<'ctx> CodeGen<'ctx> {
                 let result = self
                     .builder
                     .build_phi(
-                        self.context.i8_type().ptr_type(AddressSpace::default()),
+                        self.context.ptr_type(AddressSpace::default()),
                         "reduce_result_value",
                     )
                     .unwrap();
@@ -1794,7 +1790,7 @@ impl<'ctx> CodeGen<'ctx> {
                                     .ok_or("clorus_function_new not declared")?;
 
                                 let i8_ptr_type =
-                                    self.context.i8_type().ptr_type(AddressSpace::default());
+                                    self.context.ptr_type(AddressSpace::default());
                                 let fn_ptr = runtime_fn.as_global_value().as_pointer_value();
                                 let fn_ptr_cast = self
                                     .builder
@@ -1831,9 +1827,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.compile_expr(&args[2])?
                 } else {
                     // No additional arg - pass null as sentinel for 1-arity swap! call.
-                    self.context
-                        .i8_type()
-                        .ptr_type(AddressSpace::default())
+                    self.context.ptr_type(AddressSpace::default())
                         .const_null()
                 };
 
@@ -1938,7 +1932,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value();
 
                 let func_val = self.compile_expr(&args[1])?;
-                let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let function_call_fn = self
                     .module
                     .get_function("clorus_function_call")
@@ -1974,12 +1968,12 @@ impl<'ctx> CodeGen<'ctx> {
                     self.builder
                         .build_pointer_cast(
                             array_alloca,
-                            i8_ptr_type.ptr_type(AddressSpace::default()),
+                            self.context.ptr_type(AddressSpace::default()),
                             "alter_args_array_cast",
                         )
                         .unwrap()
                 } else {
-                    i8_ptr_type.ptr_type(AddressSpace::default()).const_null()
+                    self.context.ptr_type(AddressSpace::default()).const_null()
                 };
 
                 let arg_count_val = self.context.i32_type().const_int(arg_count as u64, false);
@@ -2540,7 +2534,7 @@ impl<'ctx> CodeGen<'ctx> {
                 let body_block = self.context.append_basic_block(current_fn, "apply_body");
                 let end_block = self.context.append_basic_block(current_fn, "apply_end");
 
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 // Allocate exact-size argument array at runtime.
                 let args_array = self
                     .builder
@@ -2885,7 +2879,7 @@ impl<'ctx> CodeGen<'ctx> {
         fn_name: &str,
     ) -> Result<FunctionValue<'ctx>, String> {
         // Function returns Value* now
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = value_ptr_type.fn_type(&[], false);
         let function = self.module.add_function(fn_name, fn_type, None);
 
@@ -3094,7 +3088,7 @@ impl<'ctx> CodeGen<'ctx> {
         // environment pointer; a direct call has none.
         let mut call_args: Vec<inkwell::values::BasicMetadataValueEnum> = vec![vector.into()];
         if target.count_params() == 2 {
-            call_args.push(self.context.i8_type().ptr_type(AddressSpace::default()).const_null().into());
+            call_args.push(self.context.ptr_type(AddressSpace::default()).const_null().into());
         }
         let result = self
             .builder

@@ -9,7 +9,7 @@
 use std::fs::{self, File};
 use std::io::{Write, Read};
 use std::path::{Path, PathBuf};
-use crate::manifest::{Manifest, ClorusDependency};
+use crate::manifest::Manifest;
 use serde_json::{json, Value};
 
 /// Data extracted from a .clip package
@@ -369,7 +369,7 @@ fn copy_artifacts(package_name: &str, temp_dir: &Path) -> Result<(), String> {
 /// Extract API exports from compiled code
 /// For now, create a basic exports.json structure
 /// TODO: Parse actual symbols from .o file
-fn create_exports_json(package_name: &str, temp_dir: &Path) -> Result<(), String> {
+fn create_exports_json(_package_name: &str, temp_dir: &Path) -> Result<(), String> {
     // TODO: In a complete implementation, we would:
     // 1. Parse the .o file to extract symbol names
     // 2. Demangle Clorus function names

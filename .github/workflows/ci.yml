@@ -8,6 +8,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The workspace builds with zero warnings (libraries, tests, examples);
+  # a new warning fails CI. Set for the whole job so every step shares one
+  # build.
+  RUSTFLAGS: -D warnings
   # No `set -e` in tests/run_all_tests.sh by design -- it always runs the
   # full suite and reports a complete summary, then exits non-zero on any
   # failure. CI just needs to fail the job when that happens.
@@ -55,8 +59,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Build workspace (release)
-        run: cargo build --release --workspace
+      - name: Build workspace (release, all targets)
+        run: cargo build --release --workspace --all-targets
 
       - name: Run Rust unit/doc tests
         run: cargo test --workspace --release

@@ -348,16 +348,12 @@ mod tests {
         // Take from channel to get result
         let result = crate::channel::clorus_chan_take(result_chan);
 
-        unsafe {
-            let num = crate::value::clorus_value_as_double(result);
-            assert_eq!(num, 42.0);
-        }
+        let num = crate::value::clorus_value_as_double(result);
+        assert_eq!(num, 42.0);
 
         // Clean up
-        unsafe {
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(result_chan);
-        }
+        crate::value::clorus_release(result);
+        crate::value::clorus_release(result_chan);
     }
 
     #[test]
@@ -376,10 +372,8 @@ mod tests {
         // Collect all results
         for chan in channels {
             let result = crate::channel::clorus_chan_take(chan);
-            unsafe {
-                crate::value::clorus_release(result);
-                crate::value::clorus_release(chan);
-            }
+            crate::value::clorus_release(result);
+            crate::value::clorus_release(chan);
         }
     }
 }

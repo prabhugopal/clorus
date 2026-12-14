@@ -17,17 +17,15 @@ mod rust_methods;
 mod tests;
 
 use clorus_syntax::{Expr, Pattern};
-use clorus_types::{FfiFunction, FfiType};
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::values::{
-    BasicMetadataValueEnum, FloatValue, FunctionValue, GlobalValue, IntValue, PhiValue,
-    PointerValue,
+    BasicMetadataValueEnum, FloatValue, FunctionValue, GlobalValue, PhiValue, PointerValue,
 };
 use inkwell::AddressSpace;
-use inkwell::{FloatPredicate, IntPredicate};
+use inkwell::IntPredicate;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -59,8 +57,6 @@ pub struct RustParam {
 struct LoopContext<'ctx> {
     /// The basic block to jump to when recur is called
     loop_start: BasicBlock<'ctx>,
-    /// The basic block after the loop (for normal exit)
-    loop_end: BasicBlock<'ctx>,
     /// The binding variable names in order
     binding_names: Vec<String>,
     /// Phi nodes for loop parameters (for proper recur updates)
@@ -222,7 +218,7 @@ impl<'ctx> CodeGen<'ctx> {
         }
 
         if self.global_init_fn.is_none() {
-            let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+            let value_ptr_type = self.context.ptr_type(AddressSpace::default());
             let fn_type = value_ptr_type.fn_type(&[], false);
             let func = self
                 .module
@@ -241,7 +237,7 @@ impl<'ctx> CodeGen<'ctx> {
     pub fn finalize_global_init(&mut self) {
         if let Some(block) = self.global_init_block {
             if block.get_terminator().is_none() {
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 self.builder.position_at_end(block);
                 let _ = self
                     .builder
@@ -572,7 +568,7 @@ impl<'ctx> CodeGen<'ctx> {
         }
 
         // Allocate Value* pointer (i8* in LLVM)
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
         builder.build_alloca(value_ptr_type, name).unwrap()
     }
 
@@ -606,14 +602,14 @@ impl<'ctx> CodeGen<'ctx> {
         args: &[Expr],
         label: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
         let mut arg_values = Vec::with_capacity(args.len());
         for arg in args {
             arg_values.push(self.compile_expr(arg)?);
         }
 
         let args_array_ptr = if arg_values.is_empty() {
-            value_ptr_type.ptr_type(AddressSpace::default()).const_null()
+            self.context.ptr_type(AddressSpace::default()).const_null()
         } else {
             let array_type = value_ptr_type.array_type(arg_values.len() as u32);
             let array_alloca = self
@@ -641,7 +637,7 @@ impl<'ctx> CodeGen<'ctx> {
             self.builder
                 .build_pointer_cast(
                     array_alloca,
-                    value_ptr_type.ptr_type(AddressSpace::default()),
+                    self.context.ptr_type(AddressSpace::default()),
                     &format!("{}_args_cast", label),
                 )
                 .unwrap()
@@ -744,16 +740,6 @@ impl<'ctx> CodeGen<'ctx> {
         }
         Ok(())
     }
-
-    /// Set up exception handling personality function for a function
-    fn set_personality_function(&self, function: FunctionValue<'ctx>) {
-        let personality_fn = self
-            .module
-            .get_function("__gxx_personality_v0")
-            .expect("__gxx_personality_v0 not declared");
-        function.set_personality_function(personality_fn);
-    }
-
 
     /// Compile an expression to a Value*.
     ///
@@ -1007,13 +993,13 @@ impl<'ctx> CodeGen<'ctx> {
                 // Locals are never namespace-mangled (always use simple name)
                 if let Some(ptr) = self.variables.get(name) {
                     // Load Value* from local variable
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let val = self.builder.build_load(value_ptr_type, *ptr, name).unwrap();
                     let val_ptr = val.into_pointer_value();
                     Ok(val_ptr)
                 } else if let Some(global) = self.globals.get(&resolved_name) {
                     // Load Value* from global variable (namespace-mangled)
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let val = self
                         .builder
                         .build_load(value_ptr_type, global.as_pointer_value(), &resolved_name)
@@ -1045,7 +1031,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                                 let func_ptr = function.as_global_value().as_pointer_value();
                                 let i8_ptr_type =
-                                    self.context.i8_type().ptr_type(AddressSpace::default());
+                                    self.context.ptr_type(AddressSpace::default());
                                 let func_ptr_cast = self
                                     .builder
                                     .build_pointer_cast(
@@ -1058,7 +1044,7 @@ impl<'ctx> CodeGen<'ctx> {
                                 let arity_val =
                                     self.context.i32_type().const_int(arity as u64, true);
                                 let value_ptr_type =
-                                    self.context.i8_type().ptr_type(AddressSpace::default());
+                                    self.context.ptr_type(AddressSpace::default());
                                 let env_ptr = value_ptr_type.const_null();
                                 let env_size = self.context.i32_type().const_int(0, false);
 
@@ -1165,7 +1151,7 @@ impl<'ctx> CodeGen<'ctx> {
                         // direct list calls still take the static fast path.
                         if let Some(global) = self.globals.get(&resolved_name).copied() {
                             let value_ptr_type =
-                                self.context.i8_type().ptr_type(AddressSpace::default());
+                                self.context.ptr_type(AddressSpace::default());
                             let value = self
                                 .builder
                                 .build_load(
@@ -1206,7 +1192,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                         // Get function pointer (cast to *const u8)
                         let func_ptr = call_frame.unwrap_or(function).as_global_value().as_pointer_value();
-                        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                         let func_ptr_cast = self
                             .builder
                             .build_pointer_cast(func_ptr, i8_ptr_type, "func_ptr_cast")
@@ -1235,7 +1221,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                         // Empty environment (nullptr)
                         let value_ptr_type =
-                            self.context.i8_type().ptr_type(AddressSpace::default());
+                            self.context.ptr_type(AddressSpace::default());
                         let env_ptr = value_ptr_type.const_null();
 
                         // env_size = 0
@@ -1314,7 +1300,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .globals
                     .get(&resolved_name)
                     .ok_or_else(|| format!("set! target is not assignable: {}", target))?;
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let current_raw = self
                     .builder
                     .build_load(
@@ -1423,7 +1409,7 @@ impl<'ctx> CodeGen<'ctx> {
                 } else { Self::mangle_symbol(&self.namespace.current, &name) };
 
                 if let Some(global) = self.globals.get(&resolved_name) {
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let val = self
                         .builder
                         .build_load(
@@ -1927,7 +1913,7 @@ impl<'ctx> CodeGen<'ctx> {
                 for (name, params, rest_param, _body) in bindings {
                     // Use the same calling convention as defn/fn:
                     // Value* fn(Value* arg1, ..., Value* rest_vec?, Value* env)
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let mut param_types: Vec<_> =
                         params.iter().map(|_| value_ptr_type.into()).collect();
 
@@ -2006,7 +1992,7 @@ impl<'ctx> CodeGen<'ctx> {
                     let saved_fn_vars = self.variables.clone();
                     self.variables.clear();
 
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let env_param_index = params.len() + if rest_param.is_some() { 1 } else { 0 };
                     let env_param = function
                         .get_nth_param(env_param_index as u32)
@@ -2141,10 +2127,9 @@ impl<'ctx> CodeGen<'ctx> {
                 // enclosing function. `clorus_function_new_call_frame` copies
                 // and retains these values into each FunctionData object, so
                 // the temporary LLVM alloca does not escape.
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let outer_env_ptr = if letfn_free_vars.is_empty() {
-                    value_ptr_type
-                        .ptr_type(AddressSpace::default())
+                    self.context.ptr_type(AddressSpace::default())
                         .const_null()
                 } else {
                     let env_array_type = value_ptr_type.array_type(letfn_free_vars.len() as u32);
@@ -2186,7 +2171,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.builder
                         .build_pointer_cast(
                             env_array,
-                            value_ptr_type.ptr_type(AddressSpace::default()),
+                            self.context.ptr_type(AddressSpace::default()),
                             "letfn_env_ptr",
                         )
                         .unwrap()
@@ -2248,7 +2233,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .ok_or("clorus_release not declared")?;
 
                 for (var_name, var_ptr) in &local_vars {
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let val = self
                         .builder
                         .build_load(value_ptr_type, *var_ptr, &format!("{}_cleanup", var_name))
@@ -2286,7 +2271,7 @@ impl<'ctx> CodeGen<'ctx> {
                     *existing_global
                 } else {
                     // Create new global variable of type Value* (i8*)
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let global = self.module.add_global(
                         value_ptr_type,
                         Some(AddressSpace::default()),
@@ -2406,7 +2391,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .unwrap();
 
                 // Release old value if present
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let old_val = self
                     .builder
                     .build_load(value_ptr_type, global.as_pointer_value(), "old_def_val")
@@ -2494,7 +2479,7 @@ impl<'ctx> CodeGen<'ctx> {
                 self.collect_free_vars(body, &mut free_vars, &mut seen, &bound);
 
                 // Create function type: all parameters are Value*, plus environment parameter as LAST arg
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut param_types: Vec<_> =
                     params.iter().map(|_| value_ptr_type.into()).collect();
 
@@ -2651,14 +2636,13 @@ impl<'ctx> CodeGen<'ctx> {
                     self.builder
                         .build_pointer_cast(
                             env_array,
-                            value_ptr_type.ptr_type(AddressSpace::default()),
+                            self.context.ptr_type(AddressSpace::default()),
                             "env_ptr",
                         )
                         .unwrap()
                 } else {
                     // No captures - pass null
-                    value_ptr_type
-                        .ptr_type(AddressSpace::default())
+                    self.context.ptr_type(AddressSpace::default())
                         .const_null()
                 };
 
@@ -2726,7 +2710,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.collect_free_vars(&arity.body, &mut free_vars, &mut seen, &all_bound);
                 }
 
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut arity_functions = Vec::new();
 
                 // Generate a function for each arity
@@ -2895,14 +2879,13 @@ impl<'ctx> CodeGen<'ctx> {
                     self.builder
                         .build_pointer_cast(
                             env_array,
-                            value_ptr_type.ptr_type(AddressSpace::default()),
+                            self.context.ptr_type(AddressSpace::default()),
                             "env_ptr",
                         )
                         .unwrap()
                 } else {
                     // No captures - pass null
-                    value_ptr_type
-                        .ptr_type(AddressSpace::default())
+                    self.context.ptr_type(AddressSpace::default())
                         .const_null()
                 };
 
@@ -3038,7 +3021,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .module
                     .get_function("clorus_release")
                     .ok_or("clorus_release not declared")?;
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
 
                 let current_fn = self
                     .builder
@@ -3178,7 +3161,7 @@ impl<'ctx> CodeGen<'ctx> {
                 self.builder.position_at_end(loop_start);
 
                 // CREATE PHI NODES for each binding variable
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut phi_nodes = Vec::new();
                 for (i, name) in binding_names.iter().enumerate() {
                     let phi = self
@@ -3202,7 +3185,6 @@ impl<'ctx> CodeGen<'ctx> {
                 // Set new loop context WITH PHI NODES
                 self.loop_context = Some(LoopContext {
                     loop_start,
-                    loop_end,
                     rest_phi: None,
                     binding_names: binding_names.clone(),
                     phi_nodes: phi_nodes.clone(),
@@ -3597,7 +3579,7 @@ impl<'ctx> CodeGen<'ctx> {
                     incoming.push((body_result, no_match_end));
 
                     self.builder.position_at_end(merge_bb);
-                    let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let phi = self
                         .builder
                         .build_phi(value_ptr_type, "try_result")
@@ -3818,7 +3800,7 @@ impl<'ctx> CodeGen<'ctx> {
                             // All Clorus functions take an environment parameter as the last argument
                             // For direct calls, pass NULL (no captured environment)
                             let i8_ptr_type =
-                                self.context.i8_type().ptr_type(AddressSpace::default());
+                                self.context.ptr_type(AddressSpace::default());
                             let null_env = i8_ptr_type.const_null();
                             arg_values.push(null_env);
 
@@ -3876,10 +3858,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                         // Check if this namespace is from a .clip package
                         if self.is_clip_namespace(resolved_namespace) {
-                            let i8_ptr_type = self
-                                .context
-                                .i8_type()
-                                .ptr_type(inkwell::AddressSpace::default());
+                            let i8_ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
 
                             // Auto-declare function from .clip package
                             // Use FULL resolved namespace for mangling
@@ -3965,7 +3944,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                 if let Some(var_ptr) = func_var_ptr {
                     // It's a variable - use dynamic dispatch via clorus_function_call
-                    let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                    let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let raw_func_val = self
                         .builder
                         .build_load(i8_ptr_type, var_ptr, "load_func_var")
@@ -4052,7 +4031,7 @@ impl<'ctx> CodeGen<'ctx> {
                         .get(&resolved_name)
                         .map(|g| g.as_pointer_value())
                     {
-                        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                         let raw_func_val = self
                             .builder
                             .build_load(i8_ptr_type, global_ptr, "load_global_func_var")
@@ -4161,7 +4140,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                 // All Clorus functions take an environment parameter as the last argument
                 // For direct calls, pass NULL (no captured environment)
-                let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let null_env = i8_ptr_type.const_null();
                 arg_values.push(null_env);
 
@@ -4301,7 +4280,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // Build merge block with phi node (phi node type is now Value*)
                 self.builder.position_at_end(merge_bb);
 
-                let value_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let phi = self.builder.build_phi(value_ptr_type, "iftmp").unwrap();
                 phi.add_incoming(&[(&cond_val_ptr, cond_exception_bb)]);
                 if !then_has_terminator {
@@ -4481,7 +4460,6 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            _ => Err(format!("Cannot compile expression: {:?}", expr)),
         }
     }
 
@@ -4495,38 +4473,6 @@ impl<'ctx> CodeGen<'ctx> {
 
     pub fn get_functions(&self) -> &HashMap<String, FunctionValue<'ctx>> {
         &self.functions
-    }
-
-    /// The signature of every function Clorus code can call: one `Value*`
-    /// per parameter, then the closure environment, returning `Value*`.
-    /// Direct calls pass a null environment (see `build_clorus_call`).
-    pub(super) fn clorus_fn_type(&self, value_params: usize) -> inkwell::types::FunctionType<'ctx> {
-        let ptr = self.context.ptr_type(AddressSpace::default());
-        let params: Vec<inkwell::types::BasicMetadataTypeEnum> = vec![ptr.into(); value_params + 1];
-        ptr.fn_type(&params, false)
-    }
-
-    /// Call a function with the Clorus calling convention, passing a null
-    /// environment after `args`.
-    pub(super) fn build_clorus_call(
-        &self,
-        function: FunctionValue<'ctx>,
-        args: &[PointerValue<'ctx>],
-        name: &str,
-    ) -> PointerValue<'ctx> {
-        let null_env = self.context.ptr_type(AddressSpace::default()).const_null();
-        let call_args: Vec<BasicMetadataValueEnum> = args
-            .iter()
-            .map(|arg| (*arg).into())
-            .chain(std::iter::once(null_env.into()))
-            .collect();
-        self.builder
-            .build_call(function, &call_args, name)
-            .unwrap()
-            .try_as_basic_value()
-            .left()
-            .unwrap()
-            .into_pointer_value()
     }
 
     /// Check the module with LLVM's verifier. Invalid IR is a compiler bug;

@@ -368,7 +368,7 @@ impl Drop for TypeInfo {
     fn drop(&mut self) {
         for owned in [self.methods, self.invoke] {
             if !owned.is_null() {
-                unsafe { crate::value::clorus_release(owned) };
+                crate::value::clorus_release(owned);
             }
         }
     }
@@ -423,9 +423,7 @@ impl ClorusHashMap {
     pub fn get(&self, key: *mut Value) -> *mut Value {
         match unsafe { lookup(self.root, 0, crate::hash::clorus_hash(key), key) } {
             Some(v) => {
-                unsafe {
-                    crate::value::clorus_retain(v);
-                }
+                crate::value::clorus_retain(v);
                 v
             }
             None => Value::nil(),
@@ -550,9 +548,7 @@ mod tests {
         unsafe {
             assert_eq!((*map_val).header().tag(), crate::value::ValueTag::HashMap);
         }
-        unsafe {
-            crate::value::clorus_release(map_val);
-        }
+        crate::value::clorus_release(map_val);
     }
 
     #[test]
@@ -616,9 +612,7 @@ mod tests {
             let k = Value::long(i);
             let v = Value::long(i * 10);
             let new_map = clorus_map_assoc(map, k, v);
-            unsafe {
-                crate::value::clorus_release(map);
-            }
+            crate::value::clorus_release(map);
             map = new_map;
             keys.push(k);
             vals.push(v);

@@ -41,13 +41,11 @@ impl SeqNode {
 
 impl Drop for SeqNode {
     fn drop(&mut self) {
-        unsafe {
-            if !self.head.is_null() {
-                clorus_release(self.head);
-            }
-            if !self.tail.is_null() {
-                clorus_release(self.tail);
-            }
+        if !self.head.is_null() {
+            clorus_release(self.head);
+        }
+        if !self.tail.is_null() {
+            clorus_release(self.tail);
         }
     }
 }

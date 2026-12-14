@@ -12,31 +12,20 @@
 use crate::value::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
-
-/// Transaction ID type
-type TxId = u64;
 
 /// Ref ID type (pointer address)
 type RefId = usize;
 
-/// Global transaction counter
-static TX_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Thread-local transaction context
-///
-/// Each thread can have at most one active transaction at a time.
-/// Nested dosync blocks reuse the same transaction (like Clojure).
 thread_local! {
+    /// Thread-local transaction context
+    ///
+    /// Each thread can have at most one active transaction at a time.
+    /// Nested dosync blocks reuse the same transaction (like Clojure).
     static TX_CONTEXT: RefCell<Option<Transaction>> = RefCell::new(None);
 }
 
 /// Transaction state
 pub struct Transaction {
-    /// Unique transaction ID
-    id: TxId,
-
     /// Read set: (ref_id -> version_read)
     /// Used to validate that refs haven't changed during transaction
     reads: HashMap<RefId, u64>,
@@ -54,9 +43,6 @@ pub struct Transaction {
     /// observe the accumulated local result without forcing a regular write.
     commute_values: HashMap<RefId, *mut Value>,
 
-    /// Transaction start time (for debugging/metrics)
-    start_time: Instant,
-
     /// Nesting depth (for nested dosync support)
     depth: u32,
 }
@@ -73,12 +59,10 @@ impl Transaction {
     /// Create a new transaction
     fn new() -> Self {
         Transaction {
-            id: TX_COUNTER.fetch_add(1, Ordering::SeqCst),
             reads: HashMap::new(),
             writes: HashMap::new(),
             commutes: HashMap::new(),
             commute_values: HashMap::new(),
-            start_time: Instant::now(),
             depth: 1,
         }
     }
@@ -448,42 +432,38 @@ fn commit_transaction(tx: &mut Transaction) -> bool {
         let mut current_owned = false;
 
         for commute in commutes {
-            unsafe {
-                // commute.args_vec is nil, not an empty vector, when
-                // `(commute r f)` is called with no extra args (see
-                // clorus_vector_rest's doc comment and the identical fix
-                // in ref_type.rs's apply_commute_function) -- the raw
-                // clorus_vector_count/clorus_vector_nth assume their input
-                // is always an actual PersistentVector and crash on
-                // anything else, including nil.
-                let extra_count = crate::collections::clorus_count(commute.args_vec) as usize;
-                let mut args: Vec<*mut Value> = Vec::with_capacity(extra_count + 1);
-                args.push(current_value);
-                for i in 0..extra_count {
-                    let arg = crate::collections::clorus_nth(commute.args_vec, i as i64);
-                    args.push(arg);
-                }
-
-                let new_value = crate::function::clorus_function_call(
-                    commute.func,
-                    args.as_ptr(),
-                    args.len() as i32,
-                );
-
-                if current_owned {
-                    crate::value::clorus_release(current_value);
-                }
-                current_value = new_value;
-                current_owned = true;
+            // commute.args_vec is nil, not an empty vector, when
+            // `(commute r f)` is called with no extra args (see
+            // clorus_vector_rest's doc comment and the identical fix
+            // in ref_type.rs's apply_commute_function) -- the raw
+            // clorus_vector_count/clorus_vector_nth assume their input
+            // is always an actual PersistentVector and crash on
+            // anything else, including nil.
+            let extra_count = crate::collections::clorus_count(commute.args_vec) as usize;
+            let mut args: Vec<*mut Value> = Vec::with_capacity(extra_count + 1);
+            args.push(current_value);
+            for i in 0..extra_count {
+                let arg = crate::collections::clorus_nth(commute.args_vec, i as i64);
+                args.push(arg);
             }
+
+            let new_value = crate::function::clorus_function_call(
+                commute.func,
+                args.as_ptr(),
+                args.len() as i32,
+            );
+
+            if current_owned {
+                crate::value::clorus_release(current_value);
+            }
+            current_value = new_value;
+            current_owned = true;
         }
 
         if current_owned {
             guard.value = current_value;
             guard.version += 1;
-            unsafe {
-                crate::value::clorus_release(original_value);
-            }
+            crate::value::clorus_release(original_value);
         }
     }
 

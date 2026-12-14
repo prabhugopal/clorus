@@ -3,11 +3,9 @@
 /// This module generates LLVM IR for FFI function calls using
 /// the canonical FfiFunction type system.
 
-use clorus_types::{FfiFunction, FfiType, FfiParam};
+use clorus_types::{FfiFunction, FfiType};
 use inkwell::context::Context;
 use inkwell::module::Module;
-use inkwell::builder::Builder;
-use inkwell::values::{FloatValue, PointerValue, BasicMetadataValueEnum};
 use inkwell::types::{BasicMetadataTypeEnum, AnyTypeEnum};
 use inkwell::AddressSpace;
 
@@ -30,31 +28,31 @@ impl<'ctx> FfiTypeMapper<'ctx> {
             FfiType::F64 => Ok(self.context.f64_type().into()),
             FfiType::String => {
                 // String is passed as i8*
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::OpaquePointer { .. } => {
                 // All opaque pointers are i8* in LLVM
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Vector { .. } => {
                 // Vectors are passed as pointers to runtime structures
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Option { .. } => {
                 // Options are passed as pointers to runtime structures
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Result { .. } => {
                 // Results are passed as pointers to runtime structures
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Struct { .. } => {
                 // Structs are passed as pointers
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Function { .. } => {
                 // Function pointers
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
         }
     }
@@ -67,25 +65,25 @@ impl<'ctx> FfiTypeMapper<'ctx> {
             FfiType::I64 => Ok(self.context.i64_type().into()),
             FfiType::F64 => Ok(self.context.f64_type().into()),
             FfiType::String => {
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::OpaquePointer { .. } => {
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Vector { .. } => {
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Option { .. } => {
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Result { .. } => {
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Struct { .. } => {
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
             FfiType::Function { .. } => {
-                Ok(self.context.i8_type().ptr_type(AddressSpace::default()).into())
+                Ok(self.context.ptr_type(AddressSpace::default()).into())
             }
         }
     }

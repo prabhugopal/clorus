@@ -12,41 +12,37 @@ use inkwell::OptimizationLevel;
 /// Load runtime library so JIT can find symbols
 fn ensure_runtime_symbols() {
     // Touch runtime functions to ensure they're linked
-    unsafe {
-        let _test_val = clorus_value_long(42);
-        clorus_release(_test_val);
-    }
+    let _test_val = clorus_value_long(42);
+    clorus_release(_test_val);
 }
 
 fn map_runtime_symbols(engine: &inkwell::execution_engine::ExecutionEngine, codegen: &CodeGen) {
     // Map required runtime functions for JIT (avoids unresolved symbol calls on macOS).
     let module = codegen.get_module();
     let mappings: &[(&str, usize)] = &[
-        ("clorus_value_long", clorus_value_long as usize),
-        ("clorus_value_double", clorus_value_double as usize),
-        ("clorus_value_string", clorus_value_string as usize),
-        ("clorus_value_bool", clorus_value_bool as usize),
-        ("clorus_value_as_number", clorus_value_as_number as usize),
-        ("clorus_retain", clorus_retain as usize),
-        ("clorus_release", clorus_release as usize),
-        ("clorus_add", clorus_add as usize),
-        ("clorus_lt", clorus_lt as usize),
-        ("clorus_lte", clorus_lte as usize),
-        ("clorus_gt", clorus_gt as usize),
-        ("clorus_gte", clorus_gte as usize),
-        ("clorus_is_truthy", clorus_is_truthy as usize),
+        ("clorus_value_long", clorus_value_long as *const () as usize),
+        ("clorus_value_double", clorus_value_double as *const () as usize),
+        ("clorus_value_string", clorus_value_string as *const () as usize),
+        ("clorus_value_bool", clorus_value_bool as *const () as usize),
+        ("clorus_value_as_number", clorus_value_as_number as *const () as usize),
+        ("clorus_retain", clorus_retain as *const () as usize),
+        ("clorus_release", clorus_release as *const () as usize),
+        ("clorus_add", clorus_add as *const () as usize),
+        ("clorus_lt", clorus_lt as *const () as usize),
+        ("clorus_lte", clorus_lte as *const () as usize),
+        ("clorus_gt", clorus_gt as *const () as usize),
+        ("clorus_gte", clorus_gte as *const () as usize),
+        ("clorus_is_truthy", clorus_is_truthy as *const () as usize),
         // `let` and `if` propagate exception values rather than treating them
         // as ordinary data.  The generated JIT code therefore calls this
         // runtime predicate; an unmapped external declaration is a native
         // null call in MCJIT, not a recoverable Rust error.
-        ("clorus_is_exception_i32", clorus_is_exception_i32 as usize),
+        ("clorus_is_exception_i32", clorus_is_exception_i32 as *const () as usize),
     ];
 
     for (name, addr) in mappings {
         if let Some(func) = module.get_function(name) {
-            unsafe {
-                engine.add_global_mapping(&func, *addr);
-            }
+            engine.add_global_mapping(&func, *addr);
         }
     }
 }

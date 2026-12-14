@@ -35,10 +35,8 @@ pub struct Var {
 impl Var {
     /// Create a new Var with a root value
     pub fn new(name: String, root: *mut Value) -> Self {
-        unsafe {
-            if !root.is_null() {
-                crate::value::clorus_retain(root);
-            }
+        if !root.is_null() {
+            crate::value::clorus_retain(root);
         }
         Var {
             name,
@@ -56,13 +54,11 @@ impl Var {
     /// Set the root value (alter-var-root)
     pub fn set_root(&self, new_value: *mut Value) {
         let mut root = self.root.lock().unwrap();
-        unsafe {
-            if !new_value.is_null() {
-                crate::value::clorus_retain(new_value);
-            }
-            if !(*root).is_null() {
-                crate::value::clorus_release(*root);
-            }
+        if !new_value.is_null() {
+            crate::value::clorus_retain(new_value);
+        }
+        if !(*root).is_null() {
+            crate::value::clorus_release(*root);
         }
         *root = new_value;
     }
@@ -82,16 +78,12 @@ impl Var {
     /// Set metadata value for a key
     pub fn set_meta(&self, key: String, value: *mut Value) {
         let mut meta = self.metadata.lock().unwrap();
-        unsafe {
-            if !value.is_null() {
-                crate::value::clorus_retain(value);
-            }
+        if !value.is_null() {
+            crate::value::clorus_retain(value);
         }
         if let Some(old) = meta.insert(key, value) {
-            unsafe {
-                if !old.is_null() {
-                    crate::value::clorus_release(old);
-                }
+            if !old.is_null() {
+                crate::value::clorus_release(old);
             }
         }
     }
@@ -147,19 +139,15 @@ impl Var {
 impl Drop for Var {
     fn drop(&mut self) {
         if let Ok(root) = self.root.lock() {
-            unsafe {
-                if !(*root).is_null() {
-                    crate::value::clorus_release(*root);
-                }
+            if !(*root).is_null() {
+                crate::value::clorus_release(*root);
             }
         }
 
         if let Ok(meta) = self.metadata.lock() {
             for v in meta.values() {
-                unsafe {
-                    if !(*v).is_null() {
-                        crate::value::clorus_release(*v);
-                    }
+                if !(*v).is_null() {
+                    crate::value::clorus_release(*v);
                 }
             }
         }
@@ -229,13 +217,11 @@ pub extern "C" fn clorus_var_set(var_ptr: *mut Var, new_value: *mut Value) -> *m
         let mut map = map_cell.borrow_mut();
         if let Some(stack) = map.get_mut(&key) {
             if let Some(slot) = stack.last_mut() {
-                unsafe {
-                    if !new_value.is_null() {
-                        crate::value::clorus_retain(new_value);
-                    }
-                    if !(*slot).is_null() {
-                        crate::value::clorus_release(*slot);
-                    }
+                if !new_value.is_null() {
+                    crate::value::clorus_retain(new_value);
+                }
+                if !(*slot).is_null() {
+                    crate::value::clorus_release(*slot);
                 }
                 *slot = new_value;
                 updated_thread_binding = true;
@@ -266,10 +252,8 @@ pub extern "C" fn clorus_var_push_binding(var_ptr: *mut Var, new_value: *mut Val
         new_value
     };
 
-    unsafe {
-        if !value_to_bind.is_null() {
-            crate::value::clorus_retain(value_to_bind);
-        }
+    if !value_to_bind.is_null() {
+        crate::value::clorus_retain(value_to_bind);
     }
 
     let key = var_ptr as usize;
@@ -301,9 +285,7 @@ pub extern "C" fn clorus_var_pop_binding(var_ptr: *mut Var) {
     });
 
     if !popped.is_null() {
-        unsafe {
-            crate::value::clorus_release(popped);
-        }
+        crate::value::clorus_release(popped);
     }
 }
 

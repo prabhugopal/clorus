@@ -10,7 +10,7 @@ fn main() {
     println!("=== Clorus Runtime Integration: IR Generation ===\n");
 
     let context = Context::create();
-    let mut codegen = CodeGen::new(&context, "runtime_demo");
+    let codegen = CodeGen::new(&context, "runtime_demo");
 
     // Get the runtime functions (already declared by CodeGen::new)
     let vec_empty_fn = codegen.get_module().get_function("clorus_vector_empty").unwrap();

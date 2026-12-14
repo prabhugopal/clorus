@@ -8,7 +8,7 @@ impl<'ctx> CodeGen<'ctx> {
 
         // malloc for closure environments
         let i64_type = self.context.i64_type();
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let malloc_type = i8_ptr_type.fn_type(&[i64_type.into()], false);
         self.module.add_function("malloc", malloc_type, None);
 
@@ -183,14 +183,14 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_tcp_close", 1);
 
         // ===== Function-Related (Complex signatures - declared manually) =====
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
 
         // clorus_function_new(func_ptr: *const u8, arity: i32, env: *const *mut Value, env_size: u32) -> *mut Value
         let function_new_type = i8_ptr_type.fn_type(
             &[
                 i8_ptr_type.into(),
                 self.context.i32_type().into(),
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
                 self.context.i32_type().into(),
             ],
             false,
@@ -207,7 +207,7 @@ impl<'ctx> CodeGen<'ctx> {
         let function_call_type = i8_ptr_type.fn_type(
             &[
                 i8_ptr_type.into(),
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
                 self.context.i32_type().into(),
             ],
             false,
@@ -220,7 +220,7 @@ impl<'ctx> CodeGen<'ctx> {
             &[
                 i8_ptr_type.into(),             // arities pointer (treated as opaque)
                 self.context.i32_type().into(), // arity_count
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(), // env pointer
+                self.context.ptr_type(AddressSpace::default()).into(), // env pointer
                 self.context.i32_type().into(), // env_size
             ],
             false,
@@ -240,7 +240,7 @@ impl<'ctx> CodeGen<'ctx> {
         //                        arg_count: i32) -> *mut Value
         let call_frame_rest_type = i8_ptr_type.fn_type(
             &[
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
                 self.context.i32_type().into(),
                 self.context.i32_type().into(),
             ],
@@ -253,7 +253,7 @@ impl<'ctx> CodeGen<'ctx> {
         let multi_arity_function_call_type = i8_ptr_type.fn_type(
             &[
                 i8_ptr_type.into(),
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
                 self.context.i32_type().into(),
             ],
             false,
@@ -582,27 +582,12 @@ impl<'ctx> CodeGen<'ctx> {
             .map(|v| v.into_pointer_value())
     }
 
-    /// Helper: Call a runtime function (non-Result version with expect for infallible calls)
-    /// Use this when the function call is guaranteed to succeed (helper functions)
-    pub(super) fn call_runtime_fn_unchecked(
-        &self,
-        fn_name: &str,
-        args: &[inkwell::values::BasicMetadataValueEnum<'ctx>],
-        call_name: &str,
-    ) -> PointerValue<'ctx> {
-        self.call_runtime_fn(fn_name, args, call_name)
-            .expect(&format!(
-                "Infallible call to {} failed - this is a compiler bug",
-                fn_name
-            ))
-    }
-
     // ===== Function Declaration Helpers =====
     // These reduce boilerplate in declare_runtime_functions()
 
     /// Declare a function that takes Value* args and returns void
     pub(super) fn declare_void_fn(&mut self, name: &str, num_args: usize) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let args: Vec<_> = (0..num_args).map(|_| i8_ptr_type.into()).collect();
         let fn_type = self.context.void_type().fn_type(&args, false);
         self.module.add_function(name, fn_type, None);
@@ -615,7 +600,7 @@ impl<'ctx> CodeGen<'ctx> {
         if self.module.get_function(name).is_some() {
             return;
         }
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let args: Vec<_> = (0..num_args).map(|_| i8_ptr_type.into()).collect();
         let fn_type = i8_ptr_type.fn_type(&args, false);
         self.module.add_function(name, fn_type, None);
@@ -623,7 +608,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes Value* and returns i64
     pub(super) fn declare_value_to_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .i64_type()
@@ -633,7 +618,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes Value* and i64, returns Value*
     pub(super) fn declare_value_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let i64_type = self.context.i64_type();
         let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into(), i64_type.into()], false);
         self.module.add_function(name, fn_type, None);
@@ -641,42 +626,42 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes no args and returns Value*
     pub(super) fn declare_no_arg_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes i64 and returns Value*
     pub(super) fn declare_i64_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[self.context.i64_type().into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes f64 and returns Value*
     pub(super) fn declare_f64_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[self.context.f64_type().into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes bool and returns Value*
     pub(super) fn declare_bool_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[self.context.bool_type().into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes i8* pointer and returns Value*
     pub(super) fn declare_ptr_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes Value* and returns i8* pointer
     pub(super) fn declare_value_to_ptr_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
         self.module.add_function(name, fn_type, None);
     }
@@ -695,7 +680,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes Value* and returns f64
     pub(super) fn declare_value_to_f64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .f64_type()
@@ -705,7 +690,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes Value* and returns i32 (typically bool)
     pub(super) fn declare_value_to_i32_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .i32_type()
@@ -716,14 +701,14 @@ impl<'ctx> CodeGen<'ctx> {
     /// Declare a function that takes Value* and returns C bool (i8)
     /// Rust `extern "C" fn(...) -> bool` uses C `_Bool` ABI, which is byte-sized.
     pub(super) fn declare_value_to_bool_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self.context.i8_type().fn_type(&[i8_ptr_type.into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes 2 Value* args and returns i32 (typically bool)
     pub(super) fn declare_value2_to_i32_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .i32_type()
@@ -733,7 +718,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes 2 Value* args and returns i64
     pub(super) fn declare_value2_to_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .i64_type()
@@ -743,7 +728,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes 2 Value* args and returns C bool (i8)
     pub(super) fn declare_value2_to_bool_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .i8_type()
@@ -751,24 +736,9 @@ impl<'ctx> CodeGen<'ctx> {
         self.module.add_function(name, fn_type, None);
     }
 
-    /// Declare a function that takes 2 Value* args and returns Value*
-    pub(super) fn declare_value2_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes Value* and i64, returns Value*
-    pub(super) fn declare_value_and_i64_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let i64_type = self.context.i64_type();
-        let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into(), i64_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
     /// Declare a function that takes Value* and 2 i64s, returns Value*
     pub(super) fn declare_value_i64_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let i64_type = self.context.i64_type();
         let fn_type = i8_ptr_type.fn_type(
             &[i8_ptr_type.into(), i64_type.into(), i64_type.into()],

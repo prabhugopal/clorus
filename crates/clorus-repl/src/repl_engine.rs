@@ -2,7 +2,7 @@
 ///
 /// Strategy: Keep all source code and recompile everything for each expression.
 /// This ensures variables and functions persist across REPL lines.
-use clorus::{parse, CodeGen, ModuleLoader};
+use clorus::{parse, CodeGen};
 use clorus::codegen::RustLibrary;
 use clorus_codegen::namespace_context::{ImportBinding, NamespaceContext};
 use clorus_syntax::{Expr, RequireSpec};
@@ -130,8 +130,6 @@ pub struct ReplEngine<'ctx> {
     loaded_modules: HashSet<String>,
     /// Current namespace context
     namespace: NamespaceContext,
-    /// Module loader for (require ...) support
-    module_loader: ModuleLoader,
     /// Rust FFI libraries registered with the REPL
     rust_libraries: Vec<RustLibrary>,
     /// .clip namespaces registered with the REPL (from loaded .clip packages)
@@ -161,14 +159,13 @@ pub struct ReplEngine<'ctx> {
 
 impl<'ctx> ReplEngine<'ctx> {
     pub fn new(context: &'ctx Context) -> Self {
-        let mut engine = ReplEngine {
+        let engine = ReplEngine {
             context,
             history: Vec::new(),
             init_forms: Vec::new(),
             expr_count: 0,
             loaded_modules: HashSet::new(),
             namespace: NamespaceContext::new("user"),
-            module_loader: ModuleLoader::new(),
             rust_libraries: Vec::new(),
             clip_namespaces: HashSet::new(),
             symbol_registry: HashMap::new(),
@@ -679,7 +676,7 @@ impl<'ctx> ReplEngine<'ctx> {
         codegen.set_namespace(user_codegen_ns.clone());
 
         // Collect init wrappers to execute in the fresh JIT module
-        let mut init_fn_names: Vec<String> = Vec::new();
+        let init_fn_names: Vec<String> = Vec::new();
         // Collect def/defn wrappers to execute (from init forms + history)
         let mut def_fn_names: Vec<String> = Vec::new();
 
@@ -739,7 +736,7 @@ impl<'ctx> ReplEngine<'ctx> {
         // 1. Init forms (from project files) - compile always, execute only if !init_executed
         // 2. History forms (interactive) - compile always, execute def/defn always
         // 3. Current expression - compile and execute
-        let mut latest_fn_name = String::new();
+        let latest_fn_name;
 
         // Compile init forms (project files)
         // Note: def/defn MUST execute every time to initialize globals in the new JIT
