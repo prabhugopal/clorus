@@ -89,6 +89,7 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Exception => &["ExceptionInfo", "Throwable", "Object"],
         ValueTag::OpaquePointer => &["OpaquePointer", "Object"],
         ValueTag::Socket => &["Socket", "Object"],
+        ValueTag::Regex => &["Pattern", "Object"],
     };
     builtin.to_vec()
 }

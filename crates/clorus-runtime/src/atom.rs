@@ -96,11 +96,14 @@ impl ClorusAtom {
         }
     }
 
-    /// Set the value to `new` if it is still `old` (by identity).
+    /// Set the value to `new` if it is still `old`. As in Clojure the test
+    /// is identity, except for immutable scalars, which Clorus boxes afresh
+    /// each time: two equal longs, keywords or characters are one value
+    /// (Clojure interns keywords and caches small longs).
     pub unsafe fn compare_and_set(&self, old: *mut Value, new: *mut Value) -> bool {
         let replaced = {
             let mut slot = self.slot();
-            if slot.0 != old {
+            if !same_value(slot.0, old) {
                 None
             } else {
                 if !new.is_null() {
@@ -119,6 +122,22 @@ impl ClorusAtom {
             None => false,
         }
     }
+}
+
+unsafe fn same_value(current: *mut Value, expected: *mut Value) -> bool {
+    if current == expected {
+        return true;
+    }
+    if current.is_null() || expected.is_null() {
+        return false;
+    }
+    let scalar = |v: *mut Value| {
+        matches!(
+            (*v).tag(),
+            ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword
+        )
+    };
+    scalar(current) && scalar(expected) && crate::value::clorus_equals(current, expected)
 }
 
 /// Release an atom and its contents

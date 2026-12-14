@@ -318,20 +318,6 @@ impl<'ctx> CodeGen<'ctx> {
         }
         self.declare_value_i64_fn("clorus_subs2");
         self.declare_value_i64_i64_fn("clorus_subs3");
-        self.declare_value_fn("clorus_split", 2);
-        self.declare_value_fn("clorus_join", 2);
-        self.declare_value_fn("clorus_upper_case", 1);
-        self.declare_value_fn("clorus_lower_case", 1);
-        self.declare_value_fn("clorus_trim", 1);
-        self.declare_value_fn("clorus_trim_left", 1);
-        self.declare_value_fn("clorus_trim_right", 1);
-        self.declare_value_fn("clorus_replace", 3);
-        self.declare_value_fn("clorus_replace_first", 3);
-        self.declare_value_fn("clorus_re_find", 2);
-        self.declare_value_fn("clorus_re_matches", 2);
-        self.declare_value_fn("clorus_re_seq", 2);
-        self.declare_value_fn("clorus_re_replace", 3);
-        self.declare_value_fn("clorus_re_replace_first", 3);
         self.declare_value_to_bool_fn("clorus_is_string");
         self.declare_value_to_bool_fn("clorus_is_char");
         self.declare_value_to_bool_fn("clorus_is_number");
@@ -361,24 +347,16 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_i32_fn("clorus_is_coll_i32");
         self.declare_value_to_i32_fn("clorus_is_fn_i32");
         self.declare_value_to_i32_fn("clorus_is_var_i32");
-        self.declare_value_to_i32_fn("clorus_regex_valid_i32");
-        self.declare_value2_to_i32_fn("clorus_starts_with");
-        self.declare_value2_to_i32_fn("clorus_ends_with");
 
         // clorus_string_data(Value*) -> *const c_char
         // Extract C string from String Value* for protocol dispatch
         let string_data_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
         self.module
             .add_function("clorus_string_data", string_data_type, None);
-
-        self.declare_value2_to_i32_fn("clorus_includes");
         self.declare_value2_to_i64_fn("clorus_compare_strings");
         self.declare_value2_to_i64_fn("clorus_compare_values");
 
         // String utility functions
-        self.declare_value_and_i64_to_value_fn("clorus_char_at");
-        self.declare_value2_to_value_fn("clorus_index_of");
-        self.declare_value2_to_value_fn("clorus_last_index_of");
 
         // ===== Arithmetic Operations =====
         self.declare_value_fn("clorus_add", 2);

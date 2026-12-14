@@ -1,4 +1,5 @@
-(ns tests.stdlib.test-core-replace)
+(ns tests.stdlib.test-core-replace
+  (:require [clojure.string :as str]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -16,7 +17,8 @@
     (assert-eq "collection replace accepts nil mapping and collection"
                (seq (replace nil nil))
                nil)
-    (assert-eq "three-argument string replace remains available"
-               (replace "a-b-a" "a" "x")
+    ;; String replacement is clojure.string/replace, as in Clojure.
+    (assert-eq "string replace is in clojure.string"
+               (str/replace "a-b-a" "a" "x")
                "x-b-x")
     "PASS"))

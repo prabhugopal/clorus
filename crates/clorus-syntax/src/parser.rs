@@ -7,6 +7,28 @@ thread_local! {
     static PARSE_DEPTH: Cell<usize> = Cell::new(0);
 }
 
+/// The namespace Clorus provides for a namespace name as written:
+/// Clojure's own namespaces (`clojure.string`, `clojure.core`) are Clorus'
+/// standard library, `clorus.string` and `clorus.core`.
+pub fn canonical_namespace(name: &str) -> String {
+    match name.strip_prefix("clojure.") {
+        Some(rest) if !rest.is_empty() => format!("clorus.{rest}"),
+        _ => name.to_string(),
+    }
+}
+
+/// A symbol with its namespace part made canonical: `clojure.string/join`
+/// is `clorus.string/join`. Unqualified symbols, and class names such as
+/// `clojure.lang.IFn`, are unchanged.
+pub fn canonical_symbol(symbol: &str) -> String {
+    match symbol.split_once('/') {
+        Some((ns, name)) if !ns.is_empty() && !name.is_empty() => {
+            format!("{}/{name}", canonical_namespace(ns))
+        }
+        _ => symbol.to_string(),
+    }
+}
+
 pub struct Parser {
     tokens: Vec<Token>,
     position: usize,
@@ -110,7 +132,7 @@ impl Parser {
             }
 
             Token::Symbol(s, _) => {
-                let symbol = s.clone();
+                let symbol = canonical_symbol(s);
                 self.advance();
                 Ok(Expr::Symbol(symbol))
             }
@@ -2154,7 +2176,7 @@ impl Parser {
         // Parse module name
         let module = match self.current_token() {
             Token::Symbol(name, _) => {
-                let mod_name = name.clone();
+                let mod_name = canonical_namespace(name);
                 self.advance();
                 mod_name
             }

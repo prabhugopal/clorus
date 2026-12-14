@@ -68,6 +68,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Var => "var",
         ValueTag::Exception => "exception",
         ValueTag::Socket => "socket",
+        ValueTag::Regex => "regex",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
         ValueTag::VectorSeq => "seq",
@@ -188,6 +189,8 @@ pub enum ValueTag {
     Char = 23,
     /// A non-copying sequence cursor over an immutable vector.
     VectorSeq = 24,
+    /// A compiled regular expression (see crate::regex).
+    Regex = 25,
 }
 
 /// Header for all heap-allocated values
@@ -1057,6 +1060,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             // Just free the Value wrapper, not the pointer itself
             drop(Box::from_raw(val));
         }
+        ValueTag::Regex => {
+            crate::regex::release_pattern((*val).as_ptr() as *mut crate::regex::Pattern);
+            drop(Box::from_raw(val));
+        }
         ValueTag::Socket => {
             // Refcount-based cleanup is a safety net, not the primary
             // mechanism -- Clorus code is expected to call (net/close!)
@@ -1489,7 +1496,7 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
 
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
-            ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket =>
+            ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex =>
                 (*left).as_ptr() == (*right).as_ptr(),
         }
     }

@@ -59,7 +59,7 @@
          (= (example-rust-lib/counter-value counter) 5)
          (= missing-counter nil)
          (= (example-rust-lib/counter-value checked-counter) 9)
-         (includes? refused-message "refused")
+         (some? (re-find #"refused" refused-message))
          (= peek0 0)
          (= bump1 1)
          (= bump2 2)

@@ -2058,16 +2058,13 @@
     nil))
 
 ;; ============================================================================
-;; Regex Reader Baseline
+;; Regular expressions, as Clojure: #"..." reads as (re-pattern "..."); a
+;; pattern is a value of its own, compiled once.
 ;; ============================================================================
-;; Parser lowers #"..."
-;; to (re-pattern "..."), so keep this available in core.
-;; Full regex engine parity is tracked separately.
-(defn re-pattern [s]
-  (let [pattern (str s)]
-    (if (__clorus_regex_valid pattern)
-      pattern
-      (throw (ex-info "Invalid regex pattern" {:pattern pattern})))))
+(defn re-pattern [s] (__clorus_re_pattern s))
+(defn re-find [re s] (__clorus_re_find re s))
+(defn re-matches [re s] (__clorus_re_matches re s))
+(defn re-seq [re s] (__clorus_re_seq re s))
 
 ;; ---------------------------------------------------------------------------
 ;; Printing, as Clojure: pr/prn write readable forms (strings quoted), print
@@ -2217,3 +2214,103 @@
   (__clorus-multi-update
    mf
    (fn [s] (assoc s :prefers (assoc (get s :prefers) x (conj (get (get s :prefers) x #{}) y))))))
+
+;; ---------------------------------------------------------------------------
+;; Compiler intrinsics as function values. A direct call such as (str a b)
+;; compiles to the intrinsic; these definitions are what (map str xs),
+;; (apply swap! args) or (reduce conj ...) use, with Clojure's arities.
+;; Each body calls the intrinsic of the same name.
+;; ---------------------------------------------------------------------------
+(defn str
+  ([] "")
+  ([x] (str x))
+  ([x & more] (__clorus_str_vec (vec (cons x more)))))
+(defn print [& more] (__clorus_print_vec (vec more)))
+(defn println [& more] (__clorus_println_vec (vec more)))
+(defn subs
+  ([s start] (subs s start))
+  ([s start end] (subs s start end)))
+(defn gensym
+  ([] (gensym))
+  ([prefix] (gensym prefix)))
+(defn keyword
+  ([name] (keyword name))
+  ([ns name] (keyword ns name)))
+(defn symbol
+  ([name] (symbol name))
+  ([ns name] (symbol ns name)))
+(defn name [x] (name x))
+(defn namespace [x] (namespace x))
+(defn concat [& colls] (concat-lazy (vec colls)))
+(defn interleave
+  ([] ())
+  ([c1] (lazy-seq (seq c1)))
+  ([c1 c2] (interleave c1 c2))
+  ([c1 c2 & colls]
+   (lazy-seq
+    (let [ss (map seq (cons c1 (cons c2 colls)))]
+      (when (every? identity ss)
+        (concat (map first ss) (apply interleave (map rest ss))))))))
+(defn interpose [sep coll] (interpose sep coll))
+(defn distinct [coll] (distinct coll))
+(defn dedupe [coll] (dedupe coll))
+(defn flatten [x] (flatten x))
+(defn get-in
+  ([m ks] (get-in m ks))
+  ([m ks not-found] (get-in m ks not-found)))
+(defn assoc-in [m ks v] (assoc-in m ks v))
+(defn update-in
+  ([m ks f] (update-in m ks f))
+  ([m ks f x] (update-in m ks f x))
+  ([m ks f x y] (update-in m ks f x y))
+  ([m ks f x y & more] (update-in m ks (fn [v] (apply f v x y more)))))
+(defn meta [x] (meta x))
+(defn with-meta [x m] (with-meta x m))
+(defn vary-meta [x f & args] (with-meta x (apply f (meta x) args)))
+(defn reset-meta! [r m] (reset-meta! r m))
+(defn alter-meta! [r f & args] (reset-meta! r (apply f (meta r) args)))
+(defn derive [tag parent] (derive tag parent))
+(defn underive [tag parent] (underive tag parent))
+(defn isa? [child parent] (isa? child parent))
+(defn parents [tag] (parents tag))
+(defn ancestors [tag] (ancestors tag))
+(defn descendants [tag] (descendants tag))
+(defn atom [x] (atom x))
+(defn deref [r] @r)
+(defn reset! [a v] (reset! a v))
+(defn compare-and-set! [a old new] (__clorus_compare_and_set a old new))
+(defn swap!
+  ([a f] (swap! a f))
+  ([a f x] (swap! a f x))
+  ([a f x y] (swap! a f x y))
+  ([a f x y & more] (swap! a (fn [v] (apply f v x y more)))))
+(defn ref [x] (ref x))
+(defn ref-set [r v] (ref-set r v))
+(defn ensure [r] (ensure r))
+(defn alter
+  ([r f] (alter r f))
+  ([r f & args] (alter r (fn [v] (apply f v args)))))
+(defn commute
+  ([r f] (commute r f))
+  ([r f & args] (commute r (fn [v] (apply f v args)))))
+(defn agent [state] (agent state))
+(defn send
+  ([a f] (send a f))
+  ([a f & args] (send a (fn [v] (apply f v args)))))
+(defn await [& agents] (doseq [a agents] (await a)))
+(defn await-for [timeout-ms & agents]
+  (every? identity (doall (map (fn [a] (await-for timeout-ms a)) agents))))
+(defn agent-error [a] (agent-error a))
+(defn chan
+  ([] (chan))
+  ([n] (chan n)))
+(defn >!! [c v] (>!! c v))
+(defn <!! [c] (<!! c))
+(defn alts!! [ports] (alts!! ports))
+(defn close! [c] (close! c))
+(defn tcp-listen [addr] (tcp-listen addr))
+(defn tcp-connect [host port] (tcp-connect host port))
+(defn tcp-accept [listener] (tcp-accept listener))
+(defn tcp-read [conn n] (tcp-read conn n))
+(defn tcp-write [conn data] (tcp-write conn data))
+(defn tcp-close [conn] (tcp-close conn))

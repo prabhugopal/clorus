@@ -1,51 +1,139 @@
-;; Clorus String Operations
-;; Following Clojure's clojure.string namespace
-;;
-;; Note: lower-level string primitives (split, join, trim, trim-left,
-;; trim-right, upper-case, lower-case, replace, replace-first,
-;; starts-with?, ends-with?, includes?, char-at, index-of,
-;; last-index-of, subs, str, compare) are compiler builtins living in
-;; clorus.core, not here -- this namespace only adds functions composed
-;; on top of those. Require as (require '[clorus.string :as str]).
+;; clojure.string, as Clojure's: require it as
+;; (:require [clojure.string :as str]) or [clorus.string :as str].
+;; Indexes count characters, as subs and count do. The runtime primitives
+;; are in crates/clorus-runtime/src/text.rs.
 
 (ns clorus.string)
 
-;; blank? - true if s is nil, empty, or entirely whitespace
-;; (blank? nil) => true
-;; (blank? "") => true
-;; (blank? "   ") => true
-;; (blank? "a") => false
-(defn blank? [s]
-  (or (nil? s) (= (trim s) "")))
+(defn upper-case
+  "Converts string to all upper-case."
+  [s]
+  (__clorus_text_upper_case s))
 
-;; capitalize - uppercase the first character, lowercase the rest
-;; (capitalize "hello world") => "Hello world"
-;; (capitalize "HELLO") => "Hello"
-;; (capitalize "") => ""
-(defn capitalize [s]
-  (if (empty? s)
-    s
-    (str (upper-case (subs s 0 1)) (lower-case (subs s 1)))))
+(defn lower-case
+  "Converts string to all lower-case."
+  [s]
+  (__clorus_text_lower_case s))
 
-;; triml - remove leading whitespace only
-;; (triml "  hello  ") => "hello  "
-(defn triml [s]
-  (trim-left s))
+(defn capitalize
+  "Converts first character of the string to upper-case, all other
+  characters to lower-case."
+  [s]
+  (let [s (str s)]
+    (if (< (count s) 2)
+      (upper-case s)
+      (str (upper-case (subs s 0 1)) (lower-case (subs s 1))))))
 
-;; trimr - remove trailing whitespace only
-;; (trimr "  hello  ") => "  hello"
-(defn trimr [s]
-  (trim-right s))
+(defn trim
+  "Removes whitespace from both ends of string."
+  [s]
+  (__clorus_text_trim s 0))
 
-;; trim-newline - remove trailing newline(s) only (\r\n, \n, or \r), not
-;; other whitespace and not leading newlines
-;; (trim-newline "hello\n") => "hello"
-;; (trim-newline "hello\r\n") => "hello"
-;; (trim-newline "hello  ") => "hello  "
-(defn trim-newline [s]
-  (loop [s s]
-    (cond
-      (ends-with? s "\r\n") (recur (subs s 0 (- (count s) 2)))
-      (ends-with? s "\n") (recur (subs s 0 (- (count s) 1)))
-      (ends-with? s "\r") (recur (subs s 0 (- (count s) 1)))
-      :else s)))
+(defn triml
+  "Removes whitespace from the left side of string."
+  [s]
+  (__clorus_text_trim s 1))
+
+(defn trimr
+  "Removes whitespace from the right side of string."
+  [s]
+  (__clorus_text_trim s 2))
+
+(defn trim-newline
+  "Removes all trailing newline \\n or return \\r characters from string."
+  [s]
+  (loop [end (count s)]
+    (if (and (pos? end) (contains? #{\newline \return} (nth s (dec end))))
+      (recur (dec end))
+      (subs s 0 end))))
+
+(defn blank?
+  "True if s is nil, empty, or contains only whitespace."
+  [s]
+  (or (nil? s) (= "" (trim s))))
+
+(defn starts-with?
+  "True if s starts with substr."
+  [s substr]
+  (__clorus_text_contains s substr 0))
+
+(defn ends-with?
+  "True if s ends with substr."
+  [s substr]
+  (__clorus_text_contains s substr 1))
+
+(defn includes?
+  "True if s includes substr."
+  [s substr]
+  (__clorus_text_contains s substr 2))
+
+(defn index-of
+  "Return index of value (string or char) in s, optionally searching
+  forward from from-index. Return nil if value not found."
+  ([s value] (__clorus_text_index_of s value 0))
+  ([s value from-index] (__clorus_text_index_of s value from-index)))
+
+(defn last-index-of
+  "Return last index of value (string or char) in s, optionally searching
+  backward from from-index. Return nil if value not found."
+  ([s value] (__clorus_text_last_index_of s value nil))
+  ([s value from-index] (__clorus_text_last_index_of s value from-index)))
+
+(defn split
+  "Splits string on a regular expression. Optional argument limit is the
+  maximum number of parts. Not lazy. Returns vector of the parts. Trailing
+  empty strings are not returned - pass limit of -1 to return all."
+  ([s re] (__clorus_text_split s re 0))
+  ([s re limit] (__clorus_text_split s re limit)))
+
+(defn split-lines
+  "Splits s on \\n or \\r\\n. Trailing empty lines are not returned."
+  [s]
+  (split s #"\r?\n"))
+
+(defn join
+  "Returns a string of all elements in coll, as returned by (seq coll),
+  separated by an optional separator."
+  ([coll] (__clorus_text_join "" coll))
+  ([separator coll] (__clorus_text_join (str separator) coll)))
+
+(defn replace
+  "Replaces all instance of match with replacement in s.
+
+  match/replacement can be:
+
+  string / string
+  char / char
+  pattern / (string or function of match).
+
+  In a string replacement, $1, $2, ... name the pattern's groups."
+  [s match replacement]
+  (__clorus_text_replace s match replacement true))
+
+(defn replace-first
+  "Replaces the first instance of match with replacement in s, as replace."
+  [s match replacement]
+  (__clorus_text_replace s match replacement false))
+
+(defn re-quote-replacement
+  "Given a replacement string that you wish to be a literal replacement for a
+  pattern match in replace or replace-first, do the necessary escaping of
+  special characters in the replacement."
+  [replacement]
+  (clorus.core/apply str (clorus.core/map (fn [c] (if (contains? #{\$ \\} c) (str "\\" c) c))
+                                          (str replacement))))
+
+(defn reverse
+  "Returns s with its characters reversed."
+  [s]
+  (clorus.core/apply str (clorus.core/reverse s)))
+
+(defn escape
+  "Return a new string, using cmap to escape each character ch from s as
+  follows:
+
+  If (cmap ch) is nil, append ch to the new string.
+  If (cmap ch) is non-nil, append (str (cmap ch)) instead."
+  [s cmap]
+  (clorus.core/apply str (clorus.core/map (fn [c] (let [r (cmap c)] (if (nil? r) c (str r))))
+                                          (str s))))

@@ -227,7 +227,7 @@ impl<'ctx> CodeGen<'ctx> {
         param_types.push(value_ptr_type.into());
 
         let fn_type = value_ptr_type.fn_type(&param_types, false);
-        let function = self.module.add_function(&mangled_name, fn_type, None);
+        let function = self.module.add_function(&Self::symbol_name(&mangled_name), fn_type, None);
 
         // Add function to table BEFORE compiling body (for recursion)
         self.functions.insert(mangled_name.clone(), function);
@@ -445,7 +445,7 @@ impl<'ctx> CodeGen<'ctx> {
             let global = self.module.add_global(
                 value_ptr_type,
                 Some(AddressSpace::default()),
-                &mangled_name,
+                &Self::symbol_name(&mangled_name),
             );
             global.set_initializer(&value_ptr_type.const_null());
             self.globals.insert(mangled_name.clone(), global);
@@ -566,7 +566,7 @@ impl<'ctx> CodeGen<'ctx> {
             param_types.push(value_ptr_type.into());
 
             let fn_type = value_ptr_type.fn_type(&param_types, false);
-            let function = self.module.add_function(&arity_name, fn_type, None);
+            let function = self.module.add_function(&Self::symbol_name(&arity_name), fn_type, None);
 
             arity_functions.push((arity_name.clone(), function));
 
@@ -587,7 +587,7 @@ impl<'ctx> CodeGen<'ctx> {
             let global = self.module.add_global(
                 value_ptr_type,
                 Some(AddressSpace::default()),
-                &base_name,
+                &Self::symbol_name(&base_name),
             );
             global.set_initializer(&value_ptr_type.const_null());
             self.globals.insert(base_name.clone(), global);

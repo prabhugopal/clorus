@@ -1,4 +1,5 @@
-(ns tests.stdlib.test-core-char-sequences)
+(ns tests.stdlib.test-core-char-sequences
+  (:require [clojure.string :as str]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -20,12 +21,11 @@
     (assert-eq "last string returns a Char" (last "aλ") \λ)
     (assert-eq "seq string yields Char values" (seq "aλ") '(\a \λ))
     (assert-eq "rest string yields Char values" (rest "aλ") '(\λ))
-    (assert-eq "char-at returns a Char" (char-at "aλ" 1) \λ)
-    (assert-eq "subs uses Unicode scalar indexes" (subs "aλb" 1 2) "λ")
-    (assert-eq "index-of uses Unicode scalar indexes" (index-of "aλb" "b") 2)
-    (assert-eq "last-index-of uses Unicode scalar indexes" (last-index-of "λaλ" "λ") 2)
+        (assert-eq "subs uses Unicode scalar indexes" (subs "aλb" 1 2) "λ")
+    (assert-eq "index-of uses Unicode scalar indexes" (str/index-of "aλb" "b") 2)
+    (assert-eq "last-index-of uses Unicode scalar indexes" (str/last-index-of "λaλ" "λ") 2)
     (assert-eq "split empty delimiter produces Unicode character strings"
-               (split "aλ" "")
+               (str/split "aλ" #"")
                ["a" "λ"])
     (assert-eq "lazy sequence functions consume strings" (concat "ab" "λ") '(\a \b \λ))
     "PASS"))

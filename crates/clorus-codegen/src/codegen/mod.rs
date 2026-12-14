@@ -294,6 +294,10 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_pr_str", "clorus_pr_str_args", 1),
         // (args) -> display forms joined by spaces: print-str, print
         ("__clorus_print_str", "clorus_print_str_args", 1),
+        // (args vector) -> str, print and println of the arguments
+        ("__clorus_str_vec", "clorus_str", 1),
+        ("__clorus_print_vec", "clorus_print_variadic", 1),
+        ("__clorus_println_vec", "clorus_println_variadic", 1),
         // (string) -> writes it to stdout as is, no newline
         ("__clorus_write_out", "clorus_print", 1),
         // () -> flushes stdout
@@ -320,6 +324,23 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_instance_of", "clorus_instance_of", 2),
         ("__clorus_define_type", "clorus_define_type", 5),
         ("__clorus_new_instance", "clorus_new_instance", 2),
+        // Atoms
+        ("__clorus_compare_and_set", "clorus_compare_and_set", 3),
+        // Regular expressions (see clorus_runtime::regex)
+        ("__clorus_re_pattern", "clorus_re_pattern", 1),
+        ("__clorus_re_find", "clorus_re_find", 2),
+        ("__clorus_re_matches", "clorus_re_matches", 2),
+        ("__clorus_re_seq", "clorus_re_seq", 2),
+        // clojure.string (see clorus_runtime::text and stdlib/clorus/string.clr)
+        ("__clorus_text_upper_case", "clorus_text_upper_case", 1),
+        ("__clorus_text_lower_case", "clorus_text_lower_case", 1),
+        ("__clorus_text_trim", "clorus_text_trim", 2),
+        ("__clorus_text_contains", "clorus_text_contains", 3),
+        ("__clorus_text_index_of", "clorus_text_index_of", 3),
+        ("__clorus_text_last_index_of", "clorus_text_last_index_of", 3),
+        ("__clorus_text_split", "clorus_text_split", 3),
+        ("__clorus_text_replace", "clorus_text_replace", 4),
+        ("__clorus_text_join", "clorus_join", 2),
     ];
 
     pub(super) fn runtime_primitive(func: &str) -> Option<(&'static str, usize)> {
@@ -383,8 +404,6 @@ impl<'ctx> CodeGen<'ctx> {
             "atom",
             "reset!",
             "swap!",
-            "deref",
-            "compare-and-set!",
             // STM / refs
             "ref",
             "ref-set",
@@ -405,33 +424,13 @@ impl<'ctx> CodeGen<'ctx> {
             // String operations
             "str",
             "subs",
-            "split",
-            "join",
-            "upper-case",
-            "lower-case",
-            "trim",
-            "trim-left",
-            "trim-right",
-            "replace",
-            "replace-first",
             "compare",
             "__clorus_compare_values",
             "__clorus_conj",
             "__clorus_seq_cons",
-            "re-find",
-            "re-matches",
-            "re-seq",
-            "re-replace",
-            "re-replace-first",
             "gensym",
             "string?",
             "char?",
-            "starts-with?",
-            "ends-with?",
-            "includes?",
-            "char-at",
-            "index-of",
-            "last-index-of",
             "keyword",
             "symbol",
             "name",
@@ -466,7 +465,6 @@ impl<'ctx> CodeGen<'ctx> {
             "__clorus_is_seq",
             "__clorus_is_coll",
             "__clorus_is_fn",
-            "__clorus_regex_valid",
             "__clorus_reduced",
             "lazy-seq",
             "seq",
@@ -968,10 +966,9 @@ impl<'ctx> CodeGen<'ctx> {
                             .map(|s| s.as_str())
                             .unwrap_or(namespace_or_alias);
 
-                        // Generate mangled name for global lookup
                         // const/PADDING-SMALL with const=utils.constants
                         // -> clorus_utils_constants_PADDING_SMALL
-                        Self::mangle_symbol(&resolved_namespace, &var_name)
+                        self.qualified_target(resolved_namespace, var_name)
                     } else {
                         name.clone()
                     }
@@ -1091,8 +1088,8 @@ impl<'ctx> CodeGen<'ctx> {
                                 .map(|s| s.as_str())
                                 .unwrap_or(namespace_or_alias);
 
-                            // Generate mangled name: demos.textfield-demo/render -> clorus_demos_textfield_demo_render
-                            let mangled_name = Self::qualified_symbol(&resolved_namespace, &func_name);
+                            // demos.textfield-demo/render -> clorus_demos_textfield_demo_render
+                            let mangled_name = self.qualified_target(resolved_namespace, func_name);
 
                             self.functions
                                 .get(&mangled_name)
@@ -1931,7 +1928,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                     // Create function with unique name
                     let fn_name = format!("letfn_{}_{}", name, self.module.get_functions().count());
-                    let function = self.module.add_function(&fn_name, fn_type, None);
+                    let function = self.module.add_function(&Self::symbol_name(&fn_name), fn_type, None);
 
                     fn_values.push((name.clone(), function, params.clone(), rest_param.clone()));
                 }
@@ -2279,7 +2276,7 @@ impl<'ctx> CodeGen<'ctx> {
                     let global = self.module.add_global(
                         value_ptr_type,
                         Some(AddressSpace::default()),
-                        &mangled_name,
+                        &Self::symbol_name(&mangled_name),
                     );
                     // Initialize with null pointer
                     global.set_initializer(&value_ptr_type.const_null());
@@ -2495,7 +2492,7 @@ impl<'ctx> CodeGen<'ctx> {
                 param_types.push(value_ptr_type.into());
 
                 let fn_type = value_ptr_type.fn_type(&param_types, false);
-                let function = self.module.add_function(&lambda_name, fn_type, None);
+                let function = self.module.add_function(&Self::symbol_name(&lambda_name), fn_type, None);
                 let call_frame =
                     self.create_call_frame_adapter(function, params.len(), rest_param.is_some())?;
 
@@ -2738,7 +2735,7 @@ impl<'ctx> CodeGen<'ctx> {
                     param_types.push(value_ptr_type.into());
 
                     let fn_type = value_ptr_type.fn_type(&param_types, false);
-                    let function = self.module.add_function(&arity_name, fn_type, None);
+                    let function = self.module.add_function(&Self::symbol_name(&arity_name), fn_type, None);
                     let call_frame = self.create_call_frame_adapter(
                         function,
                         arity.params.len(),
@@ -4454,7 +4451,21 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
 
-            Expr::List(_) => Err("Empty list cannot be compiled".to_string()),
+            // `()` evaluates to the empty list, as in Clojure.
+            Expr::List(_) => {
+                let empty = self
+                    .module
+                    .get_function("clorus_list_empty")
+                    .ok_or("clorus_list_empty not declared")?;
+                Ok(self
+                    .builder
+                    .build_call(empty, &[], "empty_list")
+                    .unwrap()
+                    .try_as_basic_value()
+                    .left()
+                    .unwrap()
+                    .into_pointer_value())
+            }
 
             _ => Err(format!("Cannot compile expression: {:?}", expr)),
         }
@@ -4533,7 +4544,7 @@ impl<'ctx> CodeGen<'ctx> {
         let global = self.module.add_global(
             value_ptr_type,
             Some(AddressSpace::default()),
-            &format!("{mangled_name}.var"),
+            &Self::symbol_name(&format!("{mangled_name}.var")),
         );
         global.set_initializer(&value_ptr_type.const_null());
         self.globals.insert(mangled_name, global);
@@ -4541,6 +4552,34 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Symbol for `name` defined in `namespace`: unchanged in `user`,
     /// otherwise `clorus_<ns>_<name>` with `.` and `-` mapped to `_`.
+    /// The definition a namespace-qualified symbol names. `clorus.core`
+    /// (`clojure.core`) is the startup stdlib, compiled into the root
+    /// namespace, unless the name is defined under `clorus.core` itself.
+    pub(super) fn qualified_target(&self, namespace: &str, name: &str) -> String {
+        let own = Self::mangle_symbol(namespace, name);
+        if namespace == "clorus.core"
+            && !self.functions.contains_key(&own)
+            && !self.globals.contains_key(&own)
+        {
+            Self::mangle_symbol(Self::CORE_NAMESPACE, name)
+        } else {
+            own
+        }
+    }
+
+    /// The object-file symbol of a function compiled from Clorus source.
+    /// Names of the root namespace are bare (`send`, `read`), and would
+    /// otherwise bind to, or replace, the C library functions of the same
+    /// name when the program is linked; qualified names already carry the
+    /// `clorus_` prefix.
+    pub(super) fn symbol_name(name: &str) -> String {
+        if name.starts_with("clorus_") {
+            name.to_string()
+        } else {
+            format!("clorus_user_{name}")
+        }
+    }
+
     pub(super) fn mangle_symbol(namespace: &str, name: &str) -> String {
         if namespace == "user" {
             name.to_string()

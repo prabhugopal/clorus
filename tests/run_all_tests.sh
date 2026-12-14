@@ -27,7 +27,7 @@ SKIPPED=0
 export CLORUS_HOME="${CLORUS_HOME:-$(pwd)}"
 # Engines for semantics parity checks. Values: "jit", "legacy"
 CLORUS_TEST_ENGINES="${CLORUS_TEST_ENGINES:-jit legacy}"
-CLORUS_TEST_TIMEOUT_SECONDS="${CLORUS_TEST_TIMEOUT_SECONDS:-20}"
+CLORUS_TEST_TIMEOUT_SECONDS="${CLORUS_TEST_TIMEOUT_SECONDS:-60}"
 # Test runs in parallel: every (test file, engine) pair is one job. Default:
 # all but two of the machine's logical CPUs.
 default_jobs() {

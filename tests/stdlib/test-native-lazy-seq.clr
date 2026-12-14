@@ -1,4 +1,5 @@
-(ns tests.stdlib.test-native-lazy-seq)
+(ns tests.stdlib.test-native-lazy-seq
+  (:require [clojure.string :as str]))
 
 (defn assert-eq [label expected actual]
   (when (not (= expected actual))
@@ -81,9 +82,9 @@
 
 (let [rendered (str (range))]
   (assert-eq "lazy range display starts with a prefix" true
-             (starts-with? rendered "(0 1 2"))
+             (str/starts-with? rendered "(0 1 2"))
   (assert-eq "lazy range display is bounded" true
-             (includes? rendered "...")))
+             (str/includes? rendered "...")))
 
 ;; Clojure-compatible unbounded arities share the native sequence-step path;
 ;; the original finite arities remain covered by the long-tail suite.
@@ -296,7 +297,7 @@
 (assert-eq "into composes lazy map and filter" [1 9]
            (into [] (filter odd? (map (fn [x] (* x x)) [1 2 3 4]))))
 (assert-eq "join consumes a lazy map" "2,4,6"
-           (join "," (map (fn [x] (* x 2)) [1 2 3])))
+           (str/join "," (map (fn [x] (* x 2)) [1 2 3])))
 (assert-eq "reduce propagates lazy forcing errors" true
            (try
              (do
