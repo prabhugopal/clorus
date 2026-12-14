@@ -47,3 +47,20 @@ impl Drop for VectorSeq {
         unsafe { clorus_release(self.vector) }
     }
 }
+
+/// The value of a `& rest` parameter, as Clojure: nil for no arguments,
+/// otherwise a seq over them. Takes ownership of `args` (a vector).
+#[no_mangle]
+pub extern "C" fn clorus_rest_seq(args: *mut Value) -> *mut Value {
+    unsafe {
+        if args.is_null() || crate::collections::clorus_count(args) == 0 {
+            if !args.is_null() {
+                clorus_release(args);
+            }
+            return Value::nil();
+        }
+        let sequence = Value::from_vector_seq(args, 0);
+        clorus_release(args);
+        sequence
+    }
+}

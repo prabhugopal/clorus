@@ -3301,10 +3301,12 @@ impl<'ctx> CodeGen<'ctx> {
                             args.len()
                         ));
                     }
-                } else if args.len() < fixed_count {
+                } else if args.len() != fixed_count + 1 {
+                    // As Clojure: in a variadic function, recur supplies the
+                    // rest parameter itself (a seq or nil), not its elements.
                     return Err(format!(
-                        "recur argument count mismatch: expected at least {}, got {}",
-                        fixed_count,
+                        "Mismatched argument count to recur, expected: {} args, got: {}",
+                        fixed_count + 1,
                         args.len()
                     ));
                 }
@@ -3324,11 +3326,9 @@ impl<'ctx> CodeGen<'ctx> {
                     phi.add_incoming(&[(&new_values[i], current_block)]);
                 }
 
-                // Pack any extra recur args into the rest vector's phi, same
-                // as a normal call to this function would.
+                // The last recur argument is the rest parameter's new value.
                 if let Some(rest_phi) = loop_ctx.rest_phi {
-                    let rest_vec = self.build_rest_vector_from_values(&new_values[fixed_count..])?;
-                    rest_phi.add_incoming(&[(&rest_vec, current_block)]);
+                    rest_phi.add_incoming(&[(&new_values[fixed_count], current_block)]);
                 }
 
                 // Branch back to loop start
@@ -5531,7 +5531,7 @@ impl<'ctx> CodeGen<'ctx> {
                                         arg_values.iter().take(fixed_params).cloned().collect();
                                     let rest_args: Vec<_> =
                                         arg_values.iter().skip(fixed_params).copied().collect();
-                                    let rest_vec = self.build_rest_vector_from_values(&rest_args)?;
+                                    let rest_vec = self.build_rest_args(&rest_args)?;
 
                                     arg_values.clear();
                                     for arg in fixed_args {
@@ -5988,7 +5988,7 @@ impl<'ctx> CodeGen<'ctx> {
                             arg_values.iter().take(fixed_params).cloned().collect();
                         let rest_args: Vec<_> =
                             arg_values.iter().skip(fixed_params).copied().collect();
-                        let rest_vec = self.build_rest_vector_from_values(&rest_args)?;
+                        let rest_vec = self.build_rest_args(&rest_args)?;
 
                         arg_values.clear();
                         for arg in fixed_args {

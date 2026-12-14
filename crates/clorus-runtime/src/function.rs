@@ -235,23 +235,13 @@ pub extern "C" fn clorus_call_frame_rest(
 
         let mut rest_vec = crate::vector::clorus_vector_empty();
         for i in start..arg_count {
-            rest_vec = crate::vector::clorus_vector_conj(rest_vec, *args.offset(i as isize));
+            let next = crate::vector::clorus_vector_conj(rest_vec, *args.offset(i as isize));
+            crate::value::clorus_release(rest_vec);
+            rest_vec = next;
         }
-        rest_vec
+        // As Clojure, a rest parameter is a seq (nil handled above).
+        crate::vector_seq::clorus_rest_seq(rest_vec)
     }
-}
-
-unsafe fn build_rest_vector_from_args(
-    args: *const *mut Value,
-    start: i32,
-    arg_count: i32,
-) -> *mut Value {
-    let mut rest_vec = crate::vector::clorus_vector_empty();
-    for i in start..arg_count {
-        let arg = *args.offset(i as isize);
-        rest_vec = crate::vector::clorus_vector_conj(rest_vec, arg);
-    }
-    rest_vec
 }
 
 unsafe fn call_non_variadic_function(
@@ -306,7 +296,7 @@ unsafe fn call_variadic_function(
         return wrong_arg_count(arg_count);
     }
 
-    let rest_vec = build_rest_vector_from_args(args, fixed_count, arg_count);
+    let rest_vec = clorus_call_frame_rest(args, fixed_count, arg_count);
     match fixed_count {
         0 => {
             let f: extern "C" fn(*mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);

@@ -933,19 +933,20 @@ pub extern "C" fn clorus_destructure_rest(coll: *mut Value, n: i64) -> *mut Valu
     }
 }
 
-/// Generic conj - add element to collection
-/// Works with vectors, lists, and sets
-/// For vectors: adds to end
-/// For lists: adds to front
-/// For sets: adds element (if not present)
+/// `conj`, as Clojure: vectors add at the end, lists and other seqs at the
+/// front, sets add the element, maps add a [k v] pair or merge a map, and
+/// nil becomes a one-element list. Borrows both arguments.
 #[no_mangle]
 pub extern "C" fn clorus_conj(coll: *mut Value, elem: *mut Value) -> *mut Value {
-    if coll.is_null() {
-        return Value::nil();
-    }
-
     unsafe {
-        match (*coll).header().tag() {
+        let tag = if coll.is_null() { ValueTag::Nil } else { (*coll).header().tag() };
+        match tag {
+            // (conj nil x) is the list (x).
+            ValueTag::Nil => crate::list::clorus_list_cons(std::ptr::null_mut(), elem),
+            // Onto any other seq, conj adds at the front.
+            ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
+                crate::seq_node::clorus_seq_cons(elem, coll)
+            }
             ValueTag::Vector => {
                 crate::vector::clorus_vector_conj(coll, elem)
             }
@@ -984,10 +985,16 @@ pub extern "C" fn clorus_conj(coll: *mut Value, elem: *mut Value) -> *mut Value 
                         }
                         result
                     }
-                    _ => Value::nil(),
+                    _ => crate::value::runtime_error(
+                        "Vector arg to map conj must be a pair",
+                        Value::nil(),
+                    ),
                 }
             }
-            _ => Value::nil(),
+            other => crate::value::runtime_error(
+                &format!("cannot conj onto {}", crate::value::tag_name(other)),
+                Value::nil(),
+            ),
         }
     }
 }

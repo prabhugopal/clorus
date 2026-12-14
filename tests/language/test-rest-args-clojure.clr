@@ -1,0 +1,35 @@
+;; Rest parameters and recur in variadic functions, as Clojure; conj onto
+;; nil and seqs. Expected values were produced by JVM Clojure 1.12.
+
+(ns tests.language.test-rest-args-clojure)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defn sum-rest [acc & more]
+  (if more (recur (+ acc (first more)) (next more)) acc))
+
+(defn xs [& xs] xs)
+(defn ys [a & ys] ys)
+
+(defn -main [& _]
+  (assert-eq "recur passes the rest seq itself" (sum-rest 0 1 2 3) 6)
+  (assert-eq "rest is a seq" (pr-str (xs 1 2)) "(1 2)")
+  (assert-eq "no rest args is nil" (xs) nil)
+  (assert-eq "no extra args after fixed is nil" (ys 1) nil)
+  (assert-eq "seq?" (seq? (xs 1)) true)
+  (assert-eq "not a vector" (vector? (xs 1)) false)
+  (assert-eq "through apply" (pr-str (apply xs [1 2])) "(1 2)")
+  (assert-eq "through a function value" (pr-str ((identity xs) 1 2)) "(1 2)")
+  (assert-eq "conj onto a rest seq adds at the front" (conj (xs 1 2) 0) '(0 1 2))
+  (assert-eq "get on a seq is nil" (get (xs 1 2) 0) nil)
+  (assert-eq "nth" (nth (xs 1 2) 1) 2)
+  (assert-eq "count" (count (xs 1 2)) 2)
+  (assert-eq "conj onto nil" (conj nil 1) '(1))
+  (assert-eq "conj onto rest of a vector" (conj (rest [1 2 3]) 0) '(0 2 3))
+  (assert-eq "conj onto a lazy seq" (conj (map inc [1 2]) 0) '(0 2 3))
+  (assert-eq "conj onto a number raises"
+             (try (conj 1 2) false (catch Exception e true)) true)
+  "PASS")

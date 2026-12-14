@@ -591,6 +591,16 @@
 ;; constantly - Returns a function that always returns the same value
 ;; Example: (def always-42 (constantly 42))
 ;;          (always-42 1 2 3) ; => 42
+;; trampoline - Mutual recursion in constant stack: calls f, and while the
+;; result is a function, calls that. Functions return a thunk instead of
+;; making the tail call: (defn ev? [n] (if (zero? n) true #(od? (dec n)))).
+(defn trampoline
+  ([f]
+   (let [ret (f)]
+     (if (fn? ret) (recur ret) ret)))
+  ([f & args]
+   (trampoline (fn [] (apply f args)))))
+
 (defn constantly [x]
   (fn [& _args] x))
 

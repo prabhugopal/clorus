@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 284 |
-| Missing, to implement | 315 |
+| Present in Clorus | 285 |
+| Missing, to implement | 314 |
 | Missing, JVM-only (excluded) | 80 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -57,9 +57,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `read` `read-string` `read+string` `unquote` `unquote-splicing`
 
-### Functions and control (10)
+### Functions and control (9)
 
-`memoize` `trampoline` `time` `extend` `extend-protocol` `extenders` `make-hierarchy` `remove-all-methods` `reify` `Throwable->map`
+`memoize` `time` `extend` `extend-protocol` `extenders` `make-hierarchy` `remove-all-methods` `reify` `Throwable->map`
 
 ### Taps and files (6)
 
@@ -87,5 +87,6 @@ they are listed above, backed by native buffers.
 - Maps print their entries sorted; Clojure prints maps of up to eight
   entries in insertion order.
 - The reader rejects symbols ending in `'` (`+'`, `inc'`, `dec'`, `*'`, `-'`).
-- Rest arguments arrive as a vector; Clojure passes a seq (`(two three)`).
+- Recursion deeper than the native stack aborts the process; Clojure
+  throws a catchable `StackOverflowError`.
 - The JIT prints the final value in Rust debug form (`=> Keyword(:ok)`).

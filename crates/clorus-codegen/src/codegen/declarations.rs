@@ -312,6 +312,7 @@ impl<'ctx> CodeGen<'ctx> {
 
         // ===== String Operations =====
         self.declare_value_fn("clorus_str", 1);
+        self.declare_value_fn("clorus_rest_seq", 1);
         self.declare_value_fn("clorus_print_variadic", 1);
         for (_, runtime_name, arity) in Self::RUNTIME_PRIMITIVES {
             self.declare_value_fn(runtime_name, *arity);
