@@ -1175,7 +1175,7 @@ pub extern "C" fn clorus_pr_str(val: *mut Value) -> *mut Value {
 }
 
 /// Convert a value to a readable (pr-str) representation
-unsafe fn value_to_pr_string(val: *mut Value) -> String {
+pub(crate) unsafe fn value_to_pr_string(val: *mut Value) -> String {
     if val.is_null() {
         return "nil".to_string();
     }

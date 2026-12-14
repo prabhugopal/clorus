@@ -302,6 +302,12 @@ impl Parser {
 
     fn parse_list_or_special(&mut self) -> Result<Expr, String> {
         self.expect(Token::LParen(Span::dummy()))?;
+        self.parse_list_contents()
+    }
+
+    /// Parse a list form after its opening paren: a special form, a call or
+    /// a data list. `#(...)` shares it, so its body is any list form.
+    fn parse_list_contents(&mut self) -> Result<Expr, String> {
 
         // Check for special forms: ns, require, let, def, defn, defmacro, fn, if, do, quote, use, loop, recur, try, throw, declare
         if let Token::Symbol(sym, _) = self.current_token() {
@@ -2321,41 +2327,9 @@ impl Parser {
     }
 
     fn parse_shorthand_fn(&mut self) -> Result<Expr, String> {
-        // Already consumed #( token, now parse body until )
-        // Shorthand syntax: #(* % 2) => (fn [%] (* % 2))
-        //                   #(+ %1 %2) => (fn [%1 %2] (+ %1 %2))
-
-        // Parse all elements until we hit )
-        let mut elements = Vec::new();
-
-        while !matches!(self.current_token(), Token::RParen(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed shorthand fn".to_string());
-            }
-
-            elements.push(self.parse_expr()?);
-        }
-
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        // The body is the list of elements
-        let body = if elements.is_empty() {
-            return Err("Shorthand fn body cannot be empty".to_string());
-        } else if elements.len() == 1 {
-            // Single expression: #(foo) => just foo
-            elements.into_iter().next().unwrap()
-        } else {
-            // Multiple expressions: #(+ 1 2) => (+ 1 2)
-            // Convert to Expr::Call if first element is a symbol (function call)
-            if let Expr::Symbol(func_name) = &elements[0] {
-                Expr::Call {
-                    func: func_name.clone(),
-                    args: elements[1..].to_vec(),
-                }
-            } else {
-                Expr::List(elements)
-            }
-        };
+        // `#(` has been consumed. As in Clojure, the body is the list form
+        // that `#(` opens: #(* % 2) is (fn [%] (* % 2)), and #(m) calls m.
+        let body = self.parse_list_contents()?;
 
         // Collect % parameters from the parsed body expression
         let param_set = self.collect_shorthand_params(&body)?;
@@ -2363,7 +2337,19 @@ impl Parser {
         // Generate parameter list from collected params
         let (params, rest_param) = self.generate_param_list(&param_set)?;
 
-        // Transform to Fn expression
+        // `%` is another name for `%1`; when both appear, bind one to the other.
+        let body = if param_set.contains("%") && param_set.contains("%1") {
+            Expr::Let {
+                bindings: vec![(
+                    crate::ast::Pattern::Symbol("%".to_string()),
+                    Box::new(Expr::Symbol("%1".to_string())),
+                )],
+                body: Box::new(body),
+            }
+        } else {
+            body
+        };
+
         Ok(Expr::Fn {
             params,
             rest_param,
@@ -2597,68 +2583,36 @@ impl Parser {
     /// % => ["%"]
     /// %1, %3, %2 => ["%1", "%2", "%3"]
     /// % and %2 => ["%", "%2"]  (% is always first)
+    /// Parameters of `#(...)`, as in Clojure: the arity is the highest `%N`
+    /// used (`%` counts as `%1`), unused positions still take an argument
+    /// (`#(%3)` takes three), and `%&` collects the rest.
     fn generate_param_list(
         &self,
         symbols: &std::collections::HashSet<String>,
     ) -> Result<(Vec<crate::ast::Pattern>, Option<String>), String> {
         use crate::ast::Pattern;
 
-        let mut params = Vec::new();
-        let mut numbered_params = Vec::new();
-        let mut has_rest = false;
-
+        let mut highest = 0usize;
         for sym in symbols {
-            if sym == "%" {
-                // Plain % is the first (and often only) parameter
-                params.push(Pattern::Symbol("%".to_string()));
-            } else if sym == "%&" {
-                has_rest = true;
-            } else if sym.starts_with('%') {
-                // Numbered parameter like %1, %2, %3
-                let num_str = &sym[1..];
-                if let Ok(num) = num_str.parse::<usize>() {
-                    numbered_params.push((num, sym.clone()));
-                } else {
-                    return Err(format!("Invalid shorthand parameter: {}", sym));
+            match sym.as_str() {
+                "%" => highest = highest.max(1),
+                "%&" => {}
+                numbered => {
+                    let n = numbered[1..]
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n >= 1)
+                        .ok_or_else(|| format!("Invalid shorthand parameter: {numbered}"))?;
+                    highest = highest.max(n);
                 }
             }
         }
 
-        // If we have both % and numbered params, that's an error
-        if !params.is_empty() && !numbered_params.is_empty() {
-            return Err("Cannot mix % and %N parameters in shorthand fn".to_string());
-        }
-
-        // Sort numbered parameters by their number
-        if !numbered_params.is_empty() {
-            numbered_params.sort_by_key(|(num, _)| *num);
-
-            // Check for gaps in numbering (e.g., %1 and %3 without %2)
-            let expected_nums: Vec<usize> = (1..=numbered_params.len()).collect();
-            let actual_nums: Vec<usize> = numbered_params.iter().map(|(n, _)| *n).collect();
-            if expected_nums != actual_nums {
-                return Err(format!(
-                    "Shorthand parameters must be sequential: got {:?}, expected {:?}",
-                    actual_nums, expected_nums
-                ));
-            }
-
-            params.extend(
-                numbered_params
-                    .into_iter()
-                    .map(|(_, sym)| Pattern::Symbol(sym)),
-            );
-        }
-
-        // Allow zero-parameter shorthand functions (Clojure compatibility)
-        // #(reset! count 0) => (fn [] (reset! count 0))
-        // If no parameters found, return empty params list
-
-        let rest_param = if has_rest {
-            Some("%&".to_string())
-        } else {
-            None
-        };
+        let first = if symbols.contains("%1") { "%1" } else { "%" };
+        let params = (1..=highest)
+            .map(|n| Pattern::Symbol(if n == 1 { first.to_string() } else { format!("%{n}") }))
+            .collect();
+        let rest_param = symbols.contains("%&").then(|| "%&".to_string());
         Ok((params, rest_param))
     }
 

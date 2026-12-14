@@ -25,6 +25,58 @@ fn wrong_arg_count(arg_count: i32) -> *mut Value {
     call_error(format!("Wrong number of args ({arg_count}) passed to function"))
 }
 
+/// Maps, sets, vectors, keywords and symbols are functions, as in Clojure:
+/// `({:a 1} :a)`, `(#{1} 1)`, `([10 20] 1)`, `(:a m)`, `('a m)`, and the
+/// two-argument not-found forms for maps, keywords and symbols. Returns
+/// `None` for values that are not callable.
+unsafe fn invoke_value(
+    target: *mut Value,
+    tag: crate::value::ValueTag,
+    args: *const *mut Value,
+    arg_count: i32,
+) -> Option<*mut Value> {
+    use crate::collections::{clorus_get, clorus_get_or};
+    use crate::value::ValueTag;
+    let arg = |i: isize| *args.offset(i);
+    let wrong = |what: &str| {
+        call_error(format!("Wrong number of args ({arg_count}) passed to: {what}"))
+    };
+    Some(match tag {
+        ValueTag::HashMap => match arg_count {
+            1 => clorus_get(target, arg(0)),
+            2 => clorus_get_or(target, arg(0), arg(1)),
+            _ => wrong("map"),
+        },
+        ValueTag::HashSet => match arg_count {
+            1 => clorus_get(target, arg(0)),
+            _ => wrong("set"),
+        },
+        ValueTag::Vector => match arg_count {
+            1 => {
+                let key = arg(0);
+                if key.is_null() || (*key).tag() != ValueTag::Long {
+                    return Some(call_error("Key must be integer".to_string()));
+                }
+                let index = (*key).as_long();
+                let count = crate::collections::clorus_count(target);
+                if index < 0 || index >= count {
+                    return Some(call_error(format!(
+                        "Index {index} out of bounds for length {count}"
+                    )));
+                }
+                crate::collections::clorus_nth(target, index)
+            }
+            _ => wrong("vector"),
+        },
+        ValueTag::Keyword | ValueTag::Symbol => match arg_count {
+            1 => clorus_get(arg(0), target),
+            2 => clorus_get_or(arg(0), target, arg(1)),
+            _ => wrong(&crate::string::value_to_pr_string(target)),
+        },
+        _ => return None,
+    })
+}
+
 /// Function data structure
 /// Contains function pointer and captured environment
 #[repr(C)]
@@ -316,6 +368,9 @@ pub extern "C" fn clorus_function_call(
         if target_tag != crate::value::ValueTag::Function
             && target_tag != crate::value::ValueTag::MultiArityFunction
         {
+            if let Some(result) = invoke_value(target, target_tag, args, arg_count) {
+                return result;
+            }
             return call_error(if target_tag == crate::value::ValueTag::Nil {
                 "Cannot call nil as a function".to_string()
             } else {
@@ -389,8 +444,12 @@ pub extern "C" fn clorus_call_with_vector(
             args_array.push(arg);
         }
 
-        // Call function with arguments
-        clorus_function_call(func_val, args_array.as_ptr(), count as i32)
+        // The arguments were borrowed by the call; release ours after it.
+        let result = clorus_function_call(func_val, args_array.as_ptr(), count as i32);
+        for arg in args_array {
+            crate::value::clorus_release(arg);
+        }
+        result
     }
 }
 

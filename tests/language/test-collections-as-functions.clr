@@ -1,0 +1,38 @@
+;; Maps, sets, vectors, keywords and symbols are functions, as in Clojure.
+;; Expected values and error kinds were produced by JVM Clojure 1.12.
+
+(ns tests.language.test-collections-as-functions)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defn error-message [f]
+  (try (f) nil (catch Exception e (ex-message e))))
+
+(defn -main [& _]
+  (let [m {:a 1 :n nil}
+        s #{1 2}
+        v [10 20]
+        k :a]
+    (assert-eq "map lookup" (m :a) 1)
+    (assert-eq "map not-found" (m :b 9) 9)
+    (assert-eq "map nil value is present" (m :n 9) nil)
+    (assert-eq "set member" (s 2) 2)
+    (assert-eq "set non-member" (s 3) nil)
+    (assert-eq "vector index" (v 1) 20)
+    (assert-eq "keyword value" (k {:a 1}) 1)
+    (assert-eq "keyword not-found" (k {} 9) 9)
+    (assert-eq "keyword on non-map" (k 5) nil)
+    (assert-eq "symbol" ('a {'a 1}) 1)
+    (assert-eq "map as mapv fn" (mapv {:a 1 :b 2} [:a :b :c]) [1 2 nil])
+    (assert-eq "keyword as mapv fn" (mapv :a [{:a 1} {}]) [1 nil])
+    (assert-eq "set as filter predicate" (filterv #{1 3} [1 2 3]) [1 3])
+    (assert-eq "apply a map" (apply m [:a]) 1)
+    (assert-eq "vector out of range" (error-message #(v 5)) "Index 5 out of bounds for length 2")
+    (assert-eq "vector non-integer key" (error-message #(v :a)) "Key must be integer")
+    (assert-eq "set takes one argument" (some? (error-message #(s 3 :nf))) true)
+    (assert-eq "map takes one or two" (some? (error-message #(m))) true)
+    (assert-eq "keyword takes one or two" (some? (error-message #(k {} 1 2))) true))
+  "PASS")
