@@ -2881,7 +2881,7 @@ impl<'ctx> CodeGen<'ctx> {
         // Function returns Value* now
         let value_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = value_ptr_type.fn_type(&[], false);
-        let function = self.module.add_function(fn_name, fn_type, None);
+        let function = self.add_defined_function(fn_name, fn_type);
 
         let entry = self.context.append_basic_block(function, "entry");
         self.builder.position_at_end(entry);
@@ -2962,9 +2962,9 @@ impl<'ctx> CodeGen<'ctx> {
             return Err("defonce requires a name and an init form".to_string());
         };
         let mangled = Self::mangle_symbol(&self.namespace.current, name);
-        let global = *self
+        let global = self
             .globals
-            .get(&mangled)
+            .get(&mangled, &self.module)
             .ok_or_else(|| format!("defonce: {name} is not interned"))?;
         let ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
         let current = self

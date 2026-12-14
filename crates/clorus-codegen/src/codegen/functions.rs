@@ -28,12 +28,8 @@ impl<'ctx> CodeGen<'ctx> {
             .get_name()
             .to_str()
             .map_err(|_| "Function name is not valid UTF-8".to_string())?;
-        let adapter_name = format!(
-            "{}_call_frame_{}",
-            target_name,
-            self.module.get_functions().count()
-        );
-        let adapter = self.module.add_function(&adapter_name, adapter_type, None);
+        let adapter_name = format!("{target_name}_call_frame");
+        let adapter = self.add_defined_function(&adapter_name, adapter_type);
         let entry = self.context.append_basic_block(adapter, "entry");
         self.builder.position_at_end(entry);
 
@@ -213,7 +209,7 @@ impl<'ctx> CodeGen<'ctx> {
         param_types.push(value_ptr_type.into());
 
         let fn_type = value_ptr_type.fn_type(&param_types, false);
-        let function = self.module.add_function(&Self::symbol_name(&mangled_name), fn_type, None);
+        let function = self.add_defined_function(&Self::symbol_name(&mangled_name), fn_type);
 
         // Add function to table BEFORE compiling body (for recursion)
         self.functions.insert(mangled_name.clone(), function);
@@ -424,8 +420,8 @@ impl<'ctx> CodeGen<'ctx> {
         };
 
         // Create or update global Value* for this defn.
-        let global = if let Some(existing_global) = self.globals.get(&mangled_name) {
-            *existing_global
+        let global = if let Some(existing_global) = self.globals.get(&mangled_name, &self.module) {
+            existing_global
         } else {
             let global = self.module.add_global(
                 value_ptr_type,
@@ -551,7 +547,7 @@ impl<'ctx> CodeGen<'ctx> {
             param_types.push(value_ptr_type.into());
 
             let fn_type = value_ptr_type.fn_type(&param_types, false);
-            let function = self.module.add_function(&Self::symbol_name(&arity_name), fn_type, None);
+            let function = self.add_defined_function(&Self::symbol_name(&arity_name), fn_type);
 
             arity_functions.push((arity_name.clone(), function));
 
@@ -566,8 +562,8 @@ impl<'ctx> CodeGen<'ctx> {
         // The global holding the function value exists before the bodies are
         // compiled, so the name used as a value inside a body (`(reduce f
         // ...)`) is the whole multi-arity function, not one arity of it.
-        let global = if let Some(existing_global) = self.globals.get(&base_name) {
-            *existing_global
+        let global = if let Some(existing_global) = self.globals.get(&base_name, &self.module) {
+            existing_global
         } else {
             let global = self.module.add_global(
                 value_ptr_type,

@@ -13,6 +13,7 @@ mod patterns;
 mod quotes;
 mod rust_library;
 mod rust_methods;
+mod symbols;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant};
 
 // Import namespace context
 use crate::namespace_context::NamespaceContext;
+use symbols::Symbols;
 
 /// Rust FFI library metadata
 #[derive(Debug, Clone)]
@@ -92,16 +94,16 @@ pub struct CodeGen<'ctx> {
     /// Symbol table mapping variable names to their alloca pointers (local variables)
     variables: HashMap<String, PointerValue<'ctx>>,
     /// Global variables defined with (def ...)
-    globals: HashMap<String, GlobalValue<'ctx>>,
+    globals: Symbols<GlobalValue<'ctx>>,
     /// Function table mapping function names to their LLVM functions
-    functions: HashMap<String, FunctionValue<'ctx>>,
+    functions: Symbols<FunctionValue<'ctx>>,
     /// Function signature metadata for direct-call argument shaping
     /// Maps function name -> (fixed_param_count, has_rest_param)
     function_signatures: HashMap<String, (usize, bool)>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
-    function_call_frames: HashMap<String, FunctionValue<'ctx>>,
+    function_call_frames: Symbols<FunctionValue<'ctx>>,
     /// Rust FFI libraries available for use
     rust_libraries: HashMap<String, RustLibrary>,
     /// Namespace context for symbol resolution
@@ -133,6 +135,11 @@ pub struct CodeGen<'ctx> {
     /// Lazy global init function for top-level defs in REPL/JIT
     global_init_fn: Option<FunctionValue<'ctx>>,
     global_init_block: Option<BasicBlock<'ctx>>,
+    /// Symbols defined in modules already finished by `take_module`. A
+    /// redefinition gets a fresh symbol, so it doesn't clash at link time
+    /// with the earlier definition, which code compiled before it keeps
+    /// calling (as LLVM renames a duplicate within one module).
+    finished_symbols: HashSet<String>,
 }
 
 impl<'ctx> CodeGen<'ctx> {
@@ -180,10 +187,10 @@ impl<'ctx> CodeGen<'ctx> {
             module,
             builder,
             variables: HashMap::new(),
-            globals: HashMap::new(),
-            functions: HashMap::new(),
+            globals: Symbols::default(),
+            functions: Symbols::default(),
             function_signatures: HashMap::new(),
-            function_call_frames: HashMap::new(),
+            function_call_frames: Symbols::default(),
             rust_libraries: HashMap::new(),
             namespace: NamespaceContext::default_namespace(),
             generated_symbol_prefix: Self::sanitize_symbol_fragment(module_name),
@@ -200,6 +207,7 @@ impl<'ctx> CodeGen<'ctx> {
             expr_count: 0,
             global_init_fn: None,
             global_init_block: None,
+            finished_symbols: HashSet::new(),
         };
 
         // Declare runtime functions
@@ -257,19 +265,19 @@ impl<'ctx> CodeGen<'ctx> {
         arg_count: usize,
     ) -> Result<Option<(String, FunctionValue<'ctx>)>, String> {
         let fixed = format!("{}_arity_{}", name, arg_count);
-        if let Some(f) = self.functions.get(&fixed) {
-            return Ok(Some((fixed, *f)));
+        if let Some(f) = self.functions.get(&fixed, &self.module) {
+            return Ok(Some((fixed, f)));
         }
         if let Some(variadic) = self.find_variadic_arity_variant(name, arg_count) {
-            return match self.functions.get(&variadic) {
-                Some(f) => Ok(Some((variadic, *f))),
+            return match self.functions.get(&variadic, &self.module) {
+                Some(f) => Ok(Some((variadic, f))),
                 None => Err(format!("Undefined variadic function variant: {variadic}")),
             };
         }
         if self.has_any_arity_variants(name) {
             return Err(format!("Arity mismatch: function '{}' has no {}-arity variant", name, arg_count));
         }
-        Ok(self.functions.get_key_value(name).map(|(k, f)| (k.clone(), *f)))
+        Ok(self.functions.get(name, &self.module).map(|f| (name.to_string(), f)))
     }
 
     /// The namespace the startup stdlib (core.clr) is compiled into: it has
@@ -997,7 +1005,7 @@ impl<'ctx> CodeGen<'ctx> {
                     let val = self.builder.build_load(value_ptr_type, *ptr, name).unwrap();
                     let val_ptr = val.into_pointer_value();
                     Ok(val_ptr)
-                } else if let Some(global) = self.globals.get(&resolved_name) {
+                } else if let Some(global) = self.globals.get(&resolved_name, &self.module) {
                     // Load Value* from global variable (namespace-mangled)
                     let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let val = self
@@ -1092,8 +1100,8 @@ impl<'ctx> CodeGen<'ctx> {
                             let mangled_name = self.qualified_target(resolved_namespace, func_name);
 
                             self.functions
-                                .get(&mangled_name)
-                                .map(|f| (mangled_name, *f))
+                                .get(&mangled_name, &self.module)
+                                .map(|f| (mangled_name, f))
                         } else {
                             None
                         }
@@ -1117,21 +1125,21 @@ impl<'ctx> CodeGen<'ctx> {
                         // silently ignored: every unqualified call to
                         // `union` kept resolving to the imported one.
                         self.functions
-                            .get_key_value(name)
-                            .map(|(k, f)| (k.clone(), *f))
+                            .get(name, &self.module)
+                            .map(|f| (name.to_string(), f))
                             .or_else(|| {
                                 // Try mangled name for current namespace
                                 let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
                                 self.functions
-                                    .get(&mangled_name)
-                                    .map(|f| (mangled_name, *f))
+                                    .get(&mangled_name, &self.module)
+                                    .map(|f| (mangled_name, f))
                             })
                             .or_else(|| {
                                 if let Some(binding) = self.namespace.imports.get(name) {
                                     let mangled_name = Self::qualified_symbol(&binding.namespace, &binding.symbol);
                                     self.functions
-                                        .get(&mangled_name)
-                                        .map(|f| (mangled_name, *f))
+                                        .get(&mangled_name, &self.module)
+                                        .map(|f| (mangled_name, f))
                                 } else {
                                     None
                                 }
@@ -1149,7 +1157,7 @@ impl<'ctx> CodeGen<'ctx> {
                         // one of its legal arities when passed to higher-order
                         // code.  Prefer the global whenever it is available;
                         // direct list calls still take the static fast path.
-                        if let Some(global) = self.globals.get(&resolved_name).copied() {
+                        if let Some(global) = self.globals.get(&resolved_name, &self.module) {
                             let value_ptr_type =
                                 self.context.ptr_type(AddressSpace::default());
                             let value = self
@@ -1170,7 +1178,7 @@ impl<'ctx> CodeGen<'ctx> {
                         // first reference: it takes any number of arguments.
                         // Native runtime functions keep their explicit ABI
                         // through the direct constructor.
-                        let call_frame = match self.function_call_frames.get(&resolved_name).copied() {
+                        let call_frame = match self.function_call_frames.get(&resolved_name, &self.module) {
                             Some(adapter) => Some(adapter),
                             None => match self.function_signatures.get(&resolved_name).copied() {
                                 Some((fixed_params, has_rest)) => {
@@ -1298,7 +1306,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                 let global = self
                     .globals
-                    .get(&resolved_name)
+                    .get(&resolved_name, &self.module)
                     .ok_or_else(|| format!("set! target is not assignable: {}", target))?;
                 let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let current_raw = self
@@ -1408,7 +1416,7 @@ impl<'ctx> CodeGen<'ctx> {
                     }
                 } else { Self::mangle_symbol(&self.namespace.current, &name) };
 
-                if let Some(global) = self.globals.get(&resolved_name) {
+                if let Some(global) = self.globals.get(&resolved_name, &self.module) {
                     let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let val = self
                         .builder
@@ -1927,8 +1935,8 @@ impl<'ctx> CodeGen<'ctx> {
                     let fn_type = value_ptr_type.fn_type(&param_types, false);
 
                     // Create function with unique name
-                    let fn_name = format!("letfn_{}_{}", name, self.module.get_functions().count());
-                    let function = self.module.add_function(&Self::symbol_name(&fn_name), fn_type, None);
+                    let fn_name = self.next_generated_name(&format!("letfn_{name}"));
+                    let function = self.add_defined_function(&Self::symbol_name(&fn_name), fn_type);
 
                     fn_values.push((name.clone(), function, params.clone(), rest_param.clone()));
                 }
@@ -2145,7 +2153,7 @@ impl<'ctx> CodeGen<'ctx> {
                                 .build_load(value_ptr_type, *capture_ptr, capture_name)
                                 .unwrap()
                                 .into_pointer_value()
-                        } else if let Some(global) = self.globals.get(capture_name) {
+                        } else if let Some(global) = self.globals.get(capture_name, &self.module) {
                             self.builder
                                 .build_load(value_ptr_type, global.as_pointer_value(), capture_name)
                                 .unwrap()
@@ -2266,9 +2274,9 @@ impl<'ctx> CodeGen<'ctx> {
                 let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
 
                 // Create or update global variable (now stores Value*)
-                let global = if let Some(existing_global) = self.globals.get(&mangled_name) {
+                let global = if let Some(existing_global) = self.globals.get(&mangled_name, &self.module) {
                     // If global already exists, just update it
-                    *existing_global
+                    existing_global
                 } else {
                     // Create new global variable of type Value* (i8*)
                     let value_ptr_type = self.context.ptr_type(AddressSpace::default());
@@ -2491,7 +2499,7 @@ impl<'ctx> CodeGen<'ctx> {
                 param_types.push(value_ptr_type.into());
 
                 let fn_type = value_ptr_type.fn_type(&param_types, false);
-                let function = self.module.add_function(&Self::symbol_name(&lambda_name), fn_type, None);
+                let function = self.add_defined_function(&Self::symbol_name(&lambda_name), fn_type);
                 let call_frame =
                     self.create_call_frame_adapter(function, params.len(), rest_param.is_some())?;
 
@@ -2606,7 +2614,7 @@ impl<'ctx> CodeGen<'ctx> {
                                 .build_load(value_ptr_type, *param_ptr, var_name)
                                 .unwrap()
                                 .into_pointer_value()
-                        } else if let Some(global) = self.globals.get(var_name) {
+                        } else if let Some(global) = self.globals.get(var_name, &self.module) {
                             self.builder
                                 .build_load(value_ptr_type, global.as_pointer_value(), var_name)
                                 .unwrap()
@@ -2733,7 +2741,7 @@ impl<'ctx> CodeGen<'ctx> {
                     param_types.push(value_ptr_type.into());
 
                     let fn_type = value_ptr_type.fn_type(&param_types, false);
-                    let function = self.module.add_function(&Self::symbol_name(&arity_name), fn_type, None);
+                    let function = self.add_defined_function(&Self::symbol_name(&arity_name), fn_type);
                     let call_frame = self.create_call_frame_adapter(
                         function,
                         arity.params.len(),
@@ -2849,7 +2857,7 @@ impl<'ctx> CodeGen<'ctx> {
                                 .build_load(value_ptr_type, *param_ptr, var_name)
                                 .unwrap()
                                 .into_pointer_value()
-                        } else if let Some(global) = self.globals.get(var_name) {
+                        } else if let Some(global) = self.globals.get(var_name, &self.module) {
                             self.builder
                                 .build_load(value_ptr_type, global.as_pointer_value(), var_name)
                                 .unwrap()
@@ -3725,7 +3733,7 @@ impl<'ctx> CodeGen<'ctx> {
                             }
                         };
 
-                        if let Some(function) = self.functions.get(&mangled_name) {
+                        if let Some(function) = self.functions.get(&mangled_name, &self.module) {
                             // Found a Clorus function under this qualified name. Compile
                             // args, then pick the exact arity variant instead of always
                             // calling through `function` as-is: multi-arity functions
@@ -3747,12 +3755,12 @@ impl<'ctx> CodeGen<'ctx> {
                             let arity_variant =
                                 format!("{}_arity_{}", mangled_name, arg_values.len());
                             let (resolved_name, resolved_function) =
-                                if let Some(f) = self.functions.get(&arity_variant) {
-                                    (arity_variant, *f)
+                                if let Some(f) = self.functions.get(&arity_variant, &self.module) {
+                                    (arity_variant, f)
                                 } else if let Some(variadic_name) = self
                                     .find_variadic_arity_variant(&mangled_name, arg_values.len())
                                 {
-                                    let f = *self.functions.get(&variadic_name).ok_or_else(|| {
+                                    let f = self.functions.get(&variadic_name, &self.module).ok_or_else(|| {
                                         format!(
                                             "Undefined variadic function variant: {} for call {}",
                                             variadic_name, func
@@ -4028,7 +4036,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                     if let Some(global_ptr) = self
                         .globals
-                        .get(&resolved_name)
+                        .get(&resolved_name, &self.module)
                         .map(|g| g.as_pointer_value())
                     {
                         let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
@@ -4467,12 +4475,69 @@ impl<'ctx> CodeGen<'ctx> {
         &self.module
     }
 
-    pub fn get_builder(&self) -> &Builder<'ctx> {
-        &self.builder
+    /// Finish the module being compiled and continue in a new, empty one
+    /// named `name`, as a program loads form by form. Forms compiled next
+    /// refer to what earlier modules defined through declarations, which
+    /// the JIT links by symbol; the runtime and library declarations carry
+    /// over. The caller keeps the finished module alive, normally by adding
+    /// it to the execution engine: later modules refer to its definitions.
+    pub fn take_module(&mut self, name: &str) -> Module<'ctx> {
+        let next = self.context.create_module(name);
+        let finished = std::mem::replace(&mut self.module, next);
+        for function in finished.get_functions() {
+            let symbol = function.get_name().to_str().expect("LLVM symbol names are UTF-8");
+            if function.count_basic_blocks() > 0 {
+                self.finished_symbols.insert(symbol.to_string());
+            } else if self.module.get_function(symbol).is_none() {
+                self.module.add_function(symbol, function.get_type(), None);
+            }
+        }
+        for global in finished.get_globals() {
+            if global.get_initializer().is_some() {
+                let symbol = global.get_name().to_str().expect("LLVM symbol names are UTF-8");
+                self.finished_symbols.insert(symbol.to_string());
+            }
+        }
+        // Top-level code goes into a function of the new module.
+        self.global_init_fn = None;
+        self.global_init_block = None;
+        self.builder.clear_insertion_position();
+        finished
     }
 
-    pub fn get_functions(&self) -> &HashMap<String, FunctionValue<'ctx>> {
-        &self.functions
+    /// Whether the module being compiled defines anything yet.
+    pub fn has_definitions(&self) -> bool {
+        self.module.get_functions().any(|f| f.count_basic_blocks() > 0)
+            || self.module.get_globals().any(|g| g.get_initializer().is_some())
+    }
+
+    /// Whether a module finished by `take_module` defines `symbol`.
+    pub fn defines_symbol(&self, symbol: &str) -> bool {
+        self.finished_symbols.contains(symbol)
+    }
+
+    /// Add a function the current module defines, under `symbol` unless an
+    /// earlier module defined that symbol (see `finished_symbols`).
+    pub(super) fn add_defined_function(
+        &mut self,
+        symbol: &str,
+        fn_type: inkwell::types::FunctionType<'ctx>,
+    ) -> FunctionValue<'ctx> {
+        if !self.finished_symbols.contains(symbol) {
+            return self.module.add_function(symbol, fn_type, None);
+        }
+        let fresh = (1..)
+            .map(|n| format!("{symbol}.{n}"))
+            .find(|candidate| {
+                !self.finished_symbols.contains(candidate)
+                    && self.module.get_function(candidate).is_none()
+            })
+            .expect("an unused symbol exists");
+        self.module.add_function(&fresh, fn_type, None)
+    }
+
+    pub fn get_builder(&self) -> &Builder<'ctx> {
+        &self.builder
     }
 
     /// Check the module with LLVM's verifier. Invalid IR is a compiler bug;

@@ -971,38 +971,15 @@ fn extract_required_modules(exprs: &[Expr]) -> Vec<String> {
     modules
 }
 
-/// Every function the module only declares must resolve in this process,
-/// as the JIT resolves it: one that does not would be called at address 0.
-fn check_external_functions_resolve(module: &inkwell::module::Module) -> Result<(), String> {
-    let unresolved: Vec<String> = module
-        .get_functions()
-        .filter(|f| f.count_basic_blocks() == 0)
-        .map(|f| f.get_name().to_string_lossy().into_owned())
-        .filter(|name| !name.starts_with("llvm."))
-        .filter(|name| inkwell::support::search_for_address_of_symbol(name).is_none())
-        .collect();
-    if unresolved.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("JIT: no definition for external function(s): {}", unresolved.join(", ")))
-    }
-}
-
-/// Recursively load and compile required modules
-fn load_and_compile_modules<'ctx>(
+/// Load required modules, each after the modules it requires, form by form.
+fn load_modules<'ctx>(
     modules: &[String],
     codegen: &mut clorus::CodeGen<'ctx>,
+    loader: &mut crate::load::Loader<'ctx>,
     loaded: &mut HashSet<String>,
     program: &ProgramSource,
-) -> Result<Vec<String>, String> {
+) -> Result<(), String> {
     use clorus_codegen::namespace_context::{ImportBinding, NamespaceContext};
-
-    // Wrapper function names created below, in compile order -- the caller
-    // must actually call these (they're not just declarations: each one's
-    // body may include side-effecting Var-backed-global initialization
-    // that other code compiled later relies on reading), so this list has
-    // to be executed, not discarded.
-    let mut wrapper_fn_names = Vec::new();
 
     for module_name in modules {
         if loaded.contains(module_name) {
@@ -1015,12 +992,7 @@ fn load_and_compile_modules<'ctx>(
         // Extract and load transitive dependencies first
         let sub_modules = extract_required_modules(&exprs);
         if !sub_modules.is_empty() {
-            wrapper_fn_names.extend(load_and_compile_modules(
-                &sub_modules,
-                codegen,
-                loaded,
-                program,
-            )?);
+            load_modules(&sub_modules, codegen, loader, loaded, program)?;
         }
 
         // Compile this module's expressions
@@ -1109,41 +1081,15 @@ fn load_and_compile_modules<'ctx>(
                 codegen.set_namespace(ns_ctx);
             }
 
-            // Compile the expression (defn, def, etc.)
-            //
-            // Must be unique PER FORM, not per module: `loaded.len()` counts
-            // how many MODULES have finished loading, which stays constant
-            // for every single form inside the module currently being
-            // compiled (loaded.insert(module_name) only happens once, after
-            // this whole per-form loop). Every form in a module got the
-            // exact same wrapper name as a result -- LLVM silently renamed
-            // the collisions (mod_x_0, mod_x_0.1, mod_x_0.2, ...), but the
-            // returned wrapper_fn_names list still held the ORIGINAL,
-            // pre-rename name for every one of them, so run_jit_internal's
-            // caller looked up and called the SAME (first) wrapper 5 times
-            // instead of each of the module's 5 forms' own wrapper once.
-            // Concretely: a module's own `(def x 1)` was never actually
-            // executed, since its wrapper was never the one looked up --
-            // confirmed root cause of `x` reading as nil from a function in
-            // that same module when the module is loaded via another
-            // file's :require (the actual HTTP server bug this session
-            // chased through several wrong hypotheses: nested-go-block
-            // capture, socket-handle aliasing, etc. -- none of which were
-            // it). wrapper_fn_names.len() counts forms wrapped so far
-            // across this whole call (including nested transitive
-            // sub-module requires, via the `.extend()` above), which is
-            // unique per form the same way `i` already is for `expr_{}` in
-            // run_jit_internal's own entry-file loop.
-            let fn_name = format!("mod_{}_{}", module_name.replace('.', "_"), wrapper_fn_names.len());
-            codegen.wrap_in_function(expr, &fn_name)
+            loader
+                .load(codegen, expr)
                 .map_err(|e| format!("Compile error in {}: {}", module_name, e))?;
-            wrapper_fn_names.push(fn_name);
         }
 
         loaded.insert(module_name.clone());
     }
 
-    Ok(wrapper_fn_names)
+    Ok(())
 }
 
 
@@ -1330,7 +1276,6 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
 
     // Compile and execute with JIT - similar to REPL engine
     use inkwell::context::Context;
-    use inkwell::OptimizationLevel;
     use clorus::CodeGen;
     use clorus_runtime::value::{clorus_value_long, clorus_release};
 
@@ -1454,87 +1399,62 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         codegen.register_rust_library(rust_lib);
     }
 
-    // Compile stdlib expressions FIRST so they're available to modules
-    // We need to track how many stdlib expressions there are so modules can use them
-    let stdlib_expr_count = stdlib_form_count;
+    // Load the program form by form, as Clojure does: each top-level form
+    // is compiled, added to the JIT, and run before the next is compiled.
+    let mut loader = crate::load::Loader::new(&mut codegen)?;
 
-    if debug {
-        println!("   [DEBUG] Compiling {} stdlib expressions before modules", stdlib_expr_count);
+    // Initialization functions of the loaded .clip packages run first, so
+    // their protocol registrations and other top-level code take effect.
+    for package in &successfully_loaded_clip {
+        let init_fn_name = format!("clorus_{}_init", package.replace('-', "_"));
+        if debug {
+            println!("   [DEBUG] Calling {} init function in JIT mode", package);
+        }
+        type InitFunc = unsafe extern "C" fn() -> *mut u8;
+        match loader.run(&mut codegen, &init_fn_name, |init: InitFunc| unsafe { init() }) {
+            Ok(_) => {
+                if debug {
+                    println!("   [DEBUG] Successfully called {} init", package);
+                }
+            }
+            Err(e) => {
+                if debug {
+                    println!("   [DEBUG] Warning: Could not find init function {}: {}", init_fn_name, e);
+                }
+            }
+        }
     }
 
-    // Compile stdlib expressions into CodeGen so modules can use them
-    // Use "user" namespace for stdlib (no mangling)
+    // The startup stdlib loads into the root namespace ("user").
     use clorus_codegen::namespace_context::{ImportBinding, NamespaceContext};
     use std::collections::HashMap;
-    let stdlib_ns = NamespaceContext {
+    codegen.set_namespace(NamespaceContext {
         current: "user".to_string(),
         aliases: HashMap::new(),
         imports: HashMap::new(),
-    };
-    codegen.set_namespace(stdlib_ns);
-
-    // Wrapper function names created while compiling stdlib and required
-    // modules, in dependency order. These must actually be *called* later,
-    // not just compiled: a defn's Var-backed global (used whenever that
-    // function is referenced as a bare value, e.g. `(reduce conj to from)`)
-    // is only populated by the store instructions inside its own wrapper.
-    // A stdlib/module form that's compiled but whose wrapper never runs
-    // leaves that global uninitialized for anyone who later reads it.
-    let mut prelude_fn_names: Vec<String> = Vec::new();
-
-    for (i, form) in all_forms.iter().take(stdlib_expr_count).enumerate() {
-        // Skip namespace declarations
-        if matches!(form.expr, Expr::Ns { .. }) {
-            continue;
+    });
+    for form in all_forms.iter().take(stdlib_form_count) {
+        match &form.expr {
+            Expr::Ns { .. } => {}
+            Expr::Declare { names } => names.iter().for_each(|name| codegen.add_forward_declaration(name)),
+            expr => loader.load(&mut codegen, expr).map_err(|e| compile_error_with_context(form, e))?,
         }
-
-        // Skip declare statements
-        if let Expr::Declare { names } = &form.expr {
-            for name in names {
-                codegen.add_forward_declaration(name);
-            }
-            continue;
-        }
-
-        let fn_name = format!("stdlib_init_{}", i);
-        codegen.wrap_in_function(&form.expr, &fn_name)
-            .map_err(|e| compile_error_with_context(form, e))?;
-        prelude_fn_names.push(fn_name);
     }
 
-    if debug {
-        println!("   [DEBUG] Stdlib expressions compiled successfully");
-    }
-
-    // Load and compile required modules (they can now use stdlib functions)
-    let required_modules = extract_required_modules(&all_exprs);
-
-    // Filter out .clip namespaces (they're already compiled in .clip packages)
-    let source_modules: Vec<String> = required_modules.into_iter()
+    // Required modules, each after the modules it requires.
+    let source_modules: Vec<String> = extract_required_modules(&all_exprs)
+        .into_iter()
         .filter(|module_name| {
-            // Check if this module is from a .clip package
-            let is_clip = clip_namespace_prefixes.iter().any(|prefix| {
-                module_name.starts_with(prefix)
-            });
-
+            // Namespaces of .clip packages are already compiled.
+            let is_clip = clip_namespace_prefixes.iter().any(|prefix| module_name.starts_with(prefix));
             if is_clip && debug {
                 println!("   [DEBUG] Skipping module (from .clip): {}", module_name);
             }
-
             !is_clip
         })
         .collect();
-
     let mut loaded_modules = HashSet::new();
-
-    if !source_modules.is_empty() {
-        prelude_fn_names.extend(load_and_compile_modules(
-            &source_modules,
-            &mut codegen,
-            &mut loaded_modules,
-            &program,
-        )?);
-    }
+    load_modules(&source_modules, &mut codegen, &mut loader, &mut loaded_modules, &program)?;
 
     // Update namespace context for entry file
     for expr in &all_exprs {
@@ -1633,128 +1553,36 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         }
     }
 
-    // Stdlib expressions (the first stdlib_expr_count entries of all_forms)
-    // were already compiled once above, under the "user" namespace, so that
-    // load_and_compile_modules could resolve stdlib references while
-    // compiling required modules. Compiling them again here would redefine
-    // every stdlib function under whatever namespace context is now active
-    // (the entry file's own, if it declared one) -- LLVM would silently
-    // auto-rename the resulting duplicate globals rather than erroring, and
-    // any required module compiled above (which can only see the first
-    // copy) would keep calling into functions whose wrapper -- the one
-    // that's actually about to run below -- never touches them. Skip that
-    // portion and start numbering from where it left off.
-    let mut function_names = prelude_fn_names;
-
-    for (i, form) in all_forms.iter().enumerate().skip(stdlib_expr_count) {
-        let fn_name = format!("expr_{}", i);
-        codegen.wrap_in_function(&form.expr, &fn_name)
-            .map_err(|e| compile_error_with_context(form, e))?;
-        function_names.push(fn_name);
+    // Then the entry file.
+    for form in all_forms.iter().skip(stdlib_form_count) {
+        loader.load(&mut codegen, &form.expr).map_err(|e| compile_error_with_context(form, e))?;
     }
+    let mut last_result_ptr = loader.flush(&mut codegen)?;
 
-    if std::env::var("CLORUS_DUMP_IR").is_ok() {
-        let ir = codegen.get_module().print_to_string().to_string();
-        std::fs::write("/tmp/clorus_dump.ll", ir).ok();
-    }
-
-    let has_main = codegen.emit_entry_point()?;
-    codegen.verify()?;
-
-    // Create JIT engine
-    let engine = codegen.get_module()
-        .create_jit_execution_engine(OptimizationLevel::None)
-        .map_err(|e| format!("JIT error: {}", e))?;
-    // The engine has made this process's symbols searchable; check against them.
-    check_external_functions_resolve(codegen.get_module())?;
-
-    // First, call initialization functions of all loaded .clip packages
-    // This ensures protocol registrations and other top-level code executes
-    for package in &successfully_loaded_clip {
-        let init_fn_name = format!("clorus_{}_init", package.replace('-', "_"));
-
-        if debug {
-            println!("   [DEBUG] Calling {} init function in JIT mode", package);
-        }
-
-        unsafe {
-            type InitFunc = unsafe extern "C" fn() -> *mut u8;
-            match engine.get_function::<InitFunc>(&init_fn_name) {
-                Ok(init_fn) => {
-                    init_fn.call();
-                    if debug {
-                        println!("   [DEBUG] Successfully called {} init", package);
-                    }
-                }
-                Err(e) => {
-                    if debug {
-                        println!("   [DEBUG] Warning: Could not find init function {}: {}", init_fn_name, e);
-                    }
-                }
-            }
-        }
-    }
-
-    // Execute expressions that define globals/functions (def, defn)
-    // Then execute all expressions and print the last result
-    let mut last_result_ptr: *mut u8 = std::ptr::null_mut();
-    if std::env::var("CLORUS_DEBUG_MODULES").is_ok() {
-        eprintln!("[DEBUG-modules] function_names ({} total): {:?}", function_names.len(), function_names);
-    }
-    for (i, fn_name) in function_names.iter().enumerate() {
-        unsafe {
-            type EvalFunc = unsafe extern "C" fn() -> *mut u8;
-            let jit_fn = engine.get_function::<EvalFunc>(fn_name)
-                .map_err(|e| format!("Function not found: {}", e))?;
-            let result = jit_fn.call();
-
-            // Store the result from the last expression
-            if i == function_names.len() - 1 {
-                last_result_ptr = result;
-            }
-        }
-    }
-
-    let main_fn_result = if has_main {
-        // `__clorus_entry(args)` is `(apply -main args)`; see emit_entry_point.
-        type EntryFunc = unsafe extern "C" fn(*mut u8) -> *mut u8;
-        unsafe { engine.get_function::<EntryFunc>(clorus_codegen::CodeGen::ENTRY_POINT).ok() }
-    } else {
-        None
-    };
-
-    if let Some(main_fn) = main_fn_result {
+    if codegen.emit_entry_point()? {
         if debug {
             println!("   [DEBUG] Found -main function, calling with {} args", extra_args.len());
         }
-
-        // Build a vector of string Values from extra_args
-        unsafe {
+        // `__clorus_entry(args)` is `(apply -main args)`; see emit_entry_point.
+        let args_vec = {
             use clorus_runtime::vector::{clorus_vector_empty, clorus_vector_conj};
             use clorus_runtime::value::clorus_value_string;
-
-            // Create empty vector
             let mut args_vec = clorus_vector_empty();
-
-            // Add each argument as a string Value
             for arg in &extra_args {
                 let c_str = std::ffi::CString::new(arg.as_str())
                     .map_err(|_| "Invalid argument string".to_string())?;
-                let arg_val = clorus_value_string(c_str.as_ptr());
-
-                // Conj to vector
-                args_vec = clorus_vector_conj(args_vec, arg_val);
+                args_vec = clorus_vector_conj(args_vec, clorus_value_string(c_str.as_ptr()));
             }
-
-            // Call -main with the args vector (cast to *mut u8)
-            last_result_ptr = main_fn.call(args_vec as *mut u8);
-
-            if debug {
-                println!("   [DEBUG] -main returned successfully");
-            }
+            args_vec
+        };
+        type EntryFunc = unsafe extern "C" fn(*mut u8) -> *mut u8;
+        last_result_ptr = loader.run(&mut codegen, clorus_codegen::CodeGen::ENTRY_POINT, |entry: EntryFunc| unsafe {
+            entry(args_vec as *mut u8)
+        })?;
+        if debug {
+            println!("   [DEBUG] -main returned successfully");
         }
     } else if !extra_args.is_empty() {
-        // Warn if args were provided but no -main found
         eprintln!("Warning: Command line arguments provided but no -main function found");
         eprintln!("         Define (defn -main [& args] ...) to accept arguments");
     }

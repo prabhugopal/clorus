@@ -134,11 +134,8 @@ impl<'ctx> CodeGen<'ctx> {
         let plan = GoPlan::build(forms, self.find_free_variables(&body))?;
         let ptr = self.context.ptr_type(AddressSpace::default());
         let name = self.next_generated_name("go_machine");
-        let function = self.module.add_function(
-            &name,
-            ptr.fn_type(&[ptr.into(), ptr.into(), ptr.into()], false),
-            None,
-        );
+        let function =
+            self.add_defined_function(&name, ptr.fn_type(&[ptr.into(), ptr.into(), ptr.into()], false));
         let caller_block = self.builder.get_insert_block();
         let caller_vars = std::mem::take(&mut self.variables);
         let caller_params = std::mem::take(&mut self.parameter_context);

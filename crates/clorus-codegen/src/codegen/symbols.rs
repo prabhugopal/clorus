@@ -1,0 +1,74 @@
+//! Definitions that outlive the LLVM module they were compiled into.
+//!
+//! A program can be compiled into one module, or loaded form by form with
+//! each top-level form in a module of its own, as Clojure loads a file
+//! (see [`CodeGen::take_module`]). A later module refers to what an earlier
+//! one defined by declaring it under the same symbol, and the JIT links the
+//! two by name. [`Symbols`] keeps the definitions and hands each out as
+//! seen from the module being compiled.
+
+use std::collections::HashMap;
+
+use inkwell::module::Module;
+use inkwell::types::BasicTypeEnum;
+use inkwell::values::{FunctionValue, GlobalValue};
+
+/// An LLVM function or global that can be referred to from another module.
+pub(super) trait Linkable<'ctx>: Copy {
+    /// This definition as seen from `module`: itself when it is in
+    /// `module`, else a declaration of the same symbol there.
+    fn in_module(self, module: &Module<'ctx>) -> Self;
+}
+
+impl<'ctx> Linkable<'ctx> for FunctionValue<'ctx> {
+    fn in_module(self, module: &Module<'ctx>) -> Self {
+        let name = self.get_name().to_str().expect("LLVM symbol names are UTF-8");
+        module
+            .get_function(name)
+            .unwrap_or_else(|| module.add_function(name, self.get_type(), None))
+    }
+}
+
+impl<'ctx> Linkable<'ctx> for GlobalValue<'ctx> {
+    fn in_module(self, module: &Module<'ctx>) -> Self {
+        let name = self.get_name().to_str().expect("LLVM symbol names are UTF-8");
+        module.get_global(name).unwrap_or_else(|| {
+            let value_type = BasicTypeEnum::try_from(self.get_value_type())
+                .expect("Clorus globals hold first-class values");
+            // No initializer: a declaration, defined by the earlier module.
+            module.add_global(value_type, None, name)
+        })
+    }
+}
+
+/// Definitions by Clorus name, each handed out as seen from the current
+/// module.
+#[derive(Debug)]
+pub(super) struct Symbols<V> {
+    entries: HashMap<String, V>,
+}
+
+impl<V> Default for Symbols<V> {
+    fn default() -> Self {
+        Symbols { entries: HashMap::new() }
+    }
+}
+
+impl<'ctx, V: Linkable<'ctx>> Symbols<V> {
+    pub(super) fn get(&self, name: &str, module: &Module<'ctx>) -> Option<V> {
+        self.entries.get(name).map(|value| value.in_module(module))
+    }
+
+    pub(super) fn contains_key(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
+    pub(super) fn insert(&mut self, name: String, value: V) {
+        self.entries.insert(name, value);
+    }
+
+    #[cfg(test)]
+    pub(super) fn keys(&self) -> impl Iterator<Item = &String> {
+        self.entries.keys()
+    }
+}
