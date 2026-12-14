@@ -2,78 +2,26 @@ use super::*;
 
 impl<'ctx> CodeGen<'ctx> {
     /// Helper: Compile a quoted expression (returns data, not evaluated)
-    pub(super) fn compile_quoted(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
-        match expr {
-            // Literals are returned as-is
-            Expr::Long(n) => {
-                let value_long_fn = self
-                    .module
-                    .get_function("clorus_value_long")
-                    .ok_or("clorus_value_long not declared")?;
-                let long_val = self.context.i64_type().const_int(*n as u64, false);
-                let result = self
-                    .builder
-                    .build_call(value_long_fn, &[long_val.into()], "value_long")
-                    .expect("Failed to build call to clorus_value_long");
-                Ok(result
-                    .try_as_basic_value()
-                    .left()
-                    .expect("clorus_value_long should return pointer")
-                    .into_pointer_value())
-            }
-            Expr::Double(n) => {
-                let float_val = self.context.f64_type().const_float(*n);
-                Ok(self.box_number(float_val))
-            }
-            Expr::String(s) => {
-                let c_str = self
-                    .builder
-                    .build_global_string_ptr(s, "str")
-                    .expect("Failed to build global string for quoted string");
-                Ok(self.box_string(c_str.as_pointer_value()))
-            }
-            Expr::Char(ch) => self.box_char(*ch),
-            Expr::Keyword(k) => {
-                let c_str = self
-                    .builder
-                    .build_global_string_ptr(k, "keyword")
-                    .expect("Failed to build global string for keyword");
-                let keyword_fn = self
-                    .module
-                    .get_function("clorus_keyword")
-                    .ok_or("clorus_keyword not declared")?;
-                let call_result = self
-                    .builder
-                    .build_call(keyword_fn, &[c_str.as_pointer_value().into()], "keyword")
-                    .expect("Failed to build call to clorus_keyword");
-                Ok(call_result
-                    .try_as_basic_value()
-                    .left()
-                    .expect("clorus_keyword should return pointer")
-                    .into_pointer_value())
-            }
-            Expr::Bool(b) => {
-                let float_val = self
-                    .context
-                    .f64_type()
-                    .const_float(if *b { 1.0 } else { 0.0 });
-                Ok(self.box_number(float_val))
-            }
-            Expr::Nil => {
-                let nil_fn = self
-                    .module
-                    .get_function("clorus_value_nil")
-                    .ok_or("clorus_value_nil not declared")?;
-                Ok(self
-                    .builder
-                    .build_call(nil_fn, &[], "quoted_nil")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
+    /// Literals evaluate to themselves, so quoting one is compiling it:
+    /// one path, so a quoted literal can never differ from the literal.
+    fn is_self_evaluating(expr: &Expr) -> bool {
+        matches!(
+            expr,
+            Expr::Long(_)
+                | Expr::Double(_)
+                | Expr::String(_)
+                | Expr::Char(_)
+                | Expr::Keyword(_)
+                | Expr::Bool(_)
+                | Expr::Nil
+        )
+    }
 
+    pub(super) fn compile_quoted(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
+        if Self::is_self_evaluating(expr) {
+            return self.compile_expr_inner(expr);
+        }
+        match expr {
             Expr::Symbol(s) => {
                 let c_str = self
                     .builder
@@ -399,6 +347,9 @@ impl<'ctx> CodeGen<'ctx> {
     /// Compile syntax-quoted expression (backtick `)
     /// Like quote but evaluates unquoted (~) sections
     pub(super) fn compile_syntax_quoted(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
+        if Self::is_self_evaluating(expr) {
+            return self.compile_expr_inner(expr);
+        }
         match expr {
             // Unquote: evaluate the expression
             Expr::Unquote { expr: inner } => self.compile_expr(inner),
@@ -408,21 +359,6 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::UnquoteSplicing { expr: inner } => self.compile_expr(inner),
 
             // Literals: same as quote
-            Expr::Long(n) => {
-                let float_val = self.context.f64_type().const_float(*n as f64);
-                Ok(self.box_number(float_val))
-            }
-
-            Expr::Double(n) => {
-                let float_val = self.context.f64_type().const_float(*n);
-                Ok(self.box_number(float_val))
-            }
-
-            Expr::String(s) => {
-                let c_str = self.builder.build_global_string_ptr(s, "str").unwrap();
-                Ok(self.box_string(c_str.as_pointer_value()))
-            }
-
             Expr::Symbol(s) => {
                 // TODO: real Clojure syntax-quote auto-namespace-qualifies
                 // unqualified symbols (`` `foo `` in ns `my.ns` => `` 'my.ns/foo ``,
@@ -451,61 +387,6 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            Expr::Keyword(k) => {
-                let keyword_fn = self
-                    .module
-                    .get_function("clorus_keyword")
-                    .ok_or("clorus_keyword not declared")?;
-                let c_str = self.builder.build_global_string_ptr(k, "keyword").unwrap();
-                let call_result = self
-                    .builder
-                    .build_call(
-                        keyword_fn,
-                        &[c_str.as_pointer_value().into()],
-                        "keyword_value",
-                    )
-                    .unwrap();
-                Ok(call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
-
-            Expr::Bool(b) => {
-                let bool_fn = self
-                    .module
-                    .get_function("clorus_value_bool")
-                    .ok_or("clorus_value_bool not declared")?;
-                let bool_val = if *b { 1.0 } else { 0.0 };
-                let float_val = self.context.f64_type().const_float(bool_val);
-                let call_result = self
-                    .builder
-                    .build_call(bool_fn, &[float_val.into()], "bool_value")
-                    .unwrap();
-                Ok(call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
-
-            Expr::Nil => {
-                let nil_fn = self
-                    .module
-                    .get_function("clorus_value_nil")
-                    .ok_or("clorus_value_nil not declared")?;
-                Ok(self
-                    .builder
-                    .build_call(nil_fn, &[], "syntax_quoted_nil")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
-
-            // Collections: recursively process, checking for unquote-splicing
             Expr::Vector(elements) => self.compile_syntax_quoted_sequence(elements, true),
 
             Expr::List(elements) => self.compile_syntax_quoted_sequence(elements, false),

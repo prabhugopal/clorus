@@ -475,6 +475,29 @@ impl Lexer {
                     self.advance(); // skip '
                     let span = self.make_span(start_pos, start_line, start_col);
                     Ok(Token::VarQuote(span))
+                } else if self.peek_char(1) == Some('#') {
+                    // Symbolic values: ##Inf, ##-Inf, ##NaN
+                    let start_pos = self.position;
+                    let start_line = self.line;
+                    let start_col = self.column;
+                    self.advance(); // skip #
+                    self.advance(); // skip #
+                    let mut name = String::new();
+                    while let Some(ch) = self.peek_char(0) {
+                        if ch.is_whitespace() || "()[]{}\",;".contains(ch) {
+                            break;
+                        }
+                        name.push(ch);
+                        self.advance();
+                    }
+                    let value = match name.as_str() {
+                        "Inf" => f64::INFINITY,
+                        "-Inf" => f64::NEG_INFINITY,
+                        "NaN" => f64::NAN,
+                        _ => return Err(format!("Invalid symbolic value: ##{name}")),
+                    };
+                    let span = self.make_span(start_pos, start_line, start_col);
+                    Ok(Token::Double(value, span))
                 } else if self.peek_char(1) == Some('"') {
                     // Regex literal: #"pattern"
                     let (pattern, span) = self.read_regex_literal()?;

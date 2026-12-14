@@ -11,11 +11,16 @@
 ;; the qualified-name check used to detect `ns/sym` references was a plain
 ;; `name.contains('/')`, which is also true for the bare symbol `/` itself.
 ;;
-;; Direct call sites like `(+ 1 2 3)` were never affected -- those are
-;; folded entirely at compile time (compile_add et al. in
-;; clorus-codegen/src/codegen/arithmetic.rs) and never go through this path.
-;; This test exercises the value-capture path specifically, matching real
-;; Clojure's variadic semantics at each arity.
+;; Direct calls and captured operators now share one table
+;; (NUMERIC_OPS in clorus-codegen/src/codegen/arithmetic.rs): a captured
+;; operator is the variadic runtime function. This test exercises the
+;; value-capture path specifically, matching real
+;; Clojure's variadic semantics at each arity (checked against JVM Clojure
+;; 1.12). One known divergence: `(/ 5)` is 1/5 in Clojure, 0.2 here, as
+;; Clorus has no ratios yet (docs/CORE_COVERAGE.md).
+
+(defn raises? [f]
+  (try (f) false (catch Exception e true)))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -42,18 +47,18 @@
 
     (def d /)
     (assert-eq "(d 5) => 0.2" (d 5) 0.2)
-    (assert-eq "(d 10 2) => 5" (d 10 2) 5.0)
-    (assert-eq "(d 100 5 2) => 10" (d 100 5 2) 10.0)
+    (assert-eq "(d 10 2) => 5" (d 10 2) 5)
+    (assert-eq "(d 100 5 2) => 10" (d 100 5 2) 10)
 
     (def e =)
-    (assert-eq "(e) => true" (e) true)
+    (assert-eq "(e) is an arity error" (raises? #(e)) true)
     (assert-eq "(e 5) => true" (e 5) true)
     (assert-eq "(e 5 5) => true" (e 5 5) true)
     (assert-eq "(e 5 5 5) => true" (e 5 5 5) true)
     (assert-eq "(e 5 5 6) => false" (e 5 5 6) false)
 
     (def lt <)
-    (assert-eq "(lt) => true" (lt) true)
+    (assert-eq "(lt) is an arity error" (raises? #(lt)) true)
     (assert-eq "(lt 5) => true" (lt 5) true)
     (assert-eq "(lt 1 2 3) => true" (lt 1 2 3) true)
     (assert-eq "(lt 1 3 2) => false" (lt 1 3 2) false)

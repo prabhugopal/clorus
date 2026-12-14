@@ -1346,7 +1346,7 @@ pub extern "C" fn clorus_is_var_i32(val: *mut Value) -> i32 { bool_to_i32(clorus
 /// Handles all value types properly:
 /// - Keywords: pointer equality (since they're interned)
 /// - Strings: string content comparison
-/// - Numbers (Long/Double): numeric comparison
+/// - Numbers: equal when the same kind and value ((= 1 1.0) is false)
 /// - Booleans: boolean comparison
 /// - Nil: both must be nil
 /// - Other types: pointer equality for now
@@ -1378,23 +1378,10 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
         let left_tag = (*left).header().tag();
         let right_tag = (*right).header().tag();
 
-        // Different types are not equal (except numeric types)
+        // Different kinds are not equal. As Clojure, that includes a long
+        // and a double ((= 1 1.0) is false; `==` compares numerically).
         if left_tag != right_tag {
-            // Allow comparison between Long and Double
             match (left_tag, right_tag) {
-                (ValueTag::Long, ValueTag::Double) | (ValueTag::Double, ValueTag::Long) => {
-                    let left_num = if left_tag == ValueTag::Long {
-                        (*left).as_long() as f64
-                    } else {
-                        (*left).as_double()
-                    };
-                    let right_num = if right_tag == ValueTag::Long {
-                        (*right).as_long() as f64
-                    } else {
-                        (*right).as_double()
-                    };
-                    return left_num == right_num;
-                }
                 // Clojure's sequential equality is structural across every
                 // sequence representation. `SeqNode` and `LazySeq` must use
                 // the same relation as vectors and persistent lists so they

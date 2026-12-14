@@ -1,266 +1,219 @@
-/// Type-aware arithmetic operations for Clorus
-///
-/// Implements promotion rules:
-/// - Long + Long → Long
-/// - Long + Double → Double
-/// - Double + Double → Double
-///
-/// Supports bitwise operations on Long types only.
+//! Numbers, as Clojure: longs and doubles.
+//!
+//! - Long op Long stays Long; any Double makes the result Double.
+//! - Long `+ - *` (and `inc`, `dec`, negation) throw "long overflow"
+//!   instead of wrapping, as Clojure's default (checked) arithmetic does.
+//! - Comparisons are exact between longs and otherwise compare as doubles,
+//!   so NaN compares false with everything.
+//! - Anything that is not a number raises (nil included), and integer
+//!   division by zero raises; nothing here prints and returns nil.
+//!
+//! Ownership: every binary function borrows its arguments and returns an
+//! owned value (a number, a boolean or an exception). The variadic forms
+//! take the variadic calling convention (a vector of arguments plus an
+//! unused environment pointer) and borrow the vector.
 
-use crate::value::{Value, ValueTag};
+use crate::value::{runtime_error, tag_name, Value, ValueTag};
+
+/// A number read out of a Value.
+#[derive(Clone, Copy)]
+enum Num {
+    Long(i64),
+    Double(f64),
+}
+
+impl Num {
+    fn as_f64(self) -> f64 {
+        match self {
+            Num::Long(n) => n as f64,
+            Num::Double(d) => d,
+        }
+    }
+
+    fn boxed(self) -> *mut Value {
+        match self {
+            Num::Long(n) => Value::long(n),
+            Num::Double(d) => Value::double(d),
+        }
+    }
+}
+
+/// The error Clojure raises when a non-number reaches arithmetic.
+fn not_a_number(val: *mut Value) -> *mut Value {
+    let kind = if val.is_null() {
+        "nil"
+    } else {
+        tag_name(unsafe { (*val).tag() })
+    };
+    runtime_error(&format!("{kind} cannot be cast to number"), Value::nil())
+}
+
+unsafe fn num(val: *mut Value) -> Result<Num, *mut Value> {
+    if val.is_null() {
+        return Err(not_a_number(val));
+    }
+    match (*val).tag() {
+        ValueTag::Long => Ok(Num::Long((*val).as_long())),
+        ValueTag::Double => Ok(Num::Double((*val).as_double())),
+        _ => Err(not_a_number(val)),
+    }
+}
+
+fn overflow() -> *mut Value {
+    runtime_error("long overflow", Value::nil())
+}
+
+/// Apply a binary operation: `on_longs` when both are longs (None means
+/// overflow), `on_doubles` otherwise.
+unsafe fn binary(
+    a: *mut Value,
+    b: *mut Value,
+    on_longs: impl Fn(i64, i64) -> Result<Num, *mut Value>,
+    on_doubles: impl Fn(f64, f64) -> Result<Num, *mut Value>,
+) -> *mut Value {
+    let (x, y) = match (num(a), num(b)) {
+        (Ok(x), Ok(y)) => (x, y),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    let result = match (x, y) {
+        (Num::Long(x), Num::Long(y)) => on_longs(x, y),
+        _ => on_doubles(x.as_f64(), y.as_f64()),
+    };
+    match result {
+        Ok(n) => n.boxed(),
+        Err(e) => e,
+    }
+}
+
+fn checked(n: Option<i64>) -> Result<Num, *mut Value> {
+    n.map(Num::Long).ok_or_else(overflow)
+}
 
 // ============================================================================
-// Addition
+// Arithmetic
 // ============================================================================
 
-/// Add two values with type-aware promotion
 #[no_mangle]
 pub extern "C" fn clorus_add(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        match (a_tag, b_tag) {
-            // Long + Long → Long
-            (ValueTag::Long, ValueTag::Long) => {
-                let result = (*a).as_long() + (*b).as_long();
-                Value::long(result)
-            }
-            // Long + Double → Double
-            (ValueTag::Long, ValueTag::Double) => {
-                let result = (*a).as_long() as f64 + (*b).as_double();
-                Value::double(result)
-            }
-            // Double + Long → Double
-            (ValueTag::Double, ValueTag::Long) => {
-                let result = (*a).as_double() + (*b).as_long() as f64;
-                Value::double(result)
-            }
-            // Double + Double → Double
-            (ValueTag::Double, ValueTag::Double) => {
-                let result = (*a).as_double() + (*b).as_double();
-                Value::double(result)
-            }
-            _ => {
-                eprintln!("Type error: Cannot add {:?} and {:?}", a_tag, b_tag);
-                Value::nil()
-            }
-        }
-    }
+    unsafe { binary(a, b, |x, y| checked(x.checked_add(y)), |x, y| Ok(Num::Double(x + y))) }
 }
 
-// ============================================================================
-// Subtraction
-// ============================================================================
-
-/// Subtract two values with type-aware promotion
 #[no_mangle]
 pub extern "C" fn clorus_sub(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        match (a_tag, b_tag) {
-            // Long - Long → Long
-            (ValueTag::Long, ValueTag::Long) => {
-                let result = (*a).as_long() - (*b).as_long();
-                Value::long(result)
-            }
-            // Long - Double → Double
-            (ValueTag::Long, ValueTag::Double) => {
-                let result = (*a).as_long() as f64 - (*b).as_double();
-                Value::double(result)
-            }
-            // Double - Long → Double
-            (ValueTag::Double, ValueTag::Long) => {
-                let result = (*a).as_double() - (*b).as_long() as f64;
-                Value::double(result)
-            }
-            // Double - Double → Double
-            (ValueTag::Double, ValueTag::Double) => {
-                let result = (*a).as_double() - (*b).as_double();
-                Value::double(result)
-            }
-            _ => {
-                eprintln!("Type error: Cannot subtract {:?} and {:?}", a_tag, b_tag);
-                Value::nil()
-            }
-        }
-    }
+    unsafe { binary(a, b, |x, y| checked(x.checked_sub(y)), |x, y| Ok(Num::Double(x - y))) }
 }
 
-// ============================================================================
-// Multiplication
-// ============================================================================
-
-/// Multiply two values with type-aware promotion
 #[no_mangle]
 pub extern "C" fn clorus_mul(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        match (a_tag, b_tag) {
-            // Long * Long → Long
-            (ValueTag::Long, ValueTag::Long) => {
-                let result = (*a).as_long() * (*b).as_long();
-                Value::long(result)
-            }
-            // Long * Double → Double
-            (ValueTag::Long, ValueTag::Double) => {
-                let result = (*a).as_long() as f64 * (*b).as_double();
-                Value::double(result)
-            }
-            // Double * Long → Double
-            (ValueTag::Double, ValueTag::Long) => {
-                let result = (*a).as_double() * (*b).as_long() as f64;
-                Value::double(result)
-            }
-            // Double * Double → Double
-            (ValueTag::Double, ValueTag::Double) => {
-                let result = (*a).as_double() * (*b).as_double();
-                Value::double(result)
-            }
-            _ => {
-                eprintln!("Type error: Cannot multiply {:?} and {:?}", a_tag, b_tag);
-                Value::nil()
-            }
-        }
-    }
+    unsafe { binary(a, b, |x, y| checked(x.checked_mul(y)), |x, y| Ok(Num::Double(x * y))) }
 }
 
-// ============================================================================
-// Division
-// ============================================================================
-
-/// Divide two values with type-aware promotion
-/// Note: Long / Long → Double (for now, will be Ratio in future)
+/// `/`. Long by long is exact when it divides evenly; otherwise the
+/// quotient is a double (Clojure gives a ratio; Clorus has no ratios yet,
+/// see docs/CORE_COVERAGE.md). Long division by zero raises; double
+/// division follows IEEE (`(/ 1.0 0)` is ##Inf).
 #[no_mangle]
 pub extern "C" fn clorus_div(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
     unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        match (a_tag, b_tag) {
-            // Long / Long → Double (future: Ratio for exact division)
-            (ValueTag::Long, ValueTag::Long) => {
-                let divisor = (*b).as_long();
-                if divisor == 0 {
-                    eprintln!("Division by zero");
-                    return Value::nil();
+        binary(
+            a,
+            b,
+            |x, y| {
+                if y == 0 {
+                    return Err(runtime_error("Divide by zero", Value::nil()));
                 }
-                let result = (*a).as_long() as f64 / divisor as f64;
-                Value::double(result)
-            }
-            // Long / Double → Double
-            (ValueTag::Long, ValueTag::Double) => {
-                let divisor = (*b).as_double();
-                if divisor == 0.0 {
-                    eprintln!("Division by zero");
-                    return Value::nil();
+                match x.checked_rem(y) {
+                    Some(0) => checked(x.checked_div(y)),
+                    Some(_) => Ok(Num::Double(x as f64 / y as f64)),
+                    None => Err(overflow()),
                 }
-                let result = (*a).as_long() as f64 / divisor;
-                Value::double(result)
-            }
-            // Double / Long → Double
-            (ValueTag::Double, ValueTag::Long) => {
-                let divisor = (*b).as_long();
-                if divisor == 0 {
-                    eprintln!("Division by zero");
-                    return Value::nil();
-                }
-                let result = (*a).as_double() / divisor as f64;
-                Value::double(result)
-            }
-            // Double / Double → Double
-            (ValueTag::Double, ValueTag::Double) => {
-                let divisor = (*b).as_double();
-                if divisor == 0.0 {
-                    eprintln!("Division by zero");
-                    return Value::nil();
-                }
-                let result = (*a).as_double() / divisor;
-                Value::double(result)
-            }
-            _ => {
-                eprintln!("Type error: Cannot divide {:?} and {:?}", a_tag, b_tag);
-                Value::nil()
-            }
-        }
+            },
+            |x, y| Ok(Num::Double(x / y)),
+        )
     }
 }
 
-// ============================================================================
-// Modulo
-// ============================================================================
+/// `quot`: the quotient rounded toward zero.
+#[no_mangle]
+pub extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value {
+    unsafe {
+        binary(
+            a,
+            b,
+            |x, y| {
+                if y == 0 {
+                    return Err(runtime_error("Divide by zero", Value::nil()));
+                }
+                checked(x.checked_div(y))
+            },
+            |x, y| {
+                if y == 0.0 {
+                    return Err(runtime_error("Divide by zero", Value::nil()));
+                }
+                Ok(Num::Double((x / y).trunc()))
+            },
+        )
+    }
+}
 
-/// Clojure-style `mod`: floored division remainder, sign always matches the
-/// divisor (e.g. `(mod -7 3)` => 2, `(mod 7 -3)` => -2) -- distinct from
-/// `rem`/Rust's `%`, whose sign matches the dividend instead. Zero when
-/// exactly divisible, regardless of convention.
+/// `rem`: the remainder of `quot`; its sign follows the dividend.
+#[no_mangle]
+pub extern "C" fn clorus_rem(a: *mut Value, b: *mut Value) -> *mut Value {
+    unsafe {
+        binary(
+            a,
+            b,
+            |x, y| {
+                if y == 0 {
+                    return Err(runtime_error("Divide by zero", Value::nil()));
+                }
+                // i64::MIN rem -1 is 0, not an overflow.
+                Ok(Num::Long(x.wrapping_rem(y)))
+            },
+            |x, y| {
+                if y == 0.0 {
+                    return Err(runtime_error("Divide by zero", Value::nil()));
+                }
+                Ok(Num::Double(x % y))
+            },
+        )
+    }
+}
+
+/// `mod`: floored remainder; its sign follows the divisor
+/// (`(mod -7 3)` is 2, `(mod 7 -3)` is -2).
 #[no_mangle]
 pub extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
     unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        match (a_tag, b_tag) {
-            // Long % Long → Long
-            (ValueTag::Long, ValueTag::Long) => {
-                let divisor = (*b).as_long();
-                if divisor == 0 {
-                    eprintln!("Modulo by zero");
-                    return Value::nil();
+        binary(
+            a,
+            b,
+            |x, y| {
+                if y == 0 {
+                    return Err(runtime_error("Divide by zero", Value::nil()));
                 }
-                let r = (*a).as_long() % divisor;
-                let result = if r != 0 && (r < 0) != (divisor < 0) { r + divisor } else { r };
-                Value::long(result)
-            }
-            // Long % Double → Double
-            (ValueTag::Long, ValueTag::Double) => {
-                let divisor = (*b).as_double();
-                let r = ((*a).as_long() as f64) % divisor;
-                let result = if r != 0.0 && (r < 0.0) != (divisor < 0.0) { r + divisor } else { r };
-                Value::double(result)
-            }
-            // Double % Long → Double
-            (ValueTag::Double, ValueTag::Long) => {
-                let divisor = (*b).as_long() as f64;
-                let r = (*a).as_double() % divisor;
-                let result = if r != 0.0 && (r < 0.0) != (divisor < 0.0) { r + divisor } else { r };
-                Value::double(result)
-            }
-            // Double % Double → Double
-            (ValueTag::Double, ValueTag::Double) => {
-                let divisor = (*b).as_double();
-                let r = (*a).as_double() % divisor;
-                let result = if r != 0.0 && (r < 0.0) != (divisor < 0.0) { r + divisor } else { r };
-                Value::double(result)
-            }
-            _ => {
-                eprintln!("Type error: Cannot mod {:?} and {:?}", a_tag, b_tag);
-                Value::nil()
-            }
+                let r = x.wrapping_rem(y);
+                Ok(Num::Long(if r != 0 && (r < 0) != (y < 0) { r + y } else { r }))
+            },
+            |x, y| {
+                if y == 0.0 {
+                    return Err(runtime_error("Divide by zero", Value::nil()));
+                }
+                let r = x % y;
+                Ok(Num::Double(if r != 0.0 && (r < 0.0) != (y < 0.0) { r + y } else { r }))
+            },
+        )
+    }
+}
+
+/// `abs`. As Clojure, the absolute value of the smallest long is itself.
+#[no_mangle]
+pub extern "C" fn clorus_abs(a: *mut Value) -> *mut Value {
+    unsafe {
+        match num(a) {
+            Ok(Num::Long(n)) => Value::long(n.wrapping_abs()),
+            Ok(Num::Double(d)) => Value::double(d.abs()),
+            Err(e) => e,
         }
     }
 }
@@ -269,434 +222,391 @@ pub extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
 // Comparison
 // ============================================================================
 
-/// Less than comparison
+/// Compare two numbers: exactly when both are longs, as doubles otherwise.
+/// `None` when unordered (a NaN is involved).
+unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<Option<std::cmp::Ordering>, *mut Value> {
+    match (num(a)?, num(b)?) {
+        (Num::Long(x), Num::Long(y)) => Ok(Some(x.cmp(&y))),
+        (x, y) => Ok(x.as_f64().partial_cmp(&y.as_f64())),
+    }
+}
+
+unsafe fn compare_with(
+    a: *mut Value,
+    b: *mut Value,
+    holds: fn(std::cmp::Ordering) -> bool,
+) -> *mut Value {
+    match compare(a, b) {
+        Ok(order) => Value::boolean(order.is_some_and(holds)),
+        Err(e) => e,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn clorus_lt(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::boolean(false);
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        let result = match (a_tag, b_tag) {
-            (ValueTag::Long, ValueTag::Long) => (*a).as_long() < (*b).as_long(),
-            (ValueTag::Long, ValueTag::Double) => ((*a).as_long() as f64) < (*b).as_double(),
-            (ValueTag::Double, ValueTag::Long) => (*a).as_double() < ((*b).as_long() as f64),
-            (ValueTag::Double, ValueTag::Double) => (*a).as_double() < (*b).as_double(),
-            _ => {
-                eprintln!("Type error: Cannot compare {:?} and {:?}", a_tag, b_tag);
-                return Value::boolean(false);
-            }
-        };
-
-        Value::boolean(result)
-    }
+    unsafe { compare_with(a, b, |o| o.is_lt()) }
 }
 
-/// Less than or equal comparison
 #[no_mangle]
 pub extern "C" fn clorus_lte(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::boolean(false);
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        let result = match (a_tag, b_tag) {
-            (ValueTag::Long, ValueTag::Long) => (*a).as_long() <= (*b).as_long(),
-            (ValueTag::Long, ValueTag::Double) => ((*a).as_long() as f64) <= (*b).as_double(),
-            (ValueTag::Double, ValueTag::Long) => (*a).as_double() <= ((*b).as_long() as f64),
-            (ValueTag::Double, ValueTag::Double) => (*a).as_double() <= (*b).as_double(),
-            _ => {
-                eprintln!("Type error: Cannot compare {:?} and {:?}", a_tag, b_tag);
-                return Value::boolean(false);
-            }
-        };
-
-        Value::boolean(result)
-    }
+    unsafe { compare_with(a, b, |o| o.is_le()) }
 }
 
-/// Greater than comparison
 #[no_mangle]
 pub extern "C" fn clorus_gt(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::boolean(false);
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        let result = match (a_tag, b_tag) {
-            (ValueTag::Long, ValueTag::Long) => (*a).as_long() > (*b).as_long(),
-            (ValueTag::Long, ValueTag::Double) => ((*a).as_long() as f64) > (*b).as_double(),
-            (ValueTag::Double, ValueTag::Long) => (*a).as_double() > ((*b).as_long() as f64),
-            (ValueTag::Double, ValueTag::Double) => (*a).as_double() > (*b).as_double(),
-            _ => {
-                eprintln!("Type error: Cannot compare {:?} and {:?}", a_tag, b_tag);
-                return Value::boolean(false);
-            }
-        };
-
-        Value::boolean(result)
-    }
+    unsafe { compare_with(a, b, |o| o.is_gt()) }
 }
 
-/// Greater than or equal comparison
 #[no_mangle]
 pub extern "C" fn clorus_gte(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::boolean(false);
-    }
+    unsafe { compare_with(a, b, |o| o.is_ge()) }
+}
 
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        let result = match (a_tag, b_tag) {
-            (ValueTag::Long, ValueTag::Long) => (*a).as_long() >= (*b).as_long(),
-            (ValueTag::Long, ValueTag::Double) => ((*a).as_long() as f64) >= (*b).as_double(),
-            (ValueTag::Double, ValueTag::Long) => (*a).as_double() >= ((*b).as_long() as f64),
-            (ValueTag::Double, ValueTag::Double) => (*a).as_double() >= (*b).as_double(),
-            _ => {
-                eprintln!("Type error: Cannot compare {:?} and {:?}", a_tag, b_tag);
-                return Value::boolean(false);
-            }
-        };
-
-        Value::boolean(result)
-    }
+/// `==`: numeric equality across kinds (`(== 1 1.0)` is true, unlike `=`).
+#[no_mangle]
+pub extern "C" fn clorus_num_eq(a: *mut Value, b: *mut Value) -> *mut Value {
+    unsafe { compare_with(a, b, |o| o.is_eq()) }
 }
 
 // ============================================================================
-// Variadic wrappers, for use when +/-/*//=/<// etc. are captured as
-// first-class function values (e.g. `(reduce + coll)`, `(def f +)`) rather
-// than applied directly. Direct call sites like `(+ 1 2 3)` are folded at
-// compile time instead (see compile_add et al. in clorus-codegen's
-// arithmetic.rs) and never reach these; these give a runtime-callable
-// function value the same variadic semantics, since clorus_function_call
-// can't unroll a compile-time loop. Called via the variadic calling
-// convention (see clorus_function_call/call_variadic_function): all
-// arguments arrive pre-collected into a single Vector Value, plus an
-// (unused, these ops never close over anything) environment pointer.
+// Variadic forms, for `(+ a b c)` and for the operators used as values.
 // ============================================================================
 
-/// Left-fold a Vector of Values with Clojure's `(op a b c ...)` semantics:
-/// zero args -> `zero_args()`, one arg -> `one_arg(x)`, two or more ->
-/// pairwise `op` folded left-to-right. Shared by +/-/*// so each only needs
-/// to supply its own identity/unary-case/pairwise-op, not reimplement the
-/// arg-count dispatch.
-unsafe fn fold_variadic_arithmetic(
+/// The arguments of a variadic call, each owned until dropped.
+struct Args {
+    items: Vec<*mut Value>,
+}
+
+impl Args {
+    unsafe fn of(args_vec: *mut Value) -> Self {
+        // `(+)` passes nil, not an empty vector.
+        let count = crate::collections::clorus_count(args_vec);
+        let items = (0..count).map(|i| crate::collections::clorus_nth(args_vec, i)).collect();
+        Args { items }
+    }
+}
+
+impl Drop for Args {
+    fn drop(&mut self) {
+        for item in &self.items {
+            crate::value::clorus_release(*item);
+        }
+    }
+}
+
+fn arity_error(op: &str, count: usize) -> *mut Value {
+    runtime_error(&format!("Wrong number of args ({count}) passed to: {op}"), Value::nil())
+}
+
+/// Left fold with Clojure's arities: `(op)` is `identity`, `(op x)` is
+/// `unary(x)`, more arguments fold pairwise left to right. Stops at the
+/// first exception.
+unsafe fn fold(
     args_vec: *mut Value,
-    zero_args: fn() -> *mut Value,
-    one_arg: fn(*mut Value) -> *mut Value,
     op: extern "C" fn(*mut Value, *mut Value) -> *mut Value,
+    identity: Option<i64>,
+    unary: impl Fn(*mut Value) -> *mut Value,
+    name: &str,
 ) -> *mut Value {
-    // Nil-safe: `(+)` etc. called with zero args now passes nil, not an
-    // empty vector (see clorus_vector_rest's doc comment); the raw
-    // clorus_vector_count/clorus_vector_nth assume an actual
-    // PersistentVector and crash on anything else, including nil.
-    let count = crate::collections::clorus_count(args_vec);
-    if count == 0 {
-        return zero_args();
+    let args = Args::of(args_vec);
+    match args.items.as_slice() {
+        [] => match identity {
+            Some(n) => Value::long(n),
+            None => arity_error(name, 0),
+        },
+        [x] => unary(*x),
+        [first, rest @ ..] => {
+            let mut acc = op(*first, rest[0]);
+            for next in &rest[1..] {
+                if crate::value::clorus_is_exception(acc) {
+                    break;
+                }
+                let combined = op(acc, *next);
+                crate::value::clorus_release(acc);
+                acc = combined;
+            }
+            acc
+        }
     }
-    let first = crate::collections::clorus_nth(args_vec, 0);
-    if count == 1 {
-        return one_arg(first);
+}
+
+/// A number unchanged (but checked), as `(+ x)` and `(* x)`.
+unsafe fn checked_identity(x: *mut Value) -> *mut Value {
+    match num(x) {
+        Ok(n) => n.boxed(),
+        Err(e) => e,
     }
-    let mut acc = first;
-    for i in 1..count {
-        acc = op(acc, crate::collections::clorus_nth(args_vec, i));
-    }
-    acc
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_add_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { fold_variadic_arithmetic(args, || Value::long(0), |x| x, clorus_add) }
+    unsafe { fold(args, clorus_add, Some(0), |x| checked_identity(x), "+") }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_mul_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { fold_variadic_arithmetic(args, || Value::long(1), |x| x, clorus_mul) }
+    unsafe { fold(args, clorus_mul, Some(1), |x| checked_identity(x), "*") }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_sub_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
     unsafe {
-        fold_variadic_arithmetic(
-            args,
-            || {
-                eprintln!("Arity error: - requires at least 1 argument");
-                Value::nil()
-            },
-            |x| clorus_sub(Value::long(0), x),
-            clorus_sub,
-        )
+        fold(args, clorus_sub, None, |x| {
+            let zero = Value::long(0);
+            let negated = clorus_sub(zero, x);
+            crate::value::clorus_release(zero);
+            negated
+        }, "-")
     }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_div_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
     unsafe {
-        fold_variadic_arithmetic(
-            args,
-            || {
-                eprintln!("Arity error: / requires at least 1 argument");
-                Value::nil()
-            },
-            |x| clorus_div(Value::long(1), x),
-            clorus_div,
-        )
+        fold(args, clorus_div, None, |x| {
+            let one = Value::long(1);
+            let inverse = clorus_div(one, x);
+            crate::value::clorus_release(one);
+            inverse
+        }, "/")
     }
 }
 
-/// Chain a Vector of Values with Clojure's `(cmp a b c ...)` semantics: true
-/// iff every consecutive pair satisfies `pairwise` (e.g. `(< 1 2 3)` checks
-/// 1<2 and 2<3). Zero or one arg is vacuously true, matching real Clojure.
-/// Shared by =/</>/<=/>= so each only supplies its own pairwise comparison.
-unsafe fn chain_compare(
+/// Chained comparison with Clojure's semantics: `(op)` is an arity error,
+/// `(op x)` is true without inspecting x, and otherwise every consecutive
+/// pair must hold. Stops at the first pair that does not hold, so later
+/// arguments are not checked (`(< 2 1 :a)` is false).
+unsafe fn chain(
     args_vec: *mut Value,
-    pairwise: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value,
+    pairwise: extern "C" fn(*mut Value, *mut Value) -> *mut Value,
+    name: &str,
 ) -> *mut Value {
-    // Nil-safe -- see fold_variadic_arithmetic's comment.
-    let count = crate::collections::clorus_count(args_vec);
-    if count <= 1 {
-        return Value::boolean(true);
+    let args = Args::of(args_vec);
+    if args.items.is_empty() {
+        return arity_error(name, 0);
     }
-    let mut prev = crate::collections::clorus_nth(args_vec, 0);
-    for i in 1..count {
-        let cur = crate::collections::clorus_nth(args_vec, i);
-        if crate::value::clorus_is_truthy(pairwise(prev, cur)) == 0 {
+    for pair in args.items.windows(2) {
+        let holds = pairwise(pair[0], pair[1]);
+        if crate::value::clorus_is_exception(holds) {
+            return holds;
+        }
+        let truthy = crate::value::clorus_is_truthy(holds) != 0;
+        crate::value::clorus_release(holds);
+        if !truthy {
             return Value::boolean(false);
         }
-        prev = cur;
     }
     Value::boolean(true)
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_eq_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain_compare(args, crate::value::clorus_eq) }
+    unsafe { chain(args, crate::value::clorus_eq, "=") }
+}
+
+#[no_mangle]
+pub extern "C" fn clorus_num_eq_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
+    unsafe { chain(args, clorus_num_eq, "==") }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_lt_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain_compare(args, clorus_lt) }
+    unsafe { chain(args, clorus_lt, "<") }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_gt_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain_compare(args, clorus_gt) }
+    unsafe { chain(args, clorus_gt, ">") }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_lte_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain_compare(args, clorus_lte) }
+    unsafe { chain(args, clorus_lte, "<=") }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_gte_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain_compare(args, clorus_gte) }
+    unsafe { chain(args, clorus_gte, ">=") }
 }
 
 // ============================================================================
-// Bitwise Operations (Long only)
+// Bit operations: longs only, as Clojure.
 // ============================================================================
 
-/// Bitwise AND (Long only)
+unsafe fn long_bits(val: *mut Value) -> Result<i64, *mut Value> {
+    if !val.is_null() && (*val).tag() == ValueTag::Long {
+        return Ok((*val).as_long());
+    }
+    let kind = if val.is_null() { "nil" } else { tag_name((*val).tag()) };
+    Err(runtime_error(&format!("bit operation not supported for: {kind}"), Value::nil()))
+}
+
+unsafe fn bits2(a: *mut Value, b: *mut Value, op: fn(i64, i64) -> i64) -> *mut Value {
+    match (long_bits(a), long_bits(b)) {
+        (Ok(x), Ok(y)) => Value::long(op(x, y)),
+        (Err(e), _) | (_, Err(e)) => e,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn clorus_bit_and(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        if a_tag == ValueTag::Long && b_tag == ValueTag::Long {
-            let result = (*a).as_long() & (*b).as_long();
-            Value::long(result)
-        } else {
-            eprintln!("Type error: Bitwise operations require Long integers");
-            Value::nil()
-        }
-    }
+    unsafe { bits2(a, b, |x, y| x & y) }
 }
 
-/// Bitwise OR (Long only)
 #[no_mangle]
 pub extern "C" fn clorus_bit_or(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        if a_tag == ValueTag::Long && b_tag == ValueTag::Long {
-            let result = (*a).as_long() | (*b).as_long();
-            Value::long(result)
-        } else {
-            eprintln!("Type error: Bitwise operations require Long integers");
-            Value::nil()
-        }
-    }
+    unsafe { bits2(a, b, |x, y| x | y) }
 }
 
-/// Bitwise XOR (Long only)
 #[no_mangle]
 pub extern "C" fn clorus_bit_xor(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        if a_tag == ValueTag::Long && b_tag == ValueTag::Long {
-            let result = (*a).as_long() ^ (*b).as_long();
-            Value::long(result)
-        } else {
-            eprintln!("Type error: Bitwise operations require Long integers");
-            Value::nil()
-        }
-    }
+    unsafe { bits2(a, b, |x, y| x ^ y) }
 }
 
-/// Bitwise NOT (Long only)
 #[no_mangle]
 pub extern "C" fn clorus_bit_not(a: *mut Value) -> *mut Value {
-    if a.is_null() {
-        return Value::nil();
-    }
-
     unsafe {
-        if (*a).header().tag() == ValueTag::Long {
-            let result = !(*a).as_long();
-            Value::long(result)
-        } else {
-            eprintln!("Type error: Bitwise operations require Long integers");
-            Value::nil()
+        match long_bits(a) {
+            Ok(x) => Value::long(!x),
+            Err(e) => e,
         }
     }
 }
 
-/// Bitwise left shift (Long only)
+/// Shifts use the low six bits of the shift count, as the JVM does
+/// (`(bit-shift-left 1 65)` is 2).
 #[no_mangle]
 pub extern "C" fn clorus_bit_shift_left(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        if a_tag == ValueTag::Long && b_tag == ValueTag::Long {
-            let shift = (*b).as_long();
-            if shift < 0 || shift >= 64 {
-                eprintln!("Shift amount out of range: {}", shift);
-                return Value::nil();
-            }
-            let result = (*a).as_long() << shift;
-            Value::long(result)
-        } else {
-            eprintln!("Type error: Bitwise operations require Long integers");
-            Value::nil()
-        }
-    }
+    unsafe { bits2(a, b, |x, n| x.wrapping_shl(n as u32)) }
 }
 
-/// Bitwise right shift (Long only)
 #[no_mangle]
 pub extern "C" fn clorus_bit_shift_right(a: *mut Value, b: *mut Value) -> *mut Value {
-    if a.is_null() || b.is_null() {
-        return Value::nil();
-    }
+    unsafe { bits2(a, b, |x, n| x.wrapping_shr(n as u32)) }
+}
 
-    unsafe {
-        let a_tag = (*a).header().tag();
-        let b_tag = (*b).header().tag();
-
-        if a_tag == ValueTag::Long && b_tag == ValueTag::Long {
-            let shift = (*b).as_long();
-            if shift < 0 || shift >= 64 {
-                eprintln!("Shift amount out of range: {}", shift);
-                return Value::nil();
-            }
-            let result = (*a).as_long() >> shift;
-            Value::long(result)
-        } else {
-            eprintln!("Type error: Bitwise operations require Long integers");
-            Value::nil()
-        }
-    }
+#[no_mangle]
+pub extern "C" fn clorus_unsigned_bit_shift_right(a: *mut Value, b: *mut Value) -> *mut Value {
+    unsafe { bits2(a, b, |x, n| (x as u64).wrapping_shr(n as u32) as i64) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value::{clorus_is_exception, clorus_release};
+
+    unsafe fn long_of(v: *mut Value) -> i64 {
+        assert_eq!((*v).tag(), ValueTag::Long);
+        (*v).as_long()
+    }
+
+    unsafe fn bool_of(v: *mut Value) -> bool {
+        assert_eq!((*v).tag(), ValueTag::Bool);
+        crate::value::clorus_is_truthy(v) != 0
+    }
+
+    fn with2<R>(a: *mut Value, b: *mut Value, f: impl FnOnce(*mut Value, *mut Value) -> R) -> R {
+        let r = f(a, b);
+        clorus_release(a);
+        clorus_release(b);
+        r
+    }
 
     #[test]
-    fn test_long_addition() {
-        let a = Value::long(42);
-        let b = Value::long(10);
-        let result = clorus_add(a, b);
-
+    fn longs_stay_exact() {
         unsafe {
-            assert_eq!((*result).header().tag(), ValueTag::Long);
-            assert_eq!((*result).as_long(), 52);
-        }
-
-        unsafe {
-            crate::value::clorus_release(a);
-            crate::value::clorus_release(b);
-            crate::value::clorus_release(result);
+            let r = with2(Value::long(42), Value::long(10), |a, b| clorus_add(a, b));
+            assert_eq!(long_of(r), 52);
+            clorus_release(r);
+            let r = with2(Value::long(6), Value::long(3), |a, b| clorus_div(a, b));
+            assert_eq!(long_of(r), 2);
+            clorus_release(r);
         }
     }
 
     #[test]
-    fn test_mixed_addition() {
-        let a = Value::long(42);
-        let b = Value::double(3.14);
-        let result = clorus_add(a, b);
-
+    fn mixed_promotes_to_double() {
         unsafe {
-            assert_eq!((*result).header().tag(), ValueTag::Double);
-            assert!(((*result).as_double() - 45.14).abs() < 0.0001);
-        }
-
-        unsafe {
-            crate::value::clorus_release(a);
-            crate::value::clorus_release(b);
-            crate::value::clorus_release(result);
+            let r = with2(Value::long(42), Value::double(3.14), |a, b| clorus_add(a, b));
+            assert_eq!((*r).tag(), ValueTag::Double);
+            assert!(((*r).as_double() - 45.14).abs() < 1e-9);
+            clorus_release(r);
         }
     }
 
     #[test]
-    fn test_bitwise_and() {
-        let a = Value::long(0b1100);
-        let b = Value::long(0b1010);
-        let result = clorus_bit_and(a, b);
+    fn overflow_raises() {
+        let r = with2(Value::long(i64::MAX), Value::long(1), |a, b| clorus_add(a, b));
+        assert!(clorus_is_exception(r));
+        clorus_release(r);
+        let r = with2(Value::long(i64::MIN), Value::long(-1), |a, b| clorus_quot(a, b));
+        assert!(clorus_is_exception(r));
+        clorus_release(r);
+    }
 
-        unsafe {
-            assert_eq!((*result).header().tag(), ValueTag::Long);
-            assert_eq!((*result).as_long(), 0b1000);
+    #[test]
+    fn integer_division_by_zero_raises() {
+        for f in [clorus_div, clorus_quot, clorus_rem, clorus_mod] {
+            let r = with2(Value::long(1), Value::long(0), |a, b| f(a, b));
+            assert!(clorus_is_exception(r));
+            clorus_release(r);
         }
+    }
 
+    #[test]
+    fn non_numbers_raise() {
+        let r = with2(Value::long(1), Value::keyword("a"), |a, b| clorus_add(a, b));
+        assert!(clorus_is_exception(r));
+        clorus_release(r);
+        let r = with2(Value::long(1), Value::nil(), |a, b| clorus_lt(a, b));
+        assert!(clorus_is_exception(r));
+        clorus_release(r);
+    }
+
+    #[test]
+    fn large_longs_compare_exactly() {
         unsafe {
-            crate::value::clorus_release(a);
-            crate::value::clorus_release(b);
-            crate::value::clorus_release(result);
+            let r = with2(Value::long(9007199254740992), Value::long(9007199254740993), |a, b| clorus_lt(a, b));
+            assert!(bool_of(r));
+            clorus_release(r);
+        }
+    }
+
+    #[test]
+    fn nan_compares_false() {
+        unsafe {
+            for f in [clorus_lt, clorus_lte, clorus_gt, clorus_gte, clorus_num_eq] {
+                let r = with2(Value::double(f64::NAN), Value::long(1), |a, b| f(a, b));
+                assert!(!bool_of(r));
+                clorus_release(r);
+            }
+        }
+    }
+
+    #[test]
+    fn floored_and_truncated_remainders() {
+        unsafe {
+            let r = with2(Value::long(-7), Value::long(2), |a, b| clorus_mod(a, b));
+            assert_eq!(long_of(r), 1);
+            clorus_release(r);
+            let r = with2(Value::long(-7), Value::long(2), |a, b| clorus_rem(a, b));
+            assert_eq!(long_of(r), -1);
+            clorus_release(r);
+        }
+    }
+
+    #[test]
+    fn bit_operations() {
+        unsafe {
+            let r = with2(Value::long(0b1100), Value::long(0b1010), |a, b| clorus_bit_and(a, b));
+            assert_eq!(long_of(r), 0b1000);
+            clorus_release(r);
+            let r = with2(Value::long(1), Value::long(65), |a, b| clorus_bit_shift_left(a, b));
+            assert_eq!(long_of(r), 2);
+            clorus_release(r);
+            let r = with2(Value::long(1), Value::double(2.0), |a, b| clorus_bit_and(a, b));
+            assert!(clorus_is_exception(r));
+            clorus_release(r);
         }
     }
 }

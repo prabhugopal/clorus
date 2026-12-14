@@ -123,24 +123,24 @@ impl<'ctx> CodeGen<'ctx> {
         match func {
             "inc" => {
                 if args.len() != 1 {
-                    return Err("inc requires 1 argument".to_string());
+                    return Err(format!("Wrong number of args ({}) passed to: inc", args.len()));
                 }
                 let rewritten = vec![args[0].clone(), Expr::Long(1)];
-                return self.compile_add(&rewritten);
+                return self.compile_binary_runtime_call("clorus_add", &rewritten);
             }
             "dec" => {
                 if args.len() != 1 {
-                    return Err("dec requires 1 argument".to_string());
+                    return Err(format!("Wrong number of args ({}) passed to: dec", args.len()));
                 }
                 let rewritten = vec![args[0].clone(), Expr::Long(1)];
-                return self.compile_sub(&rewritten);
+                return self.compile_binary_runtime_call("clorus_sub", &rewritten);
             }
             "zero?" => {
                 if args.len() != 1 {
-                    return Err("zero? requires 1 argument".to_string());
+                    return Err(format!("Wrong number of args ({}) passed to: zero?", args.len()));
                 }
                 let rewritten = vec![args[0].clone(), Expr::Long(0)];
-                return self.compile_eq(&rewritten);
+                return self.compile_binary_runtime_call("clorus_num_eq", &rewritten);
             }
             _ => {}
         }
@@ -3853,9 +3853,15 @@ impl<'ctx> CodeGen<'ctx> {
             self.builder.build_call(release, &[vector.into()], "release_args_vec").unwrap();
             vector = next;
         }
+        // Runtime functions in the variadic calling convention also take an
+        // environment pointer; a direct call has none.
+        let mut call_args: Vec<inkwell::values::BasicMetadataValueEnum> = vec![vector.into()];
+        if target.count_params() == 2 {
+            call_args.push(self.context.i8_type().ptr_type(AddressSpace::default()).const_null().into());
+        }
         let result = self
             .builder
-            .build_call(target, &[vector.into()], &format!("{runtime_name}_call"))
+            .build_call(target, &call_args, &format!("{runtime_name}_call"))
             .unwrap()
             .try_as_basic_value()
             .left()

@@ -272,6 +272,36 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
+    /// The compiled function a direct call to `name` with `arg_count`
+    /// arguments goes to: the matching fixed arity, else a variadic arity
+    /// that accepts that many, else -- only when `name` has no arity
+    /// variants -- its single function. `Ok(None)` when `name` defines
+    /// nothing; an error when it has arities but none accepts the call.
+    fn resolve_static_function(
+        &self,
+        name: &str,
+        arg_count: usize,
+    ) -> Result<Option<(String, FunctionValue<'ctx>)>, String> {
+        let fixed = format!("{}_arity_{}", name, arg_count);
+        if let Some(f) = self.functions.get(&fixed) {
+            return Ok(Some((fixed, *f)));
+        }
+        if let Some(variadic) = self.find_variadic_arity_variant(name, arg_count) {
+            return match self.functions.get(&variadic) {
+                Some(f) => Ok(Some((variadic, *f))),
+                None => Err(format!("Undefined variadic function variant: {variadic}")),
+            };
+        }
+        if self.has_any_arity_variants(name) {
+            return Err(format!("Arity mismatch: function '{}' has no {}-arity variant", name, arg_count));
+        }
+        Ok(self.functions.get_key_value(name).map(|(k, f)| (k.clone(), *f)))
+    }
+
+    /// The namespace the startup stdlib (core.clr) is compiled into: it has
+    /// no `ns` form, so its definitions live in the root namespace.
+    pub(super) const CORE_NAMESPACE: &'static str = "user";
+
     /// Runtime primitives the stdlib is written on. `(__clorus_x a b)`
     /// calls the named runtime function with its arguments and returns its
     /// result; nothing else is special about them. Add a row here (and the
@@ -285,6 +315,18 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_write_out", "clorus_print", 1),
         // () -> flushes stdout
         ("__clorus_flush", "clorus_flush", 0),
+        // Exact integer division and absolute value: quot, rem, abs
+        ("__clorus_quot", "clorus_quot", 2),
+        ("__clorus_rem", "clorus_rem", 2),
+        ("__clorus_abs", "clorus_abs", 1),
+        // Bit operations: longs only
+        ("__clorus_bit_and", "clorus_bit_and", 2),
+        ("__clorus_bit_or", "clorus_bit_or", 2),
+        ("__clorus_bit_xor", "clorus_bit_xor", 2),
+        ("__clorus_bit_not", "clorus_bit_not", 1),
+        ("__clorus_bit_shift_left", "clorus_bit_shift_left", 2),
+        ("__clorus_bit_shift_right", "clorus_bit_shift_right", 2),
+        ("__clorus_unsigned_bit_shift_right", "clorus_unsigned_bit_shift_right", 2),
     ];
 
     pub(super) fn runtime_primitive(func: &str) -> Option<(&'static str, usize)> {
@@ -945,7 +987,17 @@ impl<'ctx> CodeGen<'ctx> {
                     // Unqualified name - first honor :refer/:rename imports, then current namespace
                     if let Some(binding) = self.namespace.imports.get(name) {
                         Self::qualified_symbol(&binding.namespace, &binding.symbol)
-                    } else { Self::mangle_symbol(&self.namespace.current, &name) }
+                    } else {
+                        // As clojure.core is referred into every namespace:
+                        // a name not defined here is the core definition.
+                        let own = Self::mangle_symbol(&self.namespace.current, &name);
+                        let core = Self::mangle_symbol(Self::CORE_NAMESPACE, &name);
+                        if !self.globals.contains_key(&own) && self.globals.contains_key(&core) {
+                            core
+                        } else {
+                            own
+                        }
+                    }
                 };
 
                 // BUGFIX: Check LOCALS first to allow shadowing of globals
@@ -979,18 +1031,7 @@ impl<'ctx> CodeGen<'ctx> {
                     // negative arity encodes "0 fixed args, then a rest vector" per
                     // clorus_function_call's variadic calling convention.
                     if !Self::is_qualified_name(name) {
-                        let builtin_fn = match name.as_str() {
-                            "+" => Some(("clorus_add_variadic", -1)),
-                            "-" => Some(("clorus_sub_variadic", -1)),
-                            "*" => Some(("clorus_mul_variadic", -1)),
-                            "/" => Some(("clorus_div_variadic", -1)),
-                            "=" => Some(("clorus_eq_variadic", -1)),
-                            "<" => Some(("clorus_lt_variadic", -1)),
-                            ">" => Some(("clorus_gt_variadic", -1)),
-                            "<=" => Some(("clorus_lte_variadic", -1)),
-                            ">=" => Some(("clorus_gte_variadic", -1)),
-                            _ => None,
-                        };
+                        let builtin_fn = Self::numeric_op(name).map(|(_, variadic)| (variadic, -1));
 
                         if let Some((runtime_name, arity)) = builtin_fn {
                             if let Some(function) = self.module.get_function(runtime_name) {
@@ -5387,18 +5428,11 @@ impl<'ctx> CodeGen<'ctx> {
                 }
 
                 // Handle arithmetic operators (can come from macro expansion)
-                match func.as_str() {
-                    "+" => return self.compile_add(args),
-                    "-" => return self.compile_sub(args),
-                    "*" => return self.compile_mul(args),
-                    "/" => return self.compile_div(args),
-                    "mod" => return self.compile_mod(args),
-                    "<" => return self.compile_lt(args),
-                    ">" => return self.compile_gt(args),
-                    "<=" => return self.compile_lte(args),
-                    ">=" => return self.compile_gte(args),
-                    "=" => return self.compile_eq(args),
-                    _ => {}
+                if let Some((binary, variadic)) = Self::numeric_op(func) {
+                    return self.compile_numeric_op(binary, variadic, args);
+                }
+                if func == "mod" {
+                    return self.compile_mod(args);
                 }
 
                 // Check if this is a qualified call (namespace/function or alias/function)
@@ -5436,7 +5470,7 @@ impl<'ctx> CodeGen<'ctx> {
                             if resolved_namespace == "clorus.core"
                                 && !self.functions.contains_key(&qualified)
                             {
-                                Self::mangle_symbol("user", func_name)
+                                Self::mangle_symbol(Self::CORE_NAMESPACE, func_name)
                             } else {
                                 qualified
                             }
@@ -5897,70 +5931,28 @@ impl<'ctx> CodeGen<'ctx> {
                         arg_values.push(self.compile_expr(arg)?);
                     }
 
-                    // Try to find multi-arity variant: function_arity_N
-                    let arity_variant =
-                        format!("{}_arity_{}", function_to_lookup, arg_values.len());
-                    let fallback_arity_variant = format!("{}_arity_{}", func, arg_values.len());
-
-                    if let Some(f) = self.functions.get(&arity_variant) {
-                        // Found multi-arity variant
-                        (arity_variant, f.clone(), arg_values)
-                    } else if let Some(f) = self.functions.get(&fallback_arity_variant) {
-                        // Found multi-arity variant via bare fallback name
-                        (fallback_arity_variant, f.clone(), arg_values)
-                    } else if let Some(variadic_name) =
-                        self.find_variadic_arity_variant(&function_to_lookup, arg_values.len())
-                    {
-                        if let Some(f) = self.functions.get(&variadic_name) {
-                            let f = f.clone();
-                            (variadic_name, f, arg_values)
-                        } else {
-                            return Err(format!(
-                                "Undefined variadic function variant: {} for call {}",
-                                variadic_name, func
-                            ));
-                        }
-                    } else if let Some(variadic_name) =
-                        self.find_variadic_arity_variant(func, arg_values.len())
-                    {
-                        if let Some(f) = self.functions.get(&variadic_name) {
-                            let f = f.clone();
-                            (variadic_name, f, arg_values)
-                        } else {
-                            return Err(format!(
-                                "Undefined variadic function variant: {} for call {}",
-                                variadic_name, func
-                            ));
-                        }
-                    } else {
-                        // If there are generated arity variants for this symbol, do not fall
-                        // back to a base-name function body when no matching arity exists.
-                        // That fallback can select an incompatible function signature.
-                        if self.has_any_arity_variants(&function_to_lookup)
-                            || (function_to_lookup != *func && self.has_any_arity_variants(func))
-                        {
-                            return Err(format!(
-                                "Arity mismatch: function '{}' has no {}-arity variant",
-                                func,
-                                arg_values.len()
-                            ));
-                        }
-
-                        // Try regular function lookup. Keep the exact key that found it
-                        // (function_to_lookup or func) -- see the comment below on why
-                        // function.get_name() cannot be used as a function_signatures key.
-                        let (resolved_name, f) = self
-                            .functions
-                            .get_key_value(&function_to_lookup)
-                            .or_else(|| self.functions.get_key_value(func))
-                            .ok_or_else(|| {
-                                format!(
-                                    "Undefined function: {} (tried {} and multi-arity variants)",
-                                    func, function_to_lookup
-                                )
-                            })?;
-                        (resolved_name.clone(), f.clone(), arg_values)
+                    // Resolve each candidate name completely, in priority
+                    // order -- this namespace's own definition, then the
+                    // referred or core one -- so a namespace's single-arity
+                    // `max` is not passed over for core's `max_arity_2`.
+                    let mut candidates = vec![function_to_lookup.clone()];
+                    if function_to_lookup != *func {
+                        candidates.push(func.clone());
                     }
+                    let mut found = None;
+                    for candidate in &candidates {
+                        if let Some(resolved) = self.resolve_static_function(candidate, arg_values.len())? {
+                            found = Some(resolved);
+                            break;
+                        }
+                    }
+                    let (resolved_name, f) = found.ok_or_else(|| {
+                        format!(
+                            "Undefined function: {} (tried {} and multi-arity variants)",
+                            func, function_to_lookup
+                        )
+                    })?;
+                    (resolved_name, f, arg_values)
                 };
 
                 let (resolved_name, function, mut arg_values) = function;
@@ -6304,15 +6296,10 @@ impl<'ctx> CodeGen<'ctx> {
 
                 // Handle (op arg1 arg2 ...)
                 if let Expr::Symbol(op) = &list[0] {
-                    match op.as_str() {
-                        "+" => self.compile_add(&list[1..]),
-                        "-" => self.compile_sub(&list[1..]),
-                        "*" => self.compile_mul(&list[1..]),
-                        "/" => self.compile_div(&list[1..]),
-                        "<" => self.compile_lt(&list[1..]),
-                        ">" => self.compile_gt(&list[1..]),
-                        "=" => self.compile_eq(&list[1..]),
-                        _ => Err(format!("Unknown operator: {}", op)),
+                    match Self::numeric_op(op) {
+                        Some((binary, variadic)) => self.compile_numeric_op(binary, variadic, &list[1..]),
+                        None if op == "mod" => self.compile_mod(&list[1..]),
+                        None => Err(format!("Unknown operator: {}", op)),
                     }
                 } else {
                     let function_value = self.compile_expr(&list[0])?;

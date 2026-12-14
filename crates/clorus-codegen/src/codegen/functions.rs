@@ -578,10 +578,21 @@ impl<'ctx> CodeGen<'ctx> {
             );
         }
 
-        // Register the last arity under the base name for backward compatibility
-        if let Some((_, last_fn)) = arity_functions.last() {
-            self.functions.insert(base_name.clone(), *last_fn);
-        }
+        // The global holding the function value exists before the bodies are
+        // compiled, so the name used as a value inside a body (`(reduce f
+        // ...)`) is the whole multi-arity function, not one arity of it.
+        let global = if let Some(existing_global) = self.globals.get(&base_name) {
+            *existing_global
+        } else {
+            let global = self.module.add_global(
+                value_ptr_type,
+                Some(AddressSpace::default()),
+                &base_name,
+            );
+            global.set_initializer(&value_ptr_type.const_null());
+            self.globals.insert(base_name.clone(), global);
+            global
+        };
 
         let mut arity_call_frames = Vec::with_capacity(arity_functions.len());
         for ((arity_name, function), arity) in arity_functions.iter().zip(arities.iter()) {
@@ -839,19 +850,6 @@ impl<'ctx> CodeGen<'ctx> {
                 .left()
                 .unwrap()
                 .into_pointer_value()
-        };
-
-        let global = if let Some(existing_global) = self.globals.get(&base_name) {
-            *existing_global
-        } else {
-            let global = self.module.add_global(
-                value_ptr_type,
-                Some(AddressSpace::default()),
-                &base_name,
-            );
-            global.set_initializer(&value_ptr_type.const_null());
-            self.globals.insert(base_name.clone(), global);
-            global
         };
 
         let retain_fn = self

@@ -3,12 +3,13 @@
 Measured on 2026-12-13 by compiling a call to each of the 679 public vars of
 Clojure 1.12's `clojure.core` with the Clorus compiler (both engines share
 the front end). A name counts as present when the compiler resolves it.
+Counts updated as vars are implemented.
 
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 263 |
-| Missing, to implement | 336 |
+| Present in Clorus | 284 |
+| Missing, to implement | 315 |
 | Missing, JVM-only (excluded) | 80 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -20,13 +21,13 @@ present vars are listed at the end.
 Implement in Clorus (`stdlib/clorus/`) unless the operation needs the
 runtime kernel (allocation, printing, numeric primitives, concurrency).
 
-### Printing and output (28)
+### Printing and output (20)
 
-`pr` `pr-str` `prn` `prn-str` `print-str` `println-str` `printf` `newline` `flush` `format` `with-out-str` `*out*` `*err*` `*in*` `*flush-on-newline*` `*print-dup*` `*print-length*` `*print-level*` `*print-meta*` `*print-namespace-maps*` `*print-readably*` `print-dup` `print-method` `print-simple` `char-escape-string` `char-name-string` `read-line` `with-in-str`
+`printf` `format` `with-out-str` `*out*` `*err*` `*in*` `*flush-on-newline*` `*print-dup*` `*print-length*` `*print-level*` `*print-meta*` `*print-namespace-maps*` `*print-readably*` `print-dup` `print-method` `print-simple` `char-escape-string` `char-name-string` `read-line` `with-in-str`
 
-### Numbers and coercion (64)
+### Numbers and coercion (51)
 
-`==` `double` `float` `long` `int?` `byte` `short` `char` `num` `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint` `integer?` `double?` `float?` `NaN?` `infinite?` `nat-int?` `neg-int?` `pos-int?` `parse-boolean` `parse-double` `parse-long` `rand` `rand-int` `unchecked-add` `unchecked-add-int` `unchecked-byte` `unchecked-char` `unchecked-dec` `unchecked-dec-int` `unchecked-divide-int` `unchecked-double` `unchecked-float` `unchecked-inc` `unchecked-inc-int` `unchecked-int` `unchecked-long` `unchecked-multiply` `unchecked-multiply-int` `unchecked-negate` `unchecked-negate-int` `unchecked-remainder-int` `unchecked-short` `unchecked-subtract` `unchecked-subtract-int` `*unchecked-math*` `bit-and` `bit-and-not` `bit-clear` `bit-flip` `bit-not` `bit-or` `bit-set` `bit-shift-left` `bit-shift-right` `bit-test` `bit-xor` `unsigned-bit-shift-right` `max-key` `min-key`
+`double` `float` `long` `int?` `byte` `short` `char` `num` `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint` `integer?` `double?` `float?` `NaN?` `infinite?` `nat-int?` `neg-int?` `pos-int?` `parse-boolean` `parse-double` `parse-long` `rand` `rand-int` `unchecked-add` `unchecked-add-int` `unchecked-byte` `unchecked-char` `unchecked-dec` `unchecked-dec-int` `unchecked-divide-int` `unchecked-double` `unchecked-float` `unchecked-inc` `unchecked-inc-int` `unchecked-int` `unchecked-long` `unchecked-multiply` `unchecked-multiply-int` `unchecked-negate` `unchecked-negate-int` `unchecked-remainder-int` `unchecked-short` `unchecked-subtract` `unchecked-subtract-int` `*unchecked-math*` `max-key` `min-key`
 
 ### Collections and sequences (50)
 
@@ -81,8 +82,10 @@ they are listed above, backed by native buffers.
 
 ## Known defects in present vars
 
-- `=`, `<`, `>`, `<=`, `>=` accept exactly two arguments; Clojure's are
-  variadic (`(< 1 2 3)`).
+- `/` of two longs that do not divide evenly gives a double; Clojure gives
+  a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet.
+- Maps print their entries sorted; Clojure prints maps of up to eight
+  entries in insertion order.
 - The reader rejects symbols ending in `'` (`+'`, `inc'`, `dec'`, `*'`, `-'`).
 - Rest arguments arrive as a vector; Clojure passes a seq (`(two three)`).
 - The JIT prints the final value in Rust debug form (`=> Keyword(:ok)`).

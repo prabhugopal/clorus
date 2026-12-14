@@ -121,6 +121,8 @@ pub(crate) unsafe fn value_to_rust_string(val: *mut Value) -> String {
         ValueTag::Nil => String::new(),
         ValueTag::String => (*val).as_string().to_string(),
         ValueTag::Char => (*val).as_char().to_string(),
+        // A bare double is written as Java's toString ("Infinity", "NaN").
+        ValueTag::Double => format_double((*val).as_double()),
         _ => print_value(val, PrintMode::Readable),
     }
 }
@@ -1140,7 +1142,17 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
         ValueTag::Nil => "nil".to_string(),
         ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
         ValueTag::Long => (*val).as_long().to_string(),
-        ValueTag::Double => format_double((*val).as_double()),
+        ValueTag::Double => {
+            // Printed forms use the reader's symbolic values.
+            let d = (*val).as_double();
+            if d.is_nan() {
+                "##NaN".to_string()
+            } else if d.is_infinite() {
+                if d > 0.0 { "##Inf" } else { "##-Inf" }.to_string()
+            } else {
+                format_double(d)
+            }
+        }
         ValueTag::String => match mode {
             PrintMode::Readable => quote_string((*val).as_string()),
             PrintMode::Display => (*val).as_string().to_string(),

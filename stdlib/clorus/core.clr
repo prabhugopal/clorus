@@ -12,6 +12,17 @@
 (defn inc [x] (+ x 1))
 (defn dec [x] (- x 1))
 
+;; ex-info - Build structured exception payloads. Defined first: anything
+;; below may throw. Use with throw: (throw (ex-info "msg" {:k 1}))
+(defn ex-info
+  ([message data]
+   (ex-info message data nil))
+  ([message data cause]
+   {:type :clorus/exception
+    :message message
+    :data data
+    :cause cause}))
+
 ;; int - Convert float to integer (truncate towards zero)
 ;; Example: (int 3.7) ; => 3
 ;; Example: (int -3.7) ; => -3
@@ -663,9 +674,9 @@
 (defn some? [x]
   (not (nil? x)))
 
-;; zero? - Check if number is zero
+;; zero? - Check if number is zero (numerically: (zero? 0.0) is true)
 (defn zero? [x]
-  (= x 0))
+  (== x 0))
 
 ;; pos? - Check if number is positive
 (defn pos? [x]
@@ -765,7 +776,7 @@
 (defn ensure-number [fname n]
   (if (number? n)
     n
-    (throw (str fname " expects number"))))
+    (throw (ex-info (str fname " expects a number") {:value n}))))
 
 (defn ensure-fn [fname f]
   (if (fn? f)
@@ -1273,34 +1284,26 @@
 ;; Math Utilities
 ;; ============================================================================
 
-;; abs - Absolute value
+;; abs - Absolute value. As Clojure, (abs Long/MIN_VALUE) is itself.
 (defn abs [x]
-  (let [x (ensure-number "abs" x)]
-    (if (neg? x)
-      (- x)
-      x)))
+  (__clorus_abs x))
 
-;; min - Return minimum of arguments
-(defn min [& args]
-  (if (empty? args)
-    nil
-    (reduce (fn [a b]
-              (let [a (ensure-number "min" a)
-                    b (ensure-number "min" b)]
-                (if (< a b) a b)))
-            (first args)
-            (rest args))))
+;; min / max - As Clojure: at least one argument; non-numbers raise.
+(defn min
+  ([x] (if (number? x) x (throw (ex-info "min expects a number" {:value x}))))
+  ([x y] (if (< x y) x y))
+  ([x y & more] (reduce min (min x y) more)))
 
-;; max - Return maximum of arguments
-(defn max [& args]
-  (if (empty? args)
-    nil
-    (reduce (fn [a b]
-              (let [a (ensure-number "max" a)
-                    b (ensure-number "max" b)]
-                (if (> a b) a b)))
-            (first args)
-            (rest args))))
+(defn max
+  ([x] (if (number? x) x (throw (ex-info "max expects a number" {:value x}))))
+  ([x y] (if (> x y) x y))
+  ([x y & more] (reduce max (max x y) more)))
+
+;; not= - (not (= ...))
+(defn not=
+  ([x] false)
+  ([x y] (not (= x y)))
+  ([x y & more] (not (apply = x y more))))
 
 ;; sum - Sum of collection
 (defn sum [coll]
@@ -1312,25 +1315,41 @@
   (let [coll (ensure-coll "product" coll)]
     (reduce (fn [a b] (* a b)) 1 coll)))
 
-;; quot - Integer division quotient
-(defn quot [a b]
-  (let [a (ensure-number "quot" a)
-        b (ensure-number "quot" b)
-        q (/ a b)]
-    ;; Clojure-style truncation toward zero.
-    (let [truncated (- q (mod q 1.0))]
-      (if (and (< q 0.0) (not (= q truncated)))
-        (+ truncated 1.0)
-        truncated))))
+;; quot - Quotient, rounded toward zero. Exact for longs.
+(defn quot [n d]
+  (__clorus_quot n d))
 
-;; rem - Integer division remainder, truncated toward zero (sign always
-;; matches the dividend `a`) -- distinct from `mod`, whose sign matches the
-;; divisor. Defined via `quot` so it never depends on `mod`'s sign
-;; convention: a = b*(quot a b) + (rem a b).
-(defn rem [a b]
-  (let [a (ensure-number "rem" a)
-        b (ensure-number "rem" b)]
-    (- a (* b (quot a b)))))
+;; rem - Remainder of quot; its sign follows the dividend (mod's follows
+;; the divisor).
+(defn rem [n d]
+  (__clorus_rem n d))
+
+;; Bit operations, on longs only, as Clojure.
+(defn bit-and
+  ([x y] (__clorus_bit_and x y))
+  ([x y & more] (reduce bit-and (bit-and x y) more)))
+
+(defn bit-or
+  ([x y] (__clorus_bit_or x y))
+  ([x y & more] (reduce bit-or (bit-or x y) more)))
+
+(defn bit-xor
+  ([x y] (__clorus_bit_xor x y))
+  ([x y & more] (reduce bit-xor (bit-xor x y) more)))
+
+(defn bit-not [x] (__clorus_bit_not x))
+
+(defn bit-and-not
+  ([x y] (bit-and x (bit-not y)))
+  ([x y & more] (reduce bit-and-not (bit-and-not x y) more)))
+
+(defn bit-shift-left [x n] (__clorus_bit_shift_left x n))
+(defn bit-shift-right [x n] (__clorus_bit_shift_right x n))
+(defn unsigned-bit-shift-right [x n] (__clorus_unsigned_bit_shift_right x n))
+(defn bit-test [x n] (not (zero? (bit-and x (bit-shift-left 1 n)))))
+(defn bit-set [x n] (bit-or x (bit-shift-left 1 n)))
+(defn bit-clear [x n] (bit-and x (bit-not (bit-shift-left 1 n))))
+(defn bit-flip [x n] (bit-xor x (bit-shift-left 1 n)))
 
 ;; floor - Round down to nearest integer
 ;; Example: (floor 3.7) => 3.0, (floor -3.7) => -4.0
@@ -1965,17 +1984,6 @@
 ;; ============================================================================
 ;; Exception Helpers (Clojure-style API subset)
 ;; ============================================================================
-
-;; ex-info - Build structured exception payloads.
-;; Use with throw: (throw (ex-info "msg" {:k 1}))
-(defn ex-info
-  ([message data]
-   (ex-info message data nil))
-  ([message data cause]
-   {:type :clorus/exception
-    :message message
-    :data data
-    :cause cause}))
 
 ;; exception? - Detect ex-info payload maps.
 (defn exception? [x]
