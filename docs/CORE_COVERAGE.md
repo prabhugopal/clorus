@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 291 |
-| Missing, to implement | 310 |
+| Present in Clorus | 292 |
+| Missing, to implement | 309 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -57,9 +57,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `read` `read-string` `read+string` `unquote` `unquote-splicing`
 
-### Functions and control (7)
+### Functions and control (6)
 
-`memoize` `time` `extend` `extenders` `make-hierarchy` `remove-all-methods` `Throwable->map`
+`memoize` `time` `extend` `extenders` `make-hierarchy` `Throwable->map`
 
 ### Taps and files (6)
 
@@ -90,7 +90,7 @@ they are listed above, backed by native buffers.
 - Recursion deeper than the native stack aborts the process; Clojure
   throws a catchable `StackOverflowError`.
 - The JIT prints the final value in Rust debug form (`=> Keyword(:ok)`).
-- Protocol implementations are keyed by the protocol's short name, and a
-  multimethod's dispatch function by the method's name without its
-  namespace: two protocols or multimethods of the same name in different
-  namespaces share them. Clojure keeps each in its own var.
+- `defmulti :hierarchy` is rejected: there is one global hierarchy and no
+  `make-hierarchy` yet.
+- `isa?` relates types only through `derive`: `(isa? Long Number)` is
+  false, where Clojure follows the class hierarchy.

@@ -568,7 +568,14 @@ impl Lexer {
                 let start_line = self.line;
                 let start_col = self.column;
                 self.advance();
-                let keyword = self.read_symbol();
+                // `::kw` is auto-resolved by the reader: keep one `:` as the
+                // marker (see Parser::resolve_keyword).
+                let auto_resolved = self.peek_char(0) == Some(':');
+                if auto_resolved {
+                    self.advance();
+                }
+                let name = self.read_symbol();
+                let keyword = if auto_resolved { format!(":{name}") } else { name };
                 let span = self.make_span(start_pos, start_line, start_col);
                 Ok(Token::Keyword(keyword, span))
             }

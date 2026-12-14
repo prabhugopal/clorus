@@ -29,12 +29,19 @@ impl<'ctx> CodeGen<'ctx> {
         if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
             return self.compile_runtime_primitive(func, runtime_name, arity, args);
         }
-        if func == Self::NS_NAME_PRIMITIVE {
+        if func == clorus_syntax::protocols::NS_CLASS_PREFIX {
             if !args.is_empty() {
                 return Err(format!("{func} takes no arguments"));
             }
             let prefix = clorus_syntax::protocols::munge(&self.namespace.current);
             return self.compile_expr(&Expr::String(prefix));
+        }
+        if func == clorus_syntax::protocols::NS_QUALIFIED {
+            let [Expr::String(name)] = args else {
+                return Err(format!("{func} takes one string literal"));
+            };
+            let qualified = format!("{}/{name}", self.namespace.current);
+            return self.compile_expr(&Expr::String(qualified));
         }
         if func == "lazy-seq" {
             if args.is_empty() {

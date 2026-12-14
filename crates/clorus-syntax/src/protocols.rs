@@ -15,7 +15,7 @@
 //!   `instance?` and `class`) and its constructors; see `define_type`.
 //!   `(T. a b)` is `(->T a b)` and `(.-f x)` is `(get x :f)`.
 
-use crate::ast::{Expr, Pattern, ProtocolMethod, ProtocolMethodImpl};
+use crate::ast::{Expr, FunctionArity, Pattern, ProtocolMethod, ProtocolMethodImpl};
 use crate::destructure::{pattern_from_form, pattern_names};
 
 /// Key under which a protocol value keeps its name.
@@ -28,22 +28,35 @@ fn call(func: &str, args: Vec<Expr>) -> Expr {
     Expr::Call { func: func.to_string(), args }
 }
 
-/// `p/Shape` -> `Shape`.
-fn simple_name(name: &str) -> &str {
-    name.rsplit('/').next().unwrap_or(name)
+/// The compile-time primitives naming the namespace being compiled:
+/// `(__clorus_ns_qualified "x")` is the string `"<ns>/x"`, and
+/// `(__clorus_ns_class_prefix)` the namespace as Clojure spells it in class
+/// names (see `munge`).
+pub const NS_QUALIFIED: &str = "__clorus_ns_qualified";
+pub const NS_CLASS_PREFIX: &str = "__clorus_ns_class_prefix";
+
+/// The key implementations of `method` are registered under:
+/// `"<protocol's ns>/<protocol>/<method>"`, from the protocol value named
+/// by `protocol` as written (`Shape`, `geo/Shape`).
+fn method_key(protocol: &str, method: &str) -> Expr {
+    call(
+        "str",
+        vec![
+            call("get", vec![Expr::Symbol(protocol.to_string()), Expr::Keyword(PROTOCOL_KEY.to_string())]),
+            Expr::String(format!("/{method}")),
+        ],
+    )
 }
 
-fn method_key(protocol: &str, method: &str) -> String {
-    format!("{}/{}", simple_name(protocol), method)
-}
-
-/// `(defprotocol P (m [this x]) ...)`.
+/// `(defprotocol P (m [this x]) ...)`: `P` is a value naming the protocol
+/// by its namespace (`{:__protocol__ "geo/P"}`), so protocols of the same
+/// name in different namespaces stay distinct.
 pub fn defprotocol(name: &str, methods: &[ProtocolMethod]) -> Expr {
     let mut forms = vec![Expr::Def {
         name: name.to_string(),
         value: Box::new(Expr::Map(vec![(
             Expr::Keyword(PROTOCOL_KEY.to_string()),
-            Expr::String(simple_name(name).to_string()),
+            call(NS_QUALIFIED, vec![Expr::String(name.to_string())]),
         )])),
         metadata: None,
     }];
@@ -57,7 +70,8 @@ pub fn defprotocol(name: &str, methods: &[ProtocolMethod]) -> Expr {
             body: Box::new(call(
                 "__clorus_protocol_invoke",
                 vec![
-                    Expr::String(method_key(name, &method.name)),
+                    // A constant: the method is defined in the protocol's namespace.
+                    call(NS_QUALIFIED, vec![Expr::String(format!("{name}/{}", method.name))]),
                     Expr::Vector(params.into_iter().map(Expr::Symbol).collect()),
                 ],
             )),
@@ -105,7 +119,7 @@ fn prototype_name(name: &str) -> String {
 /// `"<current namespace>.<suffix>"`, as Clojure names a class: the
 /// namespace munged (see `munge`).
 fn qualified(suffix: &str) -> Expr {
-    call("str", vec![call("__clorus_ns_class_prefix", vec![]), Expr::String(format!(".{}", munge(suffix)))])
+    call("str", vec![call(NS_CLASS_PREFIX, vec![]), Expr::String(format!(".{}", munge(suffix)))])
 }
 
 /// A name as Clojure spells it in a class name: `my-ns.core?` ->
@@ -170,13 +184,49 @@ pub fn extend(type_name: &str, protocol: &str, methods: &[ProtocolMethodImpl], f
             call(
                 "__clorus_protocol_extend",
                 vec![
-                    Expr::String(method_key(protocol, &method.name)),
+                    method_key(protocol, &method.name),
                     type_name_expr(type_name),
                     method_fn(method, fields),
                 ],
             )
         })
         .collect()
+}
+
+/// Implementations of `IFn` make instances callable: they are not
+/// protocol methods but the type's `invoke` function.
+fn is_ifn(protocol: &str) -> bool {
+    matches!(protocol, "IFn" | "clojure.lang.IFn")
+}
+
+/// The `invoke` function of a type from its `IFn` methods (one per arity),
+/// or nil when it implements none; the other protocols' implementations.
+fn split_invoke<'a>(
+    protocols: &'a [(String, Vec<ProtocolMethodImpl>)],
+    fields: Option<&[String]>,
+) -> (Expr, Vec<&'a (String, Vec<ProtocolMethodImpl>)>) {
+    let mut arities = Vec::new();
+    let mut others = Vec::new();
+    for entry in protocols {
+        if is_ifn(&entry.0) {
+            for method in entry.1.iter().filter(|m| m.name == "invoke") {
+                if let Expr::Fn { params, rest_param, body } = method_fn(method, fields) {
+                    arities.push(FunctionArity { params, rest_param, body });
+                }
+            }
+        } else {
+            others.push(entry);
+        }
+    }
+    let invoke = match arities.len() {
+        0 => Expr::Nil,
+        1 => {
+            let arity = arities.pop().expect("one arity");
+            Expr::Fn { params: arity.params, rest_param: arity.rest_param, body: arity.body }
+        }
+        _ => Expr::FnMulti { arities },
+    };
+    (invoke, others)
 }
 
 /// `(defrecord R [a b] P (m [this] ...))` or the `deftype` equivalent:
@@ -199,6 +249,7 @@ pub fn define_type(
     let new_instance = |field_map: Expr| call("__clorus_new_instance", vec![prototype.clone(), field_map]);
     // Positional parameters with names no field can shadow.
     let params: Vec<String> = (0..fields.len()).map(|i| format!("__clorus_field{i}")).collect();
+    let (invoke, protocols) = split_invoke(protocols, Some(fields));
 
     let mut forms = vec![
         Expr::Def {
@@ -215,6 +266,7 @@ pub fn define_type(
                     call("name", vec![Expr::Symbol(name.to_string())]),
                     Expr::Vector(field_keywords()),
                     Expr::Nil,
+                    invoke,
                 ],
             )),
             metadata: None,
@@ -245,6 +297,36 @@ pub fn define_type(
     // The form's value, as `defrecord`'s is the class: the type.
     forms.push(Expr::Symbol(name.to_string()));
     forms
+}
+
+/// `(defmulti name dispatch-fn :default d :hierarchy h)`: `name` is a
+/// MultiFn value (see `clorus.core`) holding its method table.
+pub fn defmulti(
+    name: &str,
+    dispatch_fn: Expr,
+    options: Vec<(String, Expr)>,
+    metadata: Option<Vec<(Expr, Expr)>>,
+) -> Expr {
+    let option = |key: &str| options.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    Expr::Def {
+        name: name.to_string(),
+        value: Box::new(call(
+            "__clorus_multi_new",
+            vec![
+                Expr::String(name.to_string()),
+                dispatch_fn,
+                option("default").unwrap_or_else(|| Expr::Keyword("default".to_string())),
+                option("hierarchy").unwrap_or(Expr::Nil),
+            ],
+        )),
+        metadata,
+    }
+}
+
+/// `(defmethod name dispatch-value [params] body...)`: adds the method to
+/// the MultiFn `name`.
+pub fn defmethod(name: &str, dispatch_value: Expr, method: Expr) -> Expr {
+    call("__clorus_multi_add_method", vec![Expr::Symbol(name.to_string()), dispatch_value, method])
 }
 
 /// `(m [this x] body...)` or `(m ([this] ...) ([this x] ...))` inside
@@ -307,16 +389,26 @@ fn extend_protocol(args: &[Expr]) -> Result<Expr, String> {
 /// `(reify P (m [this] ...) ...)`: an instance of a new type whose methods
 /// are its own closures.
 fn reify(args: &[Expr]) -> Result<Expr, String> {
-    let mut entries = Vec::new();
+    let mut protocols = Vec::new();
     for (protocol_form, methods) in groups(args, |e| matches!(e, Expr::Symbol(_)))? {
-        let protocol = type_name_of(&protocol_form)?;
-        for method in &methods {
-            entries.push((Expr::String(method_key(&protocol, &method.name)), method_fn(method, None)));
+        protocols.push((type_name_of(&protocol_form)?, methods));
+    }
+    let (invoke, protocols) = split_invoke(&protocols, None);
+    let mut entries = Vec::new();
+    for (protocol, methods) in protocols {
+        for method in methods {
+            entries.push((method_key(protocol, &method.name), method_fn(method, None)));
         }
     }
     let prototype = call(
         "__clorus_define_type",
-        vec![Expr::Keyword("reify".to_string()), qualified("reify"), Expr::Vector(vec![]), Expr::Map(entries)],
+        vec![
+            Expr::Keyword("reify".to_string()),
+            qualified("reify"),
+            Expr::Vector(vec![]),
+            Expr::Map(entries),
+            invoke,
+        ],
     );
     Ok(call("__clorus_new_instance", vec![prototype, Expr::Nil]))
 }

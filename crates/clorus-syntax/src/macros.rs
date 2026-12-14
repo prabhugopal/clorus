@@ -900,38 +900,17 @@ fn expand_form(expr: &Expr, registry: &mut MacroRegistry) -> Expr {
             }
         },
 
-        Expr::Defmulti { name, dispatch_fn, metadata } => {
-            // Expand macros in dispatch function
-            Expr::Defmulti {
-                name: name.clone(),
-                dispatch_fn: Box::new(expand_form(dispatch_fn, registry)),
-                metadata: metadata.clone(),
-            }
+        Expr::Defmulti { name, dispatch_fn, options, metadata } => Expr::Defmulti {
+            name: name.clone(),
+            dispatch_fn: Box::new(expand_form(dispatch_fn, registry)),
+            options: options.iter().map(|(k, v)| (k.clone(), expand_form(v, registry))).collect(),
+            metadata: metadata.clone(),
         },
 
-        Expr::Defmethod { name, dispatch_value, params, body } => {
-            // Expand macros in method body and dispatch value
-            Expr::Defmethod {
-                name: name.clone(),
-                dispatch_value: Box::new(expand_form(dispatch_value, registry)),
-                params: params.clone(),
-                body: Box::new(expand_form(body, registry)),
-            }
-        },
-
-        Expr::PreferMethod { name, preferred_dispatch, over_dispatch } => {
-            Expr::PreferMethod {
-                name: name.clone(),
-                preferred_dispatch: Box::new(expand_form(preferred_dispatch, registry)),
-                over_dispatch: Box::new(expand_form(over_dispatch, registry)),
-            }
-        },
-
-        Expr::RemoveMethod { name, dispatch_value } => {
-            Expr::RemoveMethod {
-                name: name.clone(),
-                dispatch_value: Box::new(expand_form(dispatch_value, registry)),
-            }
+        Expr::Defmethod { name, dispatch_value, method } => Expr::Defmethod {
+            name: name.clone(),
+            dispatch_value: Box::new(expand_form(dispatch_value, registry)),
+            method: Box::new(expand_form(method, registry)),
         },
 
         Expr::Fn { params, rest_param, body } => {

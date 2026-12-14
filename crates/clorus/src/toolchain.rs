@@ -165,6 +165,35 @@ pub fn stdlib_relative_path(namespace: &str) -> String {
     format!("{}.clr", namespace.replace('.', "/"))
 }
 
+/// The project source directories when the manifest names none.
+pub const DEFAULT_SOURCE_DIRS: &[&str] = &["src"];
+
+/// The source file of `namespace`, the one rule every engine loads by:
+/// `clorus.*` from the stdlib; any other `a.b-c` as `a/b-c.clrs`, else
+/// `a/b-c.clr`, under each of `source_dirs` (relative to `project_root`) in
+/// order.
+pub fn resolve_namespace(namespace: &str, project_root: &Path, source_dirs: &[String]) -> Result<PathBuf, String> {
+    if namespace.is_empty() {
+        return Err("Invalid namespace: empty name".to_string());
+    }
+    if namespace.split('.').next() == Some("clorus") {
+        return stdlib_file(&stdlib_relative_path(namespace))
+            .map_err(|e| format!("Stdlib module not found: {namespace} ({e})"));
+    }
+    let module_path = namespace.replace('.', "/");
+    let mut searched = Vec::new();
+    for dir in source_dirs {
+        for ext in ["clrs", "clr"] {
+            let candidate = project_root.join(dir).join(format!("{module_path}.{ext}"));
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            searched.push(candidate.display().to_string());
+        }
+    }
+    Err(format!("Module '{namespace}' not found. Searched: {}", searched.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

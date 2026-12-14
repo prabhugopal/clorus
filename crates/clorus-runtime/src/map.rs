@@ -355,6 +355,10 @@ pub struct TypeInfo {
     pub fields: Vec<String>,
     /// `reify` only: method key -> function (a map Value, retained).
     pub methods: *mut Value,
+    /// The function calling an instance runs, with the instance as its
+    /// first argument (`IFn`'s `invoke`; retained), or null when instances
+    /// are not callable.
+    pub invoke: *mut Value,
 }
 
 unsafe impl Send for TypeInfo {}
@@ -362,8 +366,10 @@ unsafe impl Sync for TypeInfo {}
 
 impl Drop for TypeInfo {
     fn drop(&mut self) {
-        if !self.methods.is_null() {
-            unsafe { crate::value::clorus_release(self.methods) };
+        for owned in [self.methods, self.invoke] {
+            if !owned.is_null() {
+                unsafe { crate::value::clorus_release(owned) };
+            }
         }
     }
 }

@@ -184,6 +184,7 @@ fn load_module_recursive(
     namespace: &str,
     loaded_modules: &mut HashSet<String>,
     base_path: &Path,
+    source_dirs: &[String],
     clip_namespaces: &HashSet<String>,
     debug: bool,
 ) -> Result<Vec<LoadedForm>, String> {
@@ -197,7 +198,7 @@ fn load_module_recursive(
 
     // Convert namespace to file path
     // coral.widgets → src/coral/widgets.clrs
-    let file_path = namespace_to_path(namespace, base_path)?;
+    let file_path = clorus::toolchain::resolve_namespace(namespace, base_path, source_dirs)?;
 
     if debug {
         println!("     → Found: {}", file_path.display());
@@ -225,7 +226,7 @@ fn load_module_recursive(
                 if is_clip {
                     continue;
                 }
-                let dep_exprs = load_module_recursive(&spec.module, loaded_modules, base_path, clip_namespaces, debug)?;
+                let dep_exprs = load_module_recursive(&spec.module, loaded_modules, base_path, source_dirs, clip_namespaces, debug)?;
                 all_forms.extend(dep_exprs);
             }
         }
@@ -240,7 +241,7 @@ fn load_module_recursive(
                 if is_clip {
                     continue;
                 }
-                let dep_exprs = load_module_recursive(&spec.module, loaded_modules, base_path, clip_namespaces, debug)?;
+                let dep_exprs = load_module_recursive(&spec.module, loaded_modules, base_path, source_dirs, clip_namespaces, debug)?;
                 all_forms.extend(dep_exprs);
             }
         }
@@ -250,43 +251,6 @@ fn load_module_recursive(
     all_forms.extend(wrap_forms(file_path.display().to_string(), exprs));
 
     Ok(all_forms)
-}
-
-/// Convert namespace to file path
-/// coral.widgets → src/coral/widgets.clrs
-/// coral.core → src/coral/core.clrs
-/// clorus.core → <stdlib root>/clorus/core.clr (see clorus::toolchain::stdlib_dirs)
-fn namespace_to_path(namespace: &str, base_path: &Path) -> Result<PathBuf, String> {
-    let parts: Vec<&str> = namespace.split('.').collect();
-
-    if parts.is_empty() {
-        return Err(format!("Invalid namespace: {}", namespace));
-    }
-
-    // Check if this is a clorus.* namespace (stdlib)
-    if parts[0] == "clorus" {
-        // Clojure-style mapping: clorus.set -> <stdlib>/clorus/set.clr
-        return clorus::toolchain::stdlib_file(&clorus::toolchain::stdlib_relative_path(namespace))
-            .map_err(|e| format!("Stdlib module not found: {namespace} ({e})"));
-    }
-
-    // Regular project module: src/coral/widgets.clrs
-    let mut path = base_path.join("src");
-
-    // Add directory components
-    for part in &parts[..parts.len()-1] {
-        path = path.join(part);
-    }
-
-    // Add file name
-    let file_name = format!("{}.clrs", parts[parts.len()-1]);
-    path = path.join(file_name);
-
-    if !path.exists() {
-        return Err(format!("Module file not found: {} (looking for {})", namespace, path.display()));
-    }
-
-    Ok(path)
 }
 
 /// Report a completed phase with its measured duration.
@@ -486,6 +450,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     // Load all required modules recursively (skip .clip namespaces)
     let base_path = std::env::current_dir()
         .map_err(|e| format!("Failed to get current directory: {}", e))?;
+    let source_dirs = manifest.source_dirs();
 
     let mut loaded_modules = HashSet::new();
     let mut module_forms = Vec::new();
@@ -549,7 +514,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
                     continue;
                 }
 
-                let dep_exprs = load_module_recursive(&spec.module, &mut loaded_modules, &base_path, &clip_namespace_prefixes, debug)?;
+                let dep_exprs = load_module_recursive(&spec.module, &mut loaded_modules, &base_path, &source_dirs, &clip_namespace_prefixes, debug)?;
                 module_forms.extend(dep_exprs);
             }
         }
@@ -569,7 +534,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
                     continue;
                 }
 
-                let dep_exprs = load_module_recursive(&spec.module, &mut loaded_modules, &base_path, &clip_namespace_prefixes, debug)?;
+                let dep_exprs = load_module_recursive(&spec.module, &mut loaded_modules, &base_path, &source_dirs, &clip_namespace_prefixes, debug)?;
                 module_forms.extend(dep_exprs);
             }
         }
@@ -999,51 +964,7 @@ fn load_and_compile_modules<'ctx>(
             continue; // Already loaded
         }
 
-        // Convert module name to file path: math -> math.clrs/math.clr, text-field.core -> text-field/core.clrs
-        // We preserve hyphens in the file path (e.g., text-field.core -> text-field/core.clrs)
-        let module_path = module_name.replace('.', "/");
-
-        // Try resolving clorus.* stdlib namespaces first.
-        let mut module_file = if module_name.starts_with("clorus.") {
-            namespace_to_path(module_name, project_root).ok()
-        } else {
-            None
-        };
-
-        // For project namespaces, try each source directory in order.
-        if module_file.is_none() {
-            for src_dir in source_dirs {
-                // Try .clrs first (source files)
-                let candidate_clrs = project_root
-                    .join(src_dir)
-                    .join(format!("{}.clrs", module_path));
-                if candidate_clrs.exists() {
-                    module_file = Some(candidate_clrs);
-                    break;
-                }
-
-                // Fall back to .clr (library/stdlib files)
-                let candidate_clr = project_root
-                    .join(src_dir)
-                    .join(format!("{}.clr", module_path));
-                if candidate_clr.exists() {
-                    module_file = Some(candidate_clr);
-                    break;
-                }
-            }
-        }
-
-        let module_file = module_file.ok_or_else(|| {
-            format!(
-                "Module '{}' not found. Searched in: {}",
-                module_name,
-                source_dirs
-                    .iter()
-                    .map(|d| format!("{}/{}.clrs or {}/{}.clr", d, module_path, d, module_path))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })?;
+        let module_file = clorus::toolchain::resolve_namespace(module_name, project_root, source_dirs)?;
 
         // Read and parse the module
         let source = fs::read_to_string(&module_file)
@@ -1574,11 +1495,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     let mut loaded_modules = HashSet::new();
 
     // Get source directories from manifest, default to ["src"] if not specified
-    let source_dirs: Vec<String> = if manifest.build.src.is_empty() {
-        vec!["src".to_string()]
-    } else {
-        manifest.build.src.clone()
-    };
+    let source_dirs = manifest.source_dirs();
 
     if !source_modules.is_empty() {
         prelude_fn_names.extend(load_and_compile_modules(

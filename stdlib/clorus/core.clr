@@ -2118,3 +2118,102 @@
   []
   (__clorus_flush)
   nil)
+
+;; Multimethods, as Clojure's MultiFn: a callable value holding its dispatch
+;; function and, in an atom, its methods and preferences. defmulti and
+;; defmethod are lowered to __clorus_multi_new and __clorus_multi_add_method.
+
+(defn __clorus-multi-state [mf]
+  @(get mf :state))
+
+(defn __clorus-multi-dominates? [state x y]
+  (or (contains? (get (get state :prefers) x #{}) y)
+      (isa? x y)))
+
+(defn __clorus-multi-find
+  "The method for dispatch value dv: an exact match, else the most specific
+  isa? match, else the default method; nil when there is none."
+  [state dv default]
+  (let [methods (get state :methods)]
+    (if (contains? methods dv)
+      (get methods dv)
+      (let [best (reduce
+                  (fn [best k]
+                    (if (isa? dv k)
+                      (cond
+                        (nil? best) [k]
+                        (__clorus-multi-dominates? state k (first best)) [k]
+                        (__clorus-multi-dominates? state (first best) k) best
+                        :else (throw (ex-info (str "Multiple methods match dispatch value: "
+                                                   (pr-str dv) " -> " (pr-str k) " and "
+                                                   (pr-str (first best)) ", and neither is preferred")
+                                              {})))
+                      best))
+                  nil
+                  (keys methods))]
+        (if best
+          (get methods (first best))
+          (get methods default))))))
+
+(defn __clorus-multi-invoke [mf args]
+  (let [dv (apply (get mf :dispatch-fn) args)
+        f (__clorus-multi-find (__clorus-multi-state mf) dv (get mf :default))]
+    (if (nil? f)
+      (throw (ex-info (str "No method in multimethod '" (get mf :name)
+                           "' for dispatch value: " (pr-str dv))
+                      {}))
+      (apply f args))))
+
+(defn __clorus_multi_new [mm-name dispatch-fn default hierarchy]
+  (when (some? hierarchy)
+    (throw (ex-info "defmulti :hierarchy is not supported yet: methods use the global hierarchy" {})))
+  (__clorus_new_instance
+   (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :state] nil
+                         (fn [mf & args] (__clorus-multi-invoke mf args)))
+   {:name mm-name
+    :dispatch-fn dispatch-fn
+    :default default
+    :state (atom {:methods {} :prefers {}})}))
+
+(defn __clorus-multi-update [mf f]
+  (swap! (get mf :state) f)
+  mf)
+
+(defn __clorus_multi_add_method [mf dv method]
+  (__clorus-multi-update mf (fn [s] (assoc s :methods (assoc (get s :methods) dv method)))))
+
+(defn methods
+  "The map of dispatch value to method of multimethod mf."
+  [mf]
+  (get (__clorus-multi-state mf) :methods))
+
+(defn get-method
+  "The method multimethod mf would run for dispatch value dv, or nil."
+  [mf dv]
+  (__clorus-multi-find (__clorus-multi-state mf) dv (get mf :default)))
+
+(defn remove-method
+  "Removes the method of mf for dispatch value dv."
+  [mf dv]
+  (__clorus-multi-update mf (fn [s] (assoc s :methods (dissoc (get s :methods) dv)))))
+
+(defn remove-all-methods
+  "Removes every method of mf."
+  [mf]
+  (__clorus-multi-update mf (fn [s] (assoc s :methods {}))))
+
+(defn prefers
+  "The map of dispatch value to the set of values it is preferred over."
+  [mf]
+  (get (__clorus-multi-state mf) :prefers))
+
+(defn prefer-method
+  "Prefer dispatch value x over y when both match."
+  [mf x y]
+  (when (contains? (get (prefers mf) y #{}) x)
+    (throw (ex-info (str "Preference conflict in multimethod '" (get mf :name) "': "
+                         (pr-str y) " is already preferred to " (pr-str x))
+                    {})))
+  (__clorus-multi-update
+   mf
+   (fn [s] (assoc s :prefers (assoc (get s :prefers) x (conj (get (get s :prefers) x #{}) y))))))

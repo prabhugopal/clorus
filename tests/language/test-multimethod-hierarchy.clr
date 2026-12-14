@@ -1,3 +1,6 @@
+;; Multimethod dispatch through the global hierarchy, as Clojure (expected
+;; values from JVM Clojure 1.12).
+
 (ns test-multimethod-hierarchy)
 
 (defn assert-eq [label actual expected]
@@ -7,10 +10,10 @@
 
 (defmulti classify identity)
 
-(defmethod classify :mammal [_]
+(defmethod classify ::mammal [_]
   :M)
 
-(defmethod classify :aquatic [_]
+(defmethod classify ::aquatic [_]
   :A)
 
 (defmethod classify :default [_]
@@ -20,18 +23,20 @@
   (do
     (println "Testing multimethod hierarchy dispatch...")
 
-    (derive :whale :mammal)
-    (assert-eq "hierarchy dispatch" (classify :whale) :M)
+    (derive ::whale ::mammal)
+    (assert-eq "hierarchy dispatch" (classify ::whale) :M)
 
-    (derive :platypus :mammal)
-    (derive :platypus :aquatic)
-    (assert-eq "before prefer keeps insertion order" (classify :platypus) :M)
+    (derive ::platypus ::mammal)
+    (derive ::platypus ::aquatic)
+    (assert-eq "two matches and no preference is an error"
+               (try (classify ::platypus) (catch Exception e :ambiguous))
+               :ambiguous)
 
-    (prefer-method classify :aquatic :mammal)
-    (assert-eq "prefer-method breaks tie" (classify :platypus) :A)
+    (prefer-method classify ::aquatic ::mammal)
+    (assert-eq "prefer-method breaks tie" (classify ::platypus) :A)
 
-    (remove-method classify :aquatic)
-    (assert-eq "remove-method fallback" (classify :platypus) :M)
+    (remove-method classify ::aquatic)
+    (assert-eq "remove-method fallback" (classify ::platypus) :M)
 
     (println "multimethod hierarchy passed")
     0))

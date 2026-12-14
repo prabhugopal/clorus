@@ -296,42 +296,12 @@ impl<'ctx> ReplEngine<'ctx> {
     /// demos.shapes-demo → src/demos/shapes-demo.clrs
     /// clorus.core → $CLORUS_HOME/stdlib/clorus/core.clr or ~/.clorus/stdlib/clorus/core.clr (global stdlib)
     fn namespace_to_path(&self, namespace: &str) -> Result<std::path::PathBuf, String> {
-        use std::env;
-
-        let parts: Vec<&str> = namespace.split('.').collect();
-
-        if parts.is_empty() {
-            return Err(format!("Invalid namespace: {}", namespace));
-        }
-
-        // Check if this is a clorus.* namespace (stdlib)
-        if parts[0] == "clorus" {
-            let relative = clorus::toolchain::stdlib_relative_path(namespace);
-            return clorus::toolchain::stdlib_file(&relative)
-                .map_err(|e| format!("Stdlib module not found: {namespace} ({e})"));
-        }
-
-        // Get current working directory as base path
-        let base_path = env::current_dir()
+        let project_root = std::env::current_dir()
             .map_err(|e| format!("Failed to get current directory: {}", e))?;
-
-        // Build path: src/demos/shapes-demo.clrs
-        let mut path = base_path.join("src");
-
-        // Add directory components
-        for part in &parts[..parts.len()-1] {
-            path = path.join(part);
-        }
-
-        // Add file name
-        let file_name = format!("{}.clrs", parts[parts.len()-1]);
-        path = path.join(file_name);
-
-        if !path.exists() {
-            return Err(format!("Module file not found: {} (looking for {})", namespace, path.display()));
-        }
-
-        Ok(path)
+        let source_dirs = crate::project::ProjectConfig::load()
+            .map(|config| config.source_dirs())
+            .unwrap_or_else(|| clorus::toolchain::DEFAULT_SOURCE_DIRS.iter().map(|d| d.to_string()).collect());
+        clorus::toolchain::resolve_namespace(namespace, &project_root, &source_dirs)
     }
 
     /// Recursively load a module and its dependencies

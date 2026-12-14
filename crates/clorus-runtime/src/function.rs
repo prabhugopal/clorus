@@ -42,6 +42,17 @@ unsafe fn invoke_value(
         call_error(format!("Wrong number of args ({arg_count}) passed to: {what}"))
     };
     Some(match tag {
+        ValueTag::HashMap if crate::protocols::type_info(target).is_some() => {
+            // An instance of a type: callable only through its `invoke`.
+            let invoke = crate::protocols::type_info(target)?.invoke;
+            if invoke.is_null() {
+                return None;
+            }
+            let mut with_self = Vec::with_capacity(arg_count as usize + 1);
+            with_self.push(target);
+            with_self.extend((0..arg_count as isize).map(arg));
+            clorus_function_call(invoke, with_self.as_ptr(), with_self.len() as i32)
+        }
         ValueTag::HashMap => match arg_count {
             1 => clorus_get(target, arg(0)),
             2 => clorus_get_or(target, arg(0), arg(1)),

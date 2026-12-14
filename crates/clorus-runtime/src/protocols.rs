@@ -1,7 +1,7 @@
 //! Protocols, as Clojure.
 //!
 //! An implementation is a function value registered under a method key
-//! (`"Protocol/method"`) and a type name. Calling a protocol method looks up
+//! (`"ns/Protocol/method"`) and a type name. Calling a protocol method looks up
 //! the implementation for the first argument's type, walking its type
 //! chain (`Long`, then `Number`, then `Object`), and calls it with all the
 //! arguments. A `reify` value carries its own implementations, which are
@@ -150,7 +150,7 @@ pub extern "C" fn clorus_protocol_extend(
     }
 }
 
-/// Call protocol method `key` ("Protocol/method") with the arguments in
+/// Call protocol method `key` ("ns/Protocol/method") with the arguments in
 /// `args` (a sequential collection); the first is the dispatch value.
 /// Borrows its arguments.
 #[no_mangle]
@@ -169,11 +169,11 @@ pub extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *
                     items.len() as i32,
                 ),
                 None => {
-                    let (protocol, method) = key.split_once('/').unwrap_or(("", key));
+                    let (protocol, method) = key.rsplit_once('/').unwrap_or(("", key));
                     let class = type_chain(instance)[0];
                     runtime_error(
                         &format!(
-                            "No implementation of method: :{method} of protocol: {protocol} found for class: {class}"
+                            "No implementation of method: :{method} of protocol: #'{protocol} found for class: {class}"
                         ),
                         Value::nil(),
                     )
@@ -259,15 +259,17 @@ pub extern "C" fn clorus_instance_of(type_name: *mut Value, val: *mut Value) -> 
 }
 
 /// A new type, as an empty instance of it: `kind` is `:record`, `:type` or
-/// `:reify`, `name` its qualified name, `fields` a vector of keywords and
-/// `methods` (reify only) a map of method key to function. Constructors
-/// merge field values into it. Borrows its arguments.
+/// `:reify`, `name` its qualified name, `fields` a vector of keywords,
+/// `methods` (reify only) a map of method key to function, and `invoke`
+/// the function calling an instance runs, or nil. Constructors merge field
+/// values into it. Borrows its arguments.
 #[no_mangle]
 pub extern "C" fn clorus_define_type(
     kind: *mut Value,
     name: *mut Value,
     fields: *mut Value,
     methods: *mut Value,
+    invoke: *mut Value,
 ) -> *mut Value {
     unsafe {
         let kind_name = (!kind.is_null() && (*kind).tag() == ValueTag::Keyword).then(|| (*kind).as_keyword());
@@ -287,13 +289,21 @@ pub extern "C" fn clorus_define_type(
             }
             clorus_release(field);
         }
-        let methods = if methods.is_null() || (*methods).tag() == ValueTag::Nil {
-            std::ptr::null_mut()
-        } else {
-            clorus_retain(methods);
-            methods
+        let owned = |val: *mut Value| {
+            if val.is_null() || (*val).tag() == ValueTag::Nil {
+                std::ptr::null_mut()
+            } else {
+                clorus_retain(val);
+                val
+            }
         };
-        let info = TypeInfo { name: name.to_string(), kind, fields: field_names, methods };
+        let info = TypeInfo {
+            name: name.to_string(),
+            kind,
+            fields: field_names,
+            methods: owned(methods),
+            invoke: owned(invoke),
+        };
         let map = ClorusHashMap::empty_typed(Some(Arc::new(info)));
         Value::from_ptr(ValueTag::HashMap, map as *mut u8)
     }

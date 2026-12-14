@@ -1,7 +1,7 @@
 use crate::value::{Value, ValueTag};
 use crate::vector::PersistentVector;
 use crate::list::PersistentList;
-use crate::map::{release_map, ClorusHashMap};
+use crate::map::ClorusHashMap;
 use crate::collections::{clorus_contains, clorus_get, clorus_nth};
 
 /// Remove a key from a map (dissoc)

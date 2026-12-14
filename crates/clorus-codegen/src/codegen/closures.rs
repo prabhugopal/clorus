@@ -274,69 +274,6 @@ impl<'ctx> CodeGen<'ctx> {
                 }
                 self.collect_free_vars(body, free_vars, seen, &new_bound);
             }
-            Expr::Defmulti {
-                dispatch_fn,
-                metadata,
-                ..
-            } => {
-                self.collect_free_vars(dispatch_fn, free_vars, seen, bound);
-                if let Some(pairs) = metadata {
-                    for (k, v) in pairs {
-                        self.collect_free_vars(k, free_vars, seen, bound);
-                        self.collect_free_vars(v, free_vars, seen, bound);
-                    }
-                }
-            }
-            Expr::Defmethod {
-                dispatch_value,
-                params,
-                body,
-                ..
-            } => {
-                self.collect_free_vars(dispatch_value, free_vars, seen, bound);
-                let mut new_bound = bound.clone();
-                for param in params {
-                    if let Pattern::Symbol(name) = param {
-                        new_bound.insert(name.clone());
-                    }
-                }
-                self.collect_free_vars(body, free_vars, seen, &new_bound);
-            }
-            Expr::PreferMethod {
-                preferred_dispatch,
-                over_dispatch,
-                ..
-            } => {
-                self.collect_free_vars(preferred_dispatch, free_vars, seen, bound);
-                self.collect_free_vars(over_dispatch, free_vars, seen, bound);
-            }
-            Expr::RemoveMethod { dispatch_value, .. } => {
-                self.collect_free_vars(dispatch_value, free_vars, seen, bound);
-            }
-            Expr::ExtendType { methods, .. } => {
-                for method in methods {
-                    let mut new_bound = bound.clone();
-                    for param in &method.params {
-                        if let Pattern::Symbol(name) = param {
-                            new_bound.insert(name.clone());
-                        }
-                    }
-                    self.collect_free_vars(&method.body, free_vars, seen, &new_bound);
-                }
-            }
-            Expr::Defrecord { protocols, .. } | Expr::Deftype { protocols, .. } => {
-                for (_protocol_name, methods) in protocols {
-                    for method in methods {
-                        let mut new_bound = bound.clone();
-                        for param in &method.params {
-                            if let Pattern::Symbol(name) = param {
-                                new_bound.insert(name.clone());
-                            }
-                        }
-                        self.collect_free_vars(&method.body, free_vars, seen, &new_bound);
-                    }
-                }
-            }
             // Quoted data is never evaluated as-is, so plain symbols inside it are
             // not variable references. Only `~unquote`/`~@unquote-splicing` forms
             // inside a syntax-quote are actually evaluated in the enclosing scope.
@@ -361,8 +298,15 @@ impl<'ctx> CodeGen<'ctx> {
             | Expr::Var { .. }
             | Expr::Use { .. }
             | Expr::Ns { .. }
-            | Expr::Require { .. }
-            | Expr::Defprotocol { .. } => {}
+            | Expr::Require { .. } => {}
+            // Lowered to plain forms before code generation (see
+            // clorus_syntax::protocols); compiling one is an error.
+            Expr::Defprotocol { .. }
+            | Expr::ExtendType { .. }
+            | Expr::Defrecord { .. }
+            | Expr::Deftype { .. }
+            | Expr::Defmulti { .. }
+            | Expr::Defmethod { .. } => {}
         }
     }
 

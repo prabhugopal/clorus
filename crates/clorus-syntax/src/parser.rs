@@ -11,6 +11,10 @@ pub struct Parser {
     tokens: Vec<Token>,
     position: usize,
     eof_token: Token,
+    /// The namespace being read, from the last `ns` form, and its aliases:
+    /// the reader resolves `::kw` and `::alias/kw` against them.
+    namespace: String,
+    aliases: std::collections::HashMap<String, String>,
 }
 
 impl Parser {
@@ -19,6 +23,24 @@ impl Parser {
             tokens,
             position: 0,
             eof_token: Token::Eof(Span::dummy()),
+            namespace: "user".to_string(),
+            aliases: std::collections::HashMap::new(),
+        }
+    }
+
+    /// The keyword a token's text names: `:a` is `a`; the auto-resolved
+    /// `::a` (lexed as `:a`) is `current-ns/a`, and `::alias/a` is
+    /// `aliased-ns/a`.
+    fn resolve_keyword(&self, text: &str) -> Result<String, String> {
+        let Some(auto) = text.strip_prefix(':') else {
+            return Ok(text.to_string());
+        };
+        match auto.split_once('/') {
+            None => Ok(format!("{}/{}", self.namespace, auto)),
+            Some((alias, name)) => match self.aliases.get(alias) {
+                Some(ns) => Ok(format!("{ns}/{name}")),
+                None => Err(format!("Invalid token: ::{auto} (no namespace alias {alias})")),
+            },
         }
     }
 
@@ -94,7 +116,7 @@ impl Parser {
             }
 
             Token::Keyword(k, _) => {
-                let keyword = k.clone();
+                let keyword = self.resolve_keyword(k)?;
                 self.advance();
                 Ok(Expr::Keyword(keyword))
             }
@@ -238,12 +260,14 @@ impl Parser {
                     Expr::Defmulti {
                         name,
                         dispatch_fn,
+                        options,
                         metadata: existing,
                     } => {
                         let merged = Self::merge_metadata(existing, metadata);
                         Ok(Expr::Defmulti {
                             name,
                             dispatch_fn,
+                            options,
                             metadata: Some(merged),
                         })
                     }
@@ -326,8 +350,6 @@ impl Parser {
                 "extend-type" => return self.parse_extend_type(),
                 "defmulti" => return self.parse_defmulti(),
                 "defmethod" => return self.parse_defmethod(),
-                "prefer-method" => return self.parse_prefer_method(),
-                "remove-method" => return self.parse_remove_method(),
                 "fn" => return self.parse_fn(),
                 "if" => return self.parse_if(),
                 "do" => return self.parse_do(),
@@ -1063,11 +1085,25 @@ impl Parser {
         // Parse dispatch function (can be any expression)
         let dispatch_fn = self.parse_expr()?;
 
+        // Options: :default value, :hierarchy ref.
+        let mut options = Vec::new();
+        while !matches!(self.current_token(), Token::RParen(_)) {
+            let option = match self.current_token() {
+                Token::Keyword(k, _) if k == "default" || k == "hierarchy" => k.clone(),
+                other => return Err(format!("defmulti options are :default and :hierarchy, found {other:?}")),
+            };
+            self.advance();
+            if matches!(self.current_token(), Token::RParen(_)) {
+                return Err(format!("defmulti option :{option} needs a value"));
+            }
+            options.push((option, self.parse_expr()?));
+        }
         self.expect(Token::RParen(Span::dummy()))?;
 
         Ok(Expr::Defmulti {
             name,
             dispatch_fn: Box::new(dispatch_fn),
+            options,
             metadata: if metadata.is_empty() {
                 None
             } else {
@@ -1095,82 +1131,13 @@ impl Parser {
         // Parse dispatch value (can be any expression - keyword, number, etc)
         let dispatch_value = self.parse_expr()?;
 
-        // Parse parameter vector
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err("defmethod requires a parameter vector [...]".to_string());
-        }
-        self.advance(); // consume [
-
-        let mut params = Vec::new();
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed parameter vector in defmethod".to_string());
-            }
-
-            // Use parse_pattern to support destructuring
-            params.push(self.parse_pattern()?);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-        // Body: any number of forms, evaluated as an implicit do.
-        let body = self.parse_body("defmethod")?; // consumes )
+        // The rest is an fn tail: ([params] body...) or arity clauses.
+        let method = self.parse_fn()?;
 
         Ok(Expr::Defmethod {
             name,
             dispatch_value: Box::new(dispatch_value),
-            params,
-            body: Box::new(body),
-        })
-    }
-
-    fn parse_prefer_method(&mut self) -> Result<Expr, String> {
-        // (prefer-method area :a :b)
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "prefer-method" {
-                self.advance();
-            }
-        }
-
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("prefer-method requires a multimethod name".to_string()),
-        };
-        self.advance();
-
-        let preferred_dispatch = self.parse_expr()?;
-        let over_dispatch = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        Ok(Expr::PreferMethod {
-            name,
-            preferred_dispatch: Box::new(preferred_dispatch),
-            over_dispatch: Box::new(over_dispatch),
-        })
-    }
-
-    fn parse_remove_method(&mut self) -> Result<Expr, String> {
-        // (remove-method area :dispatch)
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "remove-method" {
-                self.advance();
-            }
-        }
-
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("remove-method requires a multimethod name".to_string()),
-        };
-        self.advance();
-
-        let dispatch_value = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        Ok(Expr::RemoveMethod {
-            name,
-            dispatch_value: Box::new(dispatch_value),
+            method: Box::new(method),
         })
     }
 
@@ -2112,6 +2079,12 @@ impl Parser {
 
         self.expect(Token::RParen(Span::dummy()))?;
 
+        self.namespace = name.clone();
+        self.aliases = requires
+            .iter()
+            .filter_map(|spec| spec.alias.clone().map(|alias| (alias, spec.module.clone())))
+            .collect();
+
         Ok(Expr::Ns {
             name,
             requires,
@@ -2451,10 +2424,6 @@ impl Parser {
             Expr::Defmethod { .. } => {
                 // Don't recurse into defmethod for shorthand param collection
                 // Method bodies are handled separately
-            }
-
-            Expr::PreferMethod { .. } | Expr::RemoveMethod { .. } => {
-                // Don't recurse into multimethod preference/removal declarations
             }
 
             Expr::DefnMulti { .. } | Expr::FnMulti { .. } => {
@@ -3677,51 +3646,6 @@ mod tests {
                 }));
             }
             other => panic!("Expected defmulti, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_parse_prefer_method() {
-        let exprs = parse_str("(prefer-method area :square :rectangle)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        match &exprs[0] {
-            Expr::PreferMethod {
-                name,
-                preferred_dispatch,
-                over_dispatch,
-            } => {
-                assert_eq!(name, "area");
-                assert_eq!(
-                    preferred_dispatch.as_ref(),
-                    &Expr::Keyword("square".to_string())
-                );
-                assert_eq!(
-                    over_dispatch.as_ref(),
-                    &Expr::Keyword("rectangle".to_string())
-                );
-            }
-            other => panic!("Expected prefer-method, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_parse_remove_method() {
-        let exprs = parse_str("(remove-method area :square)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        match &exprs[0] {
-            Expr::RemoveMethod {
-                name,
-                dispatch_value,
-            } => {
-                assert_eq!(name, "area");
-                assert_eq!(
-                    dispatch_value.as_ref(),
-                    &Expr::Keyword("square".to_string())
-                );
-            }
-            other => panic!("Expected remove-method, got {:?}", other),
         }
     }
 

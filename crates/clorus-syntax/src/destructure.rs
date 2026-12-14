@@ -451,10 +451,6 @@ pub fn lower(expr: Expr) -> Expr {
         Expr::FnMulti { arities } => {
             Expr::FnMulti { arities: arities.into_iter().map(lower_arity).collect() }
         }
-        Expr::Defmethod { name, dispatch_value, params, body } => {
-            let (params, body) = lower_params(params, *body);
-            Expr::Defmethod { name, dispatch_value: lower_box(dispatch_value), params, body }
-        }
         // Protocols become plain definitions and runtime calls.
         Expr::Defprotocol { name, methods } => lower(protocols::defprotocol(&name, &methods)),
         Expr::Defrecord { name, fields, protocols: impls } => Expr::Do {
@@ -489,18 +485,12 @@ pub fn lower(expr: Expr) -> Expr {
             bindings: bindings.into_iter().map(|(name, init)| (name, lower_box(init))).collect(),
             body: lower_box(body),
         },
-        Expr::Defmulti { name, dispatch_fn, metadata } => Expr::Defmulti {
-            name,
-            dispatch_fn: lower_box(dispatch_fn),
-            metadata: lower_meta(metadata),
-        },
-        Expr::PreferMethod { name, preferred_dispatch, over_dispatch } => Expr::PreferMethod {
-            name,
-            preferred_dispatch: lower_box(preferred_dispatch),
-            over_dispatch: lower_box(over_dispatch),
-        },
-        Expr::RemoveMethod { name, dispatch_value } => {
-            Expr::RemoveMethod { name, dispatch_value: lower_box(dispatch_value) }
+        // Multimethods are MultiFn values (see protocols::defmulti).
+        Expr::Defmulti { name, dispatch_fn, options, metadata } => {
+            lower(protocols::defmulti(&name, *dispatch_fn, options, metadata))
+        }
+        Expr::Defmethod { name, dispatch_value, method } => {
+            lower(protocols::defmethod(&name, *dispatch_value, *method))
         }
         Expr::Try { body, catch_clauses, finally_block } => Expr::Try {
             body: lower_box(body),

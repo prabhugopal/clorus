@@ -79,7 +79,7 @@
   (assert-eq "class of nil" (class nil) nil)
   (assert-eq "type of a record" (= (type (->Sq 1)) Sq) true)
   (assert-eq "assoc keeps the record" (:w (assoc (->Sq 1) :w 4)) 4)
-  (assert-eq "missing implementation raises" (caught #(area "nope")) "No implementation of method: :area of protocol: Shape found for class: String")
+  (assert-eq "missing implementation raises" (caught #(area "nope")) "No implementation of method: :area of protocol: #'tests.language.test-protocols-clojure/Shape found for class: String")
   (assert-eq "record prints with its type" (pr-str (->P 1 2)) "#tests.language.test_protocols_clojure.P{:a 1, :b 2}")
   (assert-eq "record keys are its fields" (sort (keys (->P 1 2))) '(:a :b))
   (assert-eq "record count" (count (->P 1 2)) 2)

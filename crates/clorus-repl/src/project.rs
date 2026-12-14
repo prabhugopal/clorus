@@ -20,12 +20,16 @@ pub struct Package {
 pub struct Build {
     #[serde(default = "default_entry")]
     pub entry: String,
+    /// Source directories, as in the CLI manifest.
+    #[serde(default)]
+    pub src: Vec<String>,
 }
 
 impl Default for Build {
     fn default() -> Self {
         Build {
             entry: default_entry(),
+            src: Vec::new(),
         }
     }
 }
@@ -35,6 +39,15 @@ fn default_entry() -> String {
 }
 
 impl ProjectConfig {
+    /// The directories project namespaces are loaded from.
+    pub fn source_dirs(&self) -> Vec<String> {
+        if self.build.src.is_empty() {
+            clorus::toolchain::DEFAULT_SOURCE_DIRS.iter().map(|d| d.to_string()).collect()
+        } else {
+            self.build.src.clone()
+        }
+    }
+
     /// Try to load project config from current directory
     /// Returns None if not in a project directory
     pub fn load() -> Option<Self> {

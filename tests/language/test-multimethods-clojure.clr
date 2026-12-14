@@ -1,0 +1,70 @@
+;; Multimethods, as Clojure's MultiFn. Expected values were produced by JVM
+;; Clojure 1.12.
+
+(ns tests.language.test-multimethods-clojure)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defmulti area :shape)
+(defmethod area :square [s] (* (:w s) (:w s)))
+(defmethod area :circle [s] (* 3 (:r s) (:r s)))
+(defmethod area :default [s] :unknown)
+
+(defmulti collide (fn [a b] [(:k a) (:k b)]))
+(defmethod collide [:ship :rock] [a b] "boom")
+(defmethod collide :default [a b] "pass")
+
+(derive ::dog ::animal)
+(defmulti speak :kind)
+(defmethod speak ::animal [x] "some sound")
+(defmethod speak :default [x] "silence")
+
+(defmulti greet (fn [x & _] (class x)))
+(defmethod greet String [x & more] (str "hi " x (count more)))
+(defmethod greet Long [x & _] (str "num " x))
+
+(defmulti late identity)
+(defn call-late [x] (late x))
+(defmethod late 1 [x] "one")
+
+(defmulti arity2 (fn [x y] x))
+(defmethod arity2 :a [x y] [x y])
+
+;; prefer-method breaks a tie between two isa? matches.
+(derive ::square ::shape)
+(derive ::square ::polygon)
+(defmulti describe identity)
+(defmethod describe ::shape [_] :shape)
+(defmethod describe ::polygon [_] :polygon)
+
+(defn -main [& _]
+  (assert-eq "keyword dispatch" (area {:shape :square :w 3}) 9)
+  (assert-eq "second method" (area {:shape :circle :r 2}) 12)
+  (assert-eq "default method" (area {:shape :hex}) :unknown)
+  (assert-eq "multimethod as a value" (map area [{:shape :square :w 1} {:shape :tri}]) '(1 :unknown))
+  (assert-eq "vector dispatch value" (collide {:k :ship} {:k :rock}) "boom")
+  (assert-eq "vector default" (collide {:k :rock} {:k :ship}) "pass")
+  (assert-eq "hierarchy dispatch" (speak {:kind ::dog}) "some sound")
+  (assert-eq "no isa match uses default" (speak {:kind :cat}) "silence")
+  (assert-eq "class dispatch, variadic method" (greet "bob" 1 2) "hi bob2")
+  (assert-eq "class dispatch on a long" (greet 5) "num 5")
+  (assert-eq "method added after the call site" (call-late 1) "one")
+  (assert-eq "two-argument dispatch" (arity2 :a 2) [:a 2])
+  (assert-eq "methods" (contains? (methods area) :circle) true)
+  (assert-eq "get-method" (some? (get-method area :square)) true)
+  (assert-eq "get-method falls back to default" (nil? (get-method collide [:x :y])) false)
+  (assert-eq "no method raises" (try (late 2) (catch Exception e (ex-message e))) "No method in multimethod 'late' for dispatch value: 2")
+  (assert-eq "ambiguous isa? matches raise"
+             (try (describe ::square) (catch Exception e :ambiguous)) :ambiguous)
+  (prefer-method describe ::polygon ::shape)
+  (assert-eq "prefer-method decides" (describe ::square) :polygon)
+  (assert-eq "prefers" (prefers describe) {::polygon #{::shape}})
+  (remove-method area :circle)
+  (assert-eq "remove-method" (area {:shape :circle :r 2}) :unknown)
+  (assert-eq "defmethod returns the multimethod" (= area (defmethod area :tri [_] 3)) true)
+  ;; JVM Clojure's (str (class area)) adds a "class " prefix.
+  (assert-eq "class of a multimethod" (str (class area)) "clojure.lang.MultiFn")
+  "PASS")

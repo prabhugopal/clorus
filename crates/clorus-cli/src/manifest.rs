@@ -403,6 +403,16 @@ fn default_true() -> bool {
 }
 
 impl Manifest {
+    /// The directories project namespaces are loaded from: `build.src`, or
+    /// the default.
+    pub fn source_dirs(&self) -> Vec<String> {
+        if self.build.src.is_empty() {
+            clorus::toolchain::DEFAULT_SOURCE_DIRS.iter().map(|d| d.to_string()).collect()
+        } else {
+            self.build.src.clone()
+        }
+    }
+
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Failed to read Clorus.toml: {}", e))?;

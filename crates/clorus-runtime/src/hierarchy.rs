@@ -158,6 +158,22 @@ pub extern "C" fn clorus_isa(child: *mut Value, parent: *mut Value) -> bool {
             return true;
         }
 
+        // Vectors are related element by element, as in Clojure:
+        // (isa? [::dog ::cat] [::animal ::animal]).
+        if (*child).tag() == ValueTag::Vector && (*parent).tag() == ValueTag::Vector {
+            let count = crate::collections::clorus_count(child);
+            if count != crate::collections::clorus_count(parent) {
+                return false;
+            }
+            return (0..count).all(|i| {
+                let (c, p) = (crate::collections::clorus_nth(child, i), crate::collections::clorus_nth(parent, i));
+                let related = clorus_isa(c, p);
+                clorus_release(c);
+                clorus_release(p);
+                related
+            });
+        }
+
         let Some(child_key) = value_key(child) else { return false; };
         let Some(parent_key) = value_key(parent) else { return false; };
         let store = hierarchy_store().lock().expect("hierarchy mutex poisoned");

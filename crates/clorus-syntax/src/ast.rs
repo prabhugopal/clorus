@@ -284,32 +284,18 @@ pub enum Expr {
     Defmulti {
         name: String,          // Multimethod name, e.g., "area"
         dispatch_fn: Box<Expr>, // Dispatch function, e.g., :type or (fn [x] (:type x))
+        /// `:default` and `:hierarchy` options, as written.
+        options: Vec<(String, Expr)>,
         metadata: Option<Vec<(Expr, Expr)>>,
     },
 
-    /// Method implementation for a multimethod
-    /// (defmethod area :circle [shape] (* 3.14 (* (:radius shape) (:radius shape))))
+    /// Method implementation for a multimethod:
+    /// (defmethod area :circle [shape] ...) or with several arities.
     Defmethod {
         name: String,              // Multimethod name, e.g., "area"
         dispatch_value: Box<Expr>, // Dispatch value, e.g., :circle
-        params: Vec<Pattern>,      // Parameters
-        body: Box<Expr>,           // Implementation body
-    },
-
-    /// Multimethod preference declaration
-    /// (prefer-method area :square :rectangle)
-    /// Declares that :square should win over :rectangle when both match.
-    PreferMethod {
-        name: String,
-        preferred_dispatch: Box<Expr>,
-        over_dispatch: Box<Expr>,
-    },
-
-    /// Remove a dispatch value implementation from a multimethod
-    /// (remove-method area :circle)
-    RemoveMethod {
-        name: String,
-        dispatch_value: Box<Expr>,
+        /// The method, an `Fn` or `FnMulti`.
+        method: Box<Expr>,
     },
 
     /// Try/Catch/Finally: (try body (catch type var handler) (finally cleanup))
