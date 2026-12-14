@@ -264,7 +264,7 @@ impl Parser {
                 let mut metadata = Vec::new();
                 while matches!(self.current_token(), Token::Meta(_)) {
                     self.advance(); // consume ^
-                    metadata.extend(self.parse_metadata_form()?);
+                    Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
                 }
 
                 let target = self.parse_expr()?;
@@ -412,6 +412,7 @@ impl Parser {
                 "do" => return self.parse_do(),
                 "dosync" => return self.parse_dosync(),
                 "quote" => return self.parse_quote(),
+                "var" => return self.parse_var(),
                 "use" => return self.parse_use(),
                 "loop" => return self.parse_loop(),
                 "recur" => return self.parse_recur(),
@@ -1596,7 +1597,7 @@ impl Parser {
         let mut metadata = Vec::new();
         while matches!(self.current_token(), Token::Meta(_)) {
             self.advance(); // consume ^
-            metadata.extend(self.parse_metadata_form()?);
+            Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
         }
 
         // Get variable name
@@ -1638,7 +1639,8 @@ impl Parser {
                     expr: Box::new(Expr::Symbol(s)),
                 },
             )]),
-            Expr::String(s) => Ok(vec![(Expr::Keyword("doc".to_string()), Expr::String(s))]),
+            // As Clojure: ^"T" is {:tag "T"}.
+            Expr::String(s) => Ok(vec![(Expr::Keyword("tag".to_string()), Expr::String(s))]),
             Expr::Map(entries) => Ok(entries),
             _ => Err("metadata form must be keyword, symbol, string, or map".to_string()),
         }
@@ -1731,6 +1733,27 @@ impl Parser {
         }
 
         Ok(Expr::Dosync { exprs })
+    }
+
+    /// Add the entries of a `^meta` read after (inside) the ones already
+    /// collected: as Clojure, an outer key is kept, so the leftmost `^` wins.
+    fn add_outer_metadata(metadata: &mut Vec<(Expr, Expr)>, inner: Vec<(Expr, Expr)>) {
+        for (key, value) in inner {
+            if !metadata.iter().any(|(existing, _)| *existing == key) {
+                metadata.push((key, value));
+            }
+        }
+    }
+
+    /// `(var x)`, the long form of `#'x`.
+    fn parse_var(&mut self) -> Result<Expr, String> {
+        self.advance(); // var
+        let name = match self.parse_expr()? {
+            Expr::Symbol(name) => name,
+            other => return Err(format!("var requires a symbol, got {other:?}")),
+        };
+        self.expect(Token::RParen(Span::dummy()))?;
+        Ok(Expr::Var { name })
     }
 
     fn parse_quote(&mut self) -> Result<Expr, String> {
@@ -3588,9 +3611,10 @@ mod tests {
                     .iter()
                     .any(|(k, v)| *k == Expr::Keyword("dynamic".to_string())
                         && *v == Expr::Bool(true)));
+                // As Clojure: ^"T" is {:tag "T"}.
                 assert!(meta
                     .iter()
-                    .any(|(k, v)| *k == Expr::Keyword("doc".to_string())
+                    .any(|(k, v)| *k == Expr::Keyword("tag".to_string())
                         && *v == Expr::String("doc".to_string())));
             }
             other => panic!("Expected def, got {:?}", other),
@@ -3648,14 +3672,13 @@ mod tests {
                 assert_eq!(args.len(), 2);
                 match &args[1] {
                     Expr::Map(entries) => {
-                        assert!(entries.iter().any(|(k, v)| {
-                            *k == Expr::Keyword("tag".to_string())
-                                && *v == Expr::String("A".to_string())
-                        }));
-                        assert!(entries.iter().any(|(k, v)| {
-                            *k == Expr::Keyword("tag".to_string())
-                                && *v == Expr::String("B".to_string())
-                        }));
+                        // As Clojure: the outer (leftmost) :tag wins.
+                        let tags: Vec<_> = entries
+                            .iter()
+                            .filter(|(k, _)| *k == Expr::Keyword("tag".to_string()))
+                            .collect();
+                        assert_eq!(tags.len(), 1);
+                        assert_eq!(tags[0].1, Expr::String("A".to_string()));
                         assert!(entries.iter().any(|(k, v)| {
                             *k == Expr::Keyword("private".to_string()) && *v == Expr::Bool(true)
                         }));

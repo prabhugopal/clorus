@@ -3674,13 +3674,13 @@ impl<'ctx> CodeGen<'ctx> {
                     return self.compile_core_call(func, args);
                 }
 
-
-
-                // Handle arithmetic operators (can come from macro expansion)
-                if let Some((binary, variadic)) = Self::numeric_op(func) {
+                // Arithmetic, bare or core-qualified as syntax-quote writes
+                // it (`clorus.core/+`), compiles inline.
+                let operator = func.strip_prefix("clorus.core/").unwrap_or(func);
+                if let Some((binary, variadic)) = Self::numeric_op(operator) {
                     return self.compile_numeric_op(binary, variadic, args);
                 }
-                if func == "mod" {
+                if operator == "mod" {
                     return self.compile_mod(args);
                 }
 

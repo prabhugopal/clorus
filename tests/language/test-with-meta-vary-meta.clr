@@ -5,7 +5,7 @@
     true
     (throw (str "assert failed: " label " actual=" actual " expected=" expected))))
 
-(def ^"doc0" *cfg* 100)
+(def ^{:doc "doc0"} *cfg* 100)
 
 (defn add-doc-suffix [m suffix]
   (assoc m :doc (str (:doc m) suffix)))

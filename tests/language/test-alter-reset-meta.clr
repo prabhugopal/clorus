@@ -5,7 +5,7 @@
     true
     (throw (str "assert failed: " label " actual=" actual " expected=" expected))))
 
-(def ^"d0" *m* 1)
+(def ^{:doc "d0"} *m* 1)
 
 (defn add-meta-kv [m k v]
   (assoc m k v))

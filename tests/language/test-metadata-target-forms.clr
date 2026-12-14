@@ -16,7 +16,7 @@
     (let [v ^String [1 2]]
       (assert-eq "vector tag symbol" (:tag (meta v)) 'String))
 
-    (let [m ^"docstr" {:a 1}]
+    (let [m ^{:doc "docstr"} {:a 1}]
       (assert-eq "map doc metadata" (:doc (meta m)) "docstr")
       (assert-eq "map value intact" (:a m) 1))
 

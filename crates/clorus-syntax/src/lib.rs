@@ -14,6 +14,7 @@ pub mod parser;
 pub mod macros;
 pub mod destructure;
 pub mod protocols;
+pub mod reader;
 
 // Re-export main types
 pub use ast::{Expr, RequireSpec, RustImport, Pattern};

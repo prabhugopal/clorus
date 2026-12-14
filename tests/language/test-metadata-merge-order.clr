@@ -9,9 +9,10 @@
   (do
     (println "Testing metadata merge order...")
 
-    ;; Reader metadata should merge left-to-right with rightmost winning.
+    ;; Stacked reader metadata merges as Clojure's: the leftmost (outer)
+    ;; key wins.
     (let [v ^{:tag "A"} ^{:tag "B" :doc "d1"} [1]]
-      (assert-eq "reader rightmost tag wins" (:tag (meta v)) "B")
+      (assert-eq "reader leftmost tag wins" (:tag (meta v)) "A")
       (assert-eq "reader doc preserved" (:doc (meta v)) "d1"))
 
     ;; Reader metadata wrapped around explicit with-meta should apply last.

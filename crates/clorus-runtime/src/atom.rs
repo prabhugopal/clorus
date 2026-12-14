@@ -175,6 +175,11 @@ pub extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
             return crate::agent::clorus_agent_deref(atom_val);
         }
 
+        // A var derefs to its current value (its binding, else its root).
+        if tag == ValueTag::Var {
+            return crate::var::clorus_deref_var_value(atom_val);
+        }
+
         if let Some(d) = crate::deferred::deferred_of(atom_val) {
             return match crate::deferred::deref(d, None) {
                 Ok(Some(v)) => v,

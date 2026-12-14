@@ -5,7 +5,7 @@
     true
     (throw (str "assert failed: " label " actual=" actual " expected=" expected))))
 
-(def ^:dynamic ^"stream doc" *stream* 42)
+(def ^:dynamic ^{:doc "stream doc"} *stream* 42)
 
 (defn -main []
   (do

@@ -1,0 +1,853 @@
+//! The reader: source text to data forms, as Clojure's `LispReader`.
+//!
+//! Reading is separate from analysis, as in Clojure: macros receive and
+//! return these forms, and only the fully expanded form is analyzed into the
+//! AST (`Form::to_tokens` feeds the forms to the parser). Every reader macro
+//! is resolved here:
+//!
+//! - `'x` is `(quote x)`, `@x` is `(clojure.core/deref x)`, `#'x` is
+//!   `(var x)`, `#(...)` is `(fn* [p1 ...] (...))`.
+//! - `` `x `` is expanded into the code that builds `x`, with each symbol
+//!   qualified through the [`Resolve`] given to the reader and each `name#`
+//!   replaced by one fresh symbol per syntax-quote.
+//! - `#?(...)` and `#?@(...)` select the `:clorus` (else `:default`) branch,
+//!   `#_` discards a form, `^meta` attaches metadata.
+
+use crate::lexer::{Lexer, Span, Token};
+use std::collections::HashMap;
+
+/// A form as read: the data a macro receives and returns.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Form {
+    Nil,
+    Bool(bool),
+    Long(i64),
+    Double(f64),
+    String(String),
+    Char(char),
+    /// `#"..."`, a regex pattern.
+    Regex(String),
+    Symbol(String),
+    /// A keyword without its leading `:`; `::k` is already resolved.
+    Keyword(String),
+    List(Vec<Form>),
+    Vector(Vec<Form>),
+    Map(Vec<(Form, Form)>),
+    Set(Vec<Form>),
+    /// A form with reader metadata (`^{:tag T} x`, `^:private x`).
+    Meta { meta: Box<Form>, form: Box<Form> },
+    /// `#tag form`, for a tag the reader has no data reader for.
+    Tagged { tag: String, form: Box<Form> },
+}
+
+/// What the reader needs from the namespace being read.
+pub trait Resolve {
+    /// The namespace being read: `::k` and syntax-quoted symbols belong to it.
+    fn namespace(&self) -> String;
+    /// The namespace an alias names, if it is one.
+    fn alias(&self, alias: &str) -> Option<String>;
+    /// The fully qualified name an unqualified symbol refers to, as
+    /// syntax-quote qualifies it: a var defined in or referred into the
+    /// namespace, or a core var. `None` means the namespace's own (as
+    /// Clojure qualifies an unknown symbol with the current namespace).
+    fn resolve(&self, symbol: &str) -> Option<String>;
+}
+
+/// The namespace a file is in and the aliases it has made, followed as its
+/// forms are read (`ns`, `require`), for resolving `::k` and `alias/x`.
+/// Symbols it does not resolve; a loader that knows the namespace's vars
+/// wraps it.
+#[derive(Debug)]
+pub struct FileNamespace {
+    state: std::cell::RefCell<(String, HashMap<String, String>)>,
+}
+
+impl Default for FileNamespace {
+    fn default() -> Self {
+        FileNamespace { state: std::cell::RefCell::new(("user".to_string(), HashMap::new())) }
+    }
+}
+
+impl FileNamespace {
+    /// Take note of a form just read: `(ns name (:require ...))` enters the
+    /// namespace, and its `:as` clauses and `(require '[m :as a])` add aliases.
+    pub fn observe(&self, form: &Form) {
+        let Form::List(items) = form else { return };
+        let mut state = self.state.borrow_mut();
+        match items.as_slice() {
+            [Form::Symbol(head), Form::Symbol(name), clauses @ ..] if head == "ns" => {
+                state.0 = crate::parser::canonical_namespace(name);
+                state.1.clear();
+                for clause in clauses {
+                    if let Form::List(clause) = clause {
+                        if matches!(clause.first(), Some(Form::Keyword(k)) if k == "require") {
+                            clause[1..].iter().for_each(|spec| add_alias(&mut state.1, spec));
+                        }
+                    }
+                }
+            }
+            [Form::Symbol(head), specs @ ..] if head == "require" => {
+                for spec in specs {
+                    match spec {
+                        Form::List(quoted) if matches!(quoted.first(), Some(Form::Symbol(q)) if q == "quote") => {
+                            quoted[1..].iter().for_each(|spec| add_alias(&mut state.1, spec))
+                        }
+                        other => add_alias(&mut state.1, other),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn add_alias(aliases: &mut HashMap<String, String>, spec: &Form) {
+    let Form::Vector(parts) = spec else { return };
+    let Some(Form::Symbol(module)) = parts.first() else { return };
+    for pair in parts[1..].windows(2) {
+        if let [Form::Keyword(k), Form::Symbol(alias)] = pair {
+            if k == "as" {
+                aliases.insert(alias.clone(), crate::parser::canonical_namespace(module));
+            }
+        }
+    }
+}
+
+impl Resolve for FileNamespace {
+    fn namespace(&self) -> String {
+        self.state.borrow().0.clone()
+    }
+    fn alias(&self, alias: &str) -> Option<String> {
+        self.state.borrow().1.get(alias).cloned()
+    }
+    fn resolve(&self, _symbol: &str) -> Option<String> {
+        None
+    }
+}
+
+/// The special forms: syntax-quote leaves them unqualified.
+pub const SPECIAL_FORMS: &[&str] = &[
+    "def", "if", "do", "let*", "loop*", "fn*", "quote", "var", "recur", "throw", "try", "catch",
+    "finally", "new", "set!", "letfn*", "case*", "deftype*", "reify*", "import*", "monitor-enter",
+    "monitor-exit", "&", ".",
+];
+
+/// The features `#?` selects, in order of preference after `:default`.
+pub const READER_FEATURES: &[&str] = &["clorus"];
+
+const CORE: &str = "clojure.core";
+
+/// Forms the analyzer knows by their bare name: special forms, and the
+/// macros it still expands itself. A list headed by one of them qualified
+/// with the core namespace (as syntax-quote writes them) is analyzed as the
+/// bare form; core functions keep their qualified names, which the compiler
+/// resolves to the core definition whatever a local shadows.
+const ANALYZED_FORMS: &[&str] = &[
+    "ns", "require", "declare", "let", "letfn", "def", "defn", "defn-", "defonce", "defmacro",
+    "defrecord", "deftype", "defprotocol", "extend-type", "extend-protocol", "reify", "defmulti",
+    "defmethod", "fn", "if", "do", "dosync", "quote", "use", "loop", "recur", "binding", "try",
+    "throw", "set!", "->", "->>", "and", "or", "as->", "assert", "case", "comment", "cond", "cond->",
+    "cond->>", "condp", "doseq", "dotimes", "doto", "for", "if-let", "if-not", "if-some", "lazy-seq",
+    "macroexpand", "macroexpand-1", "some->", "some->>", "when", "when-first", "when-let",
+    "when-not", "when-some", "while", "with-open",
+];
+
+/// The bare name the analyzer knows a list head by, if it is one of
+/// [`ANALYZED_FORMS`] or a starred special form (`fn*` is `fn`).
+fn analyzed_head(symbol: &str) -> Option<&str> {
+    let name = ["clojure.core/", "clorus.core/"]
+        .iter()
+        .find_map(|prefix| symbol.strip_prefix(prefix))
+        .unwrap_or(symbol);
+    let name = match name {
+        "fn*" => "fn",
+        "let*" => "let",
+        "loop*" => "loop",
+        "letfn*" => "letfn",
+        other => other,
+    };
+    ANALYZED_FORMS.contains(&name).then_some(name)
+}
+
+/// Read every top-level form of `source`.
+pub fn read_all(source: &str, resolver: &dyn Resolve) -> Result<Vec<Form>, String> {
+    let tokens = Lexer::new(source).tokenize()?;
+    let mut reader = Reader::new(tokens, resolver);
+    let mut forms = Vec::new();
+    while let Some(form) = reader.read_top()? {
+        forms.push(form);
+    }
+    Ok(forms)
+}
+
+pub struct Reader<'r> {
+    tokens: Vec<Token>,
+    position: usize,
+    resolver: &'r dyn Resolve,
+    /// Nesting depth of unselected reader-conditional branches: forms read
+    /// there are discarded, so tags and `::k` in them are not resolved.
+    unselected: usize,
+    /// Inside `#(...)`: the `%` parameters seen.
+    fn_params: Option<FnParams>,
+}
+
+#[derive(Default)]
+struct FnParams {
+    max: usize,
+    rest: bool,
+    names: HashMap<usize, String>,
+    rest_name: Option<String>,
+}
+
+impl<'r> Reader<'r> {
+    pub fn new(tokens: Vec<Token>, resolver: &'r dyn Resolve) -> Self {
+        Reader { tokens, position: 0, resolver, unselected: 0, fn_params: None }
+    }
+
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.position).filter(|t| !matches!(t, Token::Eof(_)))
+    }
+
+    fn next(&mut self) -> Result<Token, String> {
+        let token = self.peek().cloned().ok_or("EOF while reading")?;
+        self.position += 1;
+        Ok(token)
+    }
+
+    /// The next top-level form, or `None` at the end of input.
+    pub fn read_top(&mut self) -> Result<Option<Form>, String> {
+        loop {
+            if self.peek().is_none() {
+                return Ok(None);
+            }
+            match self.read_one()? {
+                Read::Form(form) => return Ok(Some(form)),
+                Read::Nothing => continue,
+                Read::Splice(_) => return Err("Reader conditional splicing not allowed at the top level".into()),
+            }
+        }
+    }
+
+    /// The next form; a discarded one or an empty conditional reads the one after it.
+    fn read(&mut self) -> Result<Form, String> {
+        loop {
+            match self.read_one()? {
+                Read::Form(form) => return Ok(form),
+                Read::Nothing => continue,
+                Read::Splice(_) => return Err("Reader conditional splicing is only allowed inside a collection".into()),
+            }
+        }
+    }
+
+    /// The forms up to the closing delimiter, splicing `#?@`.
+    fn read_until(&mut self, close: fn(&Token) -> bool, what: &str) -> Result<Vec<Form>, String> {
+        let mut forms = Vec::new();
+        loop {
+            match self.peek() {
+                None => return Err(format!("EOF while reading {what}")),
+                Some(t) if close(t) => {
+                    self.position += 1;
+                    return Ok(forms);
+                }
+                _ => match self.read_one()? {
+                    Read::Form(form) => forms.push(form),
+                    Read::Nothing => {}
+                    Read::Splice(items) => forms.extend(items),
+                },
+            }
+        }
+    }
+
+    fn read_one(&mut self) -> Result<Read, String> {
+        let token = self.next()?;
+        let form = match token {
+            Token::Nil(_) => Form::Nil,
+            Token::Bool(b, _) => Form::Bool(b),
+            Token::Long(n, _) => Form::Long(n),
+            Token::Double(d, _) => Form::Double(d),
+            Token::String(s, _) => Form::String(s),
+            Token::Char(c, _) => Form::Char(c),
+            Token::Regex(s, _) => Form::Regex(s),
+            Token::Symbol(s, _) => self.symbol(s)?,
+            Token::Keyword(k, _) => Form::Keyword(self.keyword(&k)?),
+            Token::LParen(_) => Form::List(self.read_until(|t| matches!(t, Token::RParen(_)), "a list")?),
+            Token::LBracket(_) => Form::Vector(self.read_until(|t| matches!(t, Token::RBracket(_)), "a vector")?),
+            Token::HashSetStart(_) => Form::Set(self.read_until(|t| matches!(t, Token::RBrace(_)), "a set")?),
+            Token::LBrace(_) => {
+                let items = self.read_until(|t| matches!(t, Token::RBrace(_)), "a map")?;
+                if items.len() % 2 != 0 {
+                    return Err("Map literal must contain an even number of forms".into());
+                }
+                let mut entries = Vec::with_capacity(items.len() / 2);
+                let mut items = items.into_iter();
+                while let (Some(k), Some(v)) = (items.next(), items.next()) {
+                    entries.push((k, v));
+                }
+                Form::Map(entries)
+            }
+            Token::RParen(_) | Token::RBracket(_) | Token::RBrace(_) => {
+                return Err(format!("Unmatched delimiter: {}", delimiter(&token)))
+            }
+            Token::Quote(_) => list(vec![sym("quote"), self.read()?]),
+            Token::Deref(_) => list(vec![sym(&format!("{CORE}/deref")), self.read()?]),
+            Token::VarQuote(_) => list(vec![sym("var"), self.read()?]),
+            Token::Unquote(_) => list(vec![sym(&format!("{CORE}/unquote")), self.read()?]),
+            Token::UnquoteSplicing(_) => list(vec![sym(&format!("{CORE}/unquote-splicing")), self.read()?]),
+            Token::SyntaxQuote(_) => {
+                let form = self.read()?;
+                let mut gensyms = HashMap::new();
+                self.syntax_quote(&form, &mut gensyms)?
+            }
+            Token::Meta(_) => {
+                let meta = match self.read()? {
+                    Form::Keyword(k) => Form::Map(vec![(Form::Keyword(k), Form::Bool(true))]),
+                    tag @ (Form::Symbol(_) | Form::String(_)) => Form::Map(vec![(Form::Keyword("tag".into()), tag)]),
+                    map @ Form::Map(_) => map,
+                    _ => return Err("Metadata must be Symbol, Keyword, String or Map".into()),
+                };
+                let form = self.read()?;
+                match form {
+                    Form::Meta { meta: inner, form } => Form::Meta { meta: Box::new(merge_meta(meta, *inner)), form },
+                    form => Form::Meta { meta: Box::new(meta), form: Box::new(form) },
+                }
+            }
+            Token::ShorthandFnStart(_) => self.shorthand_fn()?,
+            Token::ReaderDiscard(_) => {
+                self.unselected += 1;
+                let discarded = self.read();
+                self.unselected -= 1;
+                discarded?;
+                return Ok(Read::Nothing);
+            }
+            Token::ReaderCond(_) => return self.conditional(false),
+            Token::ReaderCondSplice(_) => return self.conditional(true),
+            Token::Tag(tag, _) => {
+                let form = self.read()?;
+                if self.unselected > 0 {
+                    Form::Nil
+                } else {
+                    Form::Tagged { tag, form: Box::new(form) }
+                }
+            }
+            Token::Eof(_) => return Err("EOF while reading".into()),
+        };
+        Ok(Read::Form(form))
+    }
+
+    fn symbol(&mut self, s: String) -> Result<Form, String> {
+        if let Some(params) = self.fn_params.as_mut() {
+            if let Some(index) = shorthand_param(&s) {
+                let name = match index {
+                    ShorthandParam::Rest => {
+                        params.rest = true;
+                        params.rest_name.get_or_insert_with(|| fresh("rest")).clone()
+                    }
+                    ShorthandParam::Index(n) => {
+                        params.max = params.max.max(n);
+                        params.names.entry(n).or_insert_with(|| fresh(&format!("p{n}"))).clone()
+                    }
+                };
+                return Ok(Form::Symbol(name));
+            }
+        }
+        Ok(Form::Symbol(crate::parser::canonical_symbol(&s)))
+    }
+
+    fn keyword(&self, text: &str) -> Result<String, String> {
+        let Some(auto) = text.strip_prefix(':') else {
+            return Ok(text.to_string());
+        };
+        if self.unselected > 0 {
+            return Ok(auto.to_string());
+        }
+        match auto.split_once('/') {
+            None => Ok(format!("{}/{}", self.resolver.namespace(), auto)),
+            Some((alias, name)) => match self.resolver.alias(alias) {
+                Some(ns) => Ok(format!("{ns}/{name}")),
+                None => Err(format!("Invalid token: ::{auto} (no namespace alias {alias})")),
+            },
+        }
+    }
+
+    /// `#(...)`: `(fn* [p1 p2 & rest] (...))`, `%` being `%1`.
+    fn shorthand_fn(&mut self) -> Result<Form, String> {
+        if self.fn_params.is_some() {
+            return Err("Nested #()s are not allowed".into());
+        }
+        self.fn_params = Some(FnParams::default());
+        let body = self.read_until(|t| matches!(t, Token::RParen(_)), "#()");
+        let params = self.fn_params.take().expect("set above");
+        let body = body?;
+        let mut vector: Vec<Form> = (1..=params.max)
+            .map(|n| Form::Symbol(params.names.get(&n).cloned().unwrap_or_else(|| fresh(&format!("p{n}")))))
+            .collect();
+        if params.rest {
+            vector.push(sym("&"));
+            vector.push(Form::Symbol(params.rest_name.expect("rest seen")));
+        }
+        Ok(list(vec![sym("fn*"), Form::Vector(vector), Form::List(body)]))
+    }
+
+    fn conditional(&mut self, splice: bool) -> Result<Read, String> {
+        if !matches!(self.next()?, Token::LParen(_)) {
+            return Err("read-cond body must be a list".into());
+        }
+        let mut chosen = None;
+        loop {
+            match self.next()? {
+                Token::RParen(_) => break,
+                Token::Keyword(feature, _) => {
+                    let take = chosen.is_none()
+                        && (feature == "default" || READER_FEATURES.contains(&feature.as_str()));
+                    if matches!(self.peek(), Some(Token::RParen(_)) | None) {
+                        return Err("read-cond requires an even number of forms".into());
+                    }
+                    if take && self.unselected == 0 {
+                        chosen = Some(self.read()?);
+                    } else {
+                        self.unselected += 1;
+                        let skipped = self.read();
+                        self.unselected -= 1;
+                        skipped?;
+                    }
+                }
+                _ => return Err("Feature should be a keyword in a reader conditional".into()),
+            }
+        }
+        Ok(match chosen {
+            None => Read::Nothing,
+            Some(form) if !splice => Read::Form(form),
+            Some(Form::List(items) | Form::Vector(items)) => Read::Splice(items),
+            Some(_) => return Err("Spliced form list in read-cond-splicing must implement java.util.List".into()),
+        })
+    }
+
+    /// The code that builds `form`, as Clojure's `SyntaxQuoteReader`.
+    fn syntax_quote(&self, form: &Form, gensyms: &mut HashMap<String, String>) -> Result<Form, String> {
+        Ok(match form {
+            Form::Symbol(s) => quote(Form::Symbol(self.qualify(s, gensyms))),
+            Form::List(items) if is_call(items, "unquote") => items[1].clone(),
+            Form::List(items) if is_call(items, "unquote-splicing") => {
+                return Err("splice not in list".into());
+            }
+            Form::List(items) if items.is_empty() => list(vec![core("list")]),
+            Form::List(items) => list(vec![core("seq"), self.concat(items, gensyms)?]),
+            Form::Vector(items) => {
+                list(vec![core("apply"), core("vector"), list(vec![core("seq"), self.concat(items, gensyms)?])])
+            }
+            Form::Set(items) => {
+                list(vec![core("apply"), core("hash-set"), list(vec![core("seq"), self.concat(items, gensyms)?])])
+            }
+            Form::Map(entries) => {
+                let flat: Vec<Form> = entries.iter().flat_map(|(k, v)| [k.clone(), v.clone()]).collect();
+                list(vec![core("apply"), core("hash-map"), list(vec![core("seq"), self.concat(&flat, gensyms)?])])
+            }
+            Form::Meta { meta, form } => list(vec![
+                core("with-meta"),
+                self.syntax_quote(form, gensyms)?,
+                self.syntax_quote(meta, gensyms)?,
+            ]),
+            Form::Tagged { .. } => quote(form.clone()),
+            // Self-evaluating forms.
+            Form::Nil
+            | Form::Bool(_)
+            | Form::Long(_)
+            | Form::Double(_)
+            | Form::String(_)
+            | Form::Char(_)
+            | Form::Regex(_)
+            | Form::Keyword(_) => form.clone(),
+        })
+    }
+
+    fn concat(&self, items: &[Form], gensyms: &mut HashMap<String, String>) -> Result<Form, String> {
+        let mut parts = vec![core("concat")];
+        for item in items {
+            parts.push(match item {
+                Form::List(inner) if is_call(inner, "unquote") => list(vec![core("list"), inner[1].clone()]),
+                Form::List(inner) if is_call(inner, "unquote-splicing") => inner[1].clone(),
+                other => list(vec![core("list"), self.syntax_quote(other, gensyms)?]),
+            });
+        }
+        Ok(list(parts))
+    }
+
+    /// A syntax-quoted symbol: `name#` one fresh symbol per syntax-quote, a
+    /// special form or `Class.` as is, `alias/x` through the alias, and any
+    /// other symbol as the resolver qualifies it.
+    fn qualify(&self, s: &str, gensyms: &mut HashMap<String, String>) -> String {
+        if let Some(base) = s.strip_suffix('#') {
+            if !base.is_empty() && !s.contains('/') {
+                return gensyms.entry(s.to_string()).or_insert_with(|| fresh(base)).clone();
+            }
+        }
+        if SPECIAL_FORMS.contains(&s) || s.ends_with('.') || s.starts_with('.') {
+            return s.to_string();
+        }
+        match s.split_once('/') {
+            Some((ns, name)) if !ns.is_empty() && !name.is_empty() => match self.resolver.alias(ns) {
+                Some(full) => format!("{full}/{name}"),
+                None => s.to_string(),
+            },
+            _ if s.contains('.') => s.to_string(),
+            _ => self
+                .resolver
+                .resolve(s)
+                .unwrap_or_else(|| format!("{}/{s}", self.resolver.namespace())),
+        }
+    }
+}
+
+enum Read {
+    Form(Form),
+    /// Nothing: a discarded form or a conditional with no branch for us.
+    Nothing,
+    /// The elements a `#?@` splices into the enclosing collection.
+    Splice(Vec<Form>),
+}
+
+enum ShorthandParam {
+    Index(usize),
+    Rest,
+}
+
+fn shorthand_param(s: &str) -> Option<ShorthandParam> {
+    match s {
+        "%" => Some(ShorthandParam::Index(1)),
+        "%&" => Some(ShorthandParam::Rest),
+        _ => s.strip_prefix('%')?.parse().ok().filter(|n| *n > 0).map(ShorthandParam::Index),
+    }
+}
+
+fn is_call(items: &[Form], name: &str) -> bool {
+    items.len() == 2
+        && matches!(&items[0], Form::Symbol(s) if s == name || s.strip_prefix(CORE).and_then(|r| r.strip_prefix('/')) == Some(name))
+}
+
+fn merge_meta(outer: Form, inner: Form) -> Form {
+    match (outer, inner) {
+        (Form::Map(mut a), Form::Map(b)) => {
+            for (k, v) in b {
+                if !a.iter().any(|(existing, _)| *existing == k) {
+                    a.push((k, v));
+                }
+            }
+            Form::Map(a)
+        }
+        (outer, _) => outer,
+    }
+}
+
+fn delimiter(token: &Token) -> &'static str {
+    match token {
+        Token::RParen(_) => ")",
+        Token::RBracket(_) => "]",
+        _ => "}",
+    }
+}
+
+fn sym(s: &str) -> Form {
+    Form::Symbol(s.to_string())
+}
+
+fn core(name: &str) -> Form {
+    Form::Symbol(format!("{CORE}/{name}"))
+}
+
+fn list(items: Vec<Form>) -> Form {
+    Form::List(items)
+}
+
+fn quote(form: Form) -> Form {
+    list(vec![sym("quote"), form])
+}
+
+/// A fresh symbol name, as Clojure's `name__123__auto__`.
+fn fresh(base: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!("{base}__{}__auto__", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+impl Form {
+    /// The tokens the parser analyzes this form from.
+    pub fn to_tokens(&self, out: &mut Vec<Token>) {
+        let s = Span::dummy();
+        match self {
+            Form::Nil => out.push(Token::Nil(s)),
+            Form::Bool(b) => out.push(Token::Bool(*b, s)),
+            Form::Long(n) => out.push(Token::Long(*n, s)),
+            Form::Double(d) => out.push(Token::Double(*d, s)),
+            Form::String(v) => out.push(Token::String(v.clone(), s)),
+            Form::Char(c) => out.push(Token::Char(*c, s)),
+            Form::Regex(v) => out.push(Token::Regex(v.clone(), s)),
+            Form::Symbol(v) => out.push(Token::Symbol(v.clone(), s)),
+            Form::Keyword(v) => out.push(Token::Keyword(v.clone(), s)),
+            Form::List(items) => match items.as_slice() {
+                // The reader's long forms, as the parser reads their short ones.
+                [Form::Symbol(head), target] if head == "var" => {
+                    out.push(Token::VarQuote(s));
+                    target.to_tokens(out);
+                }
+                [Form::Symbol(head), target] if head == "clojure.core/deref" || head == "clorus.core/deref" => {
+                    out.push(Token::Deref(s));
+                    target.to_tokens(out);
+                }
+                [Form::Symbol(head), rest @ ..] => {
+                    out.push(Token::LParen(s));
+                    let head = analyzed_head(head).unwrap_or(head);
+                    out.push(Token::Symbol(head.to_string(), s));
+                    rest.iter().for_each(|f| f.to_tokens(out));
+                    out.push(Token::RParen(s));
+                }
+                _ => {
+                    out.push(Token::LParen(s));
+                    items.iter().for_each(|f| f.to_tokens(out));
+                    out.push(Token::RParen(s));
+                }
+            },
+            Form::Vector(items) => {
+                out.push(Token::LBracket(s));
+                items.iter().for_each(|f| f.to_tokens(out));
+                out.push(Token::RBracket(s));
+            }
+            Form::Set(items) => {
+                out.push(Token::HashSetStart(s));
+                items.iter().for_each(|f| f.to_tokens(out));
+                out.push(Token::RBrace(s));
+            }
+            Form::Map(entries) => {
+                out.push(Token::LBrace(s));
+                for (k, v) in entries {
+                    k.to_tokens(out);
+                    v.to_tokens(out);
+                }
+                out.push(Token::RBrace(s));
+            }
+            Form::Meta { meta, form } => {
+                out.push(Token::Meta(s));
+                match meta.as_ref() {
+                    // The analyzer reads a tag symbol as data, as `^T` gives it.
+                    Form::Map(entries) => {
+                        out.push(Token::LBrace(s));
+                        for (k, v) in entries {
+                            k.to_tokens(out);
+                            match (k, v) {
+                                (Form::Keyword(key), Form::Symbol(_)) if key == "tag" => {
+                                    quote(v.clone()).to_tokens(out)
+                                }
+                                _ => v.to_tokens(out),
+                            }
+                        }
+                        out.push(Token::RBrace(s));
+                    }
+                    other => other.to_tokens(out),
+                }
+                form.to_tokens(out);
+            }
+            Form::Tagged { tag, form } => {
+                out.push(Token::Tag(tag.clone(), s));
+                form.to_tokens(out);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Ns;
+    impl Resolve for Ns {
+        fn namespace(&self) -> String {
+            "my.ns".to_string()
+        }
+        fn alias(&self, alias: &str) -> Option<String> {
+            (alias == "str").then(|| "clojure.string".to_string())
+        }
+        fn resolve(&self, symbol: &str) -> Option<String> {
+            matches!(symbol, "map" | "inc" | "+").then(|| format!("{CORE}/{symbol}"))
+        }
+    }
+
+    fn read(src: &str) -> Vec<Form> {
+        read_all(src, &Ns).unwrap()
+    }
+
+    fn print(form: &Form) -> String {
+        match form {
+            Form::Nil => "nil".into(),
+            Form::Bool(b) => b.to_string(),
+            Form::Long(n) => n.to_string(),
+            Form::Double(d) => format!("{d:?}"),
+            Form::String(s) => format!("{s:?}"),
+            Form::Char(c) => format!("\\{c}"),
+            Form::Regex(s) => format!("#\"{s}\""),
+            Form::Symbol(s) => s.clone(),
+            Form::Keyword(k) => format!(":{k}"),
+            Form::List(items) => format!("({})", items.iter().map(print).collect::<Vec<_>>().join(" ")),
+            Form::Vector(items) => format!("[{}]", items.iter().map(print).collect::<Vec<_>>().join(" ")),
+            Form::Set(items) => format!("#{{{}}}", items.iter().map(print).collect::<Vec<_>>().join(" ")),
+            Form::Map(entries) => format!(
+                "{{{}}}",
+                entries.iter().map(|(k, v)| format!("{} {}", print(k), print(v))).collect::<Vec<_>>().join(" ")
+            ),
+            Form::Meta { meta, form } => format!("^{} {}", print(meta), print(form)),
+            Form::Tagged { tag, form } => format!("#{tag} {}", print(form)),
+        }
+    }
+
+    fn one(src: &str) -> String {
+        let forms = read(src);
+        assert_eq!(forms.len(), 1, "{src}");
+        print(&forms[0])
+    }
+
+    #[test]
+    fn reads_data_and_reader_macros() {
+        assert_eq!(one("(a [1 2.5] {:k \"s\"} #{\\c} nil true)"), "(a [1 2.5] {:k \"s\"} #{\\c} nil true)");
+        assert_eq!(one("'x"), "(quote x)");
+        assert_eq!(one("@a"), "(clojure.core/deref a)");
+        assert_eq!(one("#'f"), "(var f)");
+        assert_eq!(one("::k"), ":my.ns/k");
+        assert_eq!(one("::str/k"), ":clojure.string/k");
+        assert_eq!(one("^:private x"), "^{:private true} x");
+        assert_eq!(one("^String ^:dynamic x"), "^{:tag String :dynamic true} x");
+        assert_eq!(one("^\"T\" x"), "^{:tag \"T\"} x");
+        assert_eq!(one("#\"a.b\""), "#\"a.b\"");
+        assert_eq!(one("clojure.string/join"), "clorus.string/join");
+    }
+
+    #[test]
+    fn discards_and_selects() {
+        assert_eq!(read("#_ (a) b").len(), 1);
+        assert_eq!(one("[1 #_2 3]"), "[1 3]");
+        assert_eq!(one("#?(:clj 1 :clorus 2 :default 3)"), "2");
+        assert_eq!(one("#?(:clj 1 :default 3)"), "3");
+        assert_eq!(one("[0 #?@(:clorus [1 2]) 3]"), "[0 1 2 3]");
+        assert_eq!(one("[#?(:clj 1) 2]"), "[2]");
+        assert!(read_all("#?@(:clorus [1])", &Ns).is_err());
+    }
+
+    #[test]
+    fn shorthand_fn_reads_as_fn_star() {
+        let text = one("#(+ % %2 %&)");
+        assert!(text.starts_with("(fn* [p1__"), "{text}");
+        assert!(text.contains(" & rest__"), "{text}");
+        let text = one("#(m)");
+        assert!(text.starts_with("(fn* [] (m))"), "{text}");
+        assert!(read_all("#(#(%))", &Ns).is_err());
+    }
+
+    #[test]
+    fn syntax_quote_builds_its_form() {
+        assert_eq!(
+            one("`(map inc ~xs ~@ys :k)"),
+            "(clojure.core/seq (clojure.core/concat (clojure.core/list (quote clojure.core/map)) \
+             (clojure.core/list (quote clojure.core/inc)) (clojure.core/list xs) ys (clojure.core/list :k)))"
+        );
+        assert_eq!(one("`helper"), "(quote my.ns/helper)");
+        assert_eq!(one("`str/join"), "(quote clojure.string/join)");
+        assert_eq!(one("`(if a b)").contains("(quote if)"), true);
+        assert_eq!(one("`()"), "(clojure.core/list)");
+        let text = one("`[a# a# b#]");
+        let syms: Vec<&str> = text.matches("__auto__").collect();
+        assert_eq!(syms.len(), 3);
+        assert!(text.starts_with("(clojure.core/apply clojure.core/vector"), "{text}");
+        assert!(read_all("`~@x", &Ns).is_err());
+    }
+
+    /// Every Clorus source in the repository, read as forms and analyzed,
+    /// gives the AST the parser gives reading the text directly: the reader
+    /// loses nothing. Forms holding a syntax-quote differ by design (the
+    /// reader expands it), and so does `#()` (its parameters are fresh
+    /// symbols), so those are skipped.
+    #[test]
+    fn every_source_file_analyzes_the_same_through_the_reader() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for dir in ["stdlib", "tests", "examples"] {
+            collect(&root.join(dir), &mut files);
+        }
+        assert!(files.len() > 100, "found only {} files", files.len());
+        let (mut compared, mut failures) = (0, Vec::new());
+        for file in &files {
+            let source = std::fs::read_to_string(file).unwrap();
+            let Ok(direct) = crate::parse_str(&source) else { continue };
+            let Ok(tokens) = Lexer::new(&source).tokenize() else { continue };
+            let file_ns = FileNamespace::default();
+            let mut reader = Reader::new(tokens, &file_ns);
+            let mut index = 0;
+            while let Ok(Some(form)) = reader.read_top() {
+                file_ns.observe(&form);
+                let skip = has_reader_rewrite(&form);
+                let mut tokens = Vec::new();
+                form.to_tokens(&mut tokens);
+                tokens.push(Token::Eof(Span::dummy()));
+                let analyzed = crate::Parser::new(tokens).parse();
+                if !skip {
+                    match (&analyzed, direct.get(index)) {
+                        // Printed, so NaN literals compare equal.
+                        (Ok(a), Some(d)) if a.len() == 1 && format!("{:?}", a[0]) == format!("{d:?}") => {
+                            compared += 1
+                        }
+                        (got, want) => {
+                            let got = match got {
+                                Ok(forms) if forms.len() == 1 => format!("{:?}", forms[0]),
+                                other => format!("{other:?}"),
+                            };
+                            let want = want.map_or("nothing".to_string(), |d| format!("{d:?}"));
+                            let at = got.chars().zip(want.chars()).take_while(|(a, b)| a == b).count();
+                            let around = |t: &str| t.chars().skip(at.saturating_sub(80)).take(200).collect::<String>();
+                            failures.push(format!(
+                                "{} form {index}, from character {at}:\n  via reader: ...{}\n  direct:     ...{}",
+                                file.display(),
+                                around(&got),
+                                around(&want)
+                            ))
+                        }
+                    }
+                }
+                index += 1;
+            }
+        }
+        assert!(failures.is_empty(), "{} forms differ ({compared} match):\n{}", failures.len(), failures.join("\n"));
+        assert!(compared > 1000, "compared only {compared} forms");
+    }
+
+    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, out);
+            } else if matches!(path.extension().and_then(|e| e.to_str()), Some("clr" | "clrs")) {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Whether the reader rewrites part of this form (a syntax-quote or
+    /// `#()`), so its analysis differs from the parser's by design.
+    fn has_reader_rewrite(form: &Form) -> bool {
+        match form {
+            Form::Symbol(s) => s.contains("__auto__") || s.starts_with("clojure.core/"),
+            Form::List(items) | Form::Vector(items) | Form::Set(items) => items.iter().any(has_reader_rewrite),
+            Form::Map(entries) => entries.iter().any(|(k, v)| has_reader_rewrite(k) || has_reader_rewrite(v)),
+            Form::Meta { meta, form } => has_reader_rewrite(meta) || has_reader_rewrite(form),
+            Form::Tagged { form, .. } => has_reader_rewrite(form),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn tokens_round_trip_through_the_parser() {
+        let forms = read("(defn f [x] (let [y (* x 2)] {:y y}))");
+        let mut tokens = Vec::new();
+        forms[0].to_tokens(&mut tokens);
+        tokens.push(Token::Eof(Span::dummy()));
+        let from_forms = crate::Parser::new(tokens).parse().unwrap();
+        let direct = crate::parse_str("(defn f [x] (let [y (* x 2)] {:y y}))").unwrap();
+        assert_eq!(from_forms, direct);
+    }
+}
