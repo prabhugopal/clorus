@@ -79,6 +79,9 @@ impl<'ctx> CodeGen<'ctx> {
         func: &str,
         args: &[Expr],
     ) -> Result<PointerValue<'ctx>, String> {
+        if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
+            return self.compile_runtime_primitive(func, runtime_name, arity, args);
+        }
         if func == "lazy-seq" {
             if args.is_empty() {
                 return Err("lazy-seq requires at least one body expression".to_string());
@@ -2961,59 +2964,7 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             // String operations
-            "str" => {
-                // str takes variable args and concatenates them
-                // Create a vector of the arguments
-                let vec_empty_fn = self
-                    .module
-                    .get_function("clorus_vector_empty")
-                    .ok_or("clorus_vector_empty not declared")?;
-                let mut vec_val = self
-                    .builder
-                    .build_call(vec_empty_fn, &[], "str_vec")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                // Add each argument to the vector
-                let vec_conj_fn = self
-                    .module
-                    .get_function("clorus_vector_conj")
-                    .ok_or("clorus_vector_conj not declared")?;
-                for arg in args {
-                    let arg_val = self.compile_expr(arg)?;
-                    vec_val = self
-                        .builder
-                        .build_call(
-                            vec_conj_fn,
-                            &[vec_val.into(), arg_val.into()],
-                            "str_vec_conj",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                // Call clorus_str with the vector
-                let str_fn = self
-                    .module
-                    .get_function("clorus_str")
-                    .ok_or("clorus_str not declared")?;
-                let result = self
-                    .builder
-                    .build_call(str_fn, &[vec_val.into()], "str_call")
-                    .unwrap();
-
-                Ok(result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
+            "str" => self.call_with_args_vector("clorus_str", args),
 
             "subs" => {
                 // subs takes 2 or 3 args: string, start, [end]
@@ -3515,123 +3466,10 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            // I/O operations
-            "print" => {
-                // print takes 1 arg: value to print
-                if args.len() != 1 {
-                    return Err("print requires 1 argument: value".to_string());
-                }
-
-                let val = self.compile_expr(&args[0])?;
-
-                let print_fn = self
-                    .module
-                    .get_function("clorus_print")
-                    .ok_or("clorus_print not declared")?;
-                let result = self
-                    .builder
-                    .build_call(print_fn, &[val.into()], "print_call")
-                    .unwrap();
-
-                Ok(result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
-
-            "println" => {
-                // println is variadic - takes any number of arguments
-                if args.is_empty() {
-                    // No arguments - just print newline
-                    let println_fn = self
-                        .module
-                        .get_function("clorus_println_variadic")
-                        .ok_or("clorus_println_variadic not declared")?;
-
-                    // Pass null for empty args
-                    let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-                    let null_ptr = i8_ptr_type.const_null();
-
-                    let result = self
-                        .builder
-                        .build_call(println_fn, &[null_ptr.into()], "println_call")
-                        .unwrap();
-                    return Ok(result
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value());
-                } else if args.len() == 1 {
-                    // Single argument - use optimized single-arg version
-                    let val = self.compile_expr(&args[0])?;
-                    let println_fn = self
-                        .module
-                        .get_function("clorus_println")
-                        .ok_or("clorus_println not declared")?;
-                    let result = self
-                        .builder
-                        .build_call(println_fn, &[val.into()], "println_call")
-                        .unwrap();
-                    return Ok(result
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value());
-                } else {
-                    // Multiple arguments - use variadic version
-                    // Create a vector of the arguments (like str does)
-                    let vec_empty_fn = self
-                        .module
-                        .get_function("clorus_vector_empty")
-                        .ok_or("clorus_vector_empty not declared")?;
-                    let mut vec_val = self
-                        .builder
-                        .build_call(vec_empty_fn, &[], "println_vec")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Add each argument to the vector
-                    let vec_conj_fn = self
-                        .module
-                        .get_function("clorus_vector_conj")
-                        .ok_or("clorus_vector_conj not declared")?;
-                    for arg in args {
-                        let arg_val = self.compile_expr(arg)?;
-                        vec_val = self
-                            .builder
-                            .build_call(
-                                vec_conj_fn,
-                                &[vec_val.into(), arg_val.into()],
-                                "println_vec_conj",
-                            )
-                            .unwrap()
-                            .try_as_basic_value()
-                            .left()
-                            .unwrap()
-                            .into_pointer_value();
-                    }
-
-                    // Call variadic println with the vector
-                    let println_fn = self
-                        .module
-                        .get_function("clorus_println_variadic")
-                        .ok_or("clorus_println_variadic not declared")?;
-                    let result = self
-                        .builder
-                        .build_call(println_fn, &[vec_val.into()], "println_call")
-                        .unwrap();
-
-                    return Ok(result
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value());
-                }
-            }
+            // I/O operations: as Clojure, any number of arguments, written
+            // in display form separated by spaces.
+            "print" => self.call_with_args_vector("clorus_print_variadic", args),
+            "println" => self.call_with_args_vector("clorus_println_variadic", args),
 
             "starts-with?" => {
                 // starts-with? takes 2 args: string, prefix
@@ -3931,4 +3769,99 @@ impl<'ctx> CodeGen<'ctx> {
         println!("{}", self.module.print_to_string().to_string());
     }
 
+
+    /// A call to a runtime primitive: the runtime function borrows its
+    /// arguments, so each one is owned here for the call and released after.
+    fn compile_runtime_primitive(
+        &mut self,
+        func: &str,
+        runtime_name: &str,
+        arity: usize,
+        args: &[Expr],
+    ) -> Result<PointerValue<'ctx>, String> {
+        if args.len() != arity {
+            return Err(format!("{func} takes {arity} argument(s), got {}", args.len()));
+        }
+        let function = self
+            .module
+            .get_function(runtime_name)
+            .ok_or_else(|| format!("{runtime_name} not declared"))?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            let value = self.compile_expr(arg)?;
+            self.retain_if_bare_symbol_alias(arg, value)?;
+            values.push(value);
+        }
+        let call_args: Vec<_> = values.iter().map(|v| (*v).into()).collect();
+        let result = self
+            .builder
+            .build_call(function, &call_args, &format!("{runtime_name}_call"))
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{runtime_name} returns no value"))?
+            .into_pointer_value();
+        let release = self
+            .module
+            .get_function("clorus_release")
+            .ok_or("clorus_release not declared")?;
+        for value in values {
+            self.builder.build_call(release, &[value.into()], "release_arg").unwrap();
+        }
+        Ok(result)
+    }
+
+    /// Evaluate `args` into a fresh vector, call `runtime_name` with it (the
+    /// runtime borrows the vector), then release the vector. Each argument
+    /// is owned while it is added, and released after: the vector holds its
+    /// own reference. Intermediate vectors are released as they are replaced.
+    pub(super) fn call_with_args_vector(
+        &mut self,
+        runtime_name: &str,
+        args: &[Expr],
+    ) -> Result<PointerValue<'ctx>, String> {
+        let get = |this: &Self, name: &str| {
+            this.module
+                .get_function(name)
+                .ok_or_else(|| format!("{name} not declared"))
+        };
+        let vec_empty = get(self, "clorus_vector_empty")?;
+        let vec_conj = get(self, "clorus_vector_conj")?;
+        let release = get(self, "clorus_release")?;
+        let target = get(self, runtime_name)?;
+
+        let mut vector = self
+            .builder
+            .build_call(vec_empty, &[], "args_vec")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .unwrap()
+            .into_pointer_value();
+        for arg in args {
+            let value = self.compile_expr(arg)?;
+            self.retain_if_bare_symbol_alias(arg, value)?;
+            let next = self
+                .builder
+                .build_call(vec_conj, &[vector.into(), value.into()], "args_vec_conj")
+                .unwrap()
+                .try_as_basic_value()
+                .left()
+                .unwrap()
+                .into_pointer_value();
+            self.builder.build_call(release, &[value.into()], "release_arg").unwrap();
+            self.builder.build_call(release, &[vector.into()], "release_args_vec").unwrap();
+            vector = next;
+        }
+        let result = self
+            .builder
+            .build_call(target, &[vector.into()], &format!("{runtime_name}_call"))
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{runtime_name} returns no value"))?
+            .into_pointer_value();
+        self.builder.build_call(release, &[vector.into()], "release_args_vec").unwrap();
+        Ok(result)
+    }
 }

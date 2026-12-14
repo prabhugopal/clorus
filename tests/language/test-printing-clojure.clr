@@ -1,0 +1,29 @@
+;; Printing, as Clojure: readable (pr) and display (print) forms, and str.
+;; Expected strings were produced by JVM Clojure 1.12.
+
+(ns tests.language.test-printing-clojure)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  (let [v [1 nil "a" \b :k 'sym 1.5 (list 1 "x") {:m "s"} #{"t"}]]
+    (assert-eq "str of collection quotes nested strings" (str v)
+               "[1 nil \"a\" \\b :k sym 1.5 (1 \"x\") {:m \"s\"} #{\"t\"}]")
+    (assert-eq "str of nil" (str nil) "")
+    (assert-eq "str skips nil, writes chars raw" (str "a" nil \c 1) "ac1")
+    (assert-eq "pr-str of collection" (pr-str v) (str v))
+    (assert-eq "pr-str of several" (pr-str nil "a" \b) "nil \"a\" \\b")
+    (assert-eq "pr-str of nothing" (pr-str) "")
+    (assert-eq "print-str of collection" (print-str v) "[1 nil a b :k sym 1.5 (1 x) {:m s} #{t}]")
+    (assert-eq "print-str of several" (print-str nil "a" \b) "nil a b")
+    (assert-eq "prn-str" (prn-str 1 "a") "1 \"a\"\n")
+    (assert-eq "println-str" (println-str 1 "a") "1 a\n")
+    (assert-eq "escapes" (pr-str "q\"t\n" \newline \space) "\"q\\\"t\\n\" \\newline \\space")
+    (assert-eq "map entries separated by commas" (pr-str {:a "x" :b [nil]}) "{:a \"x\", :b [nil]}")
+    (assert-eq "empty collections" (pr-str (list) [] {} (seq []) (lazy-seq nil)) "() [] {} nil ()")
+    (assert-eq "doubles" (pr-str 50.0 1.0E21 -0.5) "50.0 1.0E21 -0.5")
+    (assert-eq "keywords and symbols" (print-str :a/b 'c/d) ":a/b c/d"))
+  "PASS")

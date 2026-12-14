@@ -2010,3 +2010,53 @@
     (if (__clorus_regex_valid pattern)
       pattern
       (throw (ex-info "Invalid regex pattern" {:pattern pattern})))))
+
+;; ---------------------------------------------------------------------------
+;; Printing, as Clojure: pr/prn write readable forms (strings quoted), print
+;; and println write display forms; the -str variants return the text.
+;; Arguments are separated by single spaces. (print and println are compiled
+;; directly.)
+
+(defn pr-str
+  "Readable forms of xs separated by spaces, as a string."
+  [& xs]
+  (__clorus_pr_str xs))
+
+(defn prn-str
+  "As pr-str, followed by a newline."
+  [& xs]
+  (str (__clorus_pr_str xs) "\n"))
+
+(defn print-str
+  "Display forms of xs separated by spaces, as a string."
+  [& xs]
+  (__clorus_print_str xs))
+
+(defn println-str
+  "As print-str, followed by a newline."
+  [& xs]
+  (str (__clorus_print_str xs) "\n"))
+
+(defn pr
+  "Writes the readable forms of xs, separated by spaces, to stdout."
+  [& xs]
+  (__clorus_write_out (__clorus_pr_str xs))
+  nil)
+
+(defn prn
+  "As pr, followed by a newline."
+  [& xs]
+  (__clorus_write_out (str (__clorus_pr_str xs) "\n"))
+  nil)
+
+(defn newline
+  "Writes a newline to stdout."
+  []
+  (__clorus_write_out "\n")
+  nil)
+
+(defn flush
+  "Flushes stdout."
+  []
+  (__clorus_flush)
+  nil)

@@ -12,8 +12,8 @@
 
 (defn -main [& _args]
   (do
-    (assert-eq "merge two maps" (str (merge {:a 1} {:b 2})) "{:a 1 :b 2}")
-    (assert-eq "merge, later key wins" (str (merge {:a 1} {:a 2 :b 3})) "{:a 2 :b 3}")
-    (assert-eq "merge three maps" (str (merge {:a 1} {:b 2} {:c 3 :a 9})) "{:a 9 :b 2 :c 3}")
+    (assert-eq "merge two maps" (str (merge {:a 1} {:b 2})) "{:a 1, :b 2}")
+    (assert-eq "merge, later key wins" (str (merge {:a 1} {:a 2 :b 3})) "{:a 2, :b 3}")
+    (assert-eq "merge three maps" (str (merge {:a 1} {:b 2} {:c 3 :a 9})) "{:a 9, :b 2, :c 3}")
     (assert-eq "merge single map" (str (merge {:a 1})) "{:a 1}")
     "PASS"))

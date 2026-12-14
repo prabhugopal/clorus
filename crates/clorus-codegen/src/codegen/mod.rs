@@ -272,7 +272,32 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
+    /// Runtime primitives the stdlib is written on. `(__clorus_x a b)`
+    /// calls the named runtime function with its arguments and returns its
+    /// result; nothing else is special about them. Add a row here (and the
+    /// runtime function) rather than a hand-written compiler case.
+    pub(super) const RUNTIME_PRIMITIVES: &'static [(&'static str, &'static str, usize)] = &[
+        // (args) -> readable forms joined by spaces: pr-str, pr, prn
+        ("__clorus_pr_str", "clorus_pr_str_args", 1),
+        // (args) -> display forms joined by spaces: print-str, print
+        ("__clorus_print_str", "clorus_print_str_args", 1),
+        // (string) -> writes it to stdout as is, no newline
+        ("__clorus_write_out", "clorus_print", 1),
+        // () -> flushes stdout
+        ("__clorus_flush", "clorus_flush", 0),
+    ];
+
+    pub(super) fn runtime_primitive(func: &str) -> Option<(&'static str, usize)> {
+        Self::RUNTIME_PRIMITIVES
+            .iter()
+            .find(|(name, _, _)| *name == func)
+            .map(|(_, runtime, arity)| (*runtime, *arity))
+    }
+
     fn is_core_function(&self, func: &str) -> bool {
+        if Self::runtime_primitive(func).is_some() {
+            return true;
+        }
         const CORE_FUNCTIONS: &[&str] = &[
             "slurp",
             "spit",

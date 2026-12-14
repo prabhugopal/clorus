@@ -213,7 +213,7 @@ impl ClorusAgent {
         match tx.send(action) {
             Ok(()) => true,
             Err(err) => {
-                self.pending_count.fetch_sub(1, Ordering::SeqCst);
+                finish_action(&self.pending_count, &self.completion_notify);
                 drop(err.0);
                 false
             }
@@ -327,11 +327,7 @@ impl ClorusAgent {
                     }
                 }
 
-                // Decrement counter and notify
-                pending_count.fetch_sub(1, Ordering::SeqCst);
-                let (_lock, cvar) = &*completion_notify;
-                cvar.notify_all();
-
+                finish_action(&pending_count, &completion_notify);
                 continue;
             }
 
@@ -381,12 +377,22 @@ impl ClorusAgent {
                 crate::value::clorus_release(current);
             }
 
-            // Decrement counter and notify waiters
-            pending_count.fetch_sub(1, Ordering::SeqCst);
-            let (_lock, cvar) = &*completion_notify;
-            cvar.notify_all();
+            finish_action(&pending_count, &completion_notify);
         }
     }
+}
+
+/// Mark one action finished and wake `await`ers. The count changes under the
+/// notify mutex: `await` checks the count and sleeps while holding it, so a
+/// decrement made outside it could land between that check and the sleep and
+/// its wakeup would be lost, leaving `await` blocked forever.
+fn finish_action(pending_count: &AtomicU64, completion_notify: &(Mutex<()>, Condvar)) {
+    let (lock, cvar) = completion_notify;
+    {
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        pending_count.fetch_sub(1, Ordering::SeqCst);
+    }
+    cvar.notify_all();
 }
 
 // ============================================================================

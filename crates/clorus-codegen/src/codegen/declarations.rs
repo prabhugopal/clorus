@@ -311,6 +311,10 @@ impl<'ctx> CodeGen<'ctx> {
 
         // ===== String Operations =====
         self.declare_value_fn("clorus_str", 1);
+        self.declare_value_fn("clorus_print_variadic", 1);
+        for (_, runtime_name, arity) in Self::RUNTIME_PRIMITIVES {
+            self.declare_value_fn(runtime_name, *arity);
+        }
         self.declare_value_i64_fn("clorus_subs2");
         self.declare_value_i64_i64_fn("clorus_subs3");
         self.declare_value_fn("clorus_split", 2);
@@ -447,27 +451,12 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Declare clorus.core module functions (Clojure-style)
+    /// Functions the `clorus.core` namespace needs. Safe to call more than
+    /// once (an explicit `(:require [clorus.core])` calls it again).
     pub(super) fn declare_core_functions(&mut self) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let i32_type = self.context.i32_type();
-
-        // clorus_name(val: *mut Value) -> *mut c_char
-        let name_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function("clorus_name", name_type, None);
-
-        // clorus_print(val: *mut Value) -> *mut Value
-        let print_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function("clorus_print", print_type, None);
-
-        // clorus_println(val: *mut Value) -> *mut Value
-        let println_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module
-            .add_function("clorus_println", println_type, None);
-
-        // clorus_println_variadic(args: *mut Value) -> *mut Value (takes vector of args)
-        let println_variadic_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module
-            .add_function("clorus_println_variadic", println_variadic_type, None);
+        for name in ["clorus_name", "clorus_print", "clorus_println", "clorus_println_variadic"] {
+            self.declare_value_fn(name, 1);
+        }
     }
 
     /// Helper: Create a Value from an f64
@@ -679,7 +668,12 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Declare a function that takes Value* args and returns Value*
+    /// Declare `name(Value*, ...) -> Value*`; a no-op if already declared,
+    /// since adding a name twice makes LLVM rename the second (`name.1`).
     pub(super) fn declare_value_fn(&mut self, name: &str, num_args: usize) {
+        if self.module.get_function(name).is_some() {
+            return;
+        }
         let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
         let args: Vec<_> = (0..num_args).map(|_| i8_ptr_type.into()).collect();
         let fn_type = i8_ptr_type.fn_type(&args, false);

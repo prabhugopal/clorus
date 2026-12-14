@@ -39,7 +39,7 @@ pub fn char_to_reader_literal(ch: char) -> String {
 /// displayed element is never forced merely to decide whether to show `...`.
 unsafe fn bounded_sequence_to_string(
     value: *mut Value,
-    render_element: unsafe fn(*mut Value) -> String,
+    render_element: &dyn Fn(*mut Value) -> String,
 ) -> String {
     let mut current = crate::collections::clorus_seq(value);
     if crate::value::clorus_is_exception(current) {
@@ -112,97 +112,16 @@ unsafe fn bounded_sequence_to_string(
 /// - Nil: Empty string
 /// - Collections: Print representation
 pub(crate) unsafe fn value_to_rust_string(val: *mut Value) -> String {
+    // `str`: nil is "", strings and characters are written raw; anything
+    // else is written readably, nested strings quoted (Clojure's toString).
     if val.is_null() {
         return String::new();
     }
-
     match (*val).header().tag() {
-        ValueTag::String => {
-            // Value* strings store Rust String pointers, not C strings
-            (*val).as_string().to_string()
-        }
-        ValueTag::Char => (*val).as_char().to_string(),
-        ValueTag::Long => {
-            format!("{}", (*val).as_long())
-        }
-        ValueTag::Double => format_double((*val).as_double()),
-        ValueTag::Keyword => {
-            // Value* keywords also store Rust String pointers
-            format!(":{}", (*val).as_keyword())
-        }
-        ValueTag::Symbol => {
-            // Value* symbols also store Rust String pointers
-            (*val).as_string().to_string()
-        }
-        ValueTag::Bool => {
-            if (*val).as_bool() {
-                "true".to_string()
-            } else {
-                "false".to_string()
-            }
-        }
         ValueTag::Nil => String::new(),
-        ValueTag::Vector => {
-            // Simple vector representation
-            let vec_ptr = (*val).as_ptr() as *mut PersistentVector;
-            let count = (*vec_ptr).count();
-            let mut parts = Vec::new();
-            for i in 0..count {
-                let elem = PersistentVector::nth(vec_ptr, i);
-                parts.push(value_to_rust_string(elem));
-                crate::value::clorus_release(elem);
-            }
-            format!("[{}]", parts.join(" "))
-        }
-        ValueTag::List => {
-            let mut parts = Vec::new();
-            let mut current = val;
-            loop {
-                let count = crate::list::clorus_list_count(current);
-                if count == 0 {
-                    break;
-                }
-                let first = crate::list::clorus_list_first(current);
-                parts.push(value_to_rust_string(first));
-                crate::value::clorus_release(first);
-                let next = crate::list::clorus_list_rest(current);
-                if current != val {
-                    crate::value::clorus_release(current);
-                }
-                current = next;
-            }
-            if current != val {
-                crate::value::clorus_release(current);
-            }
-            format!("({})", parts.join(" "))
-        }
-        ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
-            bounded_sequence_to_string(val, value_to_rust_string)
-        }
-        ValueTag::HashMap => {
-            let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
-            let mut entries: Vec<(String, String)> = Vec::new();
-            for (k, v) in (*map_ptr).entries_iter() {
-                entries.push((value_to_rust_string(k), value_to_rust_string(v)));
-            }
-            entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-            let rendered: Vec<String> = entries
-                .into_iter()
-                .map(|(k, v)| format!("{} {}", k, v))
-                .collect();
-            format!("{{{}}}", rendered.join(" "))
-        }
-        ValueTag::HashSet => {
-            let set_ptr = (*val).as_ptr() as *mut crate::set::ClorusHashSet;
-            let mut elems: Vec<String> = (*set_ptr)
-                .values()
-                .iter()
-                .map(|e| value_to_rust_string(*e))
-                .collect();
-            elems.sort();
-            format!("#{{{}}}", elems.join(" "))
-        }
-        _ => format!("#<{:?}>", (*val).header().tag()),
+        ValueTag::String => (*val).as_string().to_string(),
+        ValueTag::Char => (*val).as_char().to_string(),
+        _ => print_value(val, PrintMode::Readable),
     }
 }
 
@@ -1174,78 +1093,80 @@ pub extern "C" fn clorus_pr_str(val: *mut Value) -> *mut Value {
     }
 }
 
-/// Convert a value to a readable (pr-str) representation
+/// How a value is written, as Clojure's `*print-readably*`: `Readable` is
+/// `pr` (strings quoted, characters as reader literals), `Display` is
+/// `print` (both written raw). Nested values use the same mode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrintMode {
+    Readable,
+    Display,
+}
+
+/// Readable representation, as `pr-str`.
 pub(crate) unsafe fn value_to_pr_string(val: *mut Value) -> String {
+    print_value(val, PrintMode::Readable)
+}
+
+/// Display representation, as `print-str`.
+pub(crate) unsafe fn value_to_print_string(val: *mut Value) -> String {
+    print_value(val, PrintMode::Display)
+}
+
+fn quote_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Write `val` as Clojure prints it. Every value kind is matched here, so a
+/// new kind must decide how it prints.
+pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
     if val.is_null() {
         return "nil".to_string();
     }
-
+    let nested = |v: *mut Value| print_value(v, mode);
     match (*val).header().tag() {
-        ValueTag::String => {
-            // Strings should be quoted and escaped
-            let s = (*val).as_string();
-            format!("\"{}\"", s.replace('\\', "\\\\")
-                               .replace('"', "\\\"")
-                               .replace('\n', "\\n")
-                               .replace('\t', "\\t")
-                               .replace('\r', "\\r"))
-        }
-        ValueTag::Char => char_to_reader_literal((*val).as_char()),
-        ValueTag::Long => {
-            format!("{}", (*val).as_long())
-        }
-        ValueTag::Double => format_double((*val).as_double()),
-        ValueTag::Keyword => {
-            format!(":{}", (*val).as_keyword())
-        }
-        ValueTag::Bool => {
-            if (*val).as_bool() {
-                "true".to_string()
-            } else {
-                "false".to_string()
-            }
-        }
         ValueTag::Nil => "nil".to_string(),
-        ValueTag::Exception => {
-            let payload = (*val).as_exception_payload();
-            format!("(exception {})", value_to_pr_string(payload))
-        }
+        ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
+        ValueTag::Long => (*val).as_long().to_string(),
+        ValueTag::Double => format_double((*val).as_double()),
+        ValueTag::String => match mode {
+            PrintMode::Readable => quote_string((*val).as_string()),
+            PrintMode::Display => (*val).as_string().to_string(),
+        },
+        ValueTag::Char => match mode {
+            PrintMode::Readable => char_to_reader_literal((*val).as_char()),
+            PrintMode::Display => (*val).as_char().to_string(),
+        },
+        ValueTag::Keyword => format!(":{}", (*val).as_keyword()),
+        ValueTag::Symbol => (*val).as_symbol().to_string(),
         ValueTag::Vector => {
-            // Print vector as [elem1 elem2 ...]
-            let vec_ptr = (*val).as_ptr() as *const PersistentVector;
-            if vec_ptr.is_null() {
-                return "[]".to_string();
+            let vec_ptr = (*val).as_ptr() as *mut PersistentVector;
+            let mut parts = Vec::new();
+            for i in 0..(*vec_ptr).count() {
+                let elem = PersistentVector::nth(vec_ptr, i);
+                parts.push(nested(elem));
+                crate::value::clorus_release(elem);
             }
-
-            // Call clorus_vector_count to get count
-            let count = crate::vector::clorus_vector_count(val);
-            if count == 0 {
-                return "[]".to_string();
-            }
-
-            let mut result = String::from("[");
-            for i in 0..count {
-                if i > 0 {
-                    result.push(' ');
-                }
-                // Call clorus_vector_nth to get element
-                let elem = crate::vector::clorus_vector_nth(val, i);
-                result.push_str(&value_to_pr_string(elem));
-            }
-            result.push(']');
-            result
+            format!("[{}]", parts.join(" "))
         }
         ValueTag::List => {
-            // Print list as (elem1 elem2 ...)
-            let mut parts: Vec<String> = Vec::new();
+            let mut parts = Vec::new();
             let mut current = val;
-            loop {
-                let count = crate::list::clorus_list_count(current);
-                if count == 0 {
-                    break;
-                }
+            while crate::list::clorus_list_count(current) > 0 {
                 let first = crate::list::clorus_list_first(current);
-                parts.push(value_to_pr_string(first));
+                parts.push(nested(first));
                 crate::value::clorus_release(first);
                 let next = crate::list::clorus_list_rest(current);
                 if current != val {
@@ -1258,70 +1179,52 @@ pub(crate) unsafe fn value_to_pr_string(val: *mut Value) -> String {
             }
             format!("({})", parts.join(" "))
         }
+        ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
+            bounded_sequence_to_string(val, &nested)
+        }
         ValueTag::HashMap => {
-            // Print map as {:k v ...}. Ordering is not guaranteed by runtime map.
+            // The map does not keep insertion order; sort entries so output
+            // is deterministic. (Clojure keeps insertion order for maps of up
+            // to eight entries: see docs/CORE_COVERAGE.md.)
             let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
-            let mut entries: Vec<(String, String)> = Vec::new();
-            for (k, v) in (*map_ptr).entries_iter() {
-                entries.push((value_to_pr_string(k), value_to_pr_string(v)));
-            }
-            entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-            let rendered: Vec<String> = entries
+            let mut entries: Vec<(String, String)> = (*map_ptr)
+                .entries_iter()
                 .into_iter()
-                .map(|(k, v)| format!("{} {}", k, v))
+                .map(|(k, v)| (nested(k), nested(v)))
                 .collect();
-            format!("{{{}}}", rendered.join(" "))
+            entries.sort();
+            let rendered: Vec<String> =
+                entries.into_iter().map(|(k, v)| format!("{k} {v}")).collect();
+            format!("{{{}}}", rendered.join(", "))
         }
         ValueTag::HashSet => {
-            // Print set as #{elem1 elem2}. Ordering is normalized for deterministic output.
             let set_ptr = (*val).as_ptr() as *mut crate::set::ClorusHashSet;
-            let mut elems: Vec<String> = (*set_ptr)
-                .values()
-                .iter()
-                .map(|e| value_to_pr_string(*e))
-                .collect();
+            let mut elems: Vec<String> = (*set_ptr).values().iter().map(|e| nested(*e)).collect();
             elems.sort();
             format!("#{{{}}}", elems.join(" "))
         }
-        ValueTag::Function => {
-            "#<function>".to_string()
+        ValueTag::Exception => {
+            format!("#error {}", print_value((*val).as_exception_payload(), PrintMode::Readable))
         }
-        ValueTag::MultiArityFunction => {
-            "#<function>".to_string()
-        }
-        ValueTag::Atom => {
-            "#<atom>".to_string()
-        }
-        ValueTag::Ref => {
-            "#<ref>".to_string()
-        }
-        ValueTag::Agent => {
-            "#<agent>".to_string()
-        }
-        ValueTag::Channel => {
-            "#<channel>".to_string()
-        }
+        ValueTag::Function | ValueTag::MultiArityFunction => "#<function>".to_string(),
+        ValueTag::Atom => "#<atom>".to_string(),
+        ValueTag::Ref => "#<ref>".to_string(),
+        ValueTag::Agent => "#<agent>".to_string(),
+        ValueTag::Channel => "#<channel>".to_string(),
         ValueTag::Var => {
-            // Print var name: #'<var: *var-name*>
             let var_ptr = (*val).as_var();
-            if var_ptr.is_null() {
+            let name_val = if var_ptr.is_null() {
+                std::ptr::null_mut()
+            } else {
+                crate::var::clorus_var_name(var_ptr)
+            };
+            if name_val.is_null() {
                 "#<var>".to_string()
             } else {
-                let name_val = crate::var::clorus_var_name(var_ptr);
-                if name_val.is_null() {
-                    "#<var>".to_string()
-                } else {
-                    let name = (*name_val).as_string();
-                    format!("#<var: {}>", name)
-                }
+                format!("#'{}", (*name_val).as_string())
             }
         }
-        ValueTag::Symbol => {
-            (*val).as_symbol().to_string()
-        }
-        ValueTag::OpaquePointer => {
-            "#<opaque-pointer>".to_string()
-        }
+        ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),
         ValueTag::Socket => {
             let handle = (*val).as_ptr() as *const crate::net::SocketHandle;
             match &*handle {
@@ -1330,9 +1233,6 @@ pub(crate) unsafe fn value_to_pr_string(val: *mut Value) -> String {
                 crate::net::SocketHandle::Stream(Some(_)) => "#<tcp-stream>".to_string(),
                 crate::net::SocketHandle::Stream(None) => "#<tcp-stream: closed>".to_string(),
             }
-        }
-        ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
-            bounded_sequence_to_string(val, value_to_pr_string)
         }
     }
 }
