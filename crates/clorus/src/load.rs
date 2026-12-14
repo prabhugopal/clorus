@@ -8,7 +8,7 @@
 //! time, and at the end. Adding a module to the JIT has a fixed cost, so
 //! this keeps a program to a few modules rather than one per form.
 
-use clorus::CodeGen;
+use clorus_codegen::CodeGen;
 use clorus_syntax::Expr;
 use inkwell::execution_engine::ExecutionEngine;
 use inkwell::module::Module;
@@ -65,8 +65,23 @@ impl<'ctx> Loader<'ctx> {
         let mut result = std::ptr::null_mut();
         for symbol in std::mem::take(&mut self.pending) {
             result = self.call(&symbol, |form: unsafe extern "C" fn() -> *mut u8| unsafe { form() })?;
+            // An exception no form caught ends the load, as in Clojure.
+            let value = result as *mut clorus_runtime::value::Value;
+            if clorus_runtime::value::clorus_is_exception(value) {
+                let payload = clorus_runtime::value::clorus_exception_payload(value);
+                return Err(format!("Uncaught exception: {}", printed(payload)));
+            }
         }
         Ok(result)
+    }
+
+    /// The value of the global `symbol` (a var's root), as the forms run so
+    /// far have left it. Borrowed: the global keeps its reference.
+    pub fn global_value(&self, symbol: &str) -> Option<*mut clorus_runtime::value::Value> {
+        // MCJIT looks any symbol up by name, a global's as a function's.
+        let address = self.engine.get_function_address(symbol).ok()?;
+        // SAFETY: Clorus globals hold a `Value*`.
+        Some(unsafe { *(address as *const *mut clorus_runtime::value::Value) })
     }
 
     /// Flush, then call `symbol` (such as the program's entry point, or a
@@ -135,6 +150,17 @@ impl<'ctx> Loader<'ctx> {
             Err(format!("JIT: no definition for external function(s): {}", unresolved.join(", ")))
         }
     }
+}
+
+/// A value as `pr-str` prints it.
+pub fn printed(value: *mut clorus_runtime::value::Value) -> String {
+    let rendered = clorus_runtime::string::clorus_pr_str(value);
+    if rendered.is_null() {
+        return "nil".to_string();
+    }
+    let text = unsafe { (*rendered).as_string().to_string() };
+    clorus_runtime::value::clorus_release(rendered);
+    text
 }
 
 fn verify(module: &Module) -> Result<(), String> {

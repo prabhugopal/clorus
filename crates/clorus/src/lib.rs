@@ -8,6 +8,12 @@
 //! - `clorus-codegen` - LLVM code generation
 //! - `clorus` - This crate (re-exports everything)
 
+// Code as data, and macros that run as code
+pub mod forms;
+pub mod load;
+pub mod macroexpand;
+pub mod program;
+
 // Module system
 pub mod module_loader;
 pub mod namespace;

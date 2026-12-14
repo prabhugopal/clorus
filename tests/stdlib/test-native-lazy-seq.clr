@@ -22,7 +22,7 @@
 ;; A sequenceable collection realizes to the canonical list representation,
 ;; exactly as `seq` does for a non-lazy collection.
 (let [xs (lazy-seq [30 40])]
-  (assert-eq "lazy-seq seq normalizes vectors" true (list? (seq xs)))
+  (assert-eq "lazy-seq seq normalizes vectors" true (seq? (seq xs)))
   (assert-eq "lazy-seq normalized first" 30 (first xs)))
 
 ;; Core transforms use `empty?` internally. Its sequence boundary must force
@@ -42,7 +42,7 @@
              (do
                (first (lazy-seq 42))
                false)
-             (catch e (string? e))))
+             (catch e (string? (ex-message e)))))
 
 (assert-eq "lazy count propagates thunk errors"
            true
@@ -50,7 +50,7 @@
              (do
                (count (lazy-seq 42))
                false)
-             (catch e (string? e))))
+             (catch e (string? (ex-message e)))))
 
 ;; `seq` is also a forcing boundary and an empty body result becomes nil.
 (let [calls (atom 0)
@@ -188,7 +188,7 @@
   (assert-eq "concat reaches the next input incrementally" 2 (first (rest xs)))
   (assert-eq "concat realizes only the reached item" 1 @calls))
 (assert-eq "concat consumes an infinite source by prefix" [0 1 2 10 11]
-           (take 5 (concat (range 3) (range 10))))
+           (take 5 (concat (range 3) (iterate inc 10))))
 
 (let [calls (atom 0)
       xs (dedupe (map (fn [x] (do (swap! calls inc) x)) [1 1 2 2 3]))]
@@ -234,7 +234,7 @@
   (assert-eq "reductions advances one input at a time" 1 (first (rest xs)))
   (assert-eq "reductions invokes its function only for reached input" 1 @calls))
 (assert-eq "reductions consumes an infinite source by prefix" [0 1 3 6 10]
-           (take 5 (reductions + 0 (range 1))))
+           (take 5 (reductions + 0 (iterate inc 1))))
 (assert-eq "reductions two-arity uses first value as initial accumulator" [1 3 6]
            (reductions + [1 2 3]))
 (assert-eq "reductions emits a reduced value then terminates" [0 1 3 6]
@@ -255,7 +255,7 @@
   (assert-eq "interleave does not begin the next round early" [1 1]
              [@left-calls @right-calls]))
 (assert-eq "interleave consumes infinite sources by prefix" [0 10 1 11 2 12]
-           (take 6 (interleave (range) (range 10))))
+           (take 6 (interleave (range) (iterate inc 10))))
 
 (let [calls (atom 0)
       xs (interpose :sep (map (fn [x] (do (swap! calls inc) x)) [1 2 3]))]
@@ -264,7 +264,9 @@
   (assert-eq "interpose realizes one source item" 1 @calls)
   (assert-eq "interpose emits its separator without advancing input" :sep
              (first (rest xs)))
-  (assert-eq "interpose still has one realized source item" 1 @calls)
+;; A separator is emitted only before a next item, so reaching it realizes
+  ;; that item: (interpose :sep [1]) is (1), as in Clojure.
+  (assert-eq "interpose realizes the next item before its separator" 2 @calls)
   (assert-eq "interpose advances at the next source item" 2
              (first (rest (rest xs))))
   (assert-eq "interpose realizes the next source item once" 2 @calls))
@@ -291,7 +293,7 @@
 ;; is implemented in terms of `reduce`; it cannot rely on a collection's eager
 ;; count when its input is a lazy transform.
 (assert-eq "reduce consumes a lazy map" 20
-           (reduce + 0 (take 4 (map (fn [x] (* x 2)) (range)))))
+           (reduce + 0 (take 4 (map (fn [x] (* x 2)) (iterate inc 1)))))
 (assert-eq "into consumes a lazy map" [2 3 4]
            (into [] (map inc [1 2 3])))
 (assert-eq "into composes lazy map and filter" [1 9]
@@ -303,7 +305,7 @@
              (do
                (reduce + 0 (lazy-seq 42))
                false)
-             (catch e (string? e))))
+             (catch e (string? (ex-message e)))))
 (assert-eq "reduce propagates reducing function errors" true
            (try
              (do

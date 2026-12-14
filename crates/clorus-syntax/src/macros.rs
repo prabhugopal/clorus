@@ -609,6 +609,16 @@ impl Expander {
         self.registry.enter_file();
         exprs.iter().map(|e| expand_macros_with_registry(e, &mut self.registry)).collect()
     }
+
+    /// Start expanding a new file's forms, one at a time with `expand_form`.
+    pub fn enter_file(&mut self) {
+        self.registry.enter_file();
+    }
+
+    /// Expand the next top-level form of the file being expanded.
+    pub fn expand_form(&mut self, expr: &Expr) -> Expr {
+        expand_macros_with_registry(expr, &mut self.registry)
+    }
 }
 
 fn expand_form(expr: &Expr, registry: &mut MacroRegistry) -> Expr {

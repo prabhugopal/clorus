@@ -165,6 +165,11 @@ pub fn stdlib_relative_path(namespace: &str) -> String {
     format!("{}.clr", namespace.replace('.', "/"))
 }
 
+/// The namespace a stdlib file (`clorus/core.clr`) defines.
+pub fn namespace_of_stdlib_file(relative: &str) -> String {
+    relative.trim_end_matches(".clr").replace('/', ".")
+}
+
 /// The project source directories when the manifest names none.
 pub const DEFAULT_SOURCE_DIRS: &[&str] = &["src"];
 

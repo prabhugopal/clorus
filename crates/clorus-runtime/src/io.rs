@@ -134,13 +134,14 @@ pub extern "C" fn clorus_eprintln(val: *mut Value) -> *mut Value {
     }
 }
 
-/// Print a single value to stdout with "=> " prefix and newline
-/// Used by compiler for printing results
+/// Print a program's result, readably as a REPL does: `=> ` and its `pr`
+/// form. Borrows `val`.
 #[no_mangle]
 pub extern "C" fn clorus_print_value(val: *mut Value) -> *mut Value {
     unsafe {
-        let s = value_to_display_string(val);
-        println!("=> {}", s);
+        let mut stdout = io::stdout().lock();
+        let _ = writeln!(stdout, "=> {}", crate::string::print_value(val, crate::string::PrintMode::Readable));
+        let _ = stdout.flush();
         Value::nil()
     }
 }

@@ -296,6 +296,8 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) const RUNTIME_PRIMITIVES: &'static [(&'static str, &'static str, usize)] = &[
         // (args) -> readable forms joined by spaces: pr-str, pr, prn
         ("__clorus_pr_str", "clorus_pr_str_args", 1),
+        // (timeout-ms agent) -> whether its actions finished in time
+        ("__clorus_await_for", "clorus_await_for", 2),
         // (args) -> display forms joined by spaces: print-str, print
         ("__clorus_print_str", "clorus_print_str_args", 1),
         // (args vector) -> str, print and println of the arguments
@@ -367,6 +369,140 @@ impl<'ctx> CodeGen<'ctx> {
             .map(|(_, runtime, arity)| (*runtime, *arity))
     }
 
+    /// Core functions the compiler compiles itself.
+    const CORE_FUNCTIONS: &'static [&'static str] = &[
+        "slurp",
+        "spit",
+        "get",
+        "nth",
+        "first",
+        "rest",
+        "last",
+        "count",
+        "empty",
+        "reduce",
+        "apply",
+        "inc",
+        "dec",
+        "zero?",
+        "list",
+        "conj",
+        "cons",
+        "disj",
+        "contains?",
+        "concat",
+        "assoc",
+        "dissoc",
+        "meta",
+        "with-meta",
+        "vary-meta",
+        "reset-meta!",
+        "alter-meta!",
+        "var",
+        // Hierarchy
+        "derive",
+        "underive",
+        "isa?",
+        "parents",
+        "ancestors",
+        "descendants",
+        // Protocol introspection
+        // Agent operations
+        "agent",
+        "send",
+        "await",
+        "agent-error",
+        // Atom operations
+        "atom",
+        "reset!",
+        "swap!",
+        // STM / refs
+        "ref",
+        "ref-set",
+        "alter",
+        "commute",
+        "ensure",
+        // Channel operations (CSP)
+        "chan",
+        ">!!",
+        "<!!",
+        "<!",
+        ">!",
+        "alts!",
+        "close!",
+        "alts!!",
+        // Go blocks
+        "go",
+        // String operations
+        "str",
+        "subs",
+        "compare",
+        "__clorus_compare_values",
+        "__clorus_conj",
+        "__clorus_seq_cons",
+        "gensym",
+        "string?",
+        "char?",
+        "keyword",
+        "symbol",
+        "name",
+        "namespace",
+        // Type predicates (public)
+        "string?",
+        "number?",
+        "vector?",
+        "list?",
+        "map?",
+        "set?",
+        "keyword?",
+        "symbol?",
+        "nil?",
+        "boolean?",
+        "bool?",
+        "seq?",
+        "coll?",
+        "fn?",
+        // Type predicates (internal runtime-backed helpers for stdlib wrappers)
+        "__clorus_is_string",
+        "__clorus_is_char",
+        "__clorus_is_number",
+        "__clorus_is_vector",
+        "__clorus_is_list",
+        "__clorus_is_map",
+        "__clorus_is_set",
+        "__clorus_is_keyword",
+        "__clorus_is_symbol",
+        "__clorus_is_nil",
+        "__clorus_is_bool",
+        "__clorus_is_seq",
+        "__clorus_is_coll",
+        "__clorus_is_fn",
+        "__clorus_reduced",
+        "lazy-seq",
+        "seq",
+        // Collection helpers
+        "get-in",
+        "assoc-in",
+        "update-in",
+        "interleave",
+        "interpose",
+        // These public APIs are dispatched here only to rewrite them to
+        // their source-level lazy state machines in `compile_core_call`.
+        // They are not runtime builtins.
+        "distinct",
+        "dedupe",
+        // I/O operations
+        "print",
+        "println",
+        // TCP socket primitives
+        "tcp-listen",
+        "tcp-connect",
+        "tcp-accept",
+        "tcp-read",
+        "tcp-write",
+        "tcp-close",
+    ];
+
     fn is_core_function(&self, func: &str) -> bool {
         if Self::runtime_primitive(func).is_some()
             || func == clorus_syntax::parser::DEFONCE_VALUE
@@ -375,142 +511,7 @@ impl<'ctx> CodeGen<'ctx> {
         {
             return true;
         }
-        const CORE_FUNCTIONS: &[&str] = &[
-            "slurp",
-            "spit",
-            "get",
-            "nth",
-            "first",
-            "rest",
-            "last",
-            "count",
-            "empty",
-            "reduce",
-            "apply",
-            "inc",
-            "dec",
-            "zero?",
-            "list",
-            "conj",
-            "cons",
-            "disj",
-            "contains?",
-            "concat",
-            "assoc",
-            "dissoc",
-            "meta",
-            "with-meta",
-            "vary-meta",
-            "reset-meta!",
-            "alter-meta!",
-            "var",
-            // Hierarchy
-            "derive",
-            "underive",
-            "isa?",
-            "parents",
-            "ancestors",
-            "descendants",
-            // Protocol introspection
-            // Agent operations
-            "agent",
-            "send",
-            "await",
-            "await-for",
-            "agent-error",
-            // Atom operations
-            "atom",
-            "reset!",
-            "swap!",
-            // STM / refs
-            "ref",
-            "ref-set",
-            "alter",
-            "commute",
-            "ensure",
-            // Channel operations (CSP)
-            "chan",
-            ">!!",
-            "<!!",
-            "<!",
-            ">!",
-            "alts!",
-            "close!",
-            "alts!!",
-            // Go blocks
-            "go",
-            // String operations
-            "str",
-            "subs",
-            "compare",
-            "__clorus_compare_values",
-            "__clorus_conj",
-            "__clorus_seq_cons",
-            "gensym",
-            "string?",
-            "char?",
-            "keyword",
-            "symbol",
-            "name",
-            "namespace",
-            // Type predicates (public)
-            "string?",
-            "number?",
-            "vector?",
-            "list?",
-            "map?",
-            "set?",
-            "keyword?",
-            "symbol?",
-            "nil?",
-            "boolean?",
-            "bool?",
-            "seq?",
-            "coll?",
-            "fn?",
-            // Type predicates (internal runtime-backed helpers for stdlib wrappers)
-            "__clorus_is_string",
-            "__clorus_is_char",
-            "__clorus_is_number",
-            "__clorus_is_vector",
-            "__clorus_is_list",
-            "__clorus_is_map",
-            "__clorus_is_set",
-            "__clorus_is_keyword",
-            "__clorus_is_symbol",
-            "__clorus_is_nil",
-            "__clorus_is_bool",
-            "__clorus_is_seq",
-            "__clorus_is_coll",
-            "__clorus_is_fn",
-            "__clorus_reduced",
-            "lazy-seq",
-            "seq",
-            // Collection helpers
-            "get-in",
-            "assoc-in",
-            "update-in",
-            "interleave",
-            "interpose",
-            // These public APIs are dispatched here only to rewrite them to
-            // their source-level lazy state machines in `compile_core_call`.
-            // They are not runtime builtins.
-            "distinct",
-            "dedupe",
-            "flatten",
-            // I/O operations
-            "print",
-            "println",
-            // TCP socket primitives
-            "tcp-listen",
-            "tcp-connect",
-            "tcp-accept",
-            "tcp-read",
-            "tcp-write",
-            "tcp-close",
-        ];
-
-        CORE_FUNCTIONS.contains(&func)
+        Self::CORE_FUNCTIONS.contains(&func)
     }
 
     /// Set the namespace context
@@ -1027,8 +1028,9 @@ impl<'ctx> CodeGen<'ctx> {
                     // the moment coll has anything other than exactly 2 elements. The
                     // negative arity encodes "0 fixed args, then a rest vector" per
                     // clorus_function_call's variadic calling convention.
-                    if !Self::is_qualified_name(name) {
-                        let builtin_fn = Self::numeric_op(name).map(|(_, variadic)| (variadic, -1));
+                    // Bare, or core-qualified as syntax-quote writes it (`clojure.core/+`).
+                    if let Some(operator) = self.core_operator_name(name) {
+                        let builtin_fn = Self::numeric_op(operator).map(|(_, variadic)| (variadic, -1));
 
                         if let Some((runtime_name, arity)) = builtin_fn {
                             if let Some(function) = self.module.get_function(runtime_name) {
@@ -4503,6 +4505,43 @@ impl<'ctx> CodeGen<'ctx> {
         self.global_init_block = None;
         self.builder.clear_insertion_position();
         finished
+    }
+
+    /// The LLVM symbol of the global that holds the value of the var
+    /// `namespace/name` (a `def` or `defn`), if it is defined.
+    pub fn var_symbol(&self, namespace: &str, name: &str) -> Option<String> {
+        self.globals.symbol(&Self::mangle_symbol(namespace, name))
+    }
+
+    /// `name` without its namespace when it names a core var: unqualified,
+    /// or qualified with the core namespace or an alias of it.
+    fn core_operator_name<'n>(&self, name: &'n str) -> Option<&'n str> {
+        match name.split_once('/') {
+            Some((namespace, bare)) if !namespace.is_empty() && !bare.is_empty() => {
+                let namespace = self.namespace.aliases.get(namespace).map(|s| s.as_str()).unwrap_or(namespace);
+                matches!(namespace, "clorus.core" | "clojure.core").then_some(bare)
+            }
+            _ => Some(name),
+        }
+    }
+
+    /// The names of the core functions the compiler compiles itself
+    /// (`count`, `+`, ...), as opposed to those the startup stdlib defines.
+    pub fn intrinsic_names() -> impl Iterator<Item = &'static str> {
+        Self::CORE_FUNCTIONS
+            .iter()
+            .copied()
+            .chain(Self::NUMERIC_OPS.iter().map(|(symbol, _, _)| *symbol))
+            .chain(Self::RUNTIME_PRIMITIVES.iter().map(|(name, _, _)| *name))
+    }
+
+    /// Whether `name` is a core var: defined by the startup stdlib, or
+    /// compiled by the compiler itself (`+`, `count`, ...).
+    pub fn is_core_name(&self, name: &str) -> bool {
+        self.globals.contains_key(&Self::mangle_symbol(Self::CORE_NAMESPACE, name))
+            || self.functions.contains_key(&Self::mangle_symbol(Self::CORE_NAMESPACE, name))
+            || Self::numeric_op(name).is_some()
+            || self.is_core_function(name)
     }
 
     /// Whether the module being compiled defines anything yet.

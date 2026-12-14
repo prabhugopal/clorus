@@ -23,11 +23,14 @@
   (assert-eq "a unchanged" 10 a)
   (assert-eq "b unchanged" 20 b))
 
-;; Auto-gensym symbols should be unique per expansion
+;; As Clojure: tmp# names one symbol per syntax-quote, made when the macro
+;; is read, so every expansion of the macro binds the same symbol (each
+;; expansion is its own scope, so they don't collide).
 (def e1 (macroexpand '(hygienic-let 1)))
 (def e2 (macroexpand '(hygienic-let 1)))
 (def s1 (nth (nth e1 1) 0))
 (def s2 (nth (nth e2 1) 0))
-(assert-eq "auto-gensym unique per expansion" false (= s1 s2))
+(assert-eq "auto-gensym fixed per syntax-quote" true (= s1 s2))
+(assert-eq "auto-gensym is not the user's name" false (= 'tmp s1))
 
 (println "macro hygiene passed")

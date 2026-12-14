@@ -522,11 +522,23 @@ pub extern "C" fn clorus_await(agents: *mut Value) -> *mut Value {
     }
 }
 
-/// Wait for agent actions with timeout (milliseconds)
-///
-/// (await-for agent timeout-ms) => true-or-false
+/// Wait up to `timeout_ms` (a number of milliseconds) for the actions sent
+/// so far to `agent_val` to finish: `(await-for timeout-ms agent)` for one
+/// agent. True if they finished in time. Borrows its arguments.
 #[no_mangle]
-pub extern "C" fn clorus_await_for(agent_val: *mut Value, timeout_ms: i64) -> *mut Value {
+pub extern "C" fn clorus_await_for(timeout_ms: *mut Value, agent_val: *mut Value) -> *mut Value {
+    let timeout_ms = unsafe {
+        match timeout_ms.as_ref().map(|t| t.tag()) {
+            Some(ValueTag::Long) => (*timeout_ms).as_long(),
+            Some(ValueTag::Double) => (*timeout_ms).as_double() as i64,
+            _ => {
+                return crate::value::runtime_error(
+                    "await-for: the timeout must be a number of milliseconds",
+                    Value::nil(),
+                )
+            }
+        }
+    };
     if agent_val.is_null() || timeout_ms < 0 {
         return Value::boolean(false);
     }
@@ -693,9 +705,11 @@ mod tests {
             clorus_send(agent, func, args);
 
             // Wait with generous timeout - should succeed
-            let result = clorus_await_for(agent, 1000);
+            let timeout = Value::long(1000);
+            let result = clorus_await_for(timeout, agent);
             assert_eq!((*result).as_bool(), true);
 
+            crate::value::clorus_release(timeout);
             crate::value::clorus_release(result);
             crate::value::clorus_release(func);
             crate::value::clorus_release(agent);

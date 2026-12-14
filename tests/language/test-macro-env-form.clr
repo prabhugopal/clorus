@@ -4,8 +4,10 @@
   (when (not (= expected actual))
     (throw (str label " expected=" expected " actual=" actual))))
 
+;; &env maps the locals at the call site; the macro returns their names
+;; as data (Clojure can't embed &env's values in code).
 (defmacro show-env []
-  &env)
+  `(quote ~(set (keys &env))))
 
 (defmacro show-form [& _]
   `(quote ~&form))

@@ -391,6 +391,16 @@ impl Parser {
 
         // Check for special forms: ns, require, let, def, defn, defmacro, fn, if, do, quote, use, loop, recur, try, throw, declare
         if let Token::Symbol(sym, _) = self.current_token() {
+            // What the reader makes of ~x and ~@x: only syntax-quote takes them.
+            match sym.as_str() {
+                "clojure.core/unquote" | "clorus.core/unquote" => {
+                    return Err("Unquote (~) can only be used inside syntax-quote".to_string())
+                }
+                "clojure.core/unquote-splicing" | "clorus.core/unquote-splicing" => {
+                    return Err("Unquote-splicing (~@) can only be used inside syntax-quote".to_string())
+                }
+                _ => {}
+            }
             match sym.as_str() {
                 "ns" => return self.parse_ns(),
                 "require" => return self.parse_require(),
@@ -482,6 +492,13 @@ impl Parser {
             }
         }
 
+        // Metadata on the name: (defn ^:private f ...), (defn ^{:macro true} f ...)
+        let mut metadata = Vec::new();
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
+        }
+
         // Get function name
         let name = match self.current_token() {
             Token::Symbol(s, _) => s.clone(),
@@ -491,7 +508,6 @@ impl Parser {
 
         // Optional docstring and attr-map metadata:
         // (defn f "doc" {:private true} [x] ...)
-        let mut metadata = Vec::new();
         if let Token::String(s, _) = self.current_token() {
             metadata.push((Expr::Keyword("doc".to_string()), Expr::String(s.clone())));
             self.advance();

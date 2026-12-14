@@ -23,14 +23,16 @@
     (assert-eq "quote vector stays a vector" (vector? '[1 2]) true)
     (assert-eq "quote set stays a set" (set? '#{1 2}) true)
 
-    (assert-eq "syntax-quote list is a list" (list? `(1 2)) true)
+    ;; As Clojure: syntax-quote builds a seq (with concat), not a list.
+    (assert-eq "syntax-quote list is a seq" (seq? `(1 2)) true)
+    (assert-eq "syntax-quote list is not a list" (list? `(1 2)) false)
     (assert-eq "syntax-quote list is not a vector" (vector? `(1 2)) false)
     (assert-eq "syntax-quote vector stays a vector" (vector? `[1 2]) true)
     (assert-eq "syntax-quote set stays a set" (set? `#{1 2}) true)
 
     (let [xs '(2 3)]
-      (assert-eq "syntax-quote splice into a list stays a list"
-                 (list? `(1 ~@xs 4))
+      (assert-eq "syntax-quote splice into a list is a seq"
+                 (seq? `(1 ~@xs 4))
                  true)
       (assert-eq "syntax-quote splice into a list has correct elements"
                  `(1 ~@xs 4)

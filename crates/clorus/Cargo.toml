@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 clorus-syntax = { path = "../clorus-syntax" }
 clorus-codegen = { path = "../clorus-codegen" }
+clorus-runtime = { path = "../clorus-runtime" }
 
 # Re-export inkwell for users
 inkwell = { workspace = true }

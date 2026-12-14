@@ -41,6 +41,23 @@ impl<'ctx> Linkable<'ctx> for GlobalValue<'ctx> {
     }
 }
 
+/// An LLVM value with a symbol name.
+pub(super) trait Named {
+    fn symbol(&self) -> String;
+}
+
+impl Named for FunctionValue<'_> {
+    fn symbol(&self) -> String {
+        self.get_name().to_string_lossy().into_owned()
+    }
+}
+
+impl Named for GlobalValue<'_> {
+    fn symbol(&self) -> String {
+        self.get_name().to_string_lossy().into_owned()
+    }
+}
+
 /// Definitions by Clorus name, each handed out as seen from the current
 /// module.
 #[derive(Debug)]
@@ -61,6 +78,14 @@ impl<'ctx, V: Linkable<'ctx>> Symbols<V> {
 
     pub(super) fn contains_key(&self, name: &str) -> bool {
         self.entries.contains_key(name)
+    }
+
+    /// The LLVM symbol `name` is defined under.
+    pub(super) fn symbol(&self, name: &str) -> Option<String>
+    where
+        V: Named,
+    {
+        self.entries.get(name).map(|value| value.symbol())
     }
 
     pub(super) fn insert(&mut self, name: String, value: V) {

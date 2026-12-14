@@ -174,38 +174,3 @@ pub extern "C" fn clorus_interpose(coll: *mut Value, sep: *mut Value) -> *mut Va
         list_result
     }
 }
-
-/// Flatten nested collections into a single vector
-#[no_mangle]
-pub extern "C" fn clorus_flatten(coll: *mut Value) -> *mut Value {
-    if coll.is_null() {
-        return crate::vector::clorus_vector_empty();
-    }
-
-    unsafe {
-        let mut result = PersistentVector::empty();
-        flatten_into(&mut result, coll);
-        Value::from_ptr(ValueTag::Vector, result as *mut u8)
-    }
-}
-
-unsafe fn flatten_into(result: &mut *mut PersistentVector, coll: *mut Value) {
-    if coll.is_null() {
-        return;
-    }
-
-    match (*coll).header().tag() {
-        ValueTag::Vector | ValueTag::List => {
-            let count = clorus_count(coll);
-            for i in 0..count {
-                let elem = clorus_nth(coll, i);
-                flatten_into(result, elem);
-                crate::value::clorus_release(elem);
-            }
-        }
-        _ => {
-            // Not a collection - add as leaf
-            *result = PersistentVector::conj(*result, coll);
-        }
-    }
-}

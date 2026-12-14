@@ -70,7 +70,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_send", 3);
         self.declare_value_fn("clorus_agent_error", 1);
         self.declare_value_fn("clorus_await", 1);
-        self.declare_value_i64_fn("clorus_await_for");
 
         // ===== Channel Functions =====
         self.declare_i64_to_value_fn("clorus_chan");
@@ -307,7 +306,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_dedupe", 1);
 
         // ===== Flattening =====
-        self.declare_value_fn("clorus_flatten", 1);
 
         // ===== String Operations =====
         self.declare_value_fn("clorus_str", 1);

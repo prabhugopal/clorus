@@ -1,0 +1,392 @@
+//! Loading a program the way Clojure loads one. Each file is read form by
+//! form. A form's required namespaces load first, then its macro calls
+//! expand by running the macros, and then it is compiled and loaded into
+//! the JIT session. A macro is a function of its call's forms, defined by
+//! `defmacro` like any other function, and it can use whatever was loaded
+//! before it.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use clorus_codegen::namespace_context::NamespaceContext;
+use clorus_codegen::CodeGen;
+use clorus_runtime::value::{clorus_release, Value};
+use clorus_syntax::lexer::{Lexer, Span, Token};
+use clorus_syntax::reader::{FileNamespace, Form, Reader, Resolve};
+use clorus_syntax::{Expander, Expr, Parser};
+
+use crate::forms;
+use crate::load::Loader;
+use crate::macroexpand::{self, Macros};
+
+/// The namespace the startup stdlib loads into, and core vars live in.
+const CORE_NAMESPACE: &str = "user";
+
+/// A top-level form as loaded: analyzed, with its macros expanded.
+#[derive(Debug, Clone)]
+pub struct LoadedForm {
+    pub origin: PathBuf,
+    /// Its position among the file's top-level forms, from 0.
+    pub index: usize,
+    /// The namespace it was compiled in, to compile it again (ahead of time).
+    pub namespace: NamespaceContext,
+    pub expr: Expr,
+}
+
+/// A program being loaded into a JIT session.
+pub struct Program<'ctx> {
+    pub codegen: CodeGen<'ctx>,
+    pub loader: Loader<'ctx>,
+    /// The macros the compiler expands itself (`when`, `->`, ...).
+    builtins: Expander,
+    /// Macros defined so far, by qualified name (`ns/name`).
+    macros: HashSet<String>,
+    vars: Rc<RefCell<Vars>>,
+    loaded: HashSet<String>,
+    loading: Vec<String>,
+    project_root: PathBuf,
+    source_dirs: Vec<String>,
+    /// Namespace prefixes of packages that are already compiled.
+    precompiled: HashSet<String>,
+    forms: Vec<LoadedForm>,
+}
+
+/// The vars defined so far, as syntax-quote qualifies symbols with them.
+#[derive(Default)]
+struct Vars {
+    by_namespace: HashMap<String, HashSet<String>>,
+    /// Core functions the compiler compiles itself.
+    intrinsics: HashSet<&'static str>,
+}
+
+impl<'ctx> Program<'ctx> {
+    /// A session continuing from what `codegen` has compiled so far (the
+    /// runtime declarations, any linked library bitcode).
+    pub fn new(
+        mut codegen: CodeGen<'ctx>,
+        project_root: PathBuf,
+        source_dirs: Vec<String>,
+        precompiled: HashSet<String>,
+    ) -> Result<Self, String> {
+        let loader = Loader::new(&mut codegen)?;
+        let vars = Vars { intrinsics: CodeGen::intrinsic_names().collect(), ..Vars::default() };
+        Ok(Program {
+            codegen,
+            loader,
+            builtins: Expander::new(),
+            macros: HashSet::new(),
+            vars: Rc::new(RefCell::new(vars)),
+            loaded: HashSet::new(),
+            loading: Vec::new(),
+            project_root,
+            source_dirs,
+            precompiled,
+            forms: Vec::new(),
+        })
+    }
+
+    /// Load the startup stdlib into the core namespace.
+    pub fn load_stdlib(&mut self) -> Result<(), String> {
+        for relative in crate::toolchain::STARTUP_STDLIB {
+            let path = crate::toolchain::stdlib_file(relative)?;
+            self.load_path(&path, Some(CORE_NAMESPACE))?;
+            self.loaded.insert(crate::toolchain::namespace_of_stdlib_file(relative));
+        }
+        Ok(())
+    }
+
+    /// Load a program's file, after the namespaces it requires. Returns the
+    /// namespace the file is in.
+    pub fn load_file(&mut self, path: &Path) -> Result<String, String> {
+        self.load_path(path, None)
+    }
+
+    /// The forms loaded so far, in load order.
+    pub fn forms(&self) -> &[LoadedForm] {
+        &self.forms
+    }
+
+    /// Load `path`. With `namespace`, its forms load into that namespace
+    /// whatever its `ns` form says. Returns the namespace the file ends in.
+    fn load_path(&mut self, path: &Path, namespace: Option<&str>) -> Result<String, String> {
+        let source = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        let tokens = Lexer::new(&source).tokenize().map_err(|e| format!("Parse error in {}: {e}", path.display()))?;
+
+        let saved = self.codegen.get_namespace().clone();
+        self.codegen.set_namespace(NamespaceContext::new(namespace.unwrap_or(CORE_NAMESPACE)));
+        self.builtins.enter_file();
+        let file = Rc::new(FileNamespace::new(namespace.unwrap_or(CORE_NAMESPACE)));
+        let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
+        let mut reader = Reader::new(tokens, &resolver);
+
+        let mut index = 0;
+        let result = loop {
+            let form = match reader.read_top() {
+                Ok(Some(form)) => form,
+                Ok(None) => break Ok(file.namespace()),
+                Err(e) => break Err(format!("Parse error in {}: {e}", path.display())),
+            };
+            if namespace.is_some() && is_ns_form(&form) {
+                index += 1;
+                continue;
+            }
+            file.observe(&form);
+            if let Err(e) = self.load_form(path, index, &form, &file) {
+                break Err(format!("{}, form {} {}: {e}", path.display(), index + 1, summary(&form)));
+            }
+            index += 1;
+        };
+        self.codegen.set_namespace(saved);
+        result
+    }
+
+    fn load_form(&mut self, path: &Path, index: usize, form: &Form, file: &FileNamespace) -> Result<(), String> {
+        let mut host = MacroHost { codegen: &mut self.codegen, loader: &mut self.loader, macros: &self.macros, file };
+        let expanded = macroexpand::expand_all(form, &mut host)?;
+        let (expanded, defined_macro) = defmacro_as_function(expanded, &file.namespace());
+
+        let mut tokens = Vec::new();
+        expanded.to_tokens(&mut tokens);
+        tokens.push(Token::Eof(Span::dummy()));
+        for expr in Parser::new(tokens).parse()? {
+            for module in required_namespaces(&expr) {
+                self.require(&module)?;
+            }
+            let expr = self.builtins.expand_form(&expr);
+            if let Some(name) = defined_name(&expr) {
+                let namespace = self.codegen.get_namespace().current.clone();
+                self.vars.borrow_mut().by_namespace.entry(namespace).or_default().insert(name);
+            }
+            let namespace = self.codegen.get_namespace().clone();
+            self.loader.load(&mut self.codegen, &expr)?;
+            self.forms.push(LoadedForm { origin: path.to_path_buf(), index, namespace, expr });
+        }
+        if let Some(name) = defined_macro {
+            self.macros.insert(name);
+        }
+        Ok(())
+    }
+
+    /// Load the namespace `namespace`, unless it is loaded, being loaded, or
+    /// provided already compiled.
+    fn require(&mut self, namespace: &str) -> Result<(), String> {
+        if self.loaded.contains(namespace)
+            || self.loading.iter().any(|n| n == namespace)
+            || self.precompiled.iter().any(|prefix| namespace.starts_with(prefix.as_str()))
+        {
+            return Ok(());
+        }
+        let path = crate::toolchain::resolve_namespace(namespace, &self.project_root, &self.source_dirs)?;
+        self.loading.push(namespace.to_string());
+        let result = self.load_path(&path, None);
+        self.loading.pop();
+        let loaded_as = result?;
+        if loaded_as != namespace {
+            eprintln!(
+                "Warning: {} is loaded as namespace {namespace} but declares (ns {loaded_as})",
+                path.display()
+            );
+        }
+        self.loaded.insert(namespace.to_string());
+        Ok(())
+    }
+}
+
+/// Runs macros for the expander: each is a function loaded into the session.
+struct MacroHost<'a, 'ctx> {
+    codegen: &'a mut CodeGen<'ctx>,
+    loader: &'a mut Loader<'ctx>,
+    macros: &'a HashSet<String>,
+    file: &'a FileNamespace,
+}
+
+impl Macros for MacroHost<'_, '_> {
+    fn resolve(&self, symbol: &str) -> Option<String> {
+        let candidates = match symbol.split_once('/') {
+            Some((namespace, name)) if !namespace.is_empty() && !name.is_empty() => {
+                let namespace = self
+                    .file
+                    .alias(namespace)
+                    .unwrap_or_else(|| clorus_syntax::parser::canonical_namespace(namespace));
+                vec![format!("{}/{name}", core_as_root(&namespace))]
+            }
+            _ => {
+                let mut candidates = vec![format!("{}/{symbol}", self.file.namespace())];
+                candidates.extend(self.file.referred(symbol).map(|namespace| format!("{namespace}/{symbol}")));
+                candidates.push(format!("{CORE_NAMESPACE}/{symbol}"));
+                candidates
+            }
+        };
+        candidates.into_iter().find(|name| self.macros.contains(name))
+    }
+
+    fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: &[String]) -> Result<Form, String> {
+        // The macro, and what it uses, run before it can.
+        self.loader.flush(self.codegen)?;
+        let (namespace, short) = name.rsplit_once('/').expect("macro names are qualified");
+        let function = self
+            .codegen
+            .var_symbol(namespace, short)
+            .and_then(|symbol| self.loader.global_value(&symbol))
+            .filter(|f| !f.is_null())
+            .ok_or_else(|| format!("macro {name} is not defined yet"))?;
+
+        // (macro &form &env args...); &env maps each local to nil.
+        let env = Form::Map(locals.iter().map(|l| (Form::Symbol(l.clone()), Form::Nil)).collect());
+        let values: Vec<*mut Value> =
+            [form, &env].into_iter().chain(args).map(forms::to_value).collect();
+        let result = clorus_runtime::function::clorus_function_call(function, values.as_ptr(), values.len() as i32);
+        values.into_iter().for_each(|v| clorus_release(v));
+
+        let expansion = if clorus_runtime::value::clorus_is_exception(result) {
+            Err(format!("macro {name} threw {}", crate::load::printed(clorus_runtime::value::clorus_exception_payload(result))))
+        } else {
+            forms::from_value(result).map_err(|e| format!("{e} (expanding {name})"))
+        };
+        clorus_release(result);
+        expansion
+    }
+}
+
+/// How syntax-quote qualifies a symbol: with the namespace it resolves to
+/// where it is read, as Clojure does.
+struct Qualifier {
+    file: Rc<FileNamespace>,
+    vars: Rc<RefCell<Vars>>,
+}
+
+impl Resolve for Qualifier {
+    fn namespace(&self) -> String {
+        self.file.namespace()
+    }
+    fn alias(&self, alias: &str) -> Option<String> {
+        self.file.alias(alias)
+    }
+    fn resolve(&self, symbol: &str) -> Option<String> {
+        let vars = self.vars.borrow();
+        let defined_in = |namespace: &str| vars.by_namespace.get(namespace).is_some_and(|names| names.contains(symbol));
+        let current = self.file.namespace();
+        if defined_in(&current) {
+            None
+        } else if let Some(referred) = self.file.resolve(symbol) {
+            Some(referred)
+        } else if defined_in(CORE_NAMESPACE)
+            || vars.intrinsics.contains(symbol)
+            || clorus_syntax::reader::is_analyzed_form(symbol)
+        {
+            Some(format!("clojure.core/{symbol}"))
+        } else {
+            None
+        }
+    }
+}
+
+/// The core namespace's definitions live in the root namespace.
+fn core_as_root(namespace: &str) -> &str {
+    match namespace {
+        "clorus.core" | "clojure.core" => CORE_NAMESPACE,
+        other => other,
+    }
+}
+
+/// `(defmacro name doc? attrs? [params] body...)`, and its multi-arity
+/// form, as the function it defines: `(defn ^:macro name ...)` taking the
+/// call's form and the locals at the call (`&form`, `&env`) before its own
+/// arguments. Returns the qualified name of the macro it defines.
+fn defmacro_as_function(form: Form, namespace: &str) -> (Form, Option<String>) {
+    let Form::List(items) = &form else { return (form, None) };
+    let is_defmacro = matches!(items.first(), Some(Form::Symbol(h)) if h == "defmacro" || h.ends_with("/defmacro"));
+    let mut name_form = items.get(1);
+    while let Some(Form::Meta { form: inner, .. }) = name_form {
+        name_form = Some(inner.as_ref());
+    }
+    let name = match name_form {
+        Some(Form::Symbol(name)) if is_defmacro => name.clone(),
+        _ => return (form, None),
+    };
+    let implicit = |params: &Form| match params {
+        Form::Vector(params) => {
+            let mut all = vec![Form::Symbol("&form".into()), Form::Symbol("&env".into())];
+            all.extend(params.iter().cloned());
+            Form::Vector(all)
+        }
+        other => other.clone(),
+    };
+    let mut out = vec![
+        Form::Symbol("defn".into()),
+        Form::Meta {
+            meta: Box::new(Form::Map(vec![(Form::Keyword("macro".into()), Form::Bool(true))])),
+            form: Box::new(items[1].clone()),
+        },
+    ];
+    for item in &items[2..] {
+        match item {
+            Form::Vector(_) => out.push(implicit(item)),
+            Form::List(arity) if matches!(arity.first(), Some(Form::Vector(_))) => {
+                let mut arity = arity.clone();
+                arity[0] = implicit(&arity[0]);
+                out.push(Form::List(arity));
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    (Form::List(out), Some(format!("{namespace}/{name}")))
+}
+
+fn is_ns_form(form: &Form) -> bool {
+    matches!(form, Form::List(items) if matches!(items.first(), Some(Form::Symbol(s)) if s == "ns"))
+}
+
+/// The namespaces an `ns` or `require` form requires.
+fn required_namespaces(expr: &Expr) -> Vec<String> {
+    match expr {
+        Expr::Ns { requires, .. } => requires.iter().map(|spec| spec.module.clone()).collect(),
+        Expr::Require { specs } => specs.iter().map(|spec| spec.module.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The var a top-level form defines, if it defines one by name.
+fn defined_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Def { name, .. } | Expr::Defn { name, .. } | Expr::DefnMulti { name, .. } => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// A form for an error message, shortened.
+fn summary(form: &Form) -> String {
+    let text = form.to_string();
+    match text.char_indices().nth(60) {
+        Some((cut, _)) => format!("`{}...`", &text[..cut]),
+        None => format!("`{text}`"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary;
+    use clorus_syntax::lexer::Lexer;
+    use clorus_syntax::reader::{FileNamespace, Form, Reader};
+
+    fn read(source: &str) -> Form {
+        let tokens = Lexer::new(source).tokenize().unwrap();
+        let file = FileNamespace::new("user");
+        Reader::new(tokens, &file).read_top().unwrap().unwrap()
+    }
+
+    #[test]
+    fn summary_shows_a_short_form_whole() {
+        assert_eq!(summary(&read("(missing-fn 42)")), "`(missing-fn 42)`");
+    }
+
+    #[test]
+    fn summary_cuts_a_long_form_at_sixty_characters() {
+        let text = summary(&read("(defn f [] (str \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))"));
+        assert!(text.starts_with("`(defn f [] (str"));
+        assert!(text.ends_with("...`"));
+        assert_eq!(text.chars().count(), 60 + "``...".len());
+    }
+}

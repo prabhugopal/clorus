@@ -2201,57 +2201,6 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            "await-for" => {
-                // await-for takes 2 args: agent, timeout-ms
-                if args.len() != 2 {
-                    return Err("await-for requires 2 arguments: agent, timeout-ms".to_string());
-                }
-
-                let agent_val = self.compile_expr(&args[0])?;
-                let timeout_expr = self.compile_expr(&args[1])?;
-
-                // Extract number value
-                let value_as_double_fn = self
-                    .module
-                    .get_function("clorus_value_as_double")
-                    .ok_or("clorus_value_as_double not declared")?;
-
-                let timeout_f64 = self
-                    .builder
-                    .build_call(value_as_double_fn, &[timeout_expr.into()], "timeout_as_f64")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_float_value();
-
-                // Convert f64 to i64
-                let timeout_i64 = self
-                    .builder
-                    .build_float_to_signed_int(timeout_f64, self.context.i64_type(), "timeout_i64")
-                    .unwrap();
-
-                let await_for_fn = self
-                    .module
-                    .get_function("clorus_await_for")
-                    .ok_or("clorus_await_for not declared")?;
-
-                let result = self
-                    .builder
-                    .build_call(
-                        await_for_fn,
-                        &[agent_val.into(), timeout_i64.into()],
-                        "await_for_call",
-                    )
-                    .unwrap();
-
-                Ok(result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
-
             "chan" => {
                 // chan takes 0 or 1 arg: optional capacity
                 // (chan) => unbounded, (chan n) => buffered with capacity n
@@ -2718,22 +2667,6 @@ impl<'ctx> CodeGen<'ctx> {
                 // seen set only as far as a consumer realizes the sequence.
                 let rewritten = Expr::Call {
                     func: "distinct-lazy".to_string(),
-                    args: args.to_vec(),
-                };
-                self.compile_expr(&rewritten)
-            }
-
-            "flatten" => {
-                if args.len() != 1 {
-                    return Err("flatten requires 1 argument: collection".to_string());
-                }
-
-                // The legacy helper recursively realizes vectors/lists into
-                // a vector. Public flatten instead follows the language's
-                // sequential? predicate and retains the depth-first walk as
-                // a native lazy sequence, shared by JIT and AOT.
-                let rewritten = Expr::Call {
-                    func: "flatten-lazy".to_string(),
                     args: args.to_vec(),
                 };
                 self.compile_expr(&rewritten)

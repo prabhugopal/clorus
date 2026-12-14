@@ -26,7 +26,7 @@
 
 (def c (agent 5))
 (send c inc-agent)
-(if (= (await-for c 1000) true)
+(if (= (await-for 1000 c) true)
   (println "Test 3 PASS")
   (throw "agent await-for failed"))
 

@@ -53,35 +53,56 @@ pub trait Resolve {
     fn resolve(&self, symbol: &str) -> Option<String>;
 }
 
-/// The namespace a file is in and the aliases it has made, followed as its
-/// forms are read (`ns`, `require`), for resolving `::k` and `alias/x`.
-/// Symbols it does not resolve; a loader that knows the namespace's vars
-/// wraps it.
+/// The namespace a file is in, and the aliases and referred names it has
+/// made, followed as its forms are read (`ns`, `require`), for resolving
+/// `::k` and `alias/x`. Other symbols it does not resolve; a loader that
+/// knows the namespaces' vars wraps it.
 #[derive(Debug)]
 pub struct FileNamespace {
-    state: std::cell::RefCell<(String, HashMap<String, String>)>,
+    state: std::cell::RefCell<NamespaceState>,
+}
+
+#[derive(Debug)]
+struct NamespaceState {
+    name: String,
+    aliases: HashMap<String, String>,
+    /// Referred symbol to the namespace it is from.
+    refers: HashMap<String, String>,
 }
 
 impl Default for FileNamespace {
     fn default() -> Self {
-        FileNamespace { state: std::cell::RefCell::new(("user".to_string(), HashMap::new())) }
+        Self::new("user")
     }
 }
 
 impl FileNamespace {
+    /// A file read in namespace `name` until an `ns` form says otherwise.
+    pub fn new(name: &str) -> Self {
+        FileNamespace {
+            state: std::cell::RefCell::new(NamespaceState {
+                name: name.to_string(),
+                aliases: HashMap::new(),
+                refers: HashMap::new(),
+            }),
+        }
+    }
+
     /// Take note of a form just read: `(ns name (:require ...))` enters the
-    /// namespace, and its `:as` clauses and `(require '[m :as a])` add aliases.
+    /// namespace, and its require specs and `(require '[m :as a :refer [x]])`
+    /// add aliases and referred names.
     pub fn observe(&self, form: &Form) {
         let Form::List(items) = form else { return };
         let mut state = self.state.borrow_mut();
         match items.as_slice() {
             [Form::Symbol(head), Form::Symbol(name), clauses @ ..] if head == "ns" => {
-                state.0 = crate::parser::canonical_namespace(name);
-                state.1.clear();
+                state.name = crate::parser::canonical_namespace(name);
+                state.aliases.clear();
+                state.refers.clear();
                 for clause in clauses {
                     if let Form::List(clause) = clause {
                         if matches!(clause.first(), Some(Form::Keyword(k)) if k == "require") {
-                            clause[1..].iter().for_each(|spec| add_alias(&mut state.1, spec));
+                            clause[1..].iter().for_each(|spec| state.add_spec(spec));
                         }
                     }
                 }
@@ -90,24 +111,41 @@ impl FileNamespace {
                 for spec in specs {
                     match spec {
                         Form::List(quoted) if matches!(quoted.first(), Some(Form::Symbol(q)) if q == "quote") => {
-                            quoted[1..].iter().for_each(|spec| add_alias(&mut state.1, spec))
+                            quoted[1..].iter().for_each(|spec| state.add_spec(spec))
                         }
-                        other => add_alias(&mut state.1, other),
+                        other => state.add_spec(other),
                     }
                 }
             }
             _ => {}
         }
     }
+
+    /// The namespace `symbol` was referred from, if it was.
+    pub fn referred(&self, symbol: &str) -> Option<String> {
+        self.state.borrow().refers.get(symbol).cloned()
+    }
 }
 
-fn add_alias(aliases: &mut HashMap<String, String>, spec: &Form) {
-    let Form::Vector(parts) = spec else { return };
-    let Some(Form::Symbol(module)) = parts.first() else { return };
-    for pair in parts[1..].windows(2) {
-        if let [Form::Keyword(k), Form::Symbol(alias)] = pair {
-            if k == "as" {
-                aliases.insert(alias.clone(), crate::parser::canonical_namespace(module));
+impl NamespaceState {
+    /// `[module :as alias :refer [names]]`.
+    fn add_spec(&mut self, spec: &Form) {
+        let Form::Vector(parts) = spec else { return };
+        let Some(Form::Symbol(module)) = parts.first() else { return };
+        let module = crate::parser::canonical_namespace(module);
+        for pair in parts[1..].windows(2) {
+            match pair {
+                [Form::Keyword(k), Form::Symbol(alias)] if k == "as" => {
+                    self.aliases.insert(alias.clone(), module.clone());
+                }
+                [Form::Keyword(k), Form::Vector(names)] if k == "refer" => {
+                    for name in names {
+                        if let Form::Symbol(name) = name {
+                            self.refers.insert(name.clone(), module.clone());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -115,13 +153,13 @@ fn add_alias(aliases: &mut HashMap<String, String>, spec: &Form) {
 
 impl Resolve for FileNamespace {
     fn namespace(&self) -> String {
-        self.state.borrow().0.clone()
+        self.state.borrow().name.clone()
     }
     fn alias(&self, alias: &str) -> Option<String> {
-        self.state.borrow().1.get(alias).cloned()
+        self.state.borrow().aliases.get(alias).cloned()
     }
-    fn resolve(&self, _symbol: &str) -> Option<String> {
-        None
+    fn resolve(&self, symbol: &str) -> Option<String> {
+        self.referred(symbol).map(|ns| format!("{ns}/{symbol}"))
     }
 }
 
@@ -151,6 +189,12 @@ const ANALYZED_FORMS: &[&str] = &[
     "macroexpand", "macroexpand-1", "some->", "some->>", "when", "when-first", "when-let",
     "when-not", "when-some", "while", "with-open",
 ];
+
+/// Whether the analyzer knows `name` as a special form or a built-in macro,
+/// which syntax-quote qualifies with the core namespace as Clojure does.
+pub fn is_analyzed_form(name: &str) -> bool {
+    ANALYZED_FORMS.contains(&name)
+}
 
 /// The bare name the analyzer knows a list head by, if it is one of
 /// [`ANALYZED_FORMS`] or a starred special form (`fn*` is `fn`).
@@ -653,6 +697,59 @@ impl Form {
     }
 }
 
+/// A form printed as the reader reads it.
+impl std::fmt::Display for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn join(f: &mut std::fmt::Formatter<'_>, items: &[Form]) -> std::fmt::Result {
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(" ")?;
+                }
+                write!(f, "{item}")?;
+            }
+            Ok(())
+        }
+        match self {
+            Form::Nil => f.write_str("nil"),
+            Form::Bool(b) => write!(f, "{b}"),
+            Form::Long(n) => write!(f, "{n}"),
+            Form::Double(d) => write!(f, "{d:?}"),
+            Form::String(s) => write!(f, "{s:?}"),
+            Form::Char(c) => write!(f, "\\{c}"),
+            Form::Regex(s) => write!(f, "#\"{s}\""),
+            Form::Symbol(s) => f.write_str(s),
+            Form::Keyword(k) => write!(f, ":{k}"),
+            Form::List(items) => {
+                f.write_str("(")?;
+                join(f, items)?;
+                f.write_str(")")
+            }
+            Form::Vector(items) => {
+                f.write_str("[")?;
+                join(f, items)?;
+                f.write_str("]")
+            }
+            Form::Set(items) => {
+                f.write_str("#{")?;
+                join(f, items)?;
+                f.write_str("}")
+            }
+            Form::Map(entries) => {
+                f.write_str("{")?;
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(" ")?;
+                    }
+                    write!(f, "{k} {v}")?;
+                }
+                f.write_str("}")
+            }
+            Form::Meta { meta, form } => write!(f, "^{meta} {form}"),
+            Form::Tagged { tag, form } => write!(f, "#{tag} {form}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,26 +772,7 @@ mod tests {
     }
 
     fn print(form: &Form) -> String {
-        match form {
-            Form::Nil => "nil".into(),
-            Form::Bool(b) => b.to_string(),
-            Form::Long(n) => n.to_string(),
-            Form::Double(d) => format!("{d:?}"),
-            Form::String(s) => format!("{s:?}"),
-            Form::Char(c) => format!("\\{c}"),
-            Form::Regex(s) => format!("#\"{s}\""),
-            Form::Symbol(s) => s.clone(),
-            Form::Keyword(k) => format!(":{k}"),
-            Form::List(items) => format!("({})", items.iter().map(print).collect::<Vec<_>>().join(" ")),
-            Form::Vector(items) => format!("[{}]", items.iter().map(print).collect::<Vec<_>>().join(" ")),
-            Form::Set(items) => format!("#{{{}}}", items.iter().map(print).collect::<Vec<_>>().join(" ")),
-            Form::Map(entries) => format!(
-                "{{{}}}",
-                entries.iter().map(|(k, v)| format!("{} {}", print(k), print(v))).collect::<Vec<_>>().join(" ")
-            ),
-            Form::Meta { meta, form } => format!("^{} {}", print(meta), print(form)),
-            Form::Tagged { tag, form } => format!("#{tag} {}", print(form)),
-        }
+        form.to_string()
     }
 
     fn one(src: &str) -> String {
