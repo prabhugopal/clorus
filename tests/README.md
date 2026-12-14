@@ -33,6 +33,12 @@ clorus build tests/language/test-vectors.clr
 ./target/test-vectors
 ```
 
+Every (test file, engine) pair is an independent job, run
+`CLORUS_TEST_JOBS` at a time (default: all but two logical CPUs); results are
+reported in the same order as a sequential run. Other settings:
+`CLORUS_TEST_TIMEOUT_SECONDS` (default 20, per job) and `CLORUS_TEST_ISOLATE`
+(default 1: separate cargo/tmp directories per engine).
+
 `clorus run` and `clorus repl` use JIT by default. The test matrix above keeps
 legacy engine parity checked continuously.
 

@@ -28,7 +28,14 @@ export CLORUS_HOME="${CLORUS_HOME:-$(pwd)}"
 # Engines for semantics parity checks. Values: "jit", "legacy"
 CLORUS_TEST_ENGINES="${CLORUS_TEST_ENGINES:-jit legacy}"
 CLORUS_TEST_TIMEOUT_SECONDS="${CLORUS_TEST_TIMEOUT_SECONDS:-20}"
-CLORUS_TEST_JOBS="${CLORUS_TEST_JOBS:-2}"
+# Test runs in parallel: every (test file, engine) pair is one job. Default:
+# all but two of the machine's logical CPUs.
+default_jobs() {
+    local cpus
+    cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+    [ "$cpus" -gt 3 ] && echo $((cpus - 2)) || echo 2
+}
+CLORUS_TEST_JOBS="${CLORUS_TEST_JOBS:-$(default_jobs)}"
 CLORUS_TEST_ISOLATE="${CLORUS_TEST_ISOLATE:-1}"
 CLORUS_TEST_ISOLATION_ROOT="${CLORUS_TEST_ISOLATION_ROOT:-/tmp/clorus-test-isolation}"
 
@@ -148,101 +155,21 @@ run_test_mode() {
     rm -f "$output_file"
 }
 
-# Function to run a single test file across configured engines
-run_test() {
-    local test_file=$1
-    local test_name=$(basename "$test_file" .clr)
-    local category=$(dirname "$test_file" | xargs basename)
-    local mode
-    local expected_error
-    expected_error="$(expected_compile_error "$test_file")"
-
-    local modes=()
-    while read -r mode; do
-        [ -n "$mode" ] && modes+=("$mode")
-    done < <(printf "%s\n" $CLORUS_TEST_ENGINES)
-
-    if [ "$CLORUS_TEST_JOBS" -gt 1 ] && [ "${#modes[@]}" -gt 1 ]; then
-        local pids=()
-        local result_files=()
-        local i
-        local mode
-
-        for mode in "${modes[@]}"; do
-            local result_file
-            result_file=$(mktemp "/tmp/clorus-test-result.XXXXXX")
-            result_files+=("$result_file")
-            run_test_mode "$mode" "$test_file" "$expected_error" "$result_file" &
-            pids+=($!)
-        done
-
-        for i in "${!pids[@]}"; do
-            if wait "${pids[$i]}"; then
-                :
-            else
-                # Result file still carries PASS/FAIL/SKIP state; continue processing.
-                :
-            fi
-        done
-
-        for i in "${!modes[@]}"; do
-            mode="${modes[$i]}"
-            printf "%-50s" "Testing $category/$test_name [$mode]..."
-            local status
-            status=$(cat "${result_files[$i]}")
-            case "$status" in
-                PASS)
-                    echo -e "${GREEN}✓ PASS${NC}"
-                    ((PASSED+=1))
-                    ;;
-                SKIP)
-                    echo -e "${YELLOW}⚠ SKIP${NC}"
-                    ((SKIPPED+=1))
-                    [ -f "${result_files[$i]}.details" ] && cat "${result_files[$i]}.details" >> test_failures.log
-                    ;;
-                *)
-                    echo -e "${RED}✗ FAIL${NC}"
-                    ((FAILED+=1))
-                    [ -f "${result_files[$i]}.details" ] && cat "${result_files[$i]}.details" >> test_failures.log
-                    rm -f "${result_files[@]}" "${result_files[@]/%/.details}"
-                    return 1
-                    ;;
-            esac
-        done
-
-        rm -f "${result_files[@]}" "${result_files[@]/%/.details}"
-    else
-        for mode in "${modes[@]}"; do
-            printf "%-50s" "Testing $category/$test_name [$mode]..."
-            local result_file
-            result_file=$(mktemp "/tmp/clorus-test-result.XXXXXX")
-            run_test_mode "$mode" "$test_file" "$expected_error" "$result_file"
-            local status
-            status=$(cat "$result_file")
-            case "$status" in
-                PASS)
-                    echo -e "${GREEN}✓ PASS${NC}"
-                    ((PASSED+=1))
-                    ;;
-                SKIP)
-                    echo -e "${YELLOW}⚠ SKIP${NC}"
-                    ((SKIPPED+=1))
-                    [ -f "${result_file}.details" ] && cat "${result_file}.details" >> test_failures.log
-                    ;;
-                *)
-                    echo -e "${RED}✗ FAIL${NC}"
-                    ((FAILED+=1))
-                    [ -f "${result_file}.details" ] && cat "${result_file}.details" >> test_failures.log
-                    rm -f "$result_file" "${result_file}.details"
-                    return 1
-                    ;;
-            esac
-            rm -f "$result_file" "${result_file}.details"
-        done
-    fi
+# One job: "index<TAB>engine<TAB>file". Writes the result to
+# $CLORUS_TEST_RESULTS/<index> (and <index>.details on failure).
+run_job() {
+    local index mode test_file
+    IFS=$'\t' read -r index mode test_file <<< "$1"
+    run_test_mode "$mode" "$test_file" "$(expected_compile_error "$test_file")" \
+        "$CLORUS_TEST_RESULTS/$index"
 }
 
-# Function to run tests in a category
+# Parallel workers are separate shells: they need these.
+export -f invoke_clorus run_one expected_compile_error run_test_mode run_job
+export CLORUS_BIN TIMEOUT_CMD CLORUS_TEST_ISOLATE CLORUS_TEST_ISOLATION_ROOT
+
+# Run every test in a category, all engines, CLORUS_TEST_JOBS at a time;
+# results are reported in the same order as a sequential run.
 run_category() {
     local category=$1
     local category_path="$TEST_DIR/$category"
@@ -254,16 +181,50 @@ run_category() {
 
     echo -e "\n${BLUE}=== Testing: $category ===${NC}"
 
-    # Find all .clr and .clrs files and store in array to avoid subshell issues
     local test_files=()
     while IFS= read -r -d '' file; do
         test_files+=("$file")
-    done < <(find "$category_path" \( -name "*.clr" -o -name "*.clrs" \) -print0)
+    done < <(find "$category_path" \( -name "*.clr" -o -name "*.clrs" \) -print0 | sort -z)
 
-    # Run each test
+    local labels=()
+    local jobs_file
+    jobs_file=$(mktemp "/tmp/clorus-test-jobs.XXXXXX")
+    local index=0 test_file mode
     for test_file in "${test_files[@]}"; do
-        run_test "$test_file"
+        for mode in $CLORUS_TEST_ENGINES; do
+            printf "%s\t%s\t%s\n" "$index" "$mode" "$test_file" >> "$jobs_file"
+            labels+=("$(basename "$(dirname "$test_file")")/$(basename "$test_file" .clr) [$mode]")
+            index=$((index + 1))
+        done
     done
+
+    export CLORUS_TEST_RESULTS
+    CLORUS_TEST_RESULTS=$(mktemp -d "/tmp/clorus-test-results.XXXXXX")
+    tr '\n' '\0' < "$jobs_file" | xargs -0 -P "$CLORUS_TEST_JOBS" -n 1 "$BASH" -c 'run_job "$1"' _
+
+    local i status result
+    for i in "${!labels[@]}"; do
+        printf "%-50s" "Testing ${labels[$i]}..."
+        result="$CLORUS_TEST_RESULTS/$i"
+        status=$(cat "$result" 2>/dev/null || echo FAIL)
+        case "$status" in
+            PASS)
+                echo -e "${GREEN}✓ PASS${NC}"
+                ((PASSED+=1))
+                ;;
+            SKIP)
+                echo -e "${YELLOW}⚠ SKIP${NC}"
+                ((SKIPPED+=1))
+                [ -f "$result.details" ] && cat "$result.details" >> test_failures.log
+                ;;
+            *)
+                echo -e "${RED}✗ FAIL${NC}"
+                ((FAILED+=1))
+                [ -f "$result.details" ] && cat "$result.details" >> test_failures.log
+                ;;
+        esac
+    done
+    rm -rf "$CLORUS_TEST_RESULTS" "$jobs_file"
 }
 
 run_repl_regressions() {
