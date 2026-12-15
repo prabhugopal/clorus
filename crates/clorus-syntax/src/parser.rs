@@ -7,18 +7,21 @@ thread_local! {
     static PARSE_DEPTH: Cell<usize> = Cell::new(0);
 }
 
-/// The namespace Clorus provides for a namespace name as written:
-/// Clojure's own namespaces (`clojure.string`, `clojure.core`) are Clorus'
-/// standard library, `clorus.string` and `clorus.core`.
+/// Clojure's own namespaces that Clorus provides (`clojure.<name>`).
+pub const CLOJURE_NAMESPACES: &[&str] = &["core", "string", "set", "walk"];
+
+/// The namespace a name as written names. Clojure's namespaces keep their
+/// names (`clojure.string`); `clorus.<name>` is another name for one of
+/// them (`clorus.string` is `clojure.string`).
 pub fn canonical_namespace(name: &str) -> String {
-    match name.strip_prefix("clojure.") {
-        Some(rest) if !rest.is_empty() => format!("clorus.{rest}"),
+    match name.strip_prefix("clorus.") {
+        Some(rest) if CLOJURE_NAMESPACES.contains(&rest) => format!("clojure.{rest}"),
         _ => name.to_string(),
     }
 }
 
-/// A symbol with its namespace part made canonical: `clojure.string/join`
-/// is `clorus.string/join`. Unqualified symbols, and class names such as
+/// A symbol with its namespace part made canonical: `clorus.string/join`
+/// is `clojure.string/join`. Unqualified symbols, and class names such as
 /// `clojure.lang.IFn`, are unchanged.
 pub fn canonical_symbol(symbol: &str) -> String {
     match symbol.split_once('/') {
@@ -399,10 +402,10 @@ impl Parser {
         if let Token::Symbol(sym, _) = self.current_token() {
             // What the reader makes of ~x and ~@x: only syntax-quote takes them.
             match sym.as_str() {
-                "clojure.core/unquote" | "clorus.core/unquote" => {
+                "clojure.core/unquote" => {
                     return Err("Unquote (~) can only be used inside syntax-quote".to_string())
                 }
-                "clojure.core/unquote-splicing" | "clorus.core/unquote-splicing" => {
+                "clojure.core/unquote-splicing" => {
                     return Err("Unquote-splicing (~@) can only be used inside syntax-quote".to_string())
                 }
                 _ => {}

@@ -1,7 +1,7 @@
 ;; Clorus Set Operations
 ;; Following Clojure's clojure.set namespace
 
-(ns clorus.set)
+(ns clojure.set)
 
 ;; union - Combine sets (all unique elements from both)
 (defn union [s1 s2]

@@ -75,7 +75,7 @@ maps `clojure.string` to `clorus.string`, and so on, in `require` and in
 qualified symbols.
 
 - `clojure.string`: all 21 public vars, with Java's `split` and
-  replacement (`$1`) rules (`stdlib/clorus/string.clr`,
+  replacement (`$1`) rules (`stdlib/clojure/string.clr`,
   `tests/stdlib/test-clojure-string.clr`).
 - `clojure.set`, `clojure.walk`: present, not yet audited var by var.
 - `clojure.test`, `clojure.edn`, `clojure.pprint`, `clojure.data`: missing.

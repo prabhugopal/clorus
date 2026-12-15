@@ -117,7 +117,7 @@ Adopt an intrinsic registry with one entry per intrinsic:
 name: clorus.core/first
 arity: 1
 kernel symbol: clorus_first
-fallback: stdlib/clorus/core.clr:first
+fallback: stdlib/clojure/core.clr:first
 semantic tests: tests/parity/core/first.*
 optimization test: tests/compiler/intrinsics/first.*
 ```

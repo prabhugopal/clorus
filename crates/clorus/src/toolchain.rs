@@ -103,7 +103,7 @@ pub fn project_target_dir() -> PathBuf {
 pub const STDLIB_ENV: &str = "CLORUS_STDLIB";
 
 /// Stdlib sources loaded before user code, in dependency order.
-pub const STARTUP_STDLIB: &[&str] = &["clorus/core.clr", "clorus/transducers.clr"];
+pub const STARTUP_STDLIB: &[&str] = &["clojure/core.clr", "clorus/transducers.clr"];
 
 /// The source tree this compiler was built from (`<workspace>/stdlib`).
 fn build_tree_stdlib() -> PathBuf {
@@ -148,7 +148,7 @@ pub fn stdlib_dirs() -> Vec<PathBuf> {
     )
 }
 
-/// Locate a stdlib source such as `clorus/set.clr`.
+/// Locate a stdlib source such as `clojure/set.clr`.
 pub fn stdlib_file(relative: &str) -> Result<PathBuf, String> {
     let dirs = stdlib_dirs();
     dirs.iter()
@@ -165,7 +165,7 @@ pub fn stdlib_relative_path(namespace: &str) -> String {
     format!("{}.clr", namespace.replace('.', "/"))
 }
 
-/// The namespace a stdlib file (`clorus/core.clr`) defines.
+/// The namespace a stdlib file (`clojure/core.clr`) defines.
 pub fn namespace_of_stdlib_file(relative: &str) -> String {
     relative.trim_end_matches(".clr").replace('/', ".")
 }
@@ -174,14 +174,14 @@ pub fn namespace_of_stdlib_file(relative: &str) -> String {
 pub const DEFAULT_SOURCE_DIRS: &[&str] = &["src"];
 
 /// The source file of `namespace`, the one rule every engine loads by:
-/// `clorus.*` from the stdlib; any other `a.b-c` as Clojure names its file,
+/// `clojure.*` and `clorus.*` from the stdlib; any other `a.b-c` as Clojure names its file,
 /// `a/b_c.clrs` or `a/b_c.clr`, else as `a/b-c.clrs` or `a/b-c.clr`, under
 /// each of `source_dirs` (relative to `project_root`) in order.
 pub fn resolve_namespace(namespace: &str, project_root: &Path, source_dirs: &[String]) -> Result<PathBuf, String> {
     if namespace.is_empty() {
         return Err("Invalid namespace: empty name".to_string());
     }
-    if namespace.split('.').next() == Some("clorus") {
+    if matches!(namespace.split('.').next(), Some("clorus" | "clojure")) {
         return stdlib_file(&stdlib_relative_path(namespace))
             .map_err(|e| format!("Stdlib module not found: {namespace} ({e})"));
     }
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(dirs[1], PathBuf::from("/opt/clorus/stdlib"));
         assert_eq!(dirs[2], build_tree_stdlib());
         assert_eq!(&dirs[3..], &[PathBuf::from("/h/stdlib"), PathBuf::from("/u/.clorus/stdlib")]);
-        assert!(build_tree_stdlib().join("clorus/core.clr").is_file());
+        assert!(build_tree_stdlib().join("clojure/core.clr").is_file());
     }
 
     #[test]

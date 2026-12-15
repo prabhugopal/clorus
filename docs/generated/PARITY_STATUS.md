@@ -22,24 +22,24 @@
 
 | Feature | Status | Summary | Code Evidence | Test Evidence | Notes |
 |---|---|---|---|---|---|
-| Core collections and nested map ops | ✅ Implemented | Vectors, maps, sets, nested get/assoc/update helpers, and many long-tail map utilities are covered. | `crates/clorus-runtime/src/value.rs`<br>`crates/clorus-runtime/src/collections/map_ops.rs`<br>`stdlib/clorus/core.clr` | `tests/language/test-set.clr`<br>`tests/language/test-nested-map-ops-parity.clr`<br>`tests/stdlib/test-core-map-utils.clr`<br>`tests/stdlib/test-core-nested-access-semantics.clr` | - |
-| Ordering, sort, compare, mapv | ✅ Implemented | Ordering semantics, sort/sort-by, and mapv are covered in stdlib tests. | `stdlib/clorus/core.clr`<br>`crates/clorus-runtime/src/value.rs` | `tests/stdlib/test-core-ordering.clr`<br>`tests/stdlib/test-core-sort-behavior.clr`<br>`tests/stdlib/test-core-mapv.clr` | - |
+| Core collections and nested map ops | ✅ Implemented | Vectors, maps, sets, nested get/assoc/update helpers, and many long-tail map utilities are covered. | `crates/clorus-runtime/src/value.rs`<br>`crates/clorus-runtime/src/collections/map_ops.rs`<br>`stdlib/clojure/core.clr` | `tests/language/test-set.clr`<br>`tests/language/test-nested-map-ops-parity.clr`<br>`tests/stdlib/test-core-map-utils.clr`<br>`tests/stdlib/test-core-nested-access-semantics.clr` | - |
+| Ordering, sort, compare, mapv | ✅ Implemented | Ordering semantics, sort/sort-by, and mapv are covered in stdlib tests. | `stdlib/clojure/core.clr`<br>`crates/clorus-runtime/src/value.rs` | `tests/stdlib/test-core-ordering.clr`<br>`tests/stdlib/test-core-sort-behavior.clr`<br>`tests/stdlib/test-core-mapv.clr` | - |
 | Persistent collection internals | 🟡 Partial | Collection semantics are usable, but internals are not yet a full persistent HAMT/vector story. | `crates/clorus-runtime/src/collections/map_ops.rs`<br>`crates/clorus-runtime/src/value.rs` | - | Usable parity exists at API level for many cases; data-structure implementation depth is still evolving. |
 
 ## Concurrency
 
 | Feature | Status | Summary | Code Evidence | Test Evidence | Notes |
 |---|---|---|---|---|---|
-| Atoms, refs, channels baseline | 🟡 Partial | Concurrency primitives exist, but parity and hardening for full Clojure semantics remain open. | `crates/clorus-runtime/src/atom.rs`<br>`crates/clorus-runtime/src/channel.rs`<br>`crates/clorus-runtime/src/ref_type.rs`<br>`crates/clorus-runtime/src/go_block.rs`<br>`stdlib/clorus/core.clr` | - | This is the main gap for Brave Clojure-style concurrency chapter parity. |
+| Atoms, refs, channels baseline | 🟡 Partial | Concurrency primitives exist, but parity and hardening for full Clojure semantics remain open. | `crates/clorus-runtime/src/atom.rs`<br>`crates/clorus-runtime/src/channel.rs`<br>`crates/clorus-runtime/src/ref_type.rs`<br>`crates/clorus-runtime/src/go_block.rs`<br>`stdlib/clojure/core.clr` | - | This is the main gap for Brave Clojure-style concurrency chapter parity. |
 | core.async-style go/alts/parking semantics | ❌ Missing | No complete, code-evidenced core.async-compatible runtime model is present yet. | - | - | Channels/go-style pieces exist, but not the full API/semantic contract. |
 
 ## Exceptions & Dynamic Vars
 
 | Feature | Status | Summary | Code Evidence | Test Evidence | Notes |
 |---|---|---|---|---|---|
-| throw, try/catch, ex-info, ex-data | ✅ Implemented | Throw/catch syntax and exception data propagation are covered. | `crates/clorus-syntax/src/parser.rs`<br>`crates/clorus-runtime/src/value.rs`<br>`stdlib/clorus/core.clr` | `tests/language/test-try-catch-typed.clr`<br>`tests/language/test-ex-info.clr`<br>`tests/language/test-exception-data-propagation.clr` | - |
-| Dynamic vars, binding, set! | ✅ Implemented | Dynamic var binding, restoration, and throw-path coverage are present. | `crates/clorus-runtime/src/var.rs`<br>`stdlib/clorus/core.clr` | `tests/language/test-binding-edge.clr`<br>`tests/language/test-dynamic-var-restoration.clr`<br>`tests/language/test-dynamic-var-throw-paths.clr`<br>`tests/language/test-set-bang.clr` | - |
-| Deep STM-grade ref semantics | 🟡 Partial | Refs/dosync/alter surface exists, but full retry semantics and production confidence are not complete. | `crates/clorus-runtime/src/ref_type.rs`<br>`crates/clorus-runtime/src/transaction.rs`<br>`stdlib/clorus/core.clr` | `tests/language/test-alter-reset-meta.clr` | This is one of the remaining bigger parity gaps. |
+| throw, try/catch, ex-info, ex-data | ✅ Implemented | Throw/catch syntax and exception data propagation are covered. | `crates/clorus-syntax/src/parser.rs`<br>`crates/clorus-runtime/src/value.rs`<br>`stdlib/clojure/core.clr` | `tests/language/test-try-catch-typed.clr`<br>`tests/language/test-ex-info.clr`<br>`tests/language/test-exception-data-propagation.clr` | - |
+| Dynamic vars, binding, set! | ✅ Implemented | Dynamic var binding, restoration, and throw-path coverage are present. | `crates/clorus-runtime/src/var.rs`<br>`stdlib/clojure/core.clr` | `tests/language/test-binding-edge.clr`<br>`tests/language/test-dynamic-var-restoration.clr`<br>`tests/language/test-dynamic-var-throw-paths.clr`<br>`tests/language/test-set-bang.clr` | - |
+| Deep STM-grade ref semantics | 🟡 Partial | Refs/dosync/alter surface exists, but full retry semantics and production confidence are not complete. | `crates/clorus-runtime/src/ref_type.rs`<br>`crates/clorus-runtime/src/transaction.rs`<br>`stdlib/clojure/core.clr` | `tests/language/test-alter-reset-meta.clr` | This is one of the remaining bigger parity gaps. |
 
 ## Functions & Evaluation
 
@@ -65,9 +65,9 @@
 
 | Feature | Status | Summary | Code Evidence | Test Evidence | Notes |
 |---|---|---|---|---|---|
-| User macros and macroexpansion | ✅ Implemented | defmacro, macroexpand, &env, and &form baseline behavior is present. | `crates/clorus-syntax/src/parser.rs`<br>`crates/clorus-syntax/src/macros.rs` | `tests/language/test-macro-env-form.clr`<br>`tests/language/test-macroexpand.clr`<br>`tests/language/test-gensym.clr` | - |
-| Macro hygiene edge cases | 🟡 Partial | Auto-gensym baseline exists, but deeper hygiene semantics are still treated as partial. | `crates/clorus-syntax/src/macros.rs`<br>`crates/clorus-syntax/src/parser.rs` | `tests/language/test-macro-hygiene.clr` | Practical baseline is in place; full Clojure macro hygiene remains broader. |
-| Metadata primitives and var metadata | ✅ Implemented | meta, with-meta, vary-meta, def/defn metadata, and merge order behavior are covered. | `crates/clorus-syntax/src/parser.rs`<br>`stdlib/clorus/core.clr` | `tests/language/test-meta-contract.clr`<br>`tests/language/test-with-meta-vary-meta.clr`<br>`tests/language/test-var-metadata.clr`<br>`tests/language/test-metadata-merge-order.clr` | - |
+| User macros and macroexpansion | ✅ Implemented | defmacro, macroexpand, &env, and &form baseline behavior is present. | `crates/clorus/src/macroexpand.rs`<br>`crates/clorus/src/program.rs`<br>`stdlib/clojure/core.clr` | `tests/language/test-macro-env-form.clr`<br>`tests/language/test-macroexpand.clr`<br>`tests/language/test-gensym.clr` | - |
+| Macro hygiene edge cases | 🟡 Partial | Auto-gensym baseline exists, but deeper hygiene semantics are still treated as partial. | `crates/clorus-syntax/src/reader.rs`<br>`crates/clorus/src/macroexpand.rs` | `tests/language/test-macro-hygiene.clr` | Practical baseline is in place; full Clojure macro hygiene remains broader. |
+| Metadata primitives and var metadata | ✅ Implemented | meta, with-meta, vary-meta, def/defn metadata, and merge order behavior are covered. | `crates/clorus-syntax/src/parser.rs`<br>`stdlib/clojure/core.clr` | `tests/language/test-meta-contract.clr`<br>`tests/language/test-with-meta-vary-meta.clr`<br>`tests/language/test-var-metadata.clr`<br>`tests/language/test-metadata-merge-order.clr` | - |
 
 ## Namespaces
 
@@ -80,15 +80,15 @@
 
 | Feature | Status | Summary | Code Evidence | Test Evidence | Notes |
 |---|---|---|---|---|---|
-| Protocols, satisfies?, introspection | ✅ Implemented | Protocol definition, dispatch, and introspection helpers are implemented and tested. | `crates/clorus-syntax/src/parser.rs`<br>`crates/clorus-runtime/src/protocols.rs`<br>`stdlib/clorus/core.clr` | `tests/language/test-protocol-introspection.clr`<br>`tests/language/test-satisfies.clr` | - |
-| Multimethods and hierarchy | ✅ Implemented | defmulti/defmethod, hierarchy, and multimethod administration/introspection are covered. | `crates/clorus-syntax/src/parser.rs`<br>`crates/clorus-runtime/src/hierarchy.rs`<br>`stdlib/clorus/core.clr` | `tests/language/test-multimethod-dispatch.clr`<br>`tests/language/test-multimethod-hierarchy.clr`<br>`tests/language/test-multimethod-admin.clr`<br>`tests/language/test-hierarchy-queries.clr` | - |
+| Protocols, satisfies?, introspection | ✅ Implemented | Protocol definition, dispatch, and introspection helpers are implemented and tested. | `crates/clorus-syntax/src/parser.rs`<br>`crates/clorus-runtime/src/protocols.rs`<br>`stdlib/clojure/core.clr` | `tests/language/test-protocol-introspection.clr`<br>`tests/language/test-satisfies.clr` | - |
+| Multimethods and hierarchy | ✅ Implemented | defmulti/defmethod, hierarchy, and multimethod administration/introspection are covered. | `crates/clorus-syntax/src/parser.rs`<br>`crates/clorus-runtime/src/hierarchy.rs`<br>`stdlib/clojure/core.clr` | `tests/language/test-multimethod-dispatch.clr`<br>`tests/language/test-multimethod-hierarchy.clr`<br>`tests/language/test-multimethod-admin.clr`<br>`tests/language/test-hierarchy-queries.clr` | - |
 
 ## Reader & Syntax
 
 | Feature | Status | Summary | Code Evidence | Test Evidence | Notes |
 |---|---|---|---|---|---|
-| Reader macros and quoting forms | ✅ Implemented | Quote, syntax-quote, unquote, deref, var-quote, discard, and regex literal lowering are implemented. | `crates/clorus-syntax/src/parser.rs`<br>`crates/clorus-syntax/src/macros.rs` | `tests/language/test-reader-discard.clr`<br>`tests/language/test-reader-discard-edge.clr`<br>`tests/language/test-reader-macro-forms.clr`<br>`tests/language/test-reader-regex-literal.clr` | - |
-| Regex literal runtime APIs | ✅ Implemented | Reader lowering and stdlib/runtime regex helpers are present. | `crates/clorus-runtime/src/string.rs`<br>`stdlib/clorus/core.clr` | `tests/stdlib/test-core-regex.clr` | - |
+| Reader macros and quoting forms | ✅ Implemented | Quote, syntax-quote, unquote, deref, var-quote, discard, and regex literal lowering are implemented. | `crates/clorus-syntax/src/reader.rs`<br>`crates/clorus-syntax/src/parser.rs` | `tests/language/test-reader-discard.clr`<br>`tests/language/test-reader-discard-edge.clr`<br>`tests/language/test-reader-macro-forms.clr`<br>`tests/language/test-reader-regex-literal.clr` | - |
+| Regex literal runtime APIs | ✅ Implemented | Reader lowering and stdlib/runtime regex helpers are present. | `crates/clorus-runtime/src/string.rs`<br>`stdlib/clojure/core.clr` | `tests/stdlib/test-core-regex.clr` | - |
 | Character literals and Char values | ✅ Implemented | Character reader literals, the runtime Char value, Unicode-safe sequence operations, and reader-compatible printing are implemented. | `crates/clorus-syntax/src/lexer.rs`<br>`crates/clorus-runtime/src/value.rs`<br>`crates/clorus-runtime/src/string.rs`<br>`crates/clorus-codegen/src/codegen/quotes.rs` | `tests/stdlib/test-core-char-sequences.clr`<br>`tests/language/test-core-helpers.clr` | - |
 | Ratio literals and rational arithmetic | ❌ Missing | Ratio reader literals, a rational runtime value, and Clojure-compatible numeric promotion are not implemented. | - | - | Ratios remain a deliberate Clojure-parity gap; numeric literals currently cover integer and floating-point forms. |
 

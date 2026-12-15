@@ -397,9 +397,8 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_ensure_reduced", 1); // Ensure value is reduced
     }
 
-    /// Declare clorus.core module functions (Clojure-style)
-    /// Functions the `clorus.core` namespace needs. Safe to call more than
-    /// once (an explicit `(:require [clorus.core])` calls it again).
+    /// Functions the `clojure.core` namespace needs. Safe to call more than
+    /// once (an explicit `(:require [clojure.core])` calls it again).
     pub(super) fn declare_core_functions(&mut self) {
         for name in ["clorus_name", "clorus_print", "clorus_println", "clorus_println_variadic"] {
             self.declare_value_fn(name, 1);

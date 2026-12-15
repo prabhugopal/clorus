@@ -3,8 +3,8 @@
     {
       "area": "Reader & Syntax",
       "code_refs": [
-        "crates/clorus-syntax/src/parser.rs",
-        "crates/clorus-syntax/src/macros.rs"
+        "crates/clorus-syntax/src/reader.rs",
+        "crates/clorus-syntax/src/parser.rs"
       ],
       "code_refs_present": true,
       "name": "Reader macros and quoting forms",
@@ -23,7 +23,7 @@
       "area": "Reader & Syntax",
       "code_refs": [
         "crates/clorus-runtime/src/string.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "Regex literal runtime APIs",
@@ -103,8 +103,9 @@
     {
       "area": "Macros & Metadata",
       "code_refs": [
-        "crates/clorus-syntax/src/parser.rs",
-        "crates/clorus-syntax/src/macros.rs"
+        "crates/clorus/src/macroexpand.rs",
+        "crates/clorus/src/program.rs",
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "User macros and macroexpansion",
@@ -121,8 +122,8 @@
     {
       "area": "Macros & Metadata",
       "code_refs": [
-        "crates/clorus-syntax/src/macros.rs",
-        "crates/clorus-syntax/src/parser.rs"
+        "crates/clorus-syntax/src/reader.rs",
+        "crates/clorus/src/macroexpand.rs"
       ],
       "code_refs_present": true,
       "name": "Macro hygiene edge cases",
@@ -138,7 +139,7 @@
       "area": "Macros & Metadata",
       "code_refs": [
         "crates/clorus-syntax/src/parser.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "Metadata primitives and var metadata",
@@ -195,7 +196,7 @@
       "code_refs": [
         "crates/clorus-runtime/src/value.rs",
         "crates/clorus-runtime/src/collections/map_ops.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "Core collections and nested map ops",
@@ -213,7 +214,7 @@
     {
       "area": "Collections & Seqs",
       "code_refs": [
-        "stdlib/clorus/core.clr",
+        "stdlib/clojure/core.clr",
         "crates/clorus-runtime/src/value.rs"
       ],
       "code_refs_present": true,
@@ -247,7 +248,7 @@
       "code_refs": [
         "crates/clorus-syntax/src/parser.rs",
         "crates/clorus-runtime/src/value.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "throw, try/catch, ex-info, ex-data",
@@ -265,7 +266,7 @@
       "area": "Exceptions & Dynamic Vars",
       "code_refs": [
         "crates/clorus-runtime/src/var.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "Dynamic vars, binding, set!",
@@ -285,7 +286,7 @@
       "code_refs": [
         "crates/clorus-runtime/src/ref_type.rs",
         "crates/clorus-runtime/src/transaction.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "Deep STM-grade ref semantics",
@@ -302,7 +303,7 @@
       "code_refs": [
         "crates/clorus-syntax/src/parser.rs",
         "crates/clorus-runtime/src/protocols.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "Protocols, satisfies?, introspection",
@@ -320,7 +321,7 @@
       "code_refs": [
         "crates/clorus-syntax/src/parser.rs",
         "crates/clorus-runtime/src/hierarchy.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "Multimethods and hierarchy",
@@ -377,7 +378,7 @@
         "crates/clorus-runtime/src/channel.rs",
         "crates/clorus-runtime/src/ref_type.rs",
         "crates/clorus-runtime/src/go_block.rs",
-        "stdlib/clorus/core.clr"
+        "stdlib/clojure/core.clr"
       ],
       "code_refs_present": true,
       "name": "Atoms, refs, channels baseline",
@@ -459,9 +460,9 @@
     "test_inventory": {
       "compiler": 5,
       "integration": 4,
-      "language": 104,
+      "language": 139,
       "parity_harness": 5,
-      "stdlib": 62
+      "stdlib": 64
     }
   }
 }

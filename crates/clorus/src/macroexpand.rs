@@ -305,7 +305,7 @@ impl Expander<'_> {
 
 /// A head symbol without the core namespace syntax-quote qualifies it with.
 fn bare(symbol: &str) -> &str {
-    ["clojure.core/", "clorus.core/"].iter().find_map(|p| symbol.strip_prefix(p)).unwrap_or(symbol)
+    symbol.strip_prefix("clojure.core/").unwrap_or(symbol)
 }
 
 fn strip_meta(form: &Form) -> &Form {

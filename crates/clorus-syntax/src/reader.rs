@@ -205,10 +205,7 @@ pub fn is_analyzed_form(name: &str) -> bool {
 /// The bare name the analyzer knows a list head by, if it is one of
 /// [`ANALYZED_FORMS`] or a starred special form (`fn*` is `fn`).
 fn analyzed_head(symbol: &str) -> Option<&str> {
-    let name = ["clojure.core/", "clorus.core/"]
-        .iter()
-        .find_map(|prefix| symbol.strip_prefix(prefix))
-        .unwrap_or(symbol);
+    let name = symbol.strip_prefix("clojure.core/").unwrap_or(symbol);
     let name = match name {
         "fn*" => "fn",
         "let*" => "let",
@@ -679,7 +676,7 @@ impl Form {
                     out.push(Token::VarQuote(s));
                     target.tokens(out, data);
                 }
-                [Form::Symbol(head), target] if head == "clojure.core/deref" || head == "clorus.core/deref" => {
+                [Form::Symbol(head), target] if head == "clojure.core/deref" => {
                     out.push(Token::Deref(s));
                     target.tokens(out, data);
                 }
@@ -839,7 +836,8 @@ mod tests {
         assert_eq!(one("^String ^:dynamic x"), "^{:tag String :dynamic true} x");
         assert_eq!(one("^\"T\" x"), "^{:tag \"T\"} x");
         assert_eq!(one("#\"a.b\""), "#\"a.b\"");
-        assert_eq!(one("clojure.string/join"), "clorus.string/join");
+        assert_eq!(one("clojure.string/join"), "clojure.string/join");
+        assert_eq!(one("clorus.string/join"), "clojure.string/join");
     }
 
     #[test]

@@ -55,8 +55,8 @@ FEATURES: tuple[Feature, ...] = (
         status="implemented",
         summary="Quote, syntax-quote, unquote, deref, var-quote, discard, and regex literal lowering are implemented.",
         code_refs=(
+            "crates/clorus-syntax/src/reader.rs",
             "crates/clorus-syntax/src/parser.rs",
-            "crates/clorus-syntax/src/macros.rs",
         ),
         test_refs=(
             "tests/language/test-reader-discard.clr",
@@ -72,7 +72,7 @@ FEATURES: tuple[Feature, ...] = (
         summary="Reader lowering and stdlib/runtime regex helpers are present.",
         code_refs=(
             "crates/clorus-runtime/src/string.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=("tests/stdlib/test-core-regex.clr",),
     ),
@@ -134,8 +134,9 @@ FEATURES: tuple[Feature, ...] = (
         status="implemented",
         summary="defmacro, macroexpand, &env, and &form baseline behavior is present.",
         code_refs=(
-            "crates/clorus-syntax/src/parser.rs",
-            "crates/clorus-syntax/src/macros.rs",
+            "crates/clorus/src/macroexpand.rs",
+            "crates/clorus/src/program.rs",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=(
             "tests/language/test-macro-env-form.clr",
@@ -149,8 +150,8 @@ FEATURES: tuple[Feature, ...] = (
         status="partial",
         summary="Auto-gensym baseline exists, but deeper hygiene semantics are still treated as partial.",
         code_refs=(
-            "crates/clorus-syntax/src/macros.rs",
-            "crates/clorus-syntax/src/parser.rs",
+            "crates/clorus-syntax/src/reader.rs",
+            "crates/clorus/src/macroexpand.rs",
         ),
         test_refs=("tests/language/test-macro-hygiene.clr",),
         notes="Practical baseline is in place; full Clojure macro hygiene remains broader.",
@@ -162,7 +163,7 @@ FEATURES: tuple[Feature, ...] = (
         summary="meta, with-meta, vary-meta, def/defn metadata, and merge order behavior are covered.",
         code_refs=(
             "crates/clorus-syntax/src/parser.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=(
             "tests/language/test-meta-contract.clr",
@@ -210,7 +211,7 @@ FEATURES: tuple[Feature, ...] = (
         code_refs=(
             "crates/clorus-runtime/src/value.rs",
             "crates/clorus-runtime/src/collections/map_ops.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=(
             "tests/language/test-set.clr",
@@ -225,7 +226,7 @@ FEATURES: tuple[Feature, ...] = (
         status="implemented",
         summary="Ordering semantics, sort/sort-by, and mapv are covered in stdlib tests.",
         code_refs=(
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
             "crates/clorus-runtime/src/value.rs",
         ),
         test_refs=(
@@ -254,7 +255,7 @@ FEATURES: tuple[Feature, ...] = (
         code_refs=(
             "crates/clorus-syntax/src/parser.rs",
             "crates/clorus-runtime/src/value.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=(
             "tests/language/test-try-catch-typed.clr",
@@ -269,7 +270,7 @@ FEATURES: tuple[Feature, ...] = (
         summary="Dynamic var binding, restoration, and throw-path coverage are present.",
         code_refs=(
             "crates/clorus-runtime/src/var.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=(
             "tests/language/test-binding-edge.clr",
@@ -286,7 +287,7 @@ FEATURES: tuple[Feature, ...] = (
         code_refs=(
             "crates/clorus-runtime/src/ref_type.rs",
             "crates/clorus-runtime/src/transaction.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=("tests/language/test-alter-reset-meta.clr",),
         notes="This is one of the remaining bigger parity gaps.",
@@ -299,7 +300,7 @@ FEATURES: tuple[Feature, ...] = (
         code_refs=(
             "crates/clorus-syntax/src/parser.rs",
             "crates/clorus-runtime/src/protocols.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=(
             "tests/language/test-protocol-introspection.clr",
@@ -314,7 +315,7 @@ FEATURES: tuple[Feature, ...] = (
         code_refs=(
             "crates/clorus-syntax/src/parser.rs",
             "crates/clorus-runtime/src/hierarchy.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=(
             "tests/language/test-multimethod-dispatch.clr",
@@ -363,7 +364,7 @@ FEATURES: tuple[Feature, ...] = (
             "crates/clorus-runtime/src/channel.rs",
             "crates/clorus-runtime/src/ref_type.rs",
             "crates/clorus-runtime/src/go_block.rs",
-            "stdlib/clorus/core.clr",
+            "stdlib/clojure/core.clr",
         ),
         test_refs=(),
         notes="This is the main gap for Brave Clojure-style concurrency chapter parity.",

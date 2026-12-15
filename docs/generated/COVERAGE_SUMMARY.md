@@ -7,8 +7,8 @@
 
 | Suite | File Count |
 |---|---:|
-| `tests/language` | 104 |
-| `tests/stdlib` | 62 |
+| `tests/language` | 139 |
+| `tests/stdlib` | 64 |
 | `tests/integration` | 4 |
 | `tests/compiler` | 5 |
 | `tests/parity` harness files | 5 |

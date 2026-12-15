@@ -6,14 +6,14 @@
 5
 #'user/x
 100
-Error: Undefined function: undefined-thing (tried undefined-thing and multi-arity variants)
+Error: Unable to resolve symbol: undefined-thing in this context
 #'user/broken
 42
 nil
 "OK"
 nil
 #{1 2}
-Error: src/repl/broken.clr, form 3 `(defn bad [] (no-such-function))`: Undefined function: no-such-function (tried clorus_repl_broken_no_such_function and multi-arity variants)
+Error: src/repl/broken.clr, form 3 `(defn bad [] (no-such-function))`: Unable to resolve symbol: no-such-function in this context
 nil
 "hello repl"
 "1,2"

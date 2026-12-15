@@ -339,9 +339,10 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(result)
     }
 
-    /// The namespace the startup stdlib (core.clr) is compiled into: it has
-    /// no `ns` form, so its definitions live in the root namespace.
-    pub(super) const CORE_NAMESPACE: &'static str = "user";
+    /// The namespace the startup stdlib (core.clr) is compiled into, the
+    /// root namespace: its definitions have bare symbols, and every other
+    /// namespace refers them.
+    pub(super) const CORE_NAMESPACE: &'static str = "clojure.core";
 
     /// Runtime primitives the stdlib is written on. `(__clorus_x a b)`
     /// calls the named runtime function with its arguments and returns its
@@ -415,7 +416,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_re_find", "clorus_re_find", 2),
         ("__clorus_re_matches", "clorus_re_matches", 2),
         ("__clorus_re_seq", "clorus_re_seq", 2),
-        // clojure.string (see clorus_runtime::text and stdlib/clorus/string.clr)
+        // clojure.string (see clorus_runtime::text and stdlib/clojure/string.clr)
         ("__clorus_text_upper_case", "clorus_text_upper_case", 1),
         ("__clorus_text_lower_case", "clorus_text_lower_case", 1),
         ("__clorus_text_trim", "clorus_text_trim", 2),
@@ -1055,7 +1056,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                         // const/PADDING-SMALL with const=utils.constants
                         // -> clorus_utils_constants_PADDING_SMALL
-                        self.qualified_target(resolved_namespace, var_name)
+                        Self::mangle_symbol(resolved_namespace, var_name)
                     } else {
                         name.clone()
                     }
@@ -1148,7 +1149,7 @@ impl<'ctx> CodeGen<'ctx> {
                                 .unwrap_or(namespace_or_alias);
 
                             // demos.textfield-demo/render -> clorus_demos_textfield_demo_render
-                            let mangled_name = self.qualified_target(resolved_namespace, func_name);
+                            let mangled_name = Self::mangle_symbol(resolved_namespace, func_name);
 
                             self.functions
                                 .get(&mangled_name, &self.module)
@@ -1307,7 +1308,7 @@ impl<'ctx> CodeGen<'ctx> {
                             .unwrap()
                             .into_pointer_value())
                     } else {
-                        Err(format!("Undefined variable: {}", name))
+                        Err(unresolved_symbol(name))
                     }
                 }
             }
@@ -2322,8 +2323,8 @@ impl<'ctx> CodeGen<'ctx> {
                 }
 
                 // Arithmetic, bare or core-qualified as syntax-quote writes
-                // it (`clorus.core/+`), compiles inline.
-                let operator = func.strip_prefix("clorus.core/").unwrap_or(func);
+                // it (`clojure.core/+`), compiles inline.
+                let operator = func.strip_prefix("clojure.core/").unwrap_or(func);
                 if let Some((binary, variadic)) = Self::numeric_op(operator) {
                     return self.compile_numeric_op(binary, variadic, args);
                 }
@@ -2346,38 +2347,23 @@ impl<'ctx> CodeGen<'ctx> {
                             .map(|s| s.as_str())
                             .unwrap_or(namespace_or_alias);
 
-                        // Support explicit clorus.core qualification/aliasing for core intrinsics.
-                        // Example: (:require [clorus.core :as core]) then (core/zero? x), (core/dec x)
-                        if (namespace_or_alias == "core"
-                            || namespace_or_alias == "clorus.core"
-                            || resolved_namespace == "clorus.core")
-                            && self.is_core_function(func_name)
-                        {
+                        // A core intrinsic named through clojure.core or an
+                        // alias of it: (:require [clojure.core :as c]) (c/dec x).
+                        if resolved_namespace == Self::CORE_NAMESPACE && self.is_core_function(func_name) {
                             return self.compile_core_call(func_name, args);
                         }
 
-                        // Try to find it as a Clorus function first
-                        // Generate mangled name: math/add -> clorus_math_add.
-                        // The startup stdlib (core.clr) is compiled into the
-                        // root namespace, so `clorus.core/f` names the root
-                        // definition of `f`, whatever locals shadow `f`.
-                        let mangled_name = {
-                            let qualified = Self::qualified_symbol(&resolved_namespace, &func_name);
-                            if resolved_namespace == "clorus.core"
-                                && !self.functions.contains_key(&qualified)
-                            {
-                                Self::mangle_symbol(Self::CORE_NAMESPACE, func_name)
-                            } else {
-                                qualified
-                            }
-                        };
+                        // The definition the qualified name names, whatever
+                        // locals shadow its bare name: math/add is
+                        // clorus_math_add; clojure.core/f the root `f`.
+                        let mangled_name = Self::mangle_symbol(resolved_namespace, func_name);
 
                         if self.functions.contains_key(&mangled_name) {
                             let mark = self.temporaries.len();
                             let arg_values = self.compile_arguments(args)?;
                             let (resolved_name, function) = self
                                 .resolve_static_function(&mangled_name, arg_values.len())?
-                                .ok_or_else(|| format!("Undefined function: {func}"))?;
+                                .ok_or_else(|| format!("Wrong number of args ({}) passed to: {func}", arg_values.len()))?;
                             return self.compile_static_call(mark, &resolved_name, function, arg_values);
                         }
 
@@ -2494,7 +2480,7 @@ impl<'ctx> CodeGen<'ctx> {
                     ));
                 }
 
-                // Check if this is a clorus.core function call
+                // Check if this is a core intrinsic call
                 if self.is_core_function(func) {
                     return self.compile_core_call(func, args);
                 }
@@ -2644,12 +2630,7 @@ impl<'ctx> CodeGen<'ctx> {
                             break;
                         }
                     }
-                    let (resolved_name, f) = found.ok_or_else(|| {
-                        format!(
-                            "Undefined function: {} (tried {} and multi-arity variants)",
-                            func, function_to_lookup
-                        )
-                    })?;
+                    let (resolved_name, f) = found.ok_or_else(|| unresolved_symbol(func))?;
                     (resolved_name, f, arg_values)
                 };
 
@@ -2864,7 +2845,7 @@ impl<'ctx> CodeGen<'ctx> {
                             module
                         ));
                     }
-                } else if module == "clorus.core" {
+                } else if module == Self::CORE_NAMESPACE {
                     self.declare_core_functions();
                 } else if self.is_clip_namespace(module) {
                     // Module is from a .clip package or registered local module
@@ -3056,7 +3037,7 @@ impl<'ctx> CodeGen<'ctx> {
         match name.split_once('/') {
             Some((namespace, bare)) if !namespace.is_empty() && !bare.is_empty() => {
                 let namespace = self.namespace.aliases.get(namespace).map(|s| s.as_str()).unwrap_or(namespace);
-                matches!(namespace, "clorus.core" | "clojure.core").then_some(bare)
+                (namespace == Self::CORE_NAMESPACE).then_some(bare)
             }
             _ => Some(name),
         }
@@ -3174,22 +3155,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.globals.insert(mangled_name, global);
     }
 
-    /// Symbol for `name` defined in `namespace`: unchanged in `user`,
-    /// otherwise `clorus_<ns>_<name>` with `.` and `-` mapped to `_`.
-    /// The definition a namespace-qualified symbol names. `clorus.core`
-    /// (`clojure.core`) is the startup stdlib, compiled into the root
-    /// namespace, unless the name is defined under `clorus.core` itself.
-    pub(super) fn qualified_target(&self, namespace: &str, name: &str) -> String {
-        let own = Self::mangle_symbol(namespace, name);
-        if namespace == "clorus.core"
-            && !self.functions.contains_key(&own)
-            && !self.globals.contains_key(&own)
-        {
-            Self::mangle_symbol(Self::CORE_NAMESPACE, name)
-        } else {
-            own
-        }
-    }
 
     /// The object-file symbol of a function compiled from Clorus source.
     /// Names of the root namespace are bare (`send`, `read`), and would
@@ -3200,12 +3165,14 @@ impl<'ctx> CodeGen<'ctx> {
         if name.starts_with("clorus_") {
             name.to_string()
         } else {
-            format!("clorus_user_{name}")
+            format!("clorus_core_{name}")
         }
     }
 
+    /// Symbol for `name` defined in `namespace`: bare in the core (root)
+    /// namespace, otherwise `clorus_<ns>_<name>` (see `qualified_symbol`).
     pub(super) fn mangle_symbol(namespace: &str, name: &str) -> String {
-        if namespace == "user" {
+        if namespace == Self::CORE_NAMESPACE {
             name.to_string()
         } else {
             Self::qualified_symbol(namespace, name)
@@ -3220,4 +3187,9 @@ impl<'ctx> CodeGen<'ctx> {
             name.replace('-', "_")
         )
     }
+}
+
+/// Clojure's error for a symbol that names no local or var.
+fn unresolved_symbol(symbol: &str) -> String {
+    format!("Unable to resolve symbol: {symbol} in this context")
 }

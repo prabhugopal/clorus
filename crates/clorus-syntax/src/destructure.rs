@@ -239,7 +239,7 @@ fn fresh(prefix: &str) -> String {
 }
 
 fn core_call(name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Call { func: format!("clorus.core/{name}"), args }
+    Expr::Call { func: format!("clojure.core/{name}"), args }
 }
 
 /// Plain bindings that destructure `value` (already a local or a value

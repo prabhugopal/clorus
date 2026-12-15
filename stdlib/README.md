@@ -1,35 +1,34 @@
 # Stdlib Layout
 
-Canonical stdlib source files live under `stdlib/clorus/`.
+Clojure's own namespaces keep Clojure's names and live under
+`stdlib/clojure/`; Clorus' additional libraries live under `stdlib/clorus/`.
+A namespace's file is its name with `.` as `/`.
 
-- `clorus/core.clr`
-- `clorus/lazy.clr`
-- `clorus/set.clr`
-- `clorus/string.clr`
-- `clorus/transducers.clr`
-- `clorus/walk.clr`
+| Namespace | File |
+|---|---|
+| `clojure.core` | `stdlib/clojure/core.clr` |
+| `clojure.string` | `stdlib/clojure/string.clr` |
+| `clojure.set` | `stdlib/clojure/set.clr` |
+| `clojure.walk` | `stdlib/clojure/walk.clr` |
+| `clorus.transducers` | `stdlib/clorus/transducers.clr` (loaded into `clojure.core`) |
+| `clorus.lazy` | `stdlib/clorus/lazy.clr` |
+| `clorus.http` | `stdlib/clorus/http.clr` |
 
-Namespace-to-file mapping for `clorus.*` modules is currently:
-
-- `clorus.core` -> `stdlib/clorus/core.clr`
-- `clorus.set` -> `stdlib/clorus/set.clr`
-- `clorus.string` -> `stdlib/clorus/string.clr` (partial: only a handful of functions have moved out of `clorus.core`'s bare globals so far)
-- `clorus.lazy` -> `stdlib/clorus/lazy.clr`
-- `clorus.transducers` -> `stdlib/clorus/transducers.clr`
-- `clorus.walk` -> `stdlib/clorus/walk.clr`
+`clorus.core`, `clorus.string`, `clorus.set` and `clorus.walk` are other
+names for the `clojure.*` namespaces of the same name.
 
 Notes:
 
-- `clorus.core` is the canonical home for public collection transforms and
-  reduced-value helpers. In particular, `map`, `filter`, `take`, `drop`,
-  `remove`, `mapcat`, `partition-by`, `take-while`, and `drop-while` are
-  defined there exactly once.
+- `clojure.core` is the root namespace: every namespace refers its vars, and
+  a namespace's own definitions shadow them. Code without an `ns` form is in
+  `user`, as in Clojure.
+- `core.clr` defines the core macros (`when`, `cond`, `->`, `for`, ...) as
+  Clojure does, as macros that run when the code using them compiles.
 - `clorus.transducers` supplements core with `cat`, `completing`, `transduce`,
   and `into`; it must not redefine public core APIs. This keeps semantics
   independent of stdlib load order.
-- REPL, `run`, and `build` load `core.clr` before `transducers.clr`. Source
-  stdlib definitions must therefore only depend on definitions that occur
-  earlier in that order; use the normal public API rather than a compiler-only
-  shortcut.
+- REPL, `run`, and `build` load `core.clr` before `transducers.clr`, one form
+  at a time. A definition may only use definitions that occur earlier in that
+  order; use the normal public API rather than a compiler-only shortcut.
 - The public-surface inventory and the process for adding a core function are
   maintained in [`docs/design/STDLIB_SURFACE_AUDIT.md`](../docs/design/STDLIB_SURFACE_AUDIT.md).

@@ -3,7 +3,7 @@
 ;; special cases (Clorus maps are already seqable as plain [k v] vectors,
 ;; so the generic coll? branch below handles them without any extra help).
 
-(ns clorus.walk)
+(ns clojure.walk)
 
 ;; seq->list - Rebuild a list from a seqable collection, preserving order.
 ;; Needed because (conj a-list x) prepends (matching Clojure), so building a

@@ -32,10 +32,10 @@ python3 tests/parity/validate_core_api_manifest.py
 | Area | Canonical owner | Notes |
 |---|---|---|
 | Value creation, persistent collections, arithmetic, basic predicates | Runtime + codegen declarations | These are the small native kernel. |
-| Core collection policy and higher-order operations | `stdlib/clorus/core.clr` | Includes `set`, collection transforms, ordering, map utilities, and predicates. |
+| Core collection policy and higher-order operations | `stdlib/clojure/core.clr` | Includes `set`, collection transforms, ordering, map utilities, and predicates. |
 | Transducer completion utilities | `stdlib/clorus/transducers.clr` | Only `cat`, `completing`, `transduce`, and `into`; transforms remain in core. |
-| Set algebra | `stdlib/clorus/set.clr` | Required explicitly as `clorus.set`. |
-| String helpers | `stdlib/clorus/string.clr` | Required explicitly as `clorus.string`. |
+| Set algebra | `stdlib/clojure/set.clr` | Required explicitly as `clojure.set`. |
+| String helpers | `stdlib/clojure/string.clr` | Required explicitly as `clojure.string`. |
 | Lazy sequence experiment | `stdlib/clorus/lazy.clr` | Not yet the integrated `clojure.core` lazy-seq model. |
 
 The `set` conversion illustrates the distinction: hash-set literals and

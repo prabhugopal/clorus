@@ -91,7 +91,7 @@ impl<'ctx> CodeGen<'ctx> {
                 .into_pointer_value());
         }
 
-        // Numeric helpers present in clorus.core and frequently used qualified:
+        // Numeric helpers present in clojure.core and frequently used qualified:
         // (inc x), (dec x), (zero? x)
         match func {
             "inc" => {
@@ -1630,7 +1630,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                 // Public dedupe must consume the language sequence protocol,
                 // not the finite count/nth runtime helper. The state-machine
-                // lives in clorus.core so it preserves lazy tails and works
+                // lives in clojure.core so it preserves lazy tails and works
                 // for unbounded inputs in both JIT and AOT execution.
                 let rewritten = Expr::Call {
                     func: "dedupe-lazy".to_string(),
@@ -1784,7 +1784,7 @@ impl<'ctx> CodeGen<'ctx> {
             "print" => self.call_with_args_vector("clorus_print_variadic", args),
             "println" => self.call_with_args_vector("clorus_println_variadic", args),
 
-            _ => Err(format!("Unknown clorus.core function: {}", func)),
+            _ => Err(format!("Unknown clojure.core function: {}", func)),
         }
     }
 

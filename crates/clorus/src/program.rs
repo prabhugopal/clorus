@@ -22,10 +22,11 @@ use crate::load::{Loader, Owned};
 use crate::macroexpand::{self, Macros};
 
 /// The namespace the startup stdlib loads into, and core vars live in.
-const CORE_NAMESPACE: &str = "user";
+const CORE_NAMESPACE: &str = "clojure.core";
 
-/// The namespace a REPL starts in.
-const REPL_NAMESPACE: &str = "user";
+/// The namespace a REPL starts in, and a file without an `ns` form loads
+/// into, as Clojure's `*ns*` starts as `user`.
+const USER_NAMESPACE: &str = "user";
 
 /// A top-level form as loaded: analyzed, with its macros expanded.
 #[derive(Debug, Clone)]
@@ -107,8 +108,8 @@ impl<'ctx> Program<'ctx> {
     pub fn eval(&mut self, source: &str, mut each: impl FnMut(&Owned)) -> Result<(), String> {
         let tokens = Lexer::new(source).tokenize()?;
         let scope = self.repl.get_or_insert_with(|| ReplScope {
-            file: Rc::new(FileNamespace::new(REPL_NAMESPACE)),
-            namespace: NamespaceContext::new(REPL_NAMESPACE),
+            file: Rc::new(FileNamespace::new(USER_NAMESPACE)),
+            namespace: NamespaceContext::new(USER_NAMESPACE),
         });
         let file = scope.file.clone();
         self.codegen.set_namespace(scope.namespace.clone());
@@ -165,7 +166,7 @@ impl<'ctx> Program<'ctx> {
 
     /// The namespace REPL input is evaluated in.
     pub fn repl_namespace(&self) -> String {
-        self.repl.as_ref().map(|scope| scope.file.namespace()).unwrap_or_else(|| REPL_NAMESPACE.to_string())
+        self.repl.as_ref().map(|scope| scope.file.namespace()).unwrap_or_else(|| USER_NAMESPACE.to_string())
     }
 
     /// Start the REPL in `namespace` (a loaded program's), as if by
@@ -224,8 +225,9 @@ impl<'ctx> Program<'ctx> {
         let tokens = Lexer::new(&source).tokenize().map_err(|e| format!("Parse error in {shown}: {e}"))?;
 
         let saved = self.codegen.get_namespace().clone();
-        self.codegen.set_namespace(NamespaceContext::new(namespace.unwrap_or(CORE_NAMESPACE)));
-        let file = Rc::new(FileNamespace::new(namespace.unwrap_or(CORE_NAMESPACE)));
+        let initial = namespace.unwrap_or(USER_NAMESPACE);
+        self.codegen.set_namespace(NamespaceContext::new(initial));
+        let file = Rc::new(FileNamespace::new(initial));
         let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
         let mut reader = Reader::new(tokens, &resolver);
 
@@ -353,7 +355,7 @@ impl<'ctx> Program<'ctx> {
     }
 
     /// `path` as messages show it: relative to the project, or to the
-    /// standard library's directory (`clorus/core.clr`), when it is in one.
+    /// standard library's directory (`clojure/core.clr`), when it is in one.
     fn shown_path(&self, path: &Path) -> String {
         let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         let absolute = canonical(path);
@@ -406,7 +408,7 @@ impl Macros for MacroHost<'_, '_> {
                     .file
                     .alias(namespace)
                     .unwrap_or_else(|| clorus_syntax::parser::canonical_namespace(namespace));
-                vec![format!("{}/{name}", core_as_root(&namespace))]
+                vec![format!("{namespace}/{name}")]
             }
             _ => {
                 let mut candidates = vec![format!("{}/{symbol}", self.file.namespace())];
@@ -476,20 +478,13 @@ impl Resolve for Qualifier {
             || vars.intrinsics.contains(symbol)
             || clorus_syntax::reader::is_analyzed_form(symbol)
         {
-            Some(format!("clojure.core/{symbol}"))
+            Some(format!("{CORE_NAMESPACE}/{symbol}"))
         } else {
             None
         }
     }
 }
 
-/// The core namespace's definitions live in the root namespace.
-fn core_as_root(namespace: &str) -> &str {
-    match namespace {
-        "clorus.core" | "clojure.core" => CORE_NAMESPACE,
-        other => other,
-    }
-}
 
 /// `(defmacro name doc? attrs? [params] body...)`, and its multi-arity
 /// form, as the function it defines: `(defn ^:macro name ...)` taking the

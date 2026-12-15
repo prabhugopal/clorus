@@ -47,7 +47,7 @@ These are the top items to close before broader feature expansion.
 
 ### P0-1 Recursive stdlib stack overflow / quadratic builders
 - Impact: `map`, `filter`, `take`, `drop`, `range`, `repeat`, `reverse`, and related sequence builders fail or scale badly on large inputs
-- Primary area: `stdlib/clorus/core.clr`
+- Primary area: `stdlib/clojure/core.clr`
 - Why first: correctness bug at production scale
 
 ### P0-2 STM retry semantics — FIXED 2026-09-23
