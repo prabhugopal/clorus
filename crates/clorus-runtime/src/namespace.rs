@@ -1,0 +1,411 @@
+//! Namespaces at run time, as Clojure's `clojure.lang.Namespace`.
+//!
+//! Every namespace a program defines a var in, or names, is in one registry:
+//! its interned vars by name, its aliases and the vars it refers. A `def`
+//! interns its var here (`clorus_define_var` calls `intern`), and an `ns` or
+//! `require` form records its aliases and refers when it runs, so `resolve`,
+//! `ns-publics`, `find-var` and the rest see what the program defined.
+//! Resolution of an unqualified symbol falls back to `clojure.core`, which
+//! every namespace refers, as Clojure's do.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::value::{Value, ValueTag};
+
+/// The namespace every namespace refers.
+const CORE: &str = "clojure.core";
+
+/// A namespace: its name and what it maps symbols to.
+pub struct Namespace {
+    pub name: String,
+    mappings: Mutex<Mappings>,
+}
+
+#[derive(Default)]
+struct Mappings {
+    /// The vars interned in the namespace, by name. Each is retained.
+    interns: BTreeMap<String, *mut Value>,
+    /// Alias -> the namespace it names.
+    aliases: BTreeMap<String, String>,
+    /// A referred name -> the qualified name of the var it refers to.
+    refers: BTreeMap<String, String>,
+}
+
+// The var values a namespace holds are shared, refcounted values; the
+// mappings are behind a mutex.
+unsafe impl Send for Namespace {}
+unsafe impl Sync for Namespace {}
+
+impl Namespace {
+    fn mappings(&self) -> std::sync::MutexGuard<'_, Mappings> {
+        self.mappings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The var interned as `name`, borrowed.
+    fn interned(&self, name: &str) -> Option<*mut Value> {
+        self.mappings().interns.get(name).copied()
+    }
+
+    /// The var `symbol` names in this namespace, borrowed: as Clojure's
+    /// `ns-resolve`. A qualified symbol's namespace part is an alias or a
+    /// namespace's name; an unqualified one is interned here, referred, or
+    /// in `clojure.core`.
+    fn resolve(&self, symbol: &str) -> Option<*mut Value> {
+        match split(symbol) {
+            (Some(ns), name) => {
+                let target = self.mappings().aliases.get(ns).cloned().unwrap_or_else(|| ns.to_string());
+                find(&target)?.interned(name)
+            }
+            (None, name) => {
+                if let Some(var) = self.interned(name) {
+                    return Some(var);
+                }
+                let referred = self.mappings().refers.get(name).cloned();
+                match referred {
+                    Some(qualified) => find_var(&qualified),
+                    None if self.name != CORE => find(CORE)?.interned(name),
+                    None => None,
+                }
+            }
+        }
+    }
+}
+
+/// `ns/name` as (Some(ns), name); `name` (or `/`) as (None, name).
+fn split(symbol: &str) -> (Option<&str>, &str) {
+    match symbol.find('/') {
+        Some(i) if symbol != "/" => (Some(&symbol[..i]), &symbol[i + 1..]),
+        _ => (None, symbol),
+    }
+}
+
+fn registry() -> &'static Mutex<BTreeMap<String, Arc<Namespace>>> {
+    static REGISTRY: OnceLock<Mutex<BTreeMap<String, Arc<Namespace>>>> = OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+/// The namespace named `name`, if there is one.
+pub fn find(name: &str) -> Option<Arc<Namespace>> {
+    registry().lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
+}
+
+/// The namespace named `name`, made if there is none.
+pub fn find_or_create(name: &str) -> Arc<Namespace> {
+    registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(name.to_string())
+        .or_insert_with(|| Arc::new(Namespace { name: name.to_string(), mappings: Default::default() }))
+        .clone()
+}
+
+/// The var a qualified name (`ns/name`) names, borrowed.
+fn find_var(qualified: &str) -> Option<*mut Value> {
+    match split(qualified) {
+        (Some(ns), name) => find(ns)?.interned(name),
+        (None, _) => None,
+    }
+}
+
+/// Intern `var` (a Var value) under its qualified name. A var already
+/// interned there is the same var, as `def` keeps it; another one replaces it.
+pub(crate) fn intern(qualified: &str, var: *mut Value) {
+    let (Some(ns), name) = split(qualified) else {
+        return;
+    };
+    let namespace = find_or_create(ns);
+    let mut mappings = namespace.mappings();
+    if mappings.interns.get(name) == Some(&var) {
+        return;
+    }
+    crate::value::clorus_retain(var);
+    if let Some(old) = mappings.interns.insert(name.to_string(), var) {
+        crate::value::clorus_release(old);
+    }
+}
+
+/// A new reference to `namespace` as a value.
+fn namespace_value(namespace: Arc<Namespace>) -> *mut Value {
+    Value::from_ptr(ValueTag::Namespace, Arc::into_raw(namespace) as *mut u8)
+}
+
+/// Free a Namespace value's reference to its namespace.
+pub(crate) unsafe fn release_namespace_value(val: *mut Value) {
+    drop(Arc::from_raw((*val).as_ptr() as *const Namespace));
+}
+
+/// The namespace a Namespace value is, borrowed.
+pub(crate) unsafe fn namespace_of<'a>(val: *mut Value) -> Option<&'a Namespace> {
+    (!val.is_null() && (*val).tag() == ValueTag::Namespace).then(|| &*((*val).as_ptr() as *const Namespace))
+}
+
+/// The text of a symbol or string value.
+unsafe fn name_of<'a>(val: *mut Value) -> Option<&'a str> {
+    if val.is_null() {
+        return None;
+    }
+    match (*val).tag() {
+        ValueTag::Symbol => Some((*val).as_symbol()),
+        ValueTag::String => Some((*val).as_string()),
+        _ => None,
+    }
+}
+
+/// A var for Clorus code: a new reference, or nil.
+fn var_or_nil(var: Option<*mut Value>) -> *mut Value {
+    match var {
+        Some(var) => {
+            crate::value::clorus_retain(var);
+            var
+        }
+        None => Value::nil(),
+    }
+}
+
+/// A map from symbols to values (each retained by the map).
+unsafe fn symbol_map(entries: impl Iterator<Item = (String, *mut Value)>) -> *mut Value {
+    let mut map = crate::map::clorus_map_empty();
+    for (name, val) in entries {
+        let key = Value::symbol(&name);
+        let next = crate::map::clorus_map_assoc(map, key, val);
+        for owned in [map, key] {
+            crate::value::clorus_release(owned);
+        }
+        map = next;
+    }
+    map
+}
+
+// ========================================
+// FFI exports, for clojure.core
+// ========================================
+
+/// `(find-ns sym)`: the namespace named `sym`, or nil. Borrows `name`.
+#[no_mangle]
+pub extern "C" fn clorus_find_ns(name: *mut Value) -> *mut Value {
+    unsafe { name_of(name).and_then(find).map_or_else(Value::nil, namespace_value) }
+}
+
+/// `(create-ns sym)`: the namespace named `sym`, made if there is none.
+#[no_mangle]
+pub extern "C" fn clorus_create_ns(name: *mut Value) -> *mut Value {
+    unsafe { name_of(name).map(find_or_create).map_or_else(Value::nil, namespace_value) }
+}
+
+/// `(all-ns)`: every namespace, as a vector (core makes it a seq).
+#[no_mangle]
+pub extern "C" fn clorus_all_ns() -> *mut Value {
+    let all: Vec<Arc<Namespace>> = registry().lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    let mut vector = crate::vector::clorus_vector_empty();
+    for namespace in all {
+        let ns = namespace_value(namespace);
+        let next = crate::collections::clorus_conj(vector, ns);
+        for owned in [vector, ns] {
+            crate::value::clorus_release(owned);
+        }
+        vector = next;
+    }
+    vector
+}
+
+/// `(ns-name ns)`: the namespace's name, a symbol.
+#[no_mangle]
+pub extern "C" fn clorus_ns_name(ns: *mut Value) -> *mut Value {
+    unsafe { namespace_of(ns).map_or_else(Value::nil, |ns| Value::symbol(&ns.name)) }
+}
+
+/// What `clorus_ns_map` lists of a namespace.
+#[repr(i64)]
+enum Listing {
+    /// `ns-interns`: every var interned in it.
+    Interns = 0,
+    /// `ns-publics`: its interned vars that are not private.
+    Publics = 1,
+    /// `ns-refers`: the vars it refers.
+    Refers = 2,
+    /// `ns-aliases`: its aliases, to their namespaces.
+    Aliases = 3,
+}
+
+/// A map of what `which` (a `Listing`) lists of `ns`: symbol -> var, or
+/// symbol -> namespace for aliases.
+#[no_mangle]
+pub extern "C" fn clorus_ns_map(ns: *mut Value, which: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(namespace) = namespace_of(ns) else {
+            return Value::nil();
+        };
+        let which = if !which.is_null() && (*which).tag() == ValueTag::Long { (*which).as_long() } else { -1 };
+        let mappings = namespace.mappings();
+        let entries: Vec<(String, *mut Value)> = if which == Listing::Interns as i64 || which == Listing::Publics as i64 {
+            mappings
+                .interns
+                .iter()
+                .filter(|(_, var)| which == Listing::Interns as i64 || !is_private(**var))
+                .map(|(name, var)| (name.clone(), *var))
+                .collect()
+        } else if which == Listing::Refers as i64 {
+            // Every namespace but core refers core's public vars, as
+            // Clojure's `ns` does; its own refers come after, replacing them.
+            let refers = mappings.refers.clone();
+            drop(mappings);
+            let core: Vec<(String, *mut Value)> = match find(CORE).filter(|_| namespace.name != CORE) {
+                Some(core) => core.mappings().interns.iter().filter(|(_, var)| !is_private(**var)).map(|(n, v)| (n.clone(), *v)).collect(),
+                None => Vec::new(),
+            };
+            let own = refers.into_iter().filter_map(|(name, qualified)| Some((name, find_var(&qualified)?)));
+            core.into_iter().chain(own).collect()
+        } else if which == Listing::Aliases as i64 {
+            let aliases = mappings.aliases.clone();
+            drop(mappings);
+            let map = symbol_map(aliases.into_iter().filter_map(|(alias, target)| {
+                let ns = namespace_value(find(&target)?);
+                Some((alias, ns))
+            }));
+            return map;
+        } else {
+            Vec::new()
+        };
+        symbol_map(entries.into_iter())
+    }
+}
+
+/// Whether a Var value's metadata marks it private.
+unsafe fn is_private(var: *mut Value) -> bool {
+    let var = &*(*var).as_var();
+    var.get_meta("private").is_some_and(|v| crate::value::clorus_is_truthy(v) != 0)
+}
+
+/// `(ns-resolve ns sym)`: the var `sym` names in `ns`, or nil.
+#[no_mangle]
+pub extern "C" fn clorus_ns_resolve(ns: *mut Value, symbol: *mut Value) -> *mut Value {
+    unsafe {
+        let var = namespace_of(ns).zip(name_of(symbol)).and_then(|(ns, symbol)| ns.resolve(symbol));
+        var_or_nil(var)
+    }
+}
+
+/// `(find-var 'ns/name)`: the var, or nil.
+#[no_mangle]
+pub extern "C" fn clorus_find_var(symbol: *mut Value) -> *mut Value {
+    unsafe { var_or_nil(name_of(symbol).and_then(find_var)) }
+}
+
+/// Make `name` (a string) the namespace code is in: the root of `*ns*`,
+/// once `clojure.core/*ns*` is defined. Returns the namespace.
+#[no_mangle]
+pub extern "C" fn clorus_set_ns(name: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(name) = name_of(name) else {
+            return Value::nil();
+        };
+        let namespace = namespace_value(find_or_create(name));
+        if let Some(var) = find_var("clojure.core/*ns*") {
+            (*(*var).as_var()).set_root(namespace);
+        }
+        namespace
+    }
+}
+
+/// Record that namespace `ns` (a name) aliases `alias` to `target`.
+#[no_mangle]
+pub extern "C" fn clorus_ns_add_alias(ns: *mut Value, alias: *mut Value, target: *mut Value) -> *mut Value {
+    unsafe {
+        if let (Some(ns), Some(alias), Some(target)) = (name_of(ns), name_of(alias), name_of(target)) {
+            find_or_create(ns).mappings().aliases.insert(alias.to_string(), target.to_string());
+        }
+        Value::nil()
+    }
+}
+
+/// Record that namespace `ns` (a name) refers `name` to the var `qualified`.
+#[no_mangle]
+pub extern "C" fn clorus_ns_add_refer(ns: *mut Value, name: *mut Value, qualified: *mut Value) -> *mut Value {
+    unsafe {
+        if let (Some(ns), Some(name), Some(qualified)) = (name_of(ns), name_of(name), name_of(qualified)) {
+            find_or_create(ns).mappings().refers.insert(name.to_string(), qualified.to_string());
+        }
+        Value::nil()
+    }
+}
+
+/// Record that namespace `ns` refers every public var of `from` (names), as
+/// `:refer :all` does: the vars it has now.
+#[no_mangle]
+pub extern "C" fn clorus_ns_refer_all(ns: *mut Value, from: *mut Value) -> *mut Value {
+    unsafe {
+        let (Some(ns), Some(from)) = (name_of(ns), name_of(from)) else {
+            return Value::nil();
+        };
+        let Some(source) = find(from) else {
+            return Value::nil();
+        };
+        let names: Vec<String> = source
+            .mappings()
+            .interns
+            .iter()
+            .filter(|(_, var)| !is_private(**var))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let target = find_or_create(ns);
+        let mut mappings = target.mappings();
+        for name in names {
+            mappings.refers.insert(name.clone(), format!("{from}/{name}"));
+        }
+        Value::nil()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn define(qualified: &str, value: i64) -> *mut Value {
+        let var = Value::from_var(Box::into_raw(Box::new(crate::var::Var::new(
+            qualified.to_string(),
+            std::ptr::null_mut(),
+        ))));
+        let v = Value::long(value);
+        (*(*var).as_var()).set_root(v);
+        crate::value::clorus_release(v);
+        intern(qualified, var);
+        var
+    }
+
+    #[test]
+    fn resolves_interned_aliased_referred_and_core_vars() {
+        unsafe {
+            let own = define("nstest.a/x", 1);
+            let other = define("nstest.b/y", 2);
+            let core = define("clojure.core/nstest-core-fn", 3);
+            let a = find_or_create("nstest.a");
+            a.mappings().aliases.insert("b".into(), "nstest.b".into());
+            a.mappings().refers.insert("why".into(), "nstest.b/y".into());
+            assert_eq!(a.resolve("x"), Some(own));
+            assert_eq!(a.resolve("b/y"), Some(other));
+            assert_eq!(a.resolve("nstest.b/y"), Some(other));
+            assert_eq!(a.resolve("why"), Some(other));
+            assert_eq!(a.resolve("nstest-core-fn"), Some(core));
+            assert_eq!(a.resolve("missing"), None);
+            assert_eq!(a.resolve("b/missing"), None);
+            for var in [own, other, core] {
+                crate::value::clorus_release(var);
+            }
+        }
+    }
+
+    #[test]
+    fn redefining_keeps_one_interned_var() {
+        unsafe {
+            let first = define("nstest.c/z", 1);
+            intern("nstest.c/z", first);
+            assert_eq!(find("nstest.c").unwrap().interned("z"), Some(first));
+            let second = define("nstest.c/z", 2);
+            assert_eq!(find("nstest.c").unwrap().interned("z"), Some(second));
+            for var in [first, second] {
+                crate::value::clorus_release(var);
+            }
+        }
+    }
+}

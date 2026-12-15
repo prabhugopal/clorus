@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 316 |
-| Missing, to implement | 285 |
+| Present in Clorus | 330 |
+| Missing, to implement | 271 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -45,9 +45,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `add-watch` `remove-watch` `get-validator` `set-validator!` `swap-vals!` `reset-vals!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `shutdown-agents` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*`
 
-### Vars, namespaces and evaluation (64)
+### Vars, namespaces and evaluation (50)
 
-`*ns*` `*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `all-ns` `alter-var-root` `bound-fn` `bound-fn*` `bound?` `create-ns` `definline` `eval` `find-keyword` `find-ns` `find-var` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-aliases` `ns-imports` `ns-interns` `ns-map` `ns-name` `ns-publics` `ns-refers` `ns-resolve` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `resolve` `special-symbol?` `test` `the-ns` `thread-bound?` `var-get` `var-set` `var?` `with-bindings` `with-bindings*` `with-local-vars` `with-redefs` `with-redefs-fn` `clojure-version`
+`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `alter-var-root` `bound-fn` `bound-fn*` `bound?` `definline` `eval` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-get` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `with-redefs` `with-redefs-fn` `clojure-version`
 
 ### Identity, types and keywords (20)
 

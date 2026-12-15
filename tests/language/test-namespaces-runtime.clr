@@ -1,0 +1,54 @@
+;; Namespaces and vars at run time, as Clojure's: *ns* is the namespace each
+;; form is loaded in and `user` when the program runs (as with clojure -M -m);
+;; resolve, ns-resolve, find-var, find-ns, the-ns and the ns- maps see what
+;; the program defined, its aliases and what it refers. Expected values are
+;; Clojure 1.12's, run as a program.
+(ns tests.language.test-namespaces-runtime
+  (:require [clojure.string :as str :refer [join]]))
+
+(def answer 42)
+(defn- secret [] 1)
+(defn pub-fn [] 2)
+
+;; Read while the file loads.
+(def load-time-ns (str *ns*))
+
+(def this 'tests.language.test-namespaces-runtime)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual)) {}))))
+
+(defn caught [f]
+  (try (f) :no-exception (catch e (ex-message e))))
+
+(defn -main [& _]
+  (assert-eq "*ns* while loading" load-time-ns "tests.language.test-namespaces-runtime")
+  (assert-eq "*ns* when the program runs" (str *ns*) "user")
+  (assert-eq "ns-name" (ns-name (find-ns this)) this)
+  (assert-eq "resolve in user" (resolve 'answer) nil)
+  (assert-eq "resolve a core var" (pr-str (resolve 'map)) "#'clojure.core/map")
+  (assert-eq "resolve qualified" (pr-str (resolve 'clojure.string/join)) "#'clojure.string/join")
+  (assert-eq "ns-resolve own var" (pr-str (ns-resolve this 'answer)) "#'tests.language.test-namespaces-runtime/answer")
+  (assert-eq "ns-resolve through an alias" (pr-str (ns-resolve this 'str/join)) "#'clojure.string/join")
+  (assert-eq "ns-resolve a referred var" (pr-str (ns-resolve this 'join)) "#'clojure.string/join")
+  (assert-eq "ns-resolve a local" (ns-resolve this {'answer 1} 'answer) nil)
+  (assert-eq "deref a resolved var" @(ns-resolve this 'answer) 42)
+  (assert-eq "call a resolved var" ((ns-resolve this 'pub-fn)) 2)
+  (assert-eq "find-var" (pr-str (find-var 'clojure.core/inc)) "#'clojure.core/inc")
+  (assert-eq "find-var missing" (find-var 'clojure.core/no-such) nil)
+  (assert-eq "find-var unqualified" (caught #(find-var 'inc)) "Symbol must be namespace-qualified")
+  (assert-eq "find-var unknown namespace" (caught #(find-var 'no.such/x)) "No such namespace: no.such")
+  (assert-eq "find-ns missing" (find-ns 'no.such.ns) nil)
+  (assert-eq "the-ns missing" (caught #(the-ns 'no.such.ns)) "No namespace: no.such.ns found")
+  (assert-eq "ns-publics" (sort (keys (ns-publics this)))
+             '(-main answer assert-eq caught load-time-ns pub-fn this))
+  (assert-eq "ns-interns" (sort (keys (ns-interns this)))
+             '(-main answer assert-eq caught load-time-ns pub-fn secret this))
+  (assert-eq "ns-aliases" (map (fn [[k v]] [k (ns-name v)]) (ns-aliases this)) '([str clojure.string]))
+  (assert-eq "ns-refers has core" (contains? (ns-refers this) 'map) true)
+  (assert-eq "ns-refers has :refer" (pr-str (get (ns-refers this) 'join)) "#'clojure.string/join")
+  (assert-eq "var?" (map var? [#'answer answer]) '(true false))
+  (assert-eq "str of a namespace" (str (find-ns 'clojure.string)) "clojure.string")
+  (assert-eq "all-ns has core" (contains? (set (map ns-name (all-ns))) 'clojure.core) true)
+  :ok)

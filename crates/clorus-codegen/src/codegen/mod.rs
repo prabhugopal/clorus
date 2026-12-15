@@ -402,6 +402,18 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_ifn", "clorus_ifn", 1),
         ("__clorus_hash", "clorus_hash_value", 1),
         ("__clorus_nano_time", "clorus_nano_time", 0),
+        ("__clorus_var_q", "clorus_var_q", 1),
+        ("__clorus_find_ns", "clorus_find_ns", 1),
+        ("__clorus_create_ns", "clorus_create_ns", 1),
+        ("__clorus_all_ns", "clorus_all_ns", 0),
+        ("__clorus_ns_name", "clorus_ns_name", 1),
+        ("__clorus_ns_map", "clorus_ns_map", 2),
+        ("__clorus_ns_resolve", "clorus_ns_resolve", 2),
+        ("__clorus_find_var", "clorus_find_var", 1),
+        ("__clorus_set_ns", "clorus_set_ns", 1),
+        ("__clorus_ns_add_alias", "clorus_ns_add_alias", 3),
+        ("__clorus_ns_add_refer", "clorus_ns_add_refer", 3),
+        ("__clorus_ns_refer_all", "clorus_ns_refer_all", 2),
         // delay, promise, future, volatile! (see clorus_runtime::deferred)
         ("__clorus_delay_new", "clorus_delay_new", 1),
         ("__clorus_promise_new", "clorus_promise_new", 0),
@@ -2799,6 +2811,7 @@ impl<'ctx> CodeGen<'ctx> {
                 for spec in requires {
                     self.namespace.apply_require(spec)?;
                 }
+                self.record_requires(requires)?;
 
                 // Process rust imports - register aliases AND declare FFI functions
                 for rust_import in rust_imports {
@@ -2821,7 +2834,7 @@ impl<'ctx> CodeGen<'ctx> {
                 for spec in specs {
                     self.namespace.apply_require(spec)?;
                 }
-
+                self.record_requires(specs)?;
                 self.nil_value()
             }
 
@@ -2986,6 +2999,36 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn release_value(&self, value: PointerValue<'ctx>) -> Result<(), String> {
         let release = self.module.get_function("clorus_release").ok_or("clorus_release not declared")?;
         self.builder.build_call(release, &[value.into()], "release").unwrap();
+        Ok(())
+    }
+
+    /// Record requires at run time, as `ns` and `require` do in Clojure:
+    /// the current namespace's aliases and the vars it refers, for `resolve`
+    /// and the `ns-` functions.
+    fn record_requires(&mut self, specs: &[clorus_syntax::ast::RequireSpec]) -> Result<(), String> {
+        let ns = self.namespace.current.clone();
+        let call = |func: &str, args: [&str; 3]| Expr::Call {
+            func: func.to_string(),
+            args: args.iter().filter(|a| !a.is_empty()).map(|a| Expr::String(a.to_string())).collect(),
+        };
+        let mut calls = Vec::new();
+        for spec in specs {
+            let module = spec.module.as_str();
+            if let Some(alias) = &spec.alias {
+                calls.push(call("__clorus_ns_add_alias", [&ns, alias, module]));
+            }
+            let renamed = spec.rename.iter().map(|(source, local)| (source.as_str(), local.as_str()));
+            for (source, local) in spec.refer.iter().map(|n| (n.as_str(), n.as_str())).chain(renamed) {
+                calls.push(call("__clorus_ns_add_refer", [&ns, local, &format!("{module}/{source}")]));
+            }
+            if spec.refer_all {
+                calls.push(call("__clorus_ns_refer_all", [&ns, module, ""]));
+            }
+        }
+        for call in calls {
+            let value = self.compile_expr(&call)?;
+            self.release_value(value)?;
+        }
         Ok(())
     }
 

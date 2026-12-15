@@ -213,6 +213,8 @@ pub extern "C" fn clorus_define_var(
         let var = &*(*var_value).as_var();
         var.set_root(value);
         var.replace_meta_from_map(meta);
+        // Interned in its namespace, for resolve, ns-publics and the rest.
+        crate::namespace::intern(&var.name, var_value);
         crate::value::clorus_retain(var_value);
         var_value
     }

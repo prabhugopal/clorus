@@ -70,6 +70,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Socket => "socket",
         ValueTag::Regex => "regex",
         ValueTag::Deferred => "deferred",
+        ValueTag::Namespace => "namespace",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
         ValueTag::VectorSeq => "seq",
@@ -194,6 +195,8 @@ pub enum ValueTag {
     Regex = 25,
     /// A delay, promise, future or volatile (see crate::deferred).
     Deferred = 26,
+    /// A namespace (see crate::namespace).
+    Namespace = 27,
 }
 
 /// Header for all heap-allocated values
@@ -1083,6 +1086,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             }
             drop(Box::from_raw(val));
         }
+        ValueTag::Namespace => {
+            crate::namespace::release_namespace_value(val);
+            drop(Box::from_raw(val));
+        }
         ValueTag::OpaquePointer => {
             // Opaque pointers are managed by FFI layer
             // Just free the Value wrapper, not the pointer itself
@@ -1342,6 +1349,12 @@ pub extern "C" fn clorus_is_fn(val: *mut Value) -> bool {
     }
 }
 
+/// `(var? x)`. Borrows its argument.
+#[no_mangle]
+pub extern "C" fn clorus_var_q(val: *mut Value) -> *mut Value {
+    Value::boolean(clorus_is_var(val))
+}
+
 /// Check if value is a Var
 #[no_mangle]
 pub extern "C" fn clorus_is_var(val: *mut Value) -> bool {
@@ -1529,7 +1542,7 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
             ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex
-            | ValueTag::Deferred => (*left).as_ptr() == (*right).as_ptr(),
+            | ValueTag::Deferred | ValueTag::Namespace => (*left).as_ptr() == (*right).as_ptr(),
         }
     }
 }

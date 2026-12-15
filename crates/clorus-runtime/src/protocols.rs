@@ -90,6 +90,7 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::OpaquePointer => &["OpaquePointer", "Object"],
         ValueTag::Socket => &["Socket", "Object"],
         ValueTag::Regex => &["Pattern", "Object"],
+        ValueTag::Namespace => &["Namespace", "Object"],
         ValueTag::Deferred => {
             let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
             return vec![d.class_name(), "clojure.lang.IDeref", "Object"];

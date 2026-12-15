@@ -2797,3 +2797,88 @@
   (apply f current-value-of-vol args). Returns the value that was swapped in."
   [vol f & args]
   `(let [v# ~vol] (vreset! v# (~f @v# ~@args))))
+
+;; ============================================================================
+;; Namespaces and vars, as Clojure's
+;; ============================================================================
+;; The runtime keeps every namespace: the vars defined in it, its aliases and
+;; the vars it refers (see crates/clorus-runtime/src/namespace.rs). Loading
+;; sets *ns* to the namespace each form is read in; the program runs in user.
+
+(def ^:dynamic *ns* (__clorus_create_ns "user"))
+
+(defn find-ns
+  "The namespace named by the symbol, or nil."
+  [sym]
+  (__clorus_find_ns sym))
+
+(defn create-ns
+  "The namespace named by the symbol, made if there is none."
+  [sym]
+  (__clorus_create_ns sym))
+
+(defn the-ns
+  "x if it is a namespace, else the namespace it names; throws if none."
+  [x]
+  (if (__clorus_ns_name x)
+    x
+    (or (find-ns x)
+        (throw (ex-info (str "No namespace: " x " found") {})))))
+
+(defn all-ns
+  "A seq of every namespace."
+  []
+  (seq (__clorus_all_ns)))
+
+(defn ns-name
+  "The name of the namespace, a symbol."
+  [ns]
+  (__clorus_ns_name (the-ns ns)))
+
+(defn ns-interns
+  "A map of the vars interned in the namespace, by name."
+  [ns]
+  (__clorus_ns_map (the-ns ns) 0))
+
+(defn ns-publics
+  "A map of the namespace's public vars, by name."
+  [ns]
+  (__clorus_ns_map (the-ns ns) 1))
+
+(defn ns-refers
+  "A map of the vars the namespace refers, by name."
+  [ns]
+  (__clorus_ns_map (the-ns ns) 2))
+
+(defn ns-aliases
+  "A map of the namespace's aliases to the namespaces they name."
+  [ns]
+  (__clorus_ns_map (the-ns ns) 3))
+
+(defn ns-resolve
+  "The var the symbol names in the namespace, or nil. With env, nil when
+  the symbol is one of its keys (a local)."
+  ([ns sym]
+   (__clorus_ns_resolve (the-ns ns) sym))
+  ([ns env sym]
+   (when-not (contains? env sym)
+     (ns-resolve ns sym))))
+
+(defn resolve
+  "The var the symbol names in *ns*, or nil."
+  ([sym] (ns-resolve *ns* sym))
+  ([env sym] (ns-resolve *ns* env sym)))
+
+(defn find-var
+  "The var a namespace-qualified symbol names, or nil."
+  [sym]
+  (if (namespace sym)
+    (if (find-ns (symbol (namespace sym)))
+      (__clorus_find_var sym)
+      (throw (ex-info (str "No such namespace: " (namespace sym)) {})))
+    (throw (ex-info "Symbol must be namespace-qualified" {}))))
+
+(defn var?
+  "Whether x is a var."
+  [x]
+  (__clorus_var_q x))

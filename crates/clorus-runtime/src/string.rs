@@ -122,6 +122,8 @@ pub(crate) unsafe fn value_to_rust_string(val: *mut Value) -> String {
         ValueTag::Char => (*val).as_char().to_string(),
         // A bare double is written as Java's toString ("Infinity", "NaN").
         ValueTag::Double => format_double((*val).as_double()),
+        // A namespace's toString is its name.
+        ValueTag::Namespace => crate::namespace::namespace_of(val).map_or_else(String::new, |ns| ns.name.clone()),
         // A pattern's toString is its source.
         ValueTag::Regex => (*((*val).as_ptr() as *const crate::regex::Pattern)).source.clone(),
         _ => print_value(val, PrintMode::Readable),
@@ -676,6 +678,11 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
             }
         }
         ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),
+        // As Clojure prints a namespace: its class, identity and name.
+        ValueTag::Namespace => {
+            let name = crate::namespace::namespace_of(val).map_or("", |ns| ns.name.as_str());
+            format!("#object[clojure.lang.Namespace 0x{:x} \"{name}\"]", crate::hash::hasheq(val) as u32)
+        }
         ValueTag::Deferred => {
             let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
             let state = if d.is_realized() { ":ready" } else { ":pending" };

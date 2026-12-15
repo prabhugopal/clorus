@@ -56,6 +56,8 @@ pub struct Program<'ctx> {
     /// Where REPL input is read and evaluated, kept from one input to the
     /// next; made by the first `eval`.
     repl: Option<ReplScope>,
+    /// The namespace `*ns*` names when the code loaded so far has run.
+    runtime_namespace: Option<String>,
 }
 
 /// The namespace REPL input is in: the reader's view of it (aliases,
@@ -98,6 +100,7 @@ impl<'ctx> Program<'ctx> {
             precompiled,
             forms: Vec::new(),
             repl: None,
+            runtime_namespace: None,
         })
     }
 
@@ -150,6 +153,7 @@ impl<'ctx> Program<'ctx> {
         let file_before = FileNamespace::clone(file);
         let vars_before = self.vars.borrow().clone();
         let (macros_before, loaded_before, forms_before) = (self.macros.clone(), self.loaded.clone(), self.forms.len());
+        let runtime_namespace_before = self.runtime_namespace.clone();
 
         file.observe(form);
         match self.load_form(Path::new("REPL"), at, form, file) {
@@ -163,6 +167,7 @@ impl<'ctx> Program<'ctx> {
                 self.macros = macros_before;
                 self.loaded = loaded_before;
                 self.forms.truncate(forms_before);
+                self.runtime_namespace = runtime_namespace_before;
                 self.loading.clear();
                 Err(e)
             }
@@ -214,7 +219,36 @@ impl<'ctx> Program<'ctx> {
     /// Load a program's file, after the namespaces it requires. Returns the
     /// namespace the file is in.
     pub fn load_file(&mut self, path: &Path) -> Result<String, String> {
-        self.load_path(path, None).map_err(LoadError::message)
+        let namespace = self.load_path(path, None).map_err(LoadError::message)?;
+        // As in Clojure, the program runs (`-main`) in `user`.
+        self.set_runtime_namespace(path, USER_NAMESPACE)?;
+        Ok(namespace)
+    }
+
+    /// Make `*ns*` name `namespace` when the code loaded so far has run, as
+    /// Clojure's loading sets it to the namespace each form is read in.
+    fn set_runtime_namespace(&mut self, path: &Path, namespace: &str) -> Result<(), String> {
+        if self.runtime_namespace.as_deref() == Some(namespace) {
+            return Ok(());
+        }
+        let expr = Expr::Call {
+            func: "__clorus_set_ns".to_string(),
+            args: vec![Expr::String(namespace.to_string())],
+        };
+        let saved = self.codegen.get_namespace().clone();
+        self.codegen.set_namespace(NamespaceContext::new(CORE_NAMESPACE));
+        let loaded = self.loader.load(&mut self.codegen, &expr);
+        let compiled_in = self.codegen.get_namespace().clone();
+        self.codegen.set_namespace(saved);
+        loaded?;
+        self.forms.push(LoadedForm {
+            origin: path.to_path_buf(),
+            location: path.display().to_string(),
+            namespace: compiled_in,
+            expr,
+        });
+        self.runtime_namespace = Some(namespace.to_string());
+        Ok(())
     }
 
     /// The forms loaded so far, in load order.
@@ -293,6 +327,8 @@ impl<'ctx> Program<'ctx> {
                 }
                 vars.by_namespace.entry(namespace).or_default().insert(name);
             }
+            let current = self.codegen.get_namespace().current.clone();
+            self.set_runtime_namespace(path, &current)?;
             let namespace = self.codegen.get_namespace().clone();
             self.loader.load(&mut self.codegen, &expr)?;
             self.forms.push(LoadedForm { origin: path.to_path_buf(), location: at.to_string(), namespace, expr });
