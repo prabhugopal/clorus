@@ -13,6 +13,35 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Helper to recursively collect free variables
+    /// The free locals of each of `arities`, whose parameters (destructured
+    /// or not) are bound in its body.
+    fn collect_arities_free_vars(
+        &self,
+        arities: &[clorus_syntax::ast::FunctionArity],
+        free_vars: &mut Vec<String>,
+        seen: &mut std::collections::HashSet<String>,
+        bound: &std::collections::HashSet<String>,
+    ) {
+        for arity in arities {
+            self.collect_arity_free_vars(&arity.params, arity.rest_param.as_ref(), &arity.body, free_vars, seen, bound);
+        }
+    }
+
+    fn collect_arity_free_vars(
+        &self,
+        params: &[Pattern],
+        rest_param: Option<&String>,
+        body: &Expr,
+        free_vars: &mut Vec<String>,
+        seen: &mut std::collections::HashSet<String>,
+        bound: &std::collections::HashSet<String>,
+    ) {
+        let mut inner = bound.clone();
+        inner.extend(params.iter().flat_map(Self::collect_pattern_names));
+        inner.extend(rest_param.cloned());
+        self.collect_free_vars(body, free_vars, seen, &inner);
+    }
+
     pub(super) fn collect_free_vars(
         &self,
         expr: &Expr,
@@ -45,17 +74,12 @@ impl<'ctx> CodeGen<'ctx> {
                 self.collect_free_vars(body, free_vars, seen, &new_bound);
             }
             Expr::Letfn { bindings, body } => {
-                // Functions bound in letfn can reference each other (mutual recursion)
+                // The members see each other, and themselves, by name.
                 let mut new_bound = bound.clone();
-                // First, add all function names to bound set
-                for (name, _params, _rest, _body) in bindings {
-                    new_bound.insert(name.clone());
+                new_bound.extend(bindings.iter().map(|(name, _)| name.clone()));
+                for (_, arities) in bindings {
+                    self.collect_arities_free_vars(arities, free_vars, seen, &new_bound);
                 }
-                // Then collect free vars from all function bodies with all names bound
-                for (_name, _params, _rest, fn_body) in bindings {
-                    self.collect_free_vars(fn_body, free_vars, seen, &new_bound);
-                }
-                // Collect free vars from letfn body
                 self.collect_free_vars(body, free_vars, seen, &new_bound);
             }
             Expr::Call { func, args } => {
@@ -97,42 +121,10 @@ impl<'ctx> CodeGen<'ctx> {
                     self.collect_free_vars(val, free_vars, seen, bound);
                 }
             }
-            Expr::Fn {
-                params,
-                rest_param,
-                body,
-            } => {
-                // Nested function - parameters are bound within the function body
-                let mut new_bound = bound.clone();
-                for param in params {
-                    if let Pattern::Symbol(name) = param {
-                        new_bound.insert(name.clone());
-                    }
-                }
-                if let Some(rest_name) = rest_param {
-                    new_bound.insert(rest_name.clone());
-                }
-                // Collect free vars from body with new bound set
-                self.collect_free_vars(body, free_vars, seen, &new_bound);
+            Expr::Fn { params, rest_param, body } => {
+                self.collect_arity_free_vars(params, rest_param.as_ref(), body, free_vars, seen, bound)
             }
-            Expr::FnMulti { arities } => {
-                // Multi-arity nested function - parameters from all arities are bound
-                let mut new_bound = bound.clone();
-                for arity in arities {
-                    for param in &arity.params {
-                        if let Pattern::Symbol(name) = param {
-                            new_bound.insert(name.clone());
-                        }
-                    }
-                    if let Some(rest_name) = &arity.rest_param {
-                        new_bound.insert(rest_name.clone());
-                    }
-                }
-                // Collect free vars from all arity bodies
-                for arity in arities {
-                    self.collect_free_vars(&arity.body, free_vars, seen, &new_bound);
-                }
-            }
+            Expr::FnMulti { arities } => self.collect_arities_free_vars(arities, free_vars, seen, bound),
             Expr::Set(elements) => {
                 for elem in elements {
                     self.collect_free_vars(elem, free_vars, seen, bound);

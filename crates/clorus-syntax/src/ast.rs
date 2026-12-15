@@ -47,12 +47,11 @@ pub enum Expr {
         body: Box<Expr>,
     },
 
-    /// Letfn expression: (letfn [(f [x] ...) (g [y] ...)] body)
-    /// Defines local functions with mutual recursion support
-    /// All functions can reference each other in their bodies
-    /// bindings are tuples of (name, params, rest_param, body)
+    /// `(letfn [(f [x] ...) (g ([] ...) ([y] ...))] body)`: local functions,
+    /// each of one or more arities, that see each other (and themselves) by
+    /// name. A named `(fn name ...)` is `(letfn [(name ...)] name)`.
     Letfn {
-        bindings: Vec<(String, Vec<Pattern>, Option<String>, Box<Expr>)>,
+        bindings: Vec<(String, Vec<FunctionArity>)>,
         body: Box<Expr>,
     },
 

@@ -424,10 +424,7 @@ pub fn lower(expr: Expr) -> Expr {
         Expr::Letfn { bindings, body } => Expr::Letfn {
             bindings: bindings
                 .into_iter()
-                .map(|(name, params, rest, fn_body)| {
-                    let (params, fn_body) = lower_params(params, *fn_body);
-                    (name, params, rest, fn_body)
-                })
+                .map(|(name, arities)| (name, arities.into_iter().map(lower_arity).collect()))
                 .collect(),
             body: lower_box(body),
         },

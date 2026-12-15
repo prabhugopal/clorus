@@ -1,0 +1,43 @@
+;; Named fn and letfn as Clojure has them: a named fn sees itself by name,
+;; letfn members see each other, and both take any number of arities.
+;; Expected values are Clojure 1.12's.
+(ns tests.language.test-named-fn-letfn)
+
+(defmulti area :shape)
+(defmethod area :sq named-method [{:keys [w]}] (* w w))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual))
+                    {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  ;; named fn
+  (assert-eq "named fn calls itself" ((fn fact [n] (if (zero? n) 1 (* n (fact (dec n))))) 5) 120)
+  (assert-eq "named fn returns itself" (let [f (fn me [n] (if (pos? n) (me (dec n)) me))] (fn? (f 3))) true)
+  (assert-eq "named multi-arity fn" ((fn sum ([] 0) ([x] x) ([x & xs] (+ x (apply sum xs)))) 1 2 3) 6)
+  (assert-eq "named fn captures" (let [k 10] ((fn add [n] (if (zero? n) k (add (dec n)))) 3)) 10)
+  (assert-eq "named fn recur" ((fn down [n] (if (zero? n) :done (recur (dec n)))) 100000) :done)
+  (assert-eq "named fn in map" (map (fn sq [x] (* x x)) [1 2 3]) '(1 4 9))
+  (assert-eq "named fn shadows an outer local"
+             (let [f (fn [] :outer)] ((fn f [n] (if (zero? n) :base (f (dec n)))) 0)) :base)
+  (assert-eq "named fn is a fn" (fn? (fn me [] me)) true)
+  (assert-eq "named variadic fn" ((fn v [& xs] (if (seq xs) (apply v (rest xs)) :end)) 1 2 3) :end)
+  (assert-eq "defmethod with a named fn tail" (area {:shape :sq :w 3}) 9)
+  ;; letfn
+  (assert-eq "letfn multi-arity" (letfn [(f ([] (f 1)) ([x] (* 2 x)))] [(f) (f 5)]) [2 10])
+  (assert-eq "letfn mutual recursion"
+             (letfn [(ev? [n] (if (zero? n) true (od? (dec n)))) (od? [n] (if (zero? n) false (ev? (dec n))))]
+               [(ev? 10) (od? 7)])
+             [true true])
+  (assert-eq "letfn variadic" (letfn [(f [& xs] (count xs))] [(f) (f 1 2)]) [0 2])
+  (assert-eq "letfn captures" (let [k 3] (letfn [(f [x] (+ x k))] (f 1))) 4)
+  (assert-eq "letfn member as a value" (letfn [(f [x] (inc x))] (map f [1 2])) '(2 3))
+  (assert-eq "letfn destructuring" (letfn [(f [[a b]] (+ a b))] (f [1 2])) 3)
+  (assert-eq "letfn returns a member" ((letfn [(g [x] (* 3 x))] g) 4) 12)
+  (assert-eq "letfn in a loop captures each iteration"
+             (loop [i 0 acc []] (if (= i 3) acc (recur (inc i) (conj acc (letfn [(f [] i)] (f)))))) [0 1 2])
+  ;; a destructured parameter is bound, not captured
+  (assert-eq "destructured parameter shadows a captured local"
+             (let [a 1] [((fn ([[a]] a) ([] a)) [9]) ((fn ([[a]] a) ([] a)))]) [9 1])
+  :ok)

@@ -16,6 +16,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use clorus_syntax::ast::FunctionArity;
 use clorus_syntax::{Expr, Pattern};
 use inkwell::basic_block::BasicBlock;
 use inkwell::values::{FunctionValue, PhiValue, PointerValue};
@@ -34,20 +35,40 @@ pub(super) struct FunctionScope<'ctx> {
     block: Option<BasicBlock<'ctx>>,
 }
 
-/// A `letfn` member: its function, the call frame its values use, and its
-/// runtime arity.
-struct LetfnMember<'ctx> {
-    name: String,
+/// One arity of a function, as `compile_function_body` compiles it.
+#[derive(Clone, Copy)]
+pub(super) struct Arity<'e> {
+    pub params: &'e [Pattern],
+    pub rest_param: Option<&'e String>,
+    pub body: &'e Expr,
+}
+
+impl<'e> Arity<'e> {
+    pub(super) fn of(arity: &'e FunctionArity) -> Self {
+        Arity { params: &arity.params, rest_param: arity.rest_param.as_ref(), body: &arity.body }
+    }
+
+    /// The locals the arity's parameters bind.
+    fn bound_names(&self) -> impl Iterator<Item = String> + 'e {
+        self.params
+            .iter()
+            .flat_map(CodeGen::collect_pattern_names)
+            .chain(self.rest_param.cloned())
+    }
+}
+
+/// An arity as compiled: its function, the call frame its function values
+/// use, and its runtime arity.
+struct CompiledArity<'ctx> {
     function: FunctionValue<'ctx>,
     call_frame: FunctionValue<'ctx>,
     arity: i32,
 }
 
-/// One arity of a function, as `compile_function_body` compiles it.
-pub(super) struct Arity<'e> {
-    pub params: &'e [Pattern],
-    pub rest_param: Option<&'e String>,
-    pub body: &'e Expr,
+/// A `letfn` member: its name and its compiled arities.
+struct LetfnMember<'ctx> {
+    name: String,
+    arities: Vec<CompiledArity<'ctx>>,
 }
 
 impl<'ctx> CodeGen<'ctx> {
@@ -214,51 +235,136 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(array)
     }
 
+    /// Declare a function, and its call frame, for each of `arities`.
+    fn declare_arities(&mut self, name: &str, arities: &[Arity<'_>]) -> Result<Vec<CompiledArity<'ctx>>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        arities
+            .iter()
+            .map(|arity| {
+                let has_rest = arity.rest_param.is_some();
+                let parameters = arity.params.len() + usize::from(has_rest) + 1;
+                let fn_type = ptr.fn_type(&vec![ptr.into(); parameters], false);
+                let symbol = Self::symbol_name(&self.next_generated_name(name));
+                let function = self.add_defined_function(&symbol, fn_type);
+                Ok(CompiledArity {
+                    function,
+                    call_frame: self.create_call_frame_adapter(function, arity.params.len(), has_rest)?,
+                    arity: Self::runtime_arity(arity.params.len(), has_rest),
+                })
+            })
+            .collect()
+    }
+
+    /// The locals of the enclosing scope that `arities` use, in first-use
+    /// order: what a closure of them captures. `names` are bound in every
+    /// arity besides its own parameters.
+    fn closure_captures(&self, arities: &[Arity<'_>], names: &[String]) -> Vec<String> {
+        let mut captured = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for arity in arities {
+            let bound = names.iter().cloned().chain(arity.bound_names()).collect();
+            self.collect_free_vars(arity.body, &mut captured, &mut seen, &bound);
+        }
+        captured
+    }
+
+    /// `(fn [params] body)` or `(fn ([params] body) ...)`: a closure over the
+    /// locals its arities use. Owned.
+    pub(super) fn compile_closure(&mut self, arities: &[Arity<'_>]) -> Result<PointerValue<'ctx>, String> {
+        let compiled = self.declare_arities("lambda", arities)?;
+        let captured = self.closure_captures(arities, &[]);
+        for (arity, compiled) in arities.iter().zip(&compiled) {
+            self.compile_function_body(compiled.function, *arity, |this, env| {
+                this.bind_captures(env, &captured);
+                Ok(Vec::new())
+            })?;
+        }
+        let env = self.capture_environment(&captured)?;
+        self.make_function_value(&compiled, env, captured.len(), "fn")
+    }
+
+    /// A function value of the compiled `arities` over the closure
+    /// environment `env` of `env_size` values (copied and retained). Owned.
+    fn make_function_value(
+        &mut self,
+        arities: &[CompiledArity<'ctx>],
+        env: PointerValue<'ctx>,
+        env_size: usize,
+        name: &str,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let i32_type = self.context.i32_type();
+        let env_size = i32_type.const_int(env_size as u64, false);
+        let (constructor, first) = match arities {
+            [single] => (
+                "clorus_function_new_call_frame",
+                [single.call_frame.as_global_value().as_pointer_value().into(), i32_type.const_int(single.arity as u64, true).into()],
+            ),
+            _ => {
+                // An array of { arity: i32, function: ptr }, as the runtime's
+                // ArityVariant.
+                let variant = self.context.struct_type(&[i32_type.into(), ptr.into()], false);
+                let array_type = variant.array_type(arities.len() as u32);
+                let array = self.entry_alloca(array_type, "arity_variants");
+                for (i, compiled) in arities.iter().enumerate() {
+                    let fields = [
+                        i32_type.const_int(compiled.arity as u64, true).into(),
+                        compiled.call_frame.as_global_value().as_pointer_value().into(),
+                    ];
+                    let element = unsafe {
+                        self.builder.build_gep(array_type, array, &[i32_type.const_zero(), i32_type.const_int(i as u64, false)], "variant")
+                    }
+                    .unwrap();
+                    self.builder.build_store(element, variant.const_named_struct(&fields)).unwrap();
+                }
+                (
+                    "clorus_multi_arity_function_new_call_frame",
+                    [array.into(), i32_type.const_int(arities.len() as u64, false).into()],
+                )
+            }
+        };
+        let make = self.module.get_function(constructor).ok_or_else(|| format!("{constructor} not declared"))?;
+        Ok(self
+            .builder
+            .build_call(make, &[first[0], first[1], env.into(), env_size.into()], &format!("make_{name}"))
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{constructor} returns a value"))?
+            .into_pointer_value())
+    }
+
     /// `(letfn [(name [params] body) ...] body)`. Each member is a closure
     /// over the same captured locals, and sees every member by name: it
     /// makes their function values from its own environment when called,
     /// which keeps the members free of reference cycles.
     pub(super) fn compile_letfn(
         &mut self,
-        bindings: &[(String, Vec<Pattern>, Option<String>, Box<Expr>)],
+        bindings: &[(String, Vec<FunctionArity>)],
         body: &Expr,
     ) -> Result<PointerValue<'ctx>, String> {
         let ptr = self.context.ptr_type(AddressSpace::default());
+        let member_arities: Vec<Vec<Arity<'_>>> =
+            bindings.iter().map(|(_, arities)| arities.iter().map(Arity::of).collect()).collect();
 
         // Declare every member first, so their bodies can call each other.
         let mut members = Vec::with_capacity(bindings.len());
-        for (name, params, rest_param, _) in bindings {
-            let parameters = params.len() + usize::from(rest_param.is_some()) + 1;
-            let fn_type = ptr.fn_type(&vec![ptr.into(); parameters], false);
-            let symbol = Self::symbol_name(&self.next_generated_name(&format!("letfn_{name}")));
-            let function = self.add_defined_function(&symbol, fn_type);
-            members.push(LetfnMember {
-                name: name.clone(),
-                function,
-                call_frame: self.create_call_frame_adapter(function, params.len(), rest_param.is_some())?,
-                arity: Self::runtime_arity(params.len(), rest_param.is_some()),
-            });
+        for ((name, _), arities) in bindings.iter().zip(&member_arities) {
+            members.push(LetfnMember { name: name.clone(), arities: self.declare_arities(&format!("letfn_{name}"), arities)? });
         }
 
         // One capture layout for the whole group.
-        let mut captured = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for (_, params, rest_param, member_body) in bindings {
-            let bound: std::collections::HashSet<String> = bindings
-                .iter()
-                .map(|(name, ..)| name.clone())
-                .chain(params.iter().flat_map(Self::collect_pattern_names))
-                .chain(rest_param.iter().cloned())
-                .collect();
-            self.collect_free_vars(member_body, &mut captured, &mut seen, &bound);
-        }
+        let names: Vec<String> = bindings.iter().map(|(name, _)| name.clone()).collect();
+        let all_arities: Vec<Arity<'_>> = member_arities.iter().flatten().copied().collect();
+        let captured = self.closure_captures(&all_arities, &names);
 
-        for ((_, params, rest_param, member_body), member) in bindings.iter().zip(&members) {
-            let arity = Arity { params, rest_param: rest_param.as_ref(), body: member_body };
-            self.compile_function_body(member.function, arity, |this, env| {
-                this.bind_captures(env, &captured);
-                this.bind_letfn_members(&members, env, captured.len())
-            })?;
+        for (arities, member) in member_arities.iter().zip(&members) {
+            for (arity, compiled) in arities.iter().zip(&member.arities) {
+                self.compile_function_body(compiled.function, *arity, |this, env| {
+                    this.bind_captures(env, &captured);
+                    this.bind_letfn_members(&members, env, captured.len())
+                })?;
+            }
         }
 
         // The letfn's own scope owns the members it makes.
@@ -310,28 +416,9 @@ impl<'ctx> CodeGen<'ctx> {
         env: PointerValue<'ctx>,
         env_size: usize,
     ) -> Result<Vec<PointerValue<'ctx>>, String> {
-        let make = self
-            .module
-            .get_function("clorus_function_new_call_frame")
-            .ok_or("clorus_function_new_call_frame not declared")?;
-        let i32_type = self.context.i32_type();
-        let env_size = i32_type.const_int(env_size as u64, false);
         let mut values = Vec::with_capacity(members.len());
         for member in members {
-            let arguments = [
-                member.call_frame.as_global_value().as_pointer_value().into(),
-                i32_type.const_int(member.arity as u64, true).into(),
-                env.into(),
-                env_size.into(),
-            ];
-            let value = self
-                .builder
-                .build_call(make, &arguments, &format!("make_{}", member.name))
-                .unwrap()
-                .try_as_basic_value()
-                .left()
-                .ok_or("clorus_function_new_call_frame returns a value")?
-                .into_pointer_value();
+            let value = self.make_function_value(&member.arities, env, env_size, &member.name)?;
             let slot = self.create_entry_block_alloca(&member.name);
             self.builder.build_store(slot, value).unwrap();
             self.variables.insert(member.name.clone(), slot);

@@ -860,32 +860,13 @@ fn expand_form(expr: &Expr, registry: &mut MacroRegistry) -> Expr {
 
         Expr::Letfn { bindings, body } => {
             let saved_env = registry.local_env.clone();
-            for (name, _, _, _) in bindings {
+            for (name, _) in bindings {
                 registry.push_local(name);
             }
-
-            let mut expanded_bindings = Vec::with_capacity(bindings.len());
-            for (name, params, rest_param, fn_body) in bindings {
-                let saved_fn_env = registry.local_env.clone();
-                let mut param_locals = Vec::new();
-                for p in params {
-                    collect_pattern_symbols(p, &mut param_locals);
-                }
-                for local in param_locals {
-                    registry.push_local(&local);
-                }
-                if let Some(rest) = rest_param {
-                    registry.push_local(rest);
-                }
-                let expanded_body = expand_form(fn_body, registry);
-                registry.local_env = saved_fn_env;
-                expanded_bindings.push((
-                    name.clone(),
-                    params.clone(),
-                    rest_param.clone(),
-                    Box::new(expanded_body),
-                ));
-            }
+            let expanded_bindings = bindings
+                .iter()
+                .map(|(name, arities)| (name.clone(), expand_arities(arities, registry)))
+                .collect();
             let expanded_outer_body = expand_form(body, registry);
             registry.local_env = saved_env;
             Expr::Letfn {
@@ -1052,34 +1033,7 @@ fn expand_form(expr: &Expr, registry: &mut MacroRegistry) -> Expr {
             }
         },
 
-        Expr::FnMulti { arities } => {
-            let expanded_arities = arities
-                .iter()
-                .map(|arity| crate::ast::FunctionArity {
-                    params: arity.params.clone(),
-                    rest_param: arity.rest_param.clone(),
-                    body: Box::new({
-                        let saved_env = registry.local_env.clone();
-                        let mut param_locals = Vec::new();
-                        for p in &arity.params {
-                            collect_pattern_symbols(p, &mut param_locals);
-                        }
-                        for local in param_locals {
-                            registry.push_local(&local);
-                        }
-                        if let Some(rest) = &arity.rest_param {
-                            registry.push_local(rest);
-                        }
-                        let expanded = expand_form(&arity.body, registry);
-                        registry.local_env = saved_env;
-                        expanded
-                    }),
-                })
-                .collect();
-            Expr::FnMulti {
-                arities: expanded_arities,
-            }
-        },
+        Expr::FnMulti { arities } => Expr::FnMulti { arities: expand_arities(arities, registry) },
 
         Expr::If { condition, then_branch, else_branch } => Expr::If {
             condition: Box::new(expand_form(condition, registry)),
@@ -1619,6 +1573,30 @@ fn evaluate_compile_time_intrinsics(expr: &Expr, registry: &mut MacroRegistry) -
 }
 
 /// Substitute parameters in an expression
+/// `arities` with their bodies expanded, each with its parameters as
+/// locals (which shadow macros).
+fn expand_arities(arities: &[crate::ast::FunctionArity], registry: &mut MacroRegistry) -> Vec<crate::ast::FunctionArity> {
+    arities
+        .iter()
+        .map(|arity| {
+            let saved_env = registry.local_env.clone();
+            let mut param_locals = Vec::new();
+            for p in &arity.params {
+                collect_pattern_symbols(p, &mut param_locals);
+            }
+            for local in param_locals {
+                registry.push_local(&local);
+            }
+            if let Some(rest) = &arity.rest_param {
+                registry.push_local(rest);
+            }
+            let body = expand_form(&arity.body, registry);
+            registry.local_env = saved_env;
+            crate::ast::FunctionArity { params: arity.params.clone(), rest_param: arity.rest_param.clone(), body: Box::new(body) }
+        })
+        .collect()
+}
+
 fn substitute_params(
     expr: &Expr,
     substitutions: &HashMap<String, Expr>,
@@ -1699,9 +1677,12 @@ fn substitute_params(
 
         Expr::Letfn { bindings, body } => {
             Expr::Letfn {
-                bindings: bindings.iter().map(|(name, params, rest_param, fn_body)| {
-                    (name.clone(), params.clone(), rest_param.clone(),
-                     Box::new(substitute_params(fn_body, substitutions, registry)))
+                bindings: bindings.iter().map(|(name, arities)| {
+                    (name.clone(), arities.iter().map(|arity| crate::ast::FunctionArity {
+                        params: arity.params.clone(),
+                        rest_param: arity.rest_param.clone(),
+                        body: Box::new(substitute_params(&arity.body, substitutions, registry)),
+                    }).collect())
                 }).collect(),
                 body: Box::new(substitute_params(body, substitutions, registry))
             }
@@ -1870,9 +1851,7 @@ impl Template<'_> {
             Expr::Letfn { bindings, body } => Expr::Letfn {
                 bindings: bindings
                     .iter()
-                    .map(|(name, params, rest, fn_body)| {
-                        (self.name(name), self.patterns(params), self.opt_name(rest), self.boxed(fn_body))
-                    })
+                    .map(|(name, arities)| (self.name(name), arities.iter().map(|a| self.arity(a)).collect()))
                     .collect(),
                 body: self.boxed(body),
             },
@@ -3291,9 +3270,11 @@ fn build_for_binding(
     Expr::Letfn {
         bindings: vec![(
             step_name.clone(),
-            vec![Pattern::Symbol(source_name)],
-            None,
-            Box::new(step_body),
+            vec![crate::ast::FunctionArity {
+                params: vec![Pattern::Symbol(source_name)],
+                rest_param: None,
+                body: Box::new(step_body),
+            }],
         )],
         body: Box::new(Expr::Call {
             func: step_name,

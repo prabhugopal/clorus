@@ -1258,6 +1258,32 @@ impl Parser {
             }
         }
 
+        // `(fn name ...)`: the function sees itself by name, which is what
+        // `letfn` gives its members.
+        if let Token::Symbol(name, _) = self.current_token() {
+            let name = name.clone();
+            self.advance();
+            let arities = Self::fn_arities(self.parse_fn_tail()?);
+            return Ok(Expr::Letfn {
+                bindings: vec![(name.clone(), arities)],
+                body: Box::new(Expr::Symbol(name)),
+            });
+        }
+        self.parse_fn_tail()
+    }
+
+    /// The arities of a parsed `fn`.
+    fn fn_arities(function: Expr) -> Vec<crate::ast::FunctionArity> {
+        match function {
+            Expr::Fn { params, rest_param, body } => vec![crate::ast::FunctionArity { params, rest_param, body }],
+            Expr::FnMulti { arities } => arities,
+            _ => unreachable!("an fn tail parses to Fn or FnMulti"),
+        }
+    }
+
+    /// `[params] body...)` or `([params] body...) ...)`: an fn without its
+    /// name, through the closing paren.
+    fn parse_fn_tail(&mut self) -> Result<Expr, String> {
         // Check if this is single-arity or multi-arity
         // Single: (fn [x y] body)
         // Multi:  (fn ([] body1) ([x] body2))
@@ -1488,72 +1514,9 @@ impl Parser {
             };
             self.advance();
 
-            // Parse parameter vector
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err(format!(
-                    "letfn function '{}' requires parameter vector",
-                    name
-                ));
-            }
-            self.advance(); // consume [
-
-            let mut params = Vec::new();
-            let mut rest_param = None;
-
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err(format!("Unclosed parameter vector for function '{}'", name));
-                }
-
-                // Check for & (rest parameter)
-                if let Token::Symbol(s, _) = self.current_token() {
-                    if s == "&" {
-                        self.advance(); // consume &
-                                        // Next should be rest parameter name
-                        match self.current_token() {
-                            Token::Symbol(rest_name, _) => {
-                                rest_param = Some(rest_name.clone());
-                                self.advance();
-                                break; // & must be last
-                            }
-                            _ => {
-                                return Err(format!(
-                                    "Expected rest parameter name after & in function '{}'",
-                                    name
-                                ))
-                            }
-                        }
-                    }
-                }
-
-                // Parse parameter pattern
-                params.push(self.parse_pattern()?);
-            }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-            // Parse function body (rest of expressions until closing paren)
-            let mut body_exprs = Vec::new();
-            while !matches!(self.current_token(), Token::RParen(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err(format!("Unclosed function body for '{}'", name));
-                }
-                body_exprs.push(self.parse_expr()?);
-            }
-
-            self.expect(Token::RParen(Span::dummy()))?; // consume )
-
-            // Function body is the last expression (or implicit nil if empty)
-            let body = if body_exprs.is_empty() {
-                Box::new(Expr::Nil)
-            } else if body_exprs.len() == 1 {
-                Box::new(body_exprs.into_iter().next().unwrap())
-            } else {
-                // Multiple expressions in body - wrap in an implicit do
-                Box::new(Expr::Do { exprs: body_exprs })
-            };
-
-            bindings.push((name, params, rest_param, body));
+            // The rest is an fn tail: [params] body..., or arity clauses.
+            let arities = Self::fn_arities(self.parse_fn_tail()?);
+            bindings.push((name, arities));
         }
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]

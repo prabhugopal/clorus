@@ -1,6 +1,18 @@
     use super::*;
     use clorus_syntax::parse;
 
+    /// The functions the module defines for lambdas (their bodies, not
+    /// their call-frame adapters).
+    fn defined_lambdas(codegen: &CodeGen<'_>) -> usize {
+        codegen
+            .module
+            .get_functions()
+            .filter(|f| f.count_basic_blocks() > 0)
+            .map(|f| f.get_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("lambda") && !name.ends_with("_call_frame"))
+            .count()
+    }
+
     #[test]
     fn test_go_graph_nested_control_flow_verifies() {
         for body in [
@@ -133,8 +145,7 @@
         let result = codegen.wrap_in_function(&exprs[0], "test_fn_basic");
         assert!(result.is_ok());
 
-        // Verify a lambda function was created
-        assert!(codegen.functions.keys().any(|k| k.ends_with("_lambda_0")));
+        assert_eq!(defined_lambdas(&codegen), 1);
     }
 
     #[test]
@@ -149,8 +160,7 @@
         let result = codegen.wrap_in_function(&exprs[0], "test_fn_body");
         assert!(result.is_ok());
 
-        // Verify a lambda function was created
-        assert!(codegen.functions.keys().any(|k| k.ends_with("_lambda_0")));
+        assert_eq!(defined_lambdas(&codegen), 1);
     }
 
     #[test]
@@ -165,8 +175,7 @@
         let result = codegen.wrap_in_function(&exprs[0], "test_fn_no_params");
         assert!(result.is_ok());
 
-        // Verify a lambda function was created
-        assert!(codegen.functions.keys().any(|k| k.ends_with("_lambda_0")));
+        assert_eq!(defined_lambdas(&codegen), 1);
     }
 
     #[test]
@@ -547,9 +556,7 @@
         let result2 = codegen.wrap_in_function(&exprs2[0], "test_fn2");
         assert!(result2.is_ok());
 
-        // Verify two different lambda functions were created
-        assert!(codegen.functions.keys().any(|k| k.ends_with("_lambda_0")));
-        assert!(codegen.functions.keys().any(|k| k.ends_with("_lambda_1")));
+        assert_eq!(defined_lambdas(&codegen), 2);
     }
 
     #[test]
