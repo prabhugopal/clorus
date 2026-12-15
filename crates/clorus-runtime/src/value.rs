@@ -238,11 +238,7 @@ impl Header {
     /// the same choice).
     #[inline]
     pub fn release(&self) -> bool {
-        if self.refcount.fetch_sub(1, Ordering::Release) != 1 {
-            return false;
-        }
-        self.refcount.load(Ordering::Acquire);
-        true
+        last_reference(&self.refcount)
     }
 
     #[inline]
@@ -1900,6 +1896,23 @@ pub(crate) unsafe fn identical(a: *mut Value, b: *mut Value) -> bool {
         matches!((*v).tag(), ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword)
     };
     scalar(a) && scalar(b) && clorus_equals(a, b)
+}
+
+/// Drop one reference from `refcount`; true when it was the last, and the
+/// caller now frees what it counts. Every refcounted thing in the runtime
+/// (values, list, vector, map and set nodes) releases through this. As in
+/// `Arc::drop`, the decrement is `Release` and the last owner then
+/// synchronizes with every earlier decrement, so other threads' writes
+/// happen before the free. An `Acquire` load does that as a fence would,
+/// and ThreadSanitizer understands it (it does not model fences; `Arc`
+/// makes the same choice).
+#[inline]
+pub fn last_reference(refcount: &AtomicU64) -> bool {
+    if refcount.fetch_sub(1, Ordering::Release) != 1 {
+        return false;
+    }
+    refcount.load(Ordering::Acquire);
+    true
 }
 
 /// `(identical? a b)`. Borrows both arguments.

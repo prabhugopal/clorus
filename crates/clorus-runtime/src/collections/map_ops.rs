@@ -19,8 +19,6 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
 
         let map_ptr = (*map_val).as_ptr() as *mut ClorusHashMap;
 
-        // Build a fresh map from every entry except the removed key. Since
-        // ClorusHashMap::assoc is persistent, this never touches map_ptr.
         // As in Clojure, removing a declared field of a record leaves a
         // plain map; removing any other key keeps the record.
         let type_info = (*map_ptr).type_info().filter(|t| {
@@ -28,15 +26,7 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
                 && t.fields.iter().any(|f| f == (*key).as_keyword());
             !(t.kind == crate::map::TypeKind::Record && field)
         });
-        let mut new_map = ClorusHashMap::empty_typed(type_info.cloned());
-        for (k, v) in (*map_ptr).entries_iter() {
-            if !crate::value::clorus_equals(k, key) {
-                let next = ClorusHashMap::assoc(new_map, k, v);
-                crate::map::release_map(new_map);
-                new_map = next;
-            }
-        }
-
+        let new_map = ClorusHashMap::dissoc(map_ptr, key, type_info.cloned());
         Value::from_ptr(ValueTag::HashMap, new_map as *mut u8)
     }
 }

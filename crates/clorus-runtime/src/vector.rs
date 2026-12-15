@@ -512,7 +512,7 @@ unsafe fn release_node(node: *mut VectorNode, level: u8) {
         return;
     }
 
-    if (*node).refcount.fetch_sub(1, Ordering::Relaxed) == 1 {
+    if crate::value::last_reference(&(*node).refcount) {
         // Last reference - recursively release children
         if level == SHIFT_INCREMENT {
             // Leaf level - children are Values
@@ -566,7 +566,7 @@ pub(crate) unsafe fn release_vector(vec: *mut PersistentVector) {
         return;
     }
 
-    if (*vec).refcount.fetch_sub(1, Ordering::Relaxed) == 1 {
+    if crate::value::last_reference(&(*vec).refcount) {
         if let Ok(mut set) = FREED_VECS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
             set.insert(vec as usize);
         }

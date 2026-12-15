@@ -638,18 +638,13 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
             bounded_sequence_to_string(val, &nested)
         }
         ValueTag::HashMap => {
-            // The map does not keep insertion order; sort entries so output
-            // is deterministic. (Clojure keeps insertion order for maps of up
-            // to eight entries: see docs/CORE_COVERAGE.md.)
+            // In the map's own order, which is `seq`'s, as Clojure prints.
             let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
-            let mut entries: Vec<(String, String)> = (*map_ptr)
+            let rendered: Vec<String> = (*map_ptr)
                 .entries_iter()
                 .into_iter()
-                .map(|(k, v)| (nested(k), nested(v)))
+                .map(|(k, v)| format!("{} {}", nested(k), nested(v)))
                 .collect();
-            entries.sort();
-            let rendered: Vec<String> =
-                entries.into_iter().map(|(k, v)| format!("{k} {v}")).collect();
             match (*map_ptr).type_info() {
                 None => format!("{{{}}}", rendered.join(", ")),
                 Some(t) if t.kind == crate::map::TypeKind::Record => {
@@ -660,8 +655,8 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
         }
         ValueTag::HashSet => {
             let set_ptr = (*val).as_ptr() as *mut crate::set::ClorusHashSet;
-            let mut elems: Vec<String> = (*set_ptr).values().iter().map(|e| nested(*e)).collect();
-            elems.sort();
+            // In the set's own order, which is `seq`'s, as Clojure prints.
+            let elems: Vec<String> = (*set_ptr).values().iter().map(|e| nested(*e)).collect();
             format!("#{{{}}}", elems.join(" "))
         }
         ValueTag::Exception => {

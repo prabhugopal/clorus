@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 314 |
-| Missing, to implement | 287 |
+| Present in Clorus | 316 |
+| Missing, to implement | 285 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -29,9 +29,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `double` `float` `long` `int?` `byte` `short` `char` `num` `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint` `integer?` `double?` `float?` `NaN?` `infinite?` `nat-int?` `neg-int?` `pos-int?` `parse-boolean` `parse-double` `parse-long` `rand` `rand-int` `unchecked-add` `unchecked-add-int` `unchecked-byte` `unchecked-char` `unchecked-dec` `unchecked-dec-int` `unchecked-divide-int` `unchecked-double` `unchecked-float` `unchecked-inc` `unchecked-inc-int` `unchecked-int` `unchecked-long` `unchecked-multiply` `unchecked-multiply-int` `unchecked-negate` `unchecked-negate-int` `unchecked-remainder-int` `unchecked-short` `unchecked-subtract` `unchecked-subtract-int` `*unchecked-math*` `max-key` `min-key`
 
-### Collections and sequences (47)
+### Collections and sequences (45)
 
-`any?` `array-map` `associative?` `bounded-count` `counted?` `distinct?` `hash` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `indexed?` `key` `val` `list*` `map-entry?` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `reversible?` `rseq` `rsubseq` `subseq` `seqable?` `sequence` `shuffle` `sorted-map` `sorted-map-by` `sorted-set` `sorted-set-by` `sorted?` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `lazy-cat` `seque` `to-array` `to-array-2d` `into-array` `object-array` `comparator` `seq-to-map-for-destructuring` `destructure`
+`any?` `associative?` `bounded-count` `counted?` `distinct?` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `indexed?` `key` `val` `list*` `map-entry?` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `reversible?` `rseq` `rsubseq` `subseq` `seqable?` `sequence` `shuffle` `sorted-map` `sorted-map-by` `sorted-set` `sorted-set-by` `sorted?` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `lazy-cat` `seque` `to-array` `to-array-2d` `into-array` `object-array` `comparator` `seq-to-map-for-destructuring` `destructure`
 
 ### Typed arrays (the engine data path) (32)
 
@@ -96,8 +96,6 @@ they are listed above, backed by native buffers.
 
 - `/` of two longs that do not divide evenly gives a double; Clojure gives
   a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet.
-- Maps of up to eight entries do not keep insertion order: Clojure
-  prints, and seqs, them in the order their keys were added.
 - The reader rejects symbols ending in `'` (`+'`, `inc'`, `dec'`, `*'`, `-'`).
 - Recursion deeper than the native stack aborts the process; Clojure
   throws a catchable `StackOverflowError`.

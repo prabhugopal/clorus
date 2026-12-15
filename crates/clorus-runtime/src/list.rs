@@ -147,36 +147,25 @@ impl Drop for PersistentList {
     }
 }
 
-/// Structural hash for lists (order-dependent)
-pub(crate) unsafe fn list_hash(list: *mut PersistentList) -> u64 {
-    if list.is_null() {
-        return 0;
-    }
-
-    let mut state: u64 = 0;
-    let mut node = (*list).head;
-
+/// A list's hash: ordered, as every sequential collection's.
+pub(crate) unsafe fn list_hash(list: *mut PersistentList) -> i32 {
+    let mut hash = crate::hash::Ordered::new();
+    let mut node = if list.is_null() { std::ptr::null_mut() } else { (*list).head };
     while !node.is_null() {
-        let val = (*node).head;
-        let h = crate::hash::clorus_hash(val);
-        state = crate::hash::hash_combine(state, h);
+        hash.add((*node).head);
         node = (*node).tail;
     }
-
-    state
+    hash.finish()
 }
 
 /// Release a list node, freeing it, and each following node it held the
 /// last reference to, once unreferenced. A loop, not recursion, so freeing
-/// a long list takes constant stack. Ordering as `Arc`'s: the decrement
-/// publishes this thread's writes, and the fence makes every other
-/// thread's visible before the node is freed.
+/// a long list takes constant stack.
 pub(crate) unsafe fn release_list(mut node: *mut ListNode) {
     while !node.is_null() {
-        if (*node).refcount.fetch_sub(1, Ordering::Release) != 1 {
+        if !crate::value::last_reference(&(*node).refcount) {
             return;
         }
-        std::sync::atomic::fence(Ordering::Acquire);
         let ListNode { head, tail, .. } = *Box::from_raw(node);
         crate::value::clorus_release(head);
         node = tail;

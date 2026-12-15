@@ -952,6 +952,10 @@
 (defn contains? [coll key]
   (contains? coll key))
 
+;; hash - x's hash code, consistent with =: equal values hash equally.
+(defn hash [x]
+  (__clorus_hash x))
+
 ;; ifn? - Whether x can be called: a function, or a map, set, vector,
 ;; keyword, symbol or var, as in Clojure.
 (defn ifn? [x]
@@ -1177,6 +1181,10 @@
         result
         (recur (assoc result (first remaining) (first (rest remaining)))
                (rest (rest remaining)))))))
+
+;; array-map - A map of the key/value arguments, in the order given.
+(defn array-map [& args]
+  (apply hash-map args))
 
 ;; zipmap - Create map from keys and values vectors
 ;; Example: (zipmap [:a :b :c] [1 2 3]) ; => {:a 1 :b 2 :c 3}
@@ -2364,6 +2372,13 @@
                                   (.close ~(bindings 0)))))
     :else (throw (ex-info "with-open only allows Symbols in bindings" {}))))
 
+
+;; time - Evaluate expr, print the time it took, and return its value.
+(defmacro time [expr]
+  `(let [start# (__clorus_nano_time)
+         ret# ~expr]
+     (println (str "Elapsed time: " (/ (- (__clorus_nano_time) start#) 1000000.0) " msecs"))
+     ret#))
 ;; map? - Check if value is a map
 (defn map? [x]
   (__clorus_is_map x))

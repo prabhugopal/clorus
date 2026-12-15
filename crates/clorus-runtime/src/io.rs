@@ -40,6 +40,15 @@ fn write_stdout(text: &str, newline: bool) -> *mut Value {
 }
 
 /// `(print x)`: x in display form, no newline.
+/// Nanoseconds on a monotonic clock, from an arbitrary origin: for
+/// measuring elapsed time, as the JVM's `System/nanoTime`.
+#[no_mangle]
+pub extern "C" fn clorus_nano_time() -> *mut Value {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let origin = *ORIGIN.get_or_init(std::time::Instant::now);
+    Value::long(origin.elapsed().as_nanos() as i64)
+}
+
 #[no_mangle]
 pub extern "C" fn clorus_print(val: *mut Value) -> *mut Value {
     unsafe { write_stdout(&value_to_display_string(val), false) }

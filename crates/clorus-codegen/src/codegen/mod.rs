@@ -400,6 +400,8 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_compare_and_set", "clorus_compare_and_set", 3),
         ("__clorus_identical", "clorus_identical", 2),
         ("__clorus_ifn", "clorus_ifn", 1),
+        ("__clorus_hash", "clorus_hash_value", 1),
+        ("__clorus_nano_time", "clorus_nano_time", 0),
         // delay, promise, future, volatile! (see clorus_runtime::deferred)
         ("__clorus_delay_new", "clorus_delay_new", 1),
         ("__clorus_promise_new", "clorus_promise_new", 0),

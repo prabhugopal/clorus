@@ -8,8 +8,13 @@
 /// than copied.
 ///
 /// Two keys whose hashes collide at a level split into a two-level branch;
-/// if their hashes still collide once all 64 hash bits are exhausted (13
+/// if their hashes still collide once all 32 hash bits are exhausted (7
 /// levels), they fall back to a small linear collision bucket.
+///
+/// As in Clojure, a map of at most `ARRAY_MAP_LIMIT` entries is an array map
+/// instead: its entries in the order their keys were added, searched
+/// linearly. Adding a key past the limit moves the map into the trie, where
+/// it stays.
 
 use std::sync::Arc;
 use crate::value::Value;
@@ -19,10 +24,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const BITS: u32 = 5;
 const BRANCHING: usize = 32;
 const MASK: u64 = 0x1F;
-/// ceil(64 / 5): the trie can address all 64 hash bits in this many levels
-/// (level 12 shifts by 60, covering the remaining 4 bits) before it must
-/// fall back to a collision bucket.
-const MAX_LEVELS: u32 = 13;
+/// ceil(32 / 5): the trie addresses all 32 bits of a hash in this many
+/// levels (level 6 shifts by 30, covering the last 2 bits), as Clojure's;
+/// keys whose hashes are equal past them share a collision bucket.
+const MAX_LEVELS: u32 = 7;
+/// The most entries an array map holds, as Clojure's `PersistentArrayMap`.
+const ARRAY_MAP_LIMIT: usize = 8;
 
 #[inline]
 fn level_index(hash: u64, level: u32) -> usize {
@@ -123,9 +130,7 @@ impl MapNode {
     }
 }
 
-/// Small linear bucket for keys whose hashes are identical across all 64
-/// bits (either a true collision or, vanishingly rarely, exhausted trie
-/// depth). Always rebuilt fresh on write, same persistence discipline as
+/// Small linear bucket for keys whose 32-bit hashes are identical. Always rebuilt fresh on write, same persistence discipline as
 /// the trie nodes above it.
 struct CollisionNode {
     refcount: AtomicU64,
@@ -147,7 +152,7 @@ unsafe fn release_node(node: *mut MapNode) {
     if node.is_null() {
         return;
     }
-    if (*node).refcount.fetch_sub(1, Ordering::Relaxed) == 1 {
+    if crate::value::last_reference(&(*node).refcount) {
         for i in 0..BRANCHING {
             release_child((*node).children[i]);
         }
@@ -159,7 +164,7 @@ unsafe fn release_collision(node: *mut CollisionNode) {
     if node.is_null() {
         return;
     }
-    if (*node).refcount.fetch_sub(1, Ordering::Relaxed) == 1 {
+    if crate::value::last_reference(&(*node).refcount) {
         for (k, v) in (*node).entries.iter() {
             crate::value::clorus_release(*k);
             crate::value::clorus_release(*v);
@@ -322,6 +327,96 @@ unsafe fn insert(
     new_node
 }
 
+/// Persistently remove `key` from the subtree `node`. Returns `None` when
+/// the key is absent (the subtree is unchanged and nothing is allocated),
+/// else the new subtree, owned by the caller: `Child::Empty` when nothing
+/// is left in it, a lone entry for the parent to hold in its slot, or a
+/// node. Only the path to the key is copied; the rest is shared.
+unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> Option<Child> {
+    if node.is_null() {
+        return None;
+    }
+    let idx = level_index(hash, level);
+    let replacement = match (*node).children[idx] {
+        Child::Empty => return None,
+        Child::Entry(k, _) => {
+            if !crate::value::clorus_equals(k, key) {
+                return None;
+            }
+            Child::Empty
+        }
+        Child::Node(child) => remove(child, level + 1, hash, key)?,
+        Child::Collision(bucket) => {
+            let entries = &(*bucket).entries;
+            let at = entries.iter().position(|(k, _)| crate::value::clorus_equals(*k, key))?;
+            let rest: Vec<_> = entries
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != at)
+                .map(|(_, &(k, v))| {
+                    crate::value::clorus_retain(k);
+                    crate::value::clorus_retain(v);
+                    (k, v)
+                })
+                .collect();
+            match rest.as_slice() {
+                [] => Child::Empty,
+                [(k, v)] => {
+                    let child = Child::Entry(*k, *v);
+                    std::mem::forget(rest);
+                    child
+                }
+                _ => Child::Collision(CollisionNode::new((*bucket).hash, rest)),
+            }
+        }
+    };
+    // Collapse as Clojure does: a node left empty disappears, and a node
+    // left with a single entry gives the entry to its parent (an entry may
+    // sit at any level: lookups compare keys). A subtree never moves up, as
+    // its slots are indexed by its own level's hash bits.
+    let remaining = (0..BRANCHING)
+        .map(|i| if i == idx { replacement } else { (*node).children[i] })
+        .filter(|c| !matches!(c, Child::Empty))
+        .count();
+    if remaining == 0 {
+        return Some(Child::Empty);
+    }
+    if remaining == 1 {
+        let only = (0..BRANCHING)
+            .map(|i| if i == idx { replacement } else { (*node).children[i] })
+            .find(|c| !matches!(c, Child::Empty))
+            .unwrap_or(Child::Empty);
+        if let Child::Entry(..) = only {
+            if !matches!(replacement, Child::Entry(..)) {
+                retain_child(only);
+            }
+            return Some(only);
+        }
+    }
+    let new_node = MapNode::new();
+    for i in 0..BRANCHING {
+        if i == idx {
+            (*new_node).children[i] = replacement;
+        } else {
+            (*new_node).children[i] = (*node).children[i];
+            retain_child((*node).children[i]);
+        }
+    }
+    Some(Child::Node(new_node))
+}
+
+/// A copy of `entries` with every key and value retained: the entries of a
+/// new array map, which owns its references.
+unsafe fn retained(entries: impl Iterator<Item = (*mut Value, *mut Value)>) -> Vec<(*mut Value, *mut Value)> {
+    entries
+        .map(|(k, v)| {
+            crate::value::clorus_retain(k);
+            crate::value::clorus_retain(v);
+            (k, v)
+        })
+        .collect()
+}
+
 /// Persistent hash map. Every write returns a new map; existing maps are
 /// never mutated. `assoc`/`get`/`count` are O(log32 n); `entries_iter`
 /// walks the whole trie.
@@ -329,7 +424,14 @@ unsafe fn insert(
 pub struct ClorusHashMap {
     refcount: AtomicU64,
     count: u64,
+    /// The trie, or null while the map is an array map.
     root: *mut MapNode,
+    /// An array map's entries, in the order their keys were added; empty
+    /// once the map is in the trie. Each key and value is retained.
+    array: Vec<(*mut Value, *mut Value)>,
+    /// Always in the trie, never an array map: a set's map, as Clojure's
+    /// sets are hashed at every size.
+    hashed: bool,
     /// Set for an instance of a record, a `deftype` or a `reify`: the map
     /// holds its fields; the type is not one of its entries.
     type_info: Option<Arc<TypeInfo>>,
@@ -381,12 +483,43 @@ impl ClorusHashMap {
 
     /// An empty map of the given type (`None`: a plain map).
     pub fn empty_typed(type_info: Option<Arc<TypeInfo>>) -> *mut Self {
+        Self::array_map(Vec::new(), type_info)
+    }
+
+    /// An empty map that is always hashed: the map under a set.
+    pub(crate) fn empty_hashed() -> *mut Self {
+        Self::trie_map(null_mut(), 0, None, true)
+    }
+
+    fn array_map(array: Vec<(*mut Value, *mut Value)>, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
         Box::into_raw(Box::new(ClorusHashMap {
             refcount: AtomicU64::new(1),
-            count: 0,
+            count: array.len() as u64,
             root: null_mut(),
+            array,
+            hashed: false,
             type_info,
         }))
+    }
+
+    fn trie_map(root: *mut MapNode, count: u64, type_info: Option<Arc<TypeInfo>>, hashed: bool) -> *mut Self {
+        Box::into_raw(Box::new(ClorusHashMap {
+            refcount: AtomicU64::new(1),
+            count,
+            root,
+            array: Vec::new(),
+            hashed,
+            type_info,
+        }))
+    }
+
+    fn is_array_map(&self) -> bool {
+        self.root.is_null() && !self.hashed
+    }
+
+    /// Where `key` is in an array map's entries.
+    fn array_position(&self, key: *mut Value) -> Option<usize> {
+        self.array.iter().position(|(k, _)| crate::value::clorus_equals(*k, key))
     }
 
     pub fn type_info(&self) -> Option<&Arc<TypeInfo>> {
@@ -402,6 +535,33 @@ impl ClorusHashMap {
     /// `map` -- any other reference to it keeps seeing the old value.
     pub unsafe fn assoc(map: *const Self, key: *mut Value, val: *mut Value) -> *mut Self {
         let map_ref = &*map;
+        let type_info = map_ref.type_info.clone();
+        if map_ref.is_array_map() {
+            let at = map_ref.array_position(key);
+            if at.is_some() || map_ref.array.len() < ARRAY_MAP_LIMIT {
+                let mut array = retained(map_ref.array.iter().copied());
+                let entry = retained(std::iter::once((key, val)))[0];
+                match at {
+                    // The key keeps its place; its old value is released.
+                    Some(i) => {
+                        crate::value::clorus_release(array[i].0);
+                        crate::value::clorus_release(array[i].1);
+                        array[i] = entry;
+                    }
+                    None => array.push(entry),
+                }
+                return Self::array_map(array, type_info);
+            }
+            // Past the limit: the entries and the new one move into a trie.
+            let mut root = null_mut();
+            for (k, v) in map_ref.array.iter().copied().chain(std::iter::once((key, val))) {
+                let mut is_new = false;
+                let next = insert(root, 0, crate::hash::clorus_hash(k), k, v, &mut is_new);
+                release_node(root);
+                root = next;
+            }
+            return Self::trie_map(root, map_ref.count + 1, type_info, false);
+        }
         let hash = crate::hash::clorus_hash(key);
         let mut is_new_key = false;
         let new_root = insert(map_ref.root, 0, hash, key, val, &mut is_new_key);
@@ -410,18 +570,51 @@ impl ClorusHashMap {
         } else {
             map_ref.count
         };
-        Box::into_raw(Box::new(ClorusHashMap {
-            refcount: AtomicU64::new(1),
-            count: new_count,
-            root: new_root,
-            type_info: map_ref.type_info.clone(),
-        }))
+        Self::trie_map(new_root, new_count, type_info, map_ref.hashed)
+    }
+
+    /// Return a new map without `key`, of the given type. Does not modify
+    /// `map`. An array map stays one, keeping its order; a trie map copies
+    /// only the path to the key.
+    pub unsafe fn dissoc(map: *const Self, key: *mut Value, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
+        let map_ref = &*map;
+        if map_ref.is_array_map() {
+            let at = map_ref.array_position(key);
+            let kept = map_ref.array.iter().enumerate().filter(|(i, _)| Some(*i) != at);
+            return Self::array_map(retained(kept.map(|(_, e)| *e)), type_info);
+        }
+        let hashed = map_ref.hashed;
+        match remove(map_ref.root, 0, crate::hash::clorus_hash(key), key) {
+            None => {
+                if !map_ref.root.is_null() {
+                    (*map_ref.root).refcount.fetch_add(1, Ordering::Relaxed);
+                }
+                Self::trie_map(map_ref.root, map_ref.count, type_info, hashed)
+            }
+            Some(Child::Node(root)) => Self::trie_map(root, map_ref.count - 1, type_info, hashed),
+            Some(Child::Empty) if hashed => Self::trie_map(null_mut(), 0, type_info, true),
+            Some(Child::Empty) => Self::array_map(Vec::new(), type_info),
+            // One entry left: it is the whole map. A hashed map keeps it in
+            // a root node, at its slot.
+            Some(Child::Entry(k, v)) if hashed => {
+                let root = MapNode::new();
+                (*root).children[level_index(crate::hash::clorus_hash(k), 0)] = Child::Entry(k, v);
+                Self::trie_map(root, 1, type_info, true)
+            }
+            Some(Child::Entry(k, v)) => Self::array_map(vec![(k, v)], type_info),
+            Some(Child::Collision(bucket)) => {
+                // A bucket never reaches the root: it lives at the last
+                // level, under nodes that keep it there.
+                release_collision(bucket);
+                unreachable!("a collision bucket collapsed to the root")
+            }
+        }
     }
 
     /// Get a value by key, returns nil if not found. Retains the returned
     /// value before returning it; the caller releases it when done.
     pub fn get(&self, key: *mut Value) -> *mut Value {
-        match unsafe { lookup(self.root, 0, crate::hash::clorus_hash(key), key) } {
+        match self.get_entry(key) {
             Some(v) => {
                 crate::value::clorus_retain(v);
                 v
@@ -432,6 +625,9 @@ impl ClorusHashMap {
 
     /// Get a value by key without retaining (internal use).
     pub fn get_entry(&self, key: *mut Value) -> Option<*mut Value> {
+        if self.is_array_map() {
+            return self.array_position(key).map(|i| self.array[i].1);
+        }
         unsafe { lookup(self.root, 0, crate::hash::clorus_hash(key), key) }
     }
 
@@ -439,12 +635,26 @@ impl ClorusHashMap {
         self.count
     }
 
-    /// All (key, value) pairs in the map, in unspecified order. Pointers
-    /// are borrowed (not retained) -- same contract as before.
+    /// All (key, value) pairs in the map: an array map's in the order their
+    /// keys were added, a trie map's in hash order, except that a record
+    /// lists its declared fields first, in order, as Clojure's do. Pointers
+    /// are borrowed (not retained).
     pub fn entries_iter(&self) -> Vec<(*mut Value, *mut Value)> {
+        if self.is_array_map() {
+            return self.array.clone();
+        }
         let mut out = Vec::with_capacity(self.count as usize);
         unsafe {
             collect_node(self.root, &mut out);
+        }
+        if let Some(info) = self.type_info.as_ref().filter(|t| t.kind == TypeKind::Record) {
+            let field_at = |k: *mut Value| unsafe {
+                ((*k).tag() == crate::value::ValueTag::Keyword)
+                    .then(|| info.fields.iter().position(|f| f == (*k).as_keyword()))
+                    .flatten()
+            };
+            // Stable: the other keys keep their order, after the fields.
+            out.sort_by_key(|(k, _)| field_at(*k).unwrap_or(usize::MAX));
         }
         out
     }
@@ -456,8 +666,12 @@ pub unsafe fn release_map(map: *mut ClorusHashMap) {
     if map.is_null() {
         return;
     }
-    if (*map).refcount.fetch_sub(1, Ordering::Relaxed) == 1 {
+    if crate::value::last_reference(&(*map).refcount) {
         release_node((*map).root);
+        for &(k, v) in (*map).array.iter() {
+            crate::value::clorus_release(k);
+            crate::value::clorus_release(v);
+        }
         drop(Box::from_raw(map));
     }
 }
@@ -658,6 +872,130 @@ mod tests {
             crate::value::clorus_release(key);
             crate::value::clorus_release(val1);
             crate::value::clorus_release(val2);
+        }
+    }
+
+    fn build(keys: &[i64]) -> *mut Value {
+        let mut map = clorus_map_empty();
+        for &k in keys {
+            let (key, val) = (Value::long(k), Value::long(k * 10));
+            let next = clorus_map_assoc(map, key, val);
+            for v in [map, key, val] {
+                crate::value::clorus_release(v);
+            }
+            map = next;
+        }
+        map
+    }
+
+    unsafe fn keys_of(map: *mut Value) -> Vec<i64> {
+        let ptr = (*map).as_ptr() as *mut ClorusHashMap;
+        (*ptr).entries_iter().iter().map(|(k, _)| (**k).as_long()).collect()
+    }
+
+    unsafe fn dissoc(map: *mut Value, key: i64) -> *mut Value {
+        let key = Value::long(key);
+        let next = crate::collections::map_ops::clorus_map_dissoc(map, key);
+        crate::value::clorus_release(key);
+        next
+    }
+
+    #[test]
+    fn small_maps_keep_insertion_order() {
+        let map = build(&[5, 3, 9, 1, 7, 2, 8, 4]);
+        unsafe {
+            assert_eq!(keys_of(map), vec![5, 3, 9, 1, 7, 2, 8, 4]);
+            // Replacing a value keeps the key's place.
+            let (key, val) = (Value::long(9), Value::long(0));
+            let replaced = clorus_map_assoc(map, key, val);
+            assert_eq!(keys_of(replaced), vec![5, 3, 9, 1, 7, 2, 8, 4]);
+            assert_eq!(clorus_map_count(replaced), 8);
+            for v in [map, replaced, key, val] {
+                crate::value::clorus_release(v);
+            }
+        }
+    }
+
+    #[test]
+    fn a_ninth_key_moves_the_map_into_the_trie() {
+        let map = build(&(0..9).collect::<Vec<_>>());
+        unsafe {
+            let ptr = (*map).as_ptr() as *mut ClorusHashMap;
+            assert!(!(*ptr).is_array_map());
+            assert_eq!(clorus_map_count(map), 9);
+            for k in 0..9 {
+                let key = Value::long(k);
+                let got = clorus_map_get(map, key);
+                assert_eq!((*got).as_long(), k * 10);
+                crate::value::clorus_release(got);
+                crate::value::clorus_release(key);
+            }
+            crate::value::clorus_release(map);
+        }
+    }
+
+    #[test]
+    fn dissoc_is_persistent_in_both_modes() {
+        unsafe {
+            // Array map: order kept, the original unchanged.
+            let small = build(&[4, 2, 6]);
+            let without = dissoc(small, 2);
+            assert_eq!(keys_of(without), vec![4, 6]);
+            assert_eq!(keys_of(small), vec![4, 2, 6]);
+            let absent = dissoc(small, 99);
+            assert_eq!(keys_of(absent), vec![4, 2, 6]);
+            for v in [small, without, absent] {
+                crate::value::clorus_release(v);
+            }
+
+            // Trie map: every key removed one by one, each version intact.
+            let n = 300;
+            let mut versions = vec![build(&(0..n).collect::<Vec<_>>())];
+            for k in 0..n {
+                let next = dissoc(*versions.last().unwrap(), k);
+                assert_eq!(clorus_map_count(next), (n - k - 1) as u64);
+                versions.push(next);
+            }
+            for (removed, map) in versions.iter().enumerate() {
+                let mut keys = keys_of(*map);
+                keys.sort();
+                assert_eq!(keys, (removed as i64..n).collect::<Vec<_>>());
+            }
+            let absent = dissoc(versions[0], -1);
+            assert_eq!(clorus_map_count(absent), n as u64);
+            crate::value::clorus_release(absent);
+            for map in versions {
+                crate::value::clorus_release(map);
+            }
+        }
+    }
+
+    #[test]
+    fn dissoc_from_a_collision_bucket() {
+        unsafe {
+            // Keys that collide at every trie level: drive `remove` through a
+            // bucket directly.
+            let (k1, v1, k2, v2) = (Value::long(1), Value::long(10), Value::long(2), Value::long(20));
+            let bucket = CollisionNode::new(7, retained([(k1, v1), (k2, v2)].into_iter()));
+            let mut node = MapNode::new();
+            (*node).children[0] = Child::Collision(bucket);
+            for _ in 0..MAX_LEVELS {
+                let parent = MapNode::new();
+                (*parent).children[0] = Child::Node(node);
+                node = parent;
+            }
+            // The one entry left in the bucket moves up to the root's parent:
+            // every node on the way held nothing else.
+            let Some(Child::Entry(k, v)) = remove(node, 0, 0, k1) else { panic!("removal") };
+            assert_eq!(((*k).as_long(), (*v).as_long()), (2, 20));
+            release_child(Child::Entry(k, v));
+            let absent = Value::long(3);
+            assert!(remove(node, 0, 0, absent).is_none());
+            crate::value::clorus_release(absent);
+            release_node(node);
+            for v in [k1, v1, k2, v2] {
+                crate::value::clorus_release(v);
+            }
         }
     }
 }
