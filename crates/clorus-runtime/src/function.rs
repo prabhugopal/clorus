@@ -429,12 +429,12 @@ pub extern "C" fn clorus_function_call(
             if let Some(result) = invoke_value(target, target_tag, args, arg_count) {
                 return result;
             }
-            return call_error(if target_tag == crate::value::ValueTag::Nil {
-                "Cannot call nil as a function".to_string()
+            return if target_tag == crate::value::ValueTag::Nil {
+                call_error("Cannot call nil as a function".to_string())
             } else {
                 // Clojure's error: the value is not an IFn.
-                format!("class {} cannot be cast to class clojure.lang.IFn", crate::protocols::type_chain(target)[0])
-            });
+                crate::protocols::cast_error(target, "clojure.lang.IFn")
+            };
         }
 
         // Check if this is a multi-arity function

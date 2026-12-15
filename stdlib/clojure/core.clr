@@ -71,15 +71,11 @@
     :data data
     :cause cause}))
 
-;; int - Convert float to integer (truncate towards zero)
-;; Example: (int 3.7) ; => 3
-;; Example: (int -3.7) ; => -3
-(defn int [x]
-  ;; For positive numbers: subtract fractional part
-  ;; For negative numbers: add fractional part back
-  (if (>= x 0)
-    (- x (mod x 1))
-    (+ x (mod (- x) 1))))
+(defn int
+  "x as an int: a long in int's range, a double truncated toward zero, a
+  character's code. Throws when it does not fit."
+  [x]
+  (__clorus_to_int x))
 
 ;; concat-step emits exactly one element from the current input collection.
 ;; When that collection is exhausted it advances to the next supplied
@@ -964,9 +960,10 @@
 ;; Validation helpers used by stdlib collection/math functions. Their errors
 ;; are exceptions with Clojure's messages.
 
-;; Clojure's error for a value used as a type it is not.
+;; Clojure's error for a value used as a type it is not (a class name such
+;; as "clojure.lang.IFn"), as the runtime raises it.
 (defn- cast-error [x type-name]
-  (ex-info (str "class " (class x) " cannot be cast to class " type-name) {}))
+  (__clorus_cast_error x type-name))
 
 (defn ensure-number [fname n]
   (if (number? n)
@@ -2882,3 +2879,195 @@
   "Whether x is a var."
   [x]
   (__clorus_var_q x))
+
+;; ============================================================================
+;; Numbers: coercion, predicates, parsing, random numbers, format
+;; ============================================================================
+;; Clorus' numbers are longs and doubles: int, short and byte give longs in
+;; their range, float gives a double in float's range, as values Clojure's
+;; would print and compare equal to.
+
+(defn long
+  "x as a long: a double truncated toward zero, a character's code."
+  [x]
+  (__clorus_to_long x))
+
+(defn short
+  "x as a short: a long in short's range."
+  [x]
+  (__clorus_to_short x))
+
+(defn byte
+  "x as a byte: a long in byte's range."
+  [x]
+  (__clorus_to_byte x))
+
+(defn char
+  "The character with code x, or x if it is one."
+  [x]
+  (__clorus_to_char x))
+
+(defn double
+  "x as a double."
+  [x]
+  (__clorus_to_double x))
+
+(defn float
+  "x as a float: a double in float's range."
+  [x]
+  (let [d (double x)]
+    (if (and (> (abs d) 3.4028234663852886E38) (< (abs d) ##Inf))
+      (throw (ex-info (str "Value out of range for float: " d) {}))
+      d)))
+
+(defn num
+  "x, which must be a number."
+  [x]
+  (if (number? x)
+    x
+    (throw (cast-error x "java.lang.Number"))))
+
+(defn int?
+  "Whether x is a fixed-precision integer."
+  [x]
+  (__clorus_instance_of "Long" x))
+
+(defn integer?
+  "Whether x is an integer."
+  [x]
+  (__clorus_instance_of "Long" x))
+
+(defn double?
+  "Whether x is a double."
+  [x]
+  (__clorus_instance_of "Double" x))
+
+(defn float?
+  "Whether x is a floating-point number."
+  [x]
+  (__clorus_instance_of "Double" x))
+
+(defn pos-int?
+  "Whether x is an integer greater than zero."
+  [x]
+  (and (int? x) (pos? x)))
+
+(defn neg-int?
+  "Whether x is an integer less than zero."
+  [x]
+  (and (int? x) (neg? x)))
+
+(defn nat-int?
+  "Whether x is an integer at least zero."
+  [x]
+  (and (int? x) (not (neg? x))))
+
+(defn NaN?
+  "Whether the number is NaN."
+  [num]
+  (let [d (double num)]
+    (not (== d d))))
+
+(defn infinite?
+  "Whether the number is positive or negative infinity."
+  [num]
+  (let [d (double num)]
+    (or (== d ##Inf) (== d ##-Inf))))
+
+(defn parse-long
+  "The long the string reads as, or nil."
+  [s]
+  (__clorus_parse_long s))
+
+(defn parse-double
+  "The double the string reads as (as Java's Double/valueOf), or nil."
+  [s]
+  (__clorus_parse_double s))
+
+(defn parse-boolean
+  "true for \"true\", false for \"false\", else nil."
+  [s]
+  (if (string? s)
+    (case s "true" true "false" false nil)
+    (throw (ex-info (str "Expected string, got " (__clorus_class_name s)) {}))))
+
+(defn rand
+  "A random double in [0, n), n defaulting to 1."
+  ([] (__clorus_rand))
+  ([n] (* n (__clorus_rand))))
+
+(defn rand-int
+  "A random integer in [0, n)."
+  [n]
+  (int (rand n)))
+
+(defn max-key
+  "The x for which (k x) is greatest; the last of those that tie."
+  ([k x] x)
+  ([k x y] (if (> (k x) (k y)) x y))
+  ([k x y & more]
+   (let [kx (k x)
+         ky (k y)
+         [v kv] (if (> kx ky) [x kx] [y ky])]
+     (loop [v v kv kv more more]
+       (if more
+         (let [w (first more)
+               kw (k w)]
+           (if (>= kw kv)
+             (recur w kw (next more))
+             (recur v kv (next more))))
+         v)))))
+
+(defn min-key
+  "The x for which (k x) is least; the last of those that tie."
+  ([k x] x)
+  ([k x y] (if (< (k x) (k y)) x y))
+  ([k x y & more]
+   (let [kx (k x)
+         ky (k y)
+         [v kv] (if (< kx ky) [x kx] [y ky])]
+     (loop [v v kv kv more more]
+       (if more
+         (let [w (first more)
+               kw (k w)]
+           (if (<= kw kv)
+             (recur w kw (next more))
+             (recur v kv (next more))))
+         v)))))
+
+;; Unchecked arithmetic: longs wrap around instead of throwing on overflow,
+;; and the narrowing casts wrap instead of checking their range.
+
+(def ^:dynamic *unchecked-math* false)
+
+(defn unchecked-add [x y] (__clorus_unchecked_add x y))
+(defn unchecked-subtract [x y] (__clorus_unchecked_subtract x y))
+(defn unchecked-multiply [x y] (__clorus_unchecked_multiply x y))
+(defn unchecked-inc [x] (__clorus_unchecked_add x 1))
+(defn unchecked-dec [x] (__clorus_unchecked_subtract x 1))
+(defn unchecked-negate [x] (__clorus_unchecked_multiply -1 x))
+(defn unchecked-long [x] (__clorus_unchecked_long x))
+(defn unchecked-int [x] (__clorus_unchecked_narrow x 32))
+(defn unchecked-short [x] (__clorus_unchecked_narrow x 16))
+(defn unchecked-byte [x] (__clorus_unchecked_narrow x 8))
+(defn unchecked-char [x] (char (bit-and (unchecked-long x) 0xFFFF)))
+(defn unchecked-double [x] (double x))
+(defn unchecked-float [x] (double x))
+(defn unchecked-add-int [x y] (unchecked-int (unchecked-add x y)))
+(defn unchecked-subtract-int [x y] (unchecked-int (unchecked-subtract x y)))
+(defn unchecked-multiply-int [x y] (unchecked-int (unchecked-multiply x y)))
+(defn unchecked-inc-int [x] (unchecked-int (unchecked-inc x)))
+(defn unchecked-dec-int [x] (unchecked-int (unchecked-dec x)))
+(defn unchecked-negate-int [x] (unchecked-int (unchecked-negate x)))
+(defn unchecked-divide-int [x y] (unchecked-int (quot x y)))
+(defn unchecked-remainder-int [x y] (unchecked-int (rem x y)))
+
+(defn format
+  "fmt with args formatted into it, as Java's String/format."
+  [fmt & args]
+  (__clorus_format fmt (vec args)))
+
+(defn printf
+  "Prints (apply format fmt args)."
+  [fmt & args]
+  (print (apply format fmt args)))

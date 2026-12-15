@@ -33,6 +33,7 @@ pub mod net;  // TCP socket primitives
 pub mod regex;  // Regular expression values: re-pattern, re-find, ...
 pub mod text;  // clojure.string operations
 pub mod namespace;  // Namespaces at run time: resolve, ns-publics, *ns*
+pub mod format;  // format, as Java's Formatter
 pub mod deferred;  // delay, promise, future, volatile!
 pub(crate) mod once;  // Run-once cached thunks (lazy seqs, delays)
 pub(crate) mod lazy_seq;  // Native lazy sequence realization cell (not public surface yet)

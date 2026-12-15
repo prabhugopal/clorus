@@ -18,8 +18,8 @@
 (defn -main [& _args]
   (do
     ;; function/predicate helpers
-    (assert-eq "int trunc +" (int 3.7) 3.0)
-    (assert-eq "int trunc -" (int -3.7) -3.0)
+    (assert-eq "int trunc +" (int 3.7) 3)
+    (assert-eq "int trunc -" (int -3.7) -3)
     (assert-eq "identity" (identity 42) 42)
     (let [kfn (constantly :k)
           ceven (complement even?)

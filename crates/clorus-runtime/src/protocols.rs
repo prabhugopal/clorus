@@ -99,6 +99,58 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
     builtin.to_vec()
 }
 
+/// The class Clojure gives `val`, as its errors name it: `java.lang.Long`,
+/// `clojure.lang.PersistentVector`, a record's or type's qualified name;
+/// `nil` for nil.
+pub(crate) unsafe fn class_name(val: *mut Value) -> String {
+    if val.is_null() || (*val).tag() == ValueTag::Nil {
+        return "nil".into();
+    }
+    if let Some(t) = type_info(val) {
+        return t.name.clone();
+    }
+    let name = match (*val).tag() {
+        ValueTag::Long => "java.lang.Long",
+        ValueTag::Double => "java.lang.Double",
+        ValueTag::Bool => "java.lang.Boolean",
+        ValueTag::String => "java.lang.String",
+        ValueTag::Char => "java.lang.Character",
+        ValueTag::Regex => "java.util.regex.Pattern",
+        ValueTag::HashMap if (*((*val).as_ptr() as *mut ClorusHashMap)).is_array_map() => "clojure.lang.PersistentArrayMap",
+        ValueTag::SeqNode => "clojure.lang.Cons",
+        ValueTag::VectorSeq => "clojure.lang.PersistentVector$ChunkedSeq",
+        ValueTag::Function | ValueTag::MultiArityFunction => "clojure.lang.AFunction",
+        ValueTag::Channel => "clojure.core.async.impl.channels.ManyToManyChannel",
+        ValueTag::OpaquePointer | ValueTag::Socket => return format!("clorus.lang.{}", type_chain(val)[0]),
+        ValueTag::Deferred => return type_chain(val)[0].to_string(),
+        _ => return format!("clojure.lang.{}", type_chain(val)[0]),
+    };
+    name.to_string()
+}
+
+/// Clojure's error for `val` used as a `target` it is not (a class name:
+/// `java.lang.Number`, `clojure.lang.IFn`).
+pub(crate) fn cast_error(val: *mut Value, target: &str) -> *mut Value {
+    let class = unsafe { class_name(val) };
+    crate::value::runtime_error(&format!("class {class} cannot be cast to class {target}"), Value::nil())
+}
+
+/// `(cast-error x target)`: the exception for `x` used as `target` (a
+/// string). Borrows both.
+#[no_mangle]
+pub extern "C" fn clorus_cast_error(val: *mut Value, target: *mut Value) -> *mut Value {
+    let target = unsafe {
+        if !target.is_null() && (*target).tag() == ValueTag::String { (*target).as_string().to_string() } else { "Object".into() }
+    };
+    cast_error(val, &target)
+}
+
+/// `x`'s class name, a string. Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_class_name(val: *mut Value) -> *mut Value {
+    Value::string(&unsafe { class_name(val) })
+}
+
 /// The implementation of `key` for `val`, borrowed: the value's own
 /// (reify) methods first, then the registry along the type chain.
 /// A reify instance's own methods map, if `val` is one.

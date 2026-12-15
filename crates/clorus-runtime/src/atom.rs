@@ -195,13 +195,7 @@ pub extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
             return v;
         }
 
-        crate::value::runtime_error(
-            &format!(
-                "class {} cannot be cast to class clojure.lang.IDeref",
-                crate::protocols::type_chain(atom_val)[0]
-            ),
-            Value::nil(),
-        )
+        crate::protocols::cast_error(atom_val, "clojure.lang.IDeref")
     }
 }
 

@@ -297,8 +297,7 @@ pub extern "C" fn clorus_nth(coll: *mut Value, index: i64) -> *mut Value {
 /// collection), `Err` an exception for a collection `nth` does not take.
 unsafe fn nth_entry(coll: *mut Value, index: *mut Value) -> Result<Option<*mut Value>, *mut Value> {
     if index.is_null() || !matches!((*index).tag(), ValueTag::Long | ValueTag::Double) {
-        let class = crate::protocols::type_chain(index)[0];
-        return Err(crate::value::runtime_error(&format!("class {class} cannot be cast to class Number"), Value::nil()));
+        return Err(crate::protocols::cast_error(index, "java.lang.Number"));
     }
     let index = match (*index).tag() {
         ValueTag::Long => (*index).as_long(),

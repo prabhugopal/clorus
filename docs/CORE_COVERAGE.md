@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 330 |
-| Missing, to implement | 271 |
+| Present in Clorus | 377 |
+| Missing, to implement | 224 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -21,13 +21,13 @@ present vars are listed at the end.
 Implement in Clorus (`stdlib/clorus/`) unless the operation needs the
 runtime kernel (allocation, printing, numeric primitives, concurrency).
 
-### Printing and output (20)
+### Printing and output (18)
 
-`printf` `format` `with-out-str` `*out*` `*err*` `*in*` `*flush-on-newline*` `*print-dup*` `*print-length*` `*print-level*` `*print-meta*` `*print-namespace-maps*` `*print-readably*` `print-dup` `print-method` `print-simple` `char-escape-string` `char-name-string` `read-line` `with-in-str`
+`with-out-str` `*out*` `*err*` `*in*` `*flush-on-newline*` `*print-dup*` `*print-length*` `*print-level*` `*print-meta*` `*print-namespace-maps*` `*print-readably*` `print-dup` `print-method` `print-simple` `char-escape-string` `char-name-string` `read-line` `with-in-str`
 
-### Numbers and coercion (51)
+### Numbers and coercion (6)
 
-`double` `float` `long` `int?` `byte` `short` `char` `num` `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint` `integer?` `double?` `float?` `NaN?` `infinite?` `nat-int?` `neg-int?` `pos-int?` `parse-boolean` `parse-double` `parse-long` `rand` `rand-int` `unchecked-add` `unchecked-add-int` `unchecked-byte` `unchecked-char` `unchecked-dec` `unchecked-dec-int` `unchecked-divide-int` `unchecked-double` `unchecked-float` `unchecked-inc` `unchecked-inc-int` `unchecked-int` `unchecked-long` `unchecked-multiply` `unchecked-multiply-int` `unchecked-negate` `unchecked-negate-int` `unchecked-remainder-int` `unchecked-short` `unchecked-subtract` `unchecked-subtract-int` `*unchecked-math*` `max-key` `min-key`
+`numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint`
 
 ### Collections and sequences (45)
 

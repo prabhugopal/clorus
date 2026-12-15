@@ -513,7 +513,7 @@ impl ClorusHashMap {
         }))
     }
 
-    fn is_array_map(&self) -> bool {
+    pub(crate) fn is_array_map(&self) -> bool {
         self.root.is_null() && !self.hashed
     }
 

@@ -40,12 +40,7 @@ impl Num {
 
 /// The error Clojure raises when a non-number reaches arithmetic.
 fn not_a_number(val: *mut Value) -> *mut Value {
-    let kind = if val.is_null() {
-        "nil"
-    } else {
-        tag_name(unsafe { (*val).tag() })
-    };
-    runtime_error(&format!("{kind} cannot be cast to number"), Value::nil())
+    crate::protocols::cast_error(val, "java.lang.Number")
 }
 
 unsafe fn num(val: *mut Value) -> Result<Num, *mut Value> {
@@ -595,5 +590,337 @@ mod tests {
             assert!(clorus_is_exception(r));
             clorus_release(r);
         }
+    }
+}
+
+// ============================================================================
+// Coercions, as Clojure's: long, int, short, byte, char, double, and the
+// unchecked casts that wrap instead of checking
+// ============================================================================
+
+/// `val` as an integer of the type `type_name`, within [min, max]: a long as
+/// it is, a double truncated toward zero (NaN is 0, as Java casts it), a
+/// character as its code. Out of range is Clojure's error.
+unsafe fn integral(val: *mut Value, type_name: &str, min: i64, max: i64) -> Result<i64, *mut Value> {
+    let out_of_range = |shown: String| runtime_error(&format!("Value out of range for {type_name}: {shown}"), Value::nil());
+    let tag = if val.is_null() { ValueTag::Nil } else { (*val).tag() };
+    match tag {
+        ValueTag::Long => {
+            let n = (*val).as_long();
+            if n < min || n > max {
+                // Clojure's int of a long that does not fit.
+                return Err(if type_name == "int" { runtime_error("integer overflow", Value::nil()) } else { out_of_range(n.to_string()) });
+            }
+            Ok(n)
+        }
+        ValueTag::Double => {
+            let d = (*val).as_double();
+            if d < min as f64 || d > max as f64 {
+                return Err(out_of_range(crate::string::format_double(d)));
+            }
+            Ok(if d.is_nan() { 0 } else { d.trunc() as i64 })
+        }
+        ValueTag::Char => {
+            let n = (*val).as_char() as i64;
+            if n < min || n > max {
+                return Err(out_of_range(n.to_string()));
+            }
+            Ok(n)
+        }
+        _ => Err(not_a_number(val)),
+    }
+}
+
+fn boxed_long(n: Result<i64, *mut Value>) -> *mut Value {
+    n.map_or_else(|e| e, Value::long)
+}
+
+/// `(long x)`. Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_to_long(x: *mut Value) -> *mut Value {
+    boxed_long(unsafe { integral(x, "long", i64::MIN, i64::MAX) })
+}
+
+/// `(int x)`: a long within int's range. Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_to_int(x: *mut Value) -> *mut Value {
+    boxed_long(unsafe { integral(x, "int", i32::MIN as i64, i32::MAX as i64) })
+}
+
+/// `(short x)`. Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_to_short(x: *mut Value) -> *mut Value {
+    boxed_long(unsafe { integral(x, "short", i16::MIN as i64, i16::MAX as i64) })
+}
+
+/// `(byte x)`. Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_to_byte(x: *mut Value) -> *mut Value {
+    boxed_long(unsafe { integral(x, "byte", i8::MIN as i64, i8::MAX as i64) })
+}
+
+/// `(char x)`: a character, or the character with code `x` (a UTF-16 unit,
+/// as Clojure's chars are). Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
+    unsafe {
+        if !x.is_null() && (*x).tag() == ValueTag::Char {
+            return Value::char((*x).as_char());
+        }
+        match integral(x, "char", 0, 0xFFFF) {
+            Ok(code) => match char::from_u32(code as u32) {
+                Some(c) => Value::char(c),
+                // A lone surrogate is not a character here.
+                None => runtime_error(&format!("Value out of range for char: {code}"), Value::nil()),
+            },
+            Err(e) => e,
+        }
+    }
+}
+
+/// `(double x)`. Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_to_double(x: *mut Value) -> *mut Value {
+    unsafe {
+        match num(x) {
+            Ok(n) => Value::double(n.as_f64()),
+            Err(e) => e,
+        }
+    }
+}
+
+/// `(unchecked-long x)`: truncated, saturating at long's bounds, NaN as 0,
+/// as Java's cast. Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
+    unsafe {
+        let tag = if x.is_null() { ValueTag::Nil } else { (*x).tag() };
+        match tag {
+            ValueTag::Long => Value::long((*x).as_long()),
+            ValueTag::Double => Value::long((*x).as_double() as i64),
+            ValueTag::Char => Value::long((*x).as_char() as i64),
+            _ => not_a_number(x),
+        }
+    }
+}
+
+/// `x` as an unchecked long, wrapped to a signed integer of `bits` bits
+/// (8 byte, 16 short, 32 int), as Java's narrowing cast. Borrows both.
+#[no_mangle]
+pub extern "C" fn clorus_unchecked_narrow(x: *mut Value, bits: *mut Value) -> *mut Value {
+    unsafe {
+        let long = clorus_unchecked_long(x);
+        if (*long).tag() != ValueTag::Long || bits.is_null() || (*bits).tag() != ValueTag::Long {
+            return long;
+        }
+        let n = (*long).as_long();
+        crate::value::clorus_release(long);
+        let shift = 64 - (*bits).as_long().clamp(1, 64) as u32;
+        Value::long(n.wrapping_shl(shift).wrapping_shr(shift))
+    }
+}
+
+/// `(unchecked-add a b)`: longs wrap instead of overflowing.
+#[no_mangle]
+pub extern "C" fn clorus_unchecked_add(a: *mut Value, b: *mut Value) -> *mut Value {
+    unsafe { binary(a, b, |x, y| Ok(Num::Long(x.wrapping_add(y))), |x, y| Ok(Num::Double(x + y))) }
+}
+
+/// `(unchecked-subtract a b)`: longs wrap instead of overflowing.
+#[no_mangle]
+pub extern "C" fn clorus_unchecked_subtract(a: *mut Value, b: *mut Value) -> *mut Value {
+    unsafe { binary(a, b, |x, y| Ok(Num::Long(x.wrapping_sub(y))), |x, y| Ok(Num::Double(x - y))) }
+}
+
+/// `(unchecked-multiply a b)`: longs wrap instead of overflowing.
+#[no_mangle]
+pub extern "C" fn clorus_unchecked_multiply(a: *mut Value, b: *mut Value) -> *mut Value {
+    unsafe { binary(a, b, |x, y| Ok(Num::Long(x.wrapping_mul(y))), |x, y| Ok(Num::Double(x * y))) }
+}
+
+/// `(rand)`: a double in [0, 1), from a per-thread xorshift generator
+/// seeded from the clock and the thread.
+#[no_mangle]
+pub extern "C" fn clorus_rand() -> *mut Value {
+    use std::cell::Cell;
+    thread_local! {
+        static STATE: Cell<u64> = Cell::new({
+            let clock = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            let thread = &clock as *const u64 as u64;
+            (clock ^ thread.rotate_left(32)) | 1
+        });
+    }
+    let bits = STATE.with(|state| {
+        // xorshift64*
+        let mut x = state.get();
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        state.set(x);
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    });
+    // The top 53 bits, as a fraction of 2^53.
+    Value::double((bits >> 11) as f64 / (1u64 << 53) as f64)
+}
+
+// ============================================================================
+// Reading numbers from strings, as Java's Long.valueOf and Double.valueOf
+// ============================================================================
+
+/// `s` as a long, as Java's `Long.valueOf`: an optional sign and decimal
+/// digits, in range; None for anything else.
+fn parse_long(s: &str) -> Option<i64> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// `s` as a double, as Java's `Double.valueOf`: surrounding whitespace
+/// ignored, `NaN` and `Infinity`, decimal and hexadecimal (`0x1.8p1`)
+/// floating-point literals, an optional `f`/`d` suffix. None otherwise.
+fn parse_double(s: &str) -> Option<f64> {
+    let s = s.trim_matches(|c: char| c <= ' ');
+    let (negative, body) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let sign = |x: f64| if negative { -x } else { x };
+    match body {
+        "NaN" => return Some(f64::NAN),
+        "Infinity" => return Some(sign(f64::INFINITY)),
+        _ => {}
+    }
+    let body = body.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(body);
+    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        return parse_hex_double(hex).map(sign);
+    }
+    // digits [. digits] | . digits, then [eE [+-] digits]
+    let bytes = body.as_bytes();
+    let mut at = 0;
+    let count_digits = |at: &mut usize| {
+        let from = *at;
+        while *at < bytes.len() && bytes[*at].is_ascii_digit() {
+            *at += 1;
+        }
+        *at - from
+    };
+    let mut mantissa_digits = count_digits(&mut at);
+    if at < bytes.len() && bytes[at] == b'.' {
+        at += 1;
+        mantissa_digits += count_digits(&mut at);
+    }
+    if mantissa_digits == 0 {
+        return None;
+    }
+    if at < bytes.len() && (bytes[at] == b'e' || bytes[at] == b'E') {
+        at += 1;
+        if at < bytes.len() && (bytes[at] == b'+' || bytes[at] == b'-') {
+            at += 1;
+        }
+        if count_digits(&mut at) == 0 {
+            return None;
+        }
+    }
+    if at != bytes.len() {
+        return None;
+    }
+    body.parse::<f64>().ok().map(sign)
+}
+
+/// The part of a hexadecimal floating-point literal after `0x`:
+/// `hexdigits [. hexdigits] (p|P) [+-] digits`.
+fn parse_hex_double(hex: &str) -> Option<f64> {
+    let (mantissa, exponent) = hex.split_once(['p', 'P'])?;
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    let exponent: i32 = {
+        let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        exponent.parse().unwrap_or(if exponent.starts_with('-') { i32::MIN / 2 } else { i32::MAX / 2 })
+    };
+    // Up to 28 significant hex digits exactly; past that only their place.
+    let mut value: u128 = 0;
+    let mut scale = exponent;
+    let mut significant = 0;
+    for (i, c) in whole.chars().chain(fraction.chars()).enumerate() {
+        let digit = c.to_digit(16)? as u128;
+        let in_fraction = i >= whole.len();
+        if significant < 28 {
+            value = value * 16 + digit;
+            if value != 0 {
+                significant += 1;
+            }
+            if in_fraction {
+                scale = scale.saturating_sub(4);
+            }
+        } else if !in_fraction {
+            scale = scale.saturating_add(4);
+        }
+    }
+    Some(value as f64 * 2f64.powi(scale))
+}
+
+/// Whether `s` is a string; else the error Clojure's parse functions raise.
+unsafe fn parse_input(s: *mut Value) -> Result<&'static str, *mut Value> {
+    if !s.is_null() && (*s).tag() == ValueTag::String {
+        return Ok((*s).as_string());
+    }
+    Err(runtime_error(&format!("Expected string, got {}", crate::protocols::class_name(s)), Value::nil()))
+}
+
+/// `(parse-long s)`: the long `s` reads as, or nil. Borrows `s`.
+#[no_mangle]
+pub extern "C" fn clorus_parse_long(s: *mut Value) -> *mut Value {
+    unsafe {
+        match parse_input(s) {
+            Ok(text) => parse_long(text).map_or_else(Value::nil, Value::long),
+            Err(e) => e,
+        }
+    }
+}
+
+/// `(parse-double s)`: the double `s` reads as, or nil. Borrows `s`.
+#[no_mangle]
+pub extern "C" fn clorus_parse_double(s: *mut Value) -> *mut Value {
+    unsafe {
+        match parse_input(s) {
+            Ok(text) => parse_double(text).map_or_else(Value::nil, Value::double),
+            Err(e) => e,
+        }
+    }
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+
+    #[test]
+    fn reads_longs_as_java() {
+        let cases = [("12", Some(12)), ("-3", Some(-3)), ("+4", Some(4)), ("007", Some(7)), ("1.0", None), ("x", None),
+                     ("", None), (" 1", None), ("+", None), ("9223372036854775807", Some(i64::MAX)), ("9223372036854775808", None)];
+        for (text, expected) in cases {
+            assert_eq!(parse_long(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn reads_doubles_as_java() {
+        let cases = [("1.5", Some(1.5)), ("-2", Some(-2.0)), ("1e3", Some(1000.0)), ("Infinity", Some(f64::INFINITY)),
+                     ("-Infinity", Some(f64::NEG_INFINITY)), (" 1.5 ", Some(1.5)), (".5", Some(0.5)), ("1.", Some(1.0)),
+                     ("1.5d", Some(1.5)), ("2f", Some(2.0)), ("0x1.8p1", Some(3.0)), ("0x10p0", Some(16.0)),
+                     ("x", None), ("", None), ("0x10", None), ("inf", None), ("nan", None), ("1e", None), (".", None), ("e5", None)];
+        for (text, expected) in cases {
+            assert_eq!(parse_double(text), expected, "{text:?}");
+        }
+        assert!(parse_double("NaN").is_some_and(f64::is_nan));
     }
 }
