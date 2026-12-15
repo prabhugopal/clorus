@@ -20,6 +20,51 @@ fn var_error_logging_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// A thread's dynamic bindings, taken where work is handed to another
+/// thread and in effect there while it runs, as Clojure's
+/// `binding-conveyor-fn` conveys them to futures and agent actions: each
+/// bound var's innermost value, retained.
+pub(crate) struct Bindings(Vec<(usize, *mut Value)>);
+
+// The values are retained and only read; vars live as long as the program.
+unsafe impl Send for Bindings {}
+
+impl Bindings {
+    /// This thread's bindings.
+    pub(crate) fn capture() -> Bindings {
+        Bindings(DYNAMIC_BINDINGS.with(|map_cell| {
+            map_cell
+                .borrow()
+                .iter()
+                .filter_map(|(var, stack)| stack.last().map(|value| (*var, *value)))
+                .inspect(|(_, value)| crate::value::clorus_retain(*value))
+                .collect()
+        }))
+    }
+
+    /// Run `f` with these bindings in effect on this thread.
+    pub(crate) fn run<R>(mut self, f: impl FnOnce() -> R) -> R {
+        let bound = std::mem::take(&mut self.0);
+        for (var, value) in &bound {
+            clorus_var_push_binding(*var as *mut Var, *value);
+            crate::value::clorus_release(*value);
+        }
+        let result = f();
+        for (var, _) in bound.iter().rev() {
+            clorus_var_pop_binding(*var as *mut Var);
+        }
+        result
+    }
+}
+
+impl Drop for Bindings {
+    fn drop(&mut self) {
+        for (_, value) in self.0.drain(..) {
+            crate::value::clorus_release(value);
+        }
+    }
+}
+
 /// Var structure
 /// Holds a root binding and optional metadata
 pub struct Var {

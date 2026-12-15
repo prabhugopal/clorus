@@ -2473,7 +2473,24 @@
 ;; Printing, as Clojure: pr/prn write readable forms (strings quoted), print
 ;; and println write display forms; the -str variants return the text.
 ;; Arguments are separated by single spaces. (print and println are compiled
-;; directly.)
+;; directly.) Everything printed goes to the writer *out* is bound to.
+
+(def ^:dynamic *out*
+  "The writer printing goes to: stdout, unless bound (as with-out-str does)."
+  (__clorus_stdout_writer))
+
+(def ^:dynamic *err*
+  "The writer for errors: stderr."
+  (__clorus_stderr_writer))
+
+(defmacro with-out-str
+  "Evaluates body with *out* bound to a new string writer and returns what
+  it printed."
+  [& body]
+  `(let [writer# (__clorus_string_writer)]
+     (binding [*out* writer#]
+       ~@body)
+     (str writer#)))
 
 (defn prn-str
   "As pr-str, followed by a newline."
@@ -2491,7 +2508,7 @@
   (str (__clorus_print_str xs) "\n"))
 
 (defn pr
-  "Writes the readable forms of xs, separated by spaces, to stdout."
+  "Writes the readable forms of xs, separated by spaces, to *out*."
   [& xs]
   (__clorus_write_out (__clorus_pr_str xs))
   nil)
@@ -2503,13 +2520,13 @@
   nil)
 
 (defn newline
-  "Writes a newline to stdout."
+  "Writes a newline to *out*."
   []
   (__clorus_write_out "\n")
   nil)
 
 (defn flush
-  "Flushes stdout."
+  "Flushes *out*."
   []
   (__clorus_flush)
   nil)

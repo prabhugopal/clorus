@@ -112,6 +112,9 @@ struct Action {
 
     /// Arguments to pass to function
     args: Vec<ValuePtr>,
+
+    /// The sender's bindings, in effect while the action runs.
+    bindings: crate::var::Bindings,
 }
 
 /// Agent error information
@@ -203,6 +206,7 @@ impl ClorusAgent {
 
         let wrapped_args: Vec<ValuePtr> = args.into_iter().map(ValuePtr::new).collect();
         let action = Action {
+            bindings: crate::var::Bindings::capture(),
             func: ValuePtr::new(func),
             args: wrapped_args,
         };
@@ -336,7 +340,8 @@ impl ClorusAgent {
 
             // Apply function to current value
             let new_value = unsafe {
-                match Self::call_agent_function(action.func.get(), current, &action.args) {
+                let (func, args, bindings) = (action.func.get(), &action.args, action.bindings);
+                match bindings.run(|| Self::call_agent_function(func, current, args)) {
                     Some(val) => val,
                     None => {
                         // Function call failed - store error and keep current value

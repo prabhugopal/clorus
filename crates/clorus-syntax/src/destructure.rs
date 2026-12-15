@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Read a binding form into a pattern.
 pub fn pattern_from_form(form: &Expr) -> Result<Pattern, String> {
     match form {
-        Expr::Symbol(name) if name == "_" => Ok(Pattern::Ignore),
         Expr::Symbol(name) if name.contains('/') => {
             Err(format!("Can't bind a qualified name: {name}"))
         }
@@ -164,7 +163,6 @@ fn pattern_or_data(form: &Expr) -> Option<String> {
 pub fn pattern_to_form(pattern: &Pattern) -> Expr {
     match pattern {
         Pattern::Symbol(name) => Expr::Symbol(name.clone()),
-        Pattern::Ignore => Expr::Symbol("_".to_string()),
         Pattern::Vector { elements, rest, as_binding } => {
             let mut items: Vec<Expr> = elements.iter().map(pattern_to_form).collect();
             if let Some(rest) = rest {
@@ -202,7 +200,6 @@ pub fn pattern_names(pattern: &Pattern) -> Vec<String> {
     fn collect(pattern: &Pattern, out: &mut Vec<String>) {
         match pattern {
             Pattern::Symbol(name) => out.push(name.clone()),
-            Pattern::Ignore => {}
             Pattern::Vector { elements, rest, as_binding } => {
                 for element in elements {
                     collect(element, out);
@@ -226,7 +223,7 @@ pub fn pattern_names(pattern: &Pattern) -> Vec<String> {
 }
 
 fn is_simple(pattern: &Pattern) -> bool {
-    matches!(pattern, Pattern::Symbol(_) | Pattern::Ignore)
+    matches!(pattern, Pattern::Symbol(_))
 }
 
 // ---------------------------------------------------------------------------
@@ -246,7 +243,7 @@ fn core_call(name: &str, args: Vec<Expr>) -> Expr {
 /// expression) by `pattern`, in Clojure's evaluation order.
 fn expand_pattern(pattern: &Pattern, value: Expr, out: &mut Vec<(Pattern, Box<Expr>)>) {
     match pattern {
-        Pattern::Symbol(_) | Pattern::Ignore => out.push((pattern.clone(), Box::new(value))),
+        Pattern::Symbol(_) => out.push((pattern.clone(), Box::new(value))),
         Pattern::Vector { elements, rest, as_binding } => {
             let local = fresh("vec");
             out.push((Pattern::Symbol(local.clone()), Box::new(value)));

@@ -388,8 +388,6 @@ pub enum Pattern {
         as_binding: Option<String>,
     },
 
-    /// Ignore binding: _
-    Ignore,
 }
 
 impl Expr {

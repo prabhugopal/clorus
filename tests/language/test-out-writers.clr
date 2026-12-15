@@ -1,0 +1,47 @@
+;; *out* and *err* as Clojure's: every print function writes to the writer
+;; *out* is bound to; with-out-str binds it to a string writer and returns
+;; what was printed; futures and agent actions see the bindings of the
+;; thread that started them. Also (def name doc value), an empty binding
+;; body, and _ as an ordinary symbol. Expected values are Clojure 1.12's.
+(ns tests.language.test-out-writers)
+
+(def documented "The doc string." 42)
+
+(defmulti m (fn [_ x] x))
+(defmethod m :a [_ _] :a)
+(defn two [_ _] :ok)
+(defn last-wins [_ _] _)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual)) {}))))
+
+(defn -main [& _]
+  (assert-eq "print" (with-out-str (print "a" 1 :k)) "a 1 :k")
+  (assert-eq "println" (with-out-str (println "x") (println "y")) "x\ny\n")
+  (assert-eq "pr and prn" (with-out-str (pr "s" \c) (prn [1 "two"])) "\"s\" \\c[1 \"two\"]\n")
+  (assert-eq "printf" (with-out-str (printf "%d-%s" 1 "x")) "1-x")
+  (assert-eq "newline" (with-out-str (newline)) "\n")
+  (assert-eq "empty body" (with-out-str) "")
+  (assert-eq "value ignored" (with-out-str 42) "")
+  (assert-eq "nested" (with-out-str (print "a") (print (with-out-str (print "b"))) (print "c")) "abc")
+  (assert-eq "restored after a throw"
+             (do (try (with-out-str (print "lost") (throw (ex-info "boom" {}))) (catch e nil))
+                 (with-out-str (print "after")))
+             "after")
+  (assert-eq "binding *out* to itself" (with-out-str (binding [*out* *out*] (print "z"))) "z")
+  (assert-eq "a future sees the binding" (with-out-str (print @(future (print "f") 1))) "f1")
+  (assert-eq "an agent action sees the binding"
+             (let [a (agent nil)]
+               (with-out-str (send a (fn [_] (print "g"))) (await a)))
+             "g")
+  (assert-eq "a loop" (with-out-str (doseq [i (range 3)] (print i))) "012")
+  (assert-eq "large output" (count (with-out-str (dotimes [_ 10000] (print "abcd")))) 40000)
+  (assert-eq "*out* and *err* are writers" [(some? *out*) (some? *err*)] [true true])
+  (assert-eq "empty binding body" (binding [*out* *out*]) nil)
+  (assert-eq "def with a doc string" [documented (:doc (meta #'documented))] [42 "The doc string."])
+  (assert-eq "_ is a symbol" [(two 1 2) (last-wins 1 2) ((fn [_ _ _] :three) 1 2 3) (let [_ 1 _ 2] _)
+                              (let [[_ _] [1 2]] _) (m nil :a) (loop [_ 0] (if (< _ 3) (recur (inc _)) _))
+                              (for [_ [1 2]] :x)]
+             [:ok 2 :three 2 2 :a 3 '(:x :x)])
+  :ok)

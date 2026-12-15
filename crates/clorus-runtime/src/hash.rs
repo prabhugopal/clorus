@@ -189,7 +189,7 @@ pub fn hasheq(val: *mut Value) -> i32 {
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
             ValueTag::OpaquePointer | ValueTag::Socket | ValueTag::Regex | ValueTag::Deferred
-            | ValueTag::Namespace => {
+            | ValueTag::Namespace | ValueTag::Writer => {
                 identity_hash((*val).as_ptr())
             }
             ValueTag::Exception => hash_combine(0xEC7E_0001_u32 as i32, hasheq((*val).as_exception_payload())),

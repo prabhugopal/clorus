@@ -101,7 +101,7 @@ pub fn find_or_create(name: &str) -> Arc<Namespace> {
 }
 
 /// The var a qualified name (`ns/name`) names, borrowed.
-fn find_var(qualified: &str) -> Option<*mut Value> {
+pub(crate) fn find_var(qualified: &str) -> Option<*mut Value> {
     match split(qualified) {
         (Some(ns), name) => find(ns)?.interned(name),
         (None, _) => None,

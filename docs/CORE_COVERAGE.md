@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 377 |
-| Missing, to implement | 224 |
+| Present in Clorus | 380 |
+| Missing, to implement | 221 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -21,9 +21,9 @@ present vars are listed at the end.
 Implement in Clorus (`stdlib/clorus/`) unless the operation needs the
 runtime kernel (allocation, printing, numeric primitives, concurrency).
 
-### Printing and output (18)
+### Printing and output (15)
 
-`with-out-str` `*out*` `*err*` `*in*` `*flush-on-newline*` `*print-dup*` `*print-length*` `*print-level*` `*print-meta*` `*print-namespace-maps*` `*print-readably*` `print-dup` `print-method` `print-simple` `char-escape-string` `char-name-string` `read-line` `with-in-str`
+`*in*` `*flush-on-newline*` `*print-dup*` `*print-length*` `*print-level*` `*print-meta*` `*print-namespace-maps*` `*print-readably*` `print-dup` `print-method` `print-simple` `char-escape-string` `char-name-string` `read-line` `with-in-str`
 
 ### Numbers and coercion (6)
 

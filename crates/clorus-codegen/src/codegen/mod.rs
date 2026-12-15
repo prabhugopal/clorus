@@ -266,6 +266,33 @@ impl<'ctx> CodeGen<'ctx> {
     /// that accepts that many, else -- only when `name` has no arity
     /// variants -- its single function. `Ok(None)` when `name` defines
     /// nothing; an error when it has arities but none accepts the call.
+    /// The global a symbol names, as Clojure resolves a symbol to a var:
+    /// `alias/x` and `ns/x` in that namespace; an unqualified name as
+    /// referred (`:refer`, `:rename`), else the current namespace's, else
+    /// clojure.core's, which every namespace refers.
+    fn global_name(&self, name: &str) -> String {
+        if Self::is_qualified_name(name) {
+            return match name.split_once('/') {
+                Some((namespace_or_alias, var_name)) => {
+                    let namespace =
+                        self.namespace.aliases.get(namespace_or_alias).map_or(namespace_or_alias, |s| s.as_str());
+                    Self::mangle_symbol(namespace, var_name)
+                }
+                None => name.to_string(),
+            };
+        }
+        if let Some(binding) = self.namespace.imports.get(name) {
+            return Self::qualified_symbol(&binding.namespace, &binding.symbol);
+        }
+        let own = Self::mangle_symbol(&self.namespace.current, name);
+        let core = Self::mangle_symbol(Self::CORE_NAMESPACE, name);
+        if !self.globals.contains_key(&own) && self.globals.contains_key(&core) {
+            core
+        } else {
+            own
+        }
+    }
+
     fn resolve_static_function(
         &self,
         name: &str,
@@ -416,6 +443,9 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_unchecked_subtract", "clorus_unchecked_subtract", 2),
         ("__clorus_unchecked_multiply", "clorus_unchecked_multiply", 2),
         ("__clorus_rand", "clorus_rand", 0),
+        ("__clorus_stdout_writer", "clorus_stdout_writer", 0),
+        ("__clorus_stderr_writer", "clorus_stderr_writer", 0),
+        ("__clorus_string_writer", "clorus_string_writer", 0),
         ("__clorus_parse_long", "clorus_parse_long", 1),
         ("__clorus_parse_double", "clorus_parse_double", 1),
         ("__clorus_class_name", "clorus_class_name", 1),
@@ -1070,44 +1100,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // Variable reference - check LOCALS first (to allow shadowing), then globals, then functions
                 // Variables now store Value* instead of f64
 
-                // First, try to resolve qualified names (namespace/var or alias/var)
-                // Globals are now namespace-mangled like functions
-                let resolved_name = if Self::is_qualified_name(name) {
-                    let parts: Vec<&str> = name.split('/').collect();
-                    if parts.len() == 2 {
-                        let namespace_or_alias = parts[0];
-                        let var_name = parts[1];
-
-                        // Resolve alias to actual namespace
-                        let resolved_namespace = self
-                            .namespace
-                            .aliases
-                            .get(namespace_or_alias)
-                            .map(|s| s.as_str())
-                            .unwrap_or(namespace_or_alias);
-
-                        // const/PADDING-SMALL with const=utils.constants
-                        // -> clorus_utils_constants_PADDING_SMALL
-                        Self::mangle_symbol(resolved_namespace, var_name)
-                    } else {
-                        name.clone()
-                    }
-                } else {
-                    // Unqualified name - first honor :refer/:rename imports, then current namespace
-                    if let Some(binding) = self.namespace.imports.get(name) {
-                        Self::qualified_symbol(&binding.namespace, &binding.symbol)
-                    } else {
-                        // As clojure.core is referred into every namespace:
-                        // a name not defined here is the core definition.
-                        let own = Self::mangle_symbol(&self.namespace.current, &name);
-                        let core = Self::mangle_symbol(Self::CORE_NAMESPACE, &name);
-                        if !self.globals.contains_key(&own) && self.globals.contains_key(&core) {
-                            core
-                        } else {
-                            own
-                        }
-                    }
-                };
+                let resolved_name = self.global_name(name);
 
                 // BUGFIX: Check LOCALS first to allow shadowing of globals
                 // Locals are never namespace-mangled (always use simple name)
@@ -1482,23 +1475,7 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Var { name } => {
                 // Return Var object itself (no auto-deref).
                 // Supports #'x / #'ns/x for metadata and var operations.
-                let resolved_name = if Self::is_qualified_name(name) {
-                    let parts: Vec<&str> = name.split('/').collect();
-                    if parts.len() == 2 {
-                        let namespace_or_alias = parts[0];
-                        let var_name = parts[1];
-                        let resolved_namespace = self
-                            .namespace
-                            .aliases
-                            .get(namespace_or_alias)
-                            .map(|s| s.as_str())
-                            .unwrap_or(namespace_or_alias);
-
-                        Self::mangle_symbol(&resolved_namespace, &var_name)
-                    } else {
-                        name.clone()
-                    }
-                } else { Self::mangle_symbol(&self.namespace.current, &name) };
+                let resolved_name = self.global_name(name);
 
                 if let Some(global) = self.globals.get(&resolved_name, &self.module) {
                     let value_ptr_type = self.context.ptr_type(AddressSpace::default());

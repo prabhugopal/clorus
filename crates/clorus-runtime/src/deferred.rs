@@ -168,11 +168,13 @@ pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
         clorus_retain(future);
         clorus_retain(thunk);
         let (future_addr, thunk_addr) = (future as usize, thunk as usize);
+        // The body sees the bindings in effect here, as Clojure's future.
+        let bindings = crate::var::Bindings::capture();
         std::thread::Builder::new()
             .name("clorus-future".to_string())
             .spawn(move || {
                 let (future, thunk) = (future_addr as *mut Value, thunk_addr as *mut Value);
-                let result = crate::function::clorus_function_call(thunk, std::ptr::null(), 0);
+                let result = bindings.run(|| crate::function::clorus_function_call(thunk, std::ptr::null(), 0));
                 if let Some(Deferred::Future(slot, _)) = deferred_of(future) {
                     slot.fill(result);
                 }

@@ -91,6 +91,7 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Socket => &["Socket", "Object"],
         ValueTag::Regex => &["Pattern", "Object"],
         ValueTag::Namespace => &["Namespace", "Object"],
+        ValueTag::Writer => &["Writer", "Object"],
         ValueTag::Deferred => {
             let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
             return vec![d.class_name(), "clojure.lang.IDeref", "Object"];
@@ -123,6 +124,7 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::Channel => "clojure.core.async.impl.channels.ManyToManyChannel",
         ValueTag::OpaquePointer | ValueTag::Socket => return format!("clorus.lang.{}", type_chain(val)[0]),
         ValueTag::Deferred => return type_chain(val)[0].to_string(),
+        ValueTag::Writer => return crate::writer::writer_of(val).map_or("java.io.Writer", |w| w.class_name()).to_string(),
         _ => return format!("clojure.lang.{}", type_chain(val)[0]),
     };
     name.to_string()

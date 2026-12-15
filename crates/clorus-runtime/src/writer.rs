@@ -1,0 +1,137 @@
+//! Writers, as Clojure's `*out*` and `*err*` are: where printing goes.
+//!
+//! `*out*` and `*err*` are dynamic vars in clojure.core holding writer
+//! values: stdout, stderr, or a string writer collecting text (what
+//! `with-out-str` binds). Every print function writes through
+//! [`write_out`], to whatever `*out*` is on the calling thread, so binding
+//! `*out*` captures all of them, compiled `print` and `println` included.
+//! A string writer reads back with `str`, as Java's StringWriter does.
+
+use crate::value::{Value, ValueTag};
+use std::io::Write;
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub enum Writer {
+    Stdout,
+    Stderr,
+    /// Text written so far.
+    Buffer(Mutex<String>),
+}
+
+impl Writer {
+    fn write(&self, text: &str) {
+        match self {
+            Writer::Stdout => {
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(text.as_bytes());
+                let _ = out.flush();
+            }
+            Writer::Stderr => {
+                let mut err = std::io::stderr().lock();
+                let _ = err.write_all(text.as_bytes());
+                let _ = err.flush();
+            }
+            Writer::Buffer(text_so_far) => text_so_far.lock().unwrap_or_else(|e| e.into_inner()).push_str(text),
+        }
+    }
+
+    fn flush(&self) {
+        match self {
+            Writer::Stdout => {
+                let _ = std::io::stdout().flush();
+            }
+            Writer::Stderr => {
+                let _ = std::io::stderr().flush();
+            }
+            Writer::Buffer(_) => {}
+        }
+    }
+
+    /// The Java class Clojure's writer would be.
+    pub(crate) fn class_name(&self) -> &'static str {
+        match self {
+            Writer::Stdout | Writer::Stderr => "java.io.PrintWriter",
+            Writer::Buffer(_) => "java.io.StringWriter",
+        }
+    }
+
+    /// What `str` gives: a string writer's text, else its identity.
+    pub(crate) fn text(&self) -> Option<String> {
+        match self {
+            Writer::Buffer(text) => Some(text.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+            _ => None,
+        }
+    }
+}
+
+fn writer_value(writer: Writer) -> *mut Value {
+    Value::from_ptr(ValueTag::Writer, Arc::into_raw(Arc::new(writer)) as *mut u8)
+}
+
+/// Free a Writer value's reference to its writer.
+pub(crate) unsafe fn release_writer_value(val: *mut Value) {
+    drop(Arc::from_raw((*val).as_ptr() as *const Writer));
+}
+
+/// The writer a Writer value is, borrowed.
+pub(crate) unsafe fn writer_of<'a>(val: *mut Value) -> Option<&'a Writer> {
+    (!val.is_null() && (*val).tag() == ValueTag::Writer).then(|| &*((*val).as_ptr() as *const Writer))
+}
+
+/// The var `clojure.core/name` once core has defined it.
+fn core_var(cache: &OnceLock<usize>, name: &str) -> Option<*mut crate::var::Var> {
+    if let Some(var) = cache.get() {
+        return Some(*var as *mut crate::var::Var);
+    }
+    let value = crate::namespace::find_var(&format!("clojure.core/{name}"))?;
+    let var = crate::var::clorus_value_as_var(value);
+    (!var.is_null()).then(|| *cache.get_or_init(|| var as usize) as *mut crate::var::Var)
+}
+
+/// The writer `*out*` (or `*err*`) is on this thread; stdout (stderr)
+/// until core defines it.
+fn current(cache: &OnceLock<usize>, name: &str, default: &'static Writer, f: impl FnOnce(&Writer)) {
+    if let Some(var) = core_var(cache, name) {
+        let value = crate::var::clorus_var_get(var);
+        if let Some(writer) = unsafe { writer_of(value) } {
+            return f(writer);
+        }
+    }
+    f(default)
+}
+
+static OUT: OnceLock<usize> = OnceLock::new();
+static ERR: OnceLock<usize> = OnceLock::new();
+
+/// Write `text` to `*out*`.
+pub(crate) fn write_out(text: &str) {
+    current(&OUT, "*out*", &Writer::Stdout, |w| w.write(text));
+}
+
+/// Write `text` to `*err*`.
+pub(crate) fn write_err(text: &str) {
+    current(&ERR, "*err*", &Writer::Stderr, |w| w.write(text));
+}
+
+/// Flush `*out*`.
+pub(crate) fn flush_out() {
+    current(&OUT, "*out*", &Writer::Stdout, Writer::flush);
+}
+
+/// A writer to stdout.
+#[no_mangle]
+pub extern "C" fn clorus_stdout_writer() -> *mut Value {
+    writer_value(Writer::Stdout)
+}
+
+/// A writer to stderr.
+#[no_mangle]
+pub extern "C" fn clorus_stderr_writer() -> *mut Value {
+    writer_value(Writer::Stderr)
+}
+
+/// A new string writer: what is written to it reads back with `str`.
+#[no_mangle]
+pub extern "C" fn clorus_string_writer() -> *mut Value {
+    writer_value(Writer::Buffer(Mutex::new(String::new())))
+}

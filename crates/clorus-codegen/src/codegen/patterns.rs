@@ -19,10 +19,6 @@ impl<'ctx> CodeGen<'ctx> {
                 bindings.push((name.clone(), alloca));
             }
 
-            Pattern::Ignore => {
-                // No binding - just evaluate for side effects
-            }
-
             Pattern::Vector { .. } | Pattern::Map { .. } => {
                 return Err(format!(
                     "internal error: destructuring pattern reached code generation \

@@ -29,13 +29,13 @@ pub(crate) unsafe fn join_printed(args: *mut Value, mode: crate::string::PrintMo
     out
 }
 
+/// Write `text` (and a newline) to `*out*`.
 fn write_stdout(text: &str, newline: bool) -> *mut Value {
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(text.as_bytes());
     if newline {
-        let _ = stdout.write_all(b"\n");
+        crate::writer::write_out(&format!("{text}\n"));
+    } else {
+        crate::writer::write_out(text);
     }
-    let _ = stdout.flush();
     Value::nil()
 }
 
@@ -129,7 +129,7 @@ pub extern "C" fn clorus_read_line() -> *mut Value {
 /// Flush stdout
 #[no_mangle]
 pub extern "C" fn clorus_flush() -> *mut Value {
-    io::stdout().flush().unwrap_or(());
+    crate::writer::flush_out();
     Value::nil()
 }
 
@@ -138,7 +138,7 @@ pub extern "C" fn clorus_flush() -> *mut Value {
 pub extern "C" fn clorus_eprintln(val: *mut Value) -> *mut Value {
     unsafe {
         let s = value_to_display_string(val);
-        eprintln!("{}", s);
+        crate::writer::write_err(&format!("{s}\n"));
         Value::nil()
     }
 }

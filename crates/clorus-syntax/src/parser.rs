@@ -1553,11 +1553,6 @@ impl Parser {
         use crate::ast::Pattern;
 
         match self.current_token() {
-            Token::Symbol(s, _) if s == "_" => {
-                self.advance();
-                Ok(Pattern::Ignore)
-            }
-
             Token::Symbol(s, _) => {
                 let name = s.clone();
                 self.advance();
@@ -1598,6 +1593,17 @@ impl Parser {
             _ => return Err("def requires a symbol name".to_string()),
         };
         self.advance();
+
+        // (def name "doc" init): a string followed by the value is the doc,
+        // as Clojure's def reads it; a string alone is the value.
+        if let Token::String(doc, _) = self.current_token() {
+            let followed_by_value = !matches!(self.tokens.get(self.position + 1), Some(Token::RParen(_)) | None);
+            if followed_by_value {
+                let doc = doc.clone();
+                self.advance();
+                Self::add_outer_metadata(&mut metadata, vec![(Expr::Keyword("doc".to_string()), Expr::String(doc))]);
+            }
+        }
 
         // Get value
         let value = self.parse_expr()?;
@@ -1896,11 +1902,7 @@ impl Parser {
         }
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        if matches!(self.current_token(), Token::RParen(_)) {
-            return Err("binding requires a body expression".to_string());
-        }
-
-        // Parse one or more body expressions.
+        // The body: zero or more expressions (none is nil, as in Clojure).
         let mut body_exprs = Vec::new();
         while !matches!(self.current_token(), Token::RParen(_)) {
             if self.current_token() == &self.eof_token {
@@ -1910,10 +1912,10 @@ impl Parser {
         }
         self.expect(Token::RParen(Span::dummy()))?; // consume )
 
-        let body = if body_exprs.len() == 1 {
-            body_exprs.into_iter().next().unwrap()
-        } else {
-            Expr::Do { exprs: body_exprs }
+        let body = match body_exprs.len() {
+            0 => Expr::Nil,
+            1 => body_exprs.into_iter().next().unwrap(),
+            _ => Expr::Do { exprs: body_exprs },
         };
 
         Ok(Expr::Binding {
@@ -4126,11 +4128,11 @@ mod tests {
         if let Expr::Let { bindings, .. } = &exprs[0] {
             assert_eq!(bindings.len(), 1);
 
-            // Check pattern has ignore in the middle
+            // `_` is an ordinary symbol, as in Clojure
             if let Pattern::Vector { elements, .. } = &bindings[0].0 {
                 assert_eq!(elements.len(), 3);
                 assert_eq!(elements[0], Pattern::Symbol("a".to_string()));
-                assert_eq!(elements[1], Pattern::Ignore);
+                assert_eq!(elements[1], Pattern::Symbol("_".to_string()));
                 assert_eq!(elements[2], Pattern::Symbol("c".to_string()));
             } else {
                 panic!("Expected Vector pattern");
