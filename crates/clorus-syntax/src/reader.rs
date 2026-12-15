@@ -256,6 +256,8 @@ pub struct Reader<'r> {
     /// Nesting depth of unselected reader-conditional branches: forms read
     /// there are discarded, so tags and `::k` in them are not resolved.
     unselected: usize,
+    /// Where the last form `read_top` returned starts.
+    form_start: Span,
     /// Inside `#(...)`: the `%` parameters seen.
     fn_params: Option<FnParams>,
 }
@@ -270,7 +272,23 @@ struct FnParams {
 
 impl<'r> Reader<'r> {
     pub fn new(tokens: Vec<Token>, resolver: &'r dyn Resolve) -> Self {
-        Reader { tokens, position: 0, resolver, unselected: 0, fn_params: None }
+        Reader { tokens, position: 0, resolver, unselected: 0, form_start: Span::dummy(), fn_params: None }
+    }
+
+    /// Where the last form `read_top` returned starts in the source.
+    pub fn form_start(&self) -> Span {
+        self.form_start
+    }
+
+    /// Where the reader is: the next token, or the last one at the end.
+    /// After a failed read, where the error is.
+    pub fn location(&self) -> Span {
+        let real = |t: &&Token| !matches!(t, Token::Eof(_));
+        self.tokens
+            .get(self.position)
+            .filter(real)
+            .or_else(|| self.tokens[..self.position.min(self.tokens.len())].iter().rev().find(real))
+            .map_or(Span::dummy(), Token::span)
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -286,9 +304,10 @@ impl<'r> Reader<'r> {
     /// The next top-level form, or `None` at the end of input.
     pub fn read_top(&mut self) -> Result<Option<Form>, String> {
         loop {
-            if self.peek().is_none() {
+            let Some(next) = self.peek() else {
                 return Ok(None);
-            }
+            };
+            self.form_start = next.span();
             match self.read_one()? {
                 Read::Form(form) => return Ok(Some(form)),
                 Read::Nothing => continue,

@@ -96,7 +96,6 @@ they are listed above, backed by native buffers.
 
 - `/` of two longs that do not divide evenly gives a double; Clojure gives
   a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet.
-- The reader rejects symbols ending in `'` (`+'`, `inc'`, `dec'`, `*'`, `-'`).
 - Recursion deeper than the native stack aborts the process; Clojure
   throws a catchable `StackOverflowError`.
 - `defmulti :hierarchy` is rejected: there is one global hierarchy and no

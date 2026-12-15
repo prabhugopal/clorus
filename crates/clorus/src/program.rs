@@ -32,8 +32,8 @@ const USER_NAMESPACE: &str = "user";
 #[derive(Debug, Clone)]
 pub struct LoadedForm {
     pub origin: PathBuf,
-    /// Its position among the file's top-level forms, from 0.
-    pub index: usize,
+    /// Where it is in its source, `path:line:column`, as errors give it.
+    pub location: String,
     /// The namespace it was compiled in, to compile it again (ahead of time).
     pub namespace: NamespaceContext,
     pub expr: Expr,
@@ -106,7 +106,11 @@ impl<'ctx> Program<'ctx> {
     /// `in-ns` leave it), and `each` gets its value. Stops at the first form
     /// that fails to compile or throws.
     pub fn eval(&mut self, source: &str, mut each: impl FnMut(&Owned)) -> Result<(), String> {
-        let tokens = Lexer::new(source).tokenize()?;
+        let mut lexer = Lexer::new(source);
+        let tokens = lexer.tokenize().map_err(|e| {
+            let (line, column) = lexer.location();
+            reading_error(&format!("REPL:{line}:{column}"), &e)
+        })?;
         let scope = self.repl.get_or_insert_with(|| ReplScope {
             file: Rc::new(FileNamespace::new(USER_NAMESPACE)),
             namespace: NamespaceContext::new(USER_NAMESPACE),
@@ -119,9 +123,9 @@ impl<'ctx> Program<'ctx> {
             let form = match reader.read_top() {
                 Ok(Some(form)) => form,
                 Ok(None) => break Ok(()),
-                Err(e) => break Err(e),
+                Err(e) => break Err(reading_error(&location("REPL", reader.location()), &e)),
             };
-            match self.eval_form(&form, &file) {
+            match self.eval_form(&form, &location("REPL", reader.form_start()), &file) {
                 Ok(value) => each(&value),
                 Err(e) => break Err(e),
             }
@@ -138,7 +142,7 @@ impl<'ctx> Program<'ctx> {
     /// it began to load and the aliases it read are all forgotten, so the
     /// session goes on as before it. (A form that compiled and then threw
     /// has run, as in Clojure: what it did stays done.)
-    fn eval_form(&mut self, form: &Form, file: &Rc<FileNamespace>) -> Result<Owned, String> {
+    fn eval_form(&mut self, form: &Form, at: &str, file: &Rc<FileNamespace>) -> Result<Owned, String> {
         // Run what is pending first, so the form compiles into a module of
         // its own that a rollback can discard.
         self.loader.flush(&mut self.codegen)?;
@@ -148,9 +152,10 @@ impl<'ctx> Program<'ctx> {
         let (macros_before, loaded_before, forms_before) = (self.macros.clone(), self.loaded.clone(), self.forms.len());
 
         file.observe(form);
-        match self.load_form(Path::new("REPL"), 0, form, file) {
+        match self.load_form(Path::new("REPL"), at, form, file) {
             Ok(()) => self.loader.flush(&mut self.codegen),
             Err(e) => {
+                let e = e.compiling_at(at).message();
                 self.codegen.rollback(checkpoint);
                 self.loader.discard_pending();
                 file.restore(&file_before);
@@ -200,7 +205,7 @@ impl<'ctx> Program<'ctx> {
     pub fn load_stdlib(&mut self) -> Result<(), String> {
         for relative in crate::toolchain::STARTUP_STDLIB {
             let path = crate::toolchain::stdlib_file(relative)?;
-            self.load_path(&path, Some(CORE_NAMESPACE))?;
+            self.load_path(&path, Some(CORE_NAMESPACE)).map_err(LoadError::message)?;
             self.loaded.insert(crate::toolchain::namespace_of_stdlib_file(relative));
         }
         Ok(())
@@ -209,7 +214,7 @@ impl<'ctx> Program<'ctx> {
     /// Load a program's file, after the namespaces it requires. Returns the
     /// namespace the file is in.
     pub fn load_file(&mut self, path: &Path) -> Result<String, String> {
-        self.load_path(path, None)
+        self.load_path(path, None).map_err(LoadError::message)
     }
 
     /// The forms loaded so far, in load order.
@@ -219,10 +224,14 @@ impl<'ctx> Program<'ctx> {
 
     /// Load `path`. With `namespace`, its forms load into that namespace
     /// whatever its `ns` form says. Returns the namespace the file ends in.
-    fn load_path(&mut self, path: &Path, namespace: Option<&str>) -> Result<String, String> {
+    fn load_path(&mut self, path: &Path, namespace: Option<&str>) -> Result<String, LoadError> {
         let shown = self.shown_path(path);
         let source = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {shown}: {e}"))?;
-        let tokens = Lexer::new(&source).tokenize().map_err(|e| format!("Parse error in {shown}: {e}"))?;
+        let mut lexer = Lexer::new(&source);
+        let tokens = lexer.tokenize().map_err(|e| {
+            let (line, column) = lexer.location();
+            LoadError::At(reading_error(&format!("{shown}:{line}:{column}"), &e))
+        })?;
 
         let saved = self.codegen.get_namespace().clone();
         let initial = namespace.unwrap_or(USER_NAMESPACE);
@@ -231,28 +240,26 @@ impl<'ctx> Program<'ctx> {
         let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
         let mut reader = Reader::new(tokens, &resolver);
 
-        let mut index = 0;
         let result = loop {
             let form = match reader.read_top() {
                 Ok(Some(form)) => form,
                 Ok(None) => break Ok(file.namespace()),
-                Err(e) => break Err(format!("Parse error in {shown}: {e}")),
+                Err(e) => break Err(LoadError::At(reading_error(&location(&shown, reader.location()), &e))),
             };
             if namespace.is_some() && is_ns_form(&form) {
-                index += 1;
                 continue;
             }
             file.observe(&form);
-            if let Err(e) = self.load_form(path, index, &form, &file) {
-                break Err(format!("{shown}, form {} {}: {e}", index + 1, summary(&form)));
+            let at = location(&shown, reader.form_start());
+            if let Err(e) = self.load_form(path, &at, &form, &file) {
+                break Err(e.compiling_at(&at));
             }
-            index += 1;
         };
         self.codegen.set_namespace(saved);
         result
     }
 
-    fn load_form(&mut self, path: &Path, index: usize, form: &Form, file: &FileNamespace) -> Result<(), String> {
+    fn load_form(&mut self, path: &Path, at: &str, form: &Form, file: &FileNamespace) -> Result<(), LoadError> {
         let mut host = MacroHost {
             codegen: &mut self.codegen,
             loader: &mut self.loader,
@@ -288,7 +295,7 @@ impl<'ctx> Program<'ctx> {
             }
             let namespace = self.codegen.get_namespace().clone();
             self.loader.load(&mut self.codegen, &expr)?;
-            self.forms.push(LoadedForm { origin: path.to_path_buf(), index, namespace, expr });
+            self.forms.push(LoadedForm { origin: path.to_path_buf(), location: at.to_string(), namespace, expr });
         }
         if let Some(name) = defined_macro {
             self.macros.insert(name);
@@ -369,7 +376,7 @@ impl<'ctx> Program<'ctx> {
 
     /// Load the namespace `namespace`, unless it is loaded, being loaded, or
     /// provided already compiled.
-    fn require(&mut self, namespace: &str) -> Result<(), String> {
+    fn require(&mut self, namespace: &str) -> Result<(), LoadError> {
         if self.loaded.contains(namespace)
             || self.loading.iter().any(|n| n == namespace)
             || self.precompiled.iter().any(|prefix| namespace.starts_with(prefix.as_str()))
@@ -558,36 +565,50 @@ fn defined_name(expr: &Expr) -> Option<(String, bool)> {
 }
 
 /// A form for an error message, shortened.
-fn summary(form: &Form) -> String {
-    let text = form.to_string();
-    match text.char_indices().nth(60) {
-        Some((cut, _)) => format!("`{}...`", &text[..cut]),
-        None => format!("`{text}`"),
+/// A failure loading source. It is located once, at the innermost form
+/// it happened in, as Clojure reports it: an error in a required file names
+/// that file's form, and the files requiring it leave it as it is.
+#[derive(Debug)]
+enum LoadError {
+    /// Located: the whole message, with where it happened.
+    At(String),
+    /// Not located yet: the form being loaded is where it happened.
+    Here(String),
+}
+
+impl From<String> for LoadError {
+    fn from(message: String) -> Self {
+        LoadError::Here(message)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::summary;
-    use clorus_syntax::lexer::Lexer;
-    use clorus_syntax::reader::{FileNamespace, Form, Reader};
-
-    fn read(source: &str) -> Form {
-        let tokens = Lexer::new(source).tokenize().unwrap();
-        let file = FileNamespace::new("user");
-        Reader::new(tokens, &file).read_top().unwrap().unwrap()
+impl LoadError {
+    /// Locate an error the form at `location` caused.
+    fn compiling_at(self, location: &str) -> Self {
+        match self {
+            LoadError::Here(message) => LoadError::At(compiling_error(location, &message)),
+            located => located,
+        }
     }
 
-    #[test]
-    fn summary_shows_a_short_form_whole() {
-        assert_eq!(summary(&read("(missing-fn 42)")), "`(missing-fn 42)`");
+    fn message(self) -> String {
+        match self {
+            LoadError::At(message) | LoadError::Here(message) => message,
+        }
     }
+}
 
-    #[test]
-    fn summary_cuts_a_long_form_at_sixty_characters() {
-        let text = summary(&read("(defn f [] (str \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))"));
-        assert!(text.starts_with("`(defn f [] (str"));
-        assert!(text.ends_with("...`"));
-        assert_eq!(text.chars().count(), 60 + "``...".len());
-    }
+/// An error compiling the form at `location` (`path:line:column`), as
+/// Clojure reports one.
+pub fn compiling_error(location: &str, message: &str) -> String {
+    format!("Syntax error compiling at ({location}).\n{message}")
+}
+
+/// An error reading source at `location`, as Clojure reports one.
+fn reading_error(location: &str, message: &str) -> String {
+    format!("Syntax error reading source at ({location}).\n{message}")
+}
+
+fn location(shown: &str, at: Span) -> String {
+    format!("{shown}:{}:{}", at.line, at.column)
 }

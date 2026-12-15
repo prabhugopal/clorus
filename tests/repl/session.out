@@ -6,14 +6,16 @@
 5
 #'user/x
 100
-Error: Unable to resolve symbol: undefined-thing in this context
+Error: Syntax error compiling at (REPL:1:1).
+Unable to resolve symbol: undefined-thing in this context
 #'user/broken
 42
 nil
 "OK"
 nil
 #{1 2}
-Error: src/repl/broken.clr, form 3 `(defn bad [] (no-such-function))`: Unable to resolve symbol: no-such-function in this context
+Error: Syntax error compiling at (src/repl/broken.clr:7:1).
+Unable to resolve symbol: no-such-function in this context
 nil
 "hello repl"
 "1,2"
@@ -23,7 +25,8 @@ nil
 #'my.lib/shown
 nil
 1
-Error: var: #'my.lib/hidden is not public
+Error: Syntax error compiling at (REPL:1:1).
+var: #'my.lib/hidden is not public
 1
 (if a b)
 :nil-env

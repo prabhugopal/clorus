@@ -370,33 +370,19 @@ impl Lexer {
         }
     }
 
+    /// A symbol or keyword's characters, as Clojure reads a token: up to
+    /// whitespace, a comma, or a terminating reader character. So `'`, `#`,
+    /// `%` and `:` may appear after the first character (`inc'`, `x#`).
     fn read_symbol(&mut self) -> String {
+        const TERMINATING: &[char] = &['"', ';', '@', '^', '`', '~', '(', ')', '[', ']', '{', '}', '\\'];
         let mut result = String::new();
-
         while let Some(ch) = self.current_char() {
-            if ch.is_alphanumeric()
-                || ch == '-'
-                || ch == '_'
-                || ch == '?'
-                || ch == '!'
-                || ch == '+'
-                || ch == '*'
-                || ch == '/'
-                || ch == '<'
-                || ch == '>'
-                || ch == '='
-                || ch == '.'
-                || ch == '%'
-                || ch == '&'
-                || ch == '#'  // Allow # for gensyms (auto-gensym like result#, x#)
-            {
-                result.push(ch);
-                self.advance();
-            } else {
+            if ch.is_whitespace() || ch == ',' || TERMINATING.contains(&ch) {
                 break;
             }
+            result.push(ch);
+            self.advance();
         }
-
         result
     }
 
@@ -648,6 +634,12 @@ impl Lexer {
         }
     }
 
+    /// Where the lexer is: (line, column), 1-indexed. After a failed
+    /// `tokenize`, where the error is.
+    pub fn location(&self) -> (usize, usize) {
+        (self.line, self.column)
+    }
+
     pub fn tokenize(&mut self) -> Result<Vec<Token>, String> {
         let mut tokens = Vec::new();
 
@@ -698,6 +690,21 @@ mod tests {
         assert!(matches!(&tokens[0], Token::Symbol(s, _) if s == "defn"));
         assert!(matches!(&tokens[1], Token::Symbol(s, _) if s == "+"));
         assert!(matches!(&tokens[2], Token::Symbol(s, _) if s == "my-var?"));
+    }
+
+    #[test]
+    fn symbols_read_to_the_end_of_the_token_as_clojure() {
+        // `'`, `#`, `%` and `:` may follow a symbol's first character; a
+        // terminating character or a comma ends it.
+        let tokens = Lexer::new("inc' +' a'b x# a:b p%,q (f@g) :k' s\"t\"").tokenize().unwrap();
+        let names: Vec<String> = tokens
+            .iter()
+            .filter_map(|t| match t {
+                Token::Symbol(s, _) | Token::Keyword(s, _) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["inc'", "+'", "a'b", "x#", "a:b", "p%", "q", "f", "g", "k'", "s"]);
     }
 
     #[test]
