@@ -21,7 +21,6 @@ pub struct Checkpoint<'ctx> {
     namespace: NamespaceContext,
     forward_declarations: HashSet<String>,
     function_exception_exits: HashMap<FunctionValue<'ctx>, ExceptionTarget<'ctx>>,
-    parameter_context: HashMap<String, PointerValue<'ctx>>,
 }
 
 impl<'ctx> CodeGen<'ctx> {
@@ -44,7 +43,6 @@ impl<'ctx> CodeGen<'ctx> {
             namespace: self.namespace.clone(),
             forward_declarations: self.forward_declarations.clone(),
             function_exception_exits: self.function_exception_exits.clone(),
-            parameter_context: self.parameter_context.clone(),
         })
     }
 
@@ -73,10 +71,11 @@ impl<'ctx> CodeGen<'ctx> {
         self.namespace = checkpoint.namespace;
         self.forward_declarations = checkpoint.forward_declarations;
         self.function_exception_exits = checkpoint.function_exception_exits;
-        self.parameter_context = checkpoint.parameter_context;
         // The form may have failed anywhere inside a function or a loop.
         self.loop_context = None;
-        self.current_recur_fn = None;
+        self.owned_locals.clear();
+        self.recur_barriers = 0;
+        self.temporaries.clear();
         self.exception_handlers.clear();
         self.global_init_fn = None;
         self.global_init_block = None;

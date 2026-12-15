@@ -52,8 +52,10 @@ impl ClorusAtom {
     }
 
     /// Set the atom to a new value (reset!). Returns `new_val`.
+    /// Set the value to `new_val`, borrowed. Returns it, owned.
     pub unsafe fn reset(&self, new_val: *mut Value) -> *mut Value {
         if !new_val.is_null() {
+            clorus_retain(new_val);
             clorus_retain(new_val);
         }
         let old = std::mem::replace(&mut self.slot().0, new_val);
@@ -203,9 +205,8 @@ pub extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
     }
 }
 
-/// Reset an atom to a new value (`reset!`). The atom takes its own
-/// reference to `new_val`; the caller's reference is handed back as the
-/// result, so the caller releases `new_val` or the result, not both.
+/// Reset an atom to a new value (`reset!`). Borrows `new_val`, as every
+/// primitive borrows its arguments, and returns it owned.
 #[no_mangle]
 pub extern "C" fn clorus_reset(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
     if atom_val.is_null() {
@@ -300,9 +301,10 @@ mod tests {
             let derefed = clorus_deref(atom);
             assert_eq!((*derefed).as_double(), 20.0);
 
-            // `result` is the caller's own reference to val2, handed back.
+            // `result` is a reference of its own: val2 is still ours.
             crate::value::clorus_release(atom);
             crate::value::clorus_release(val1);
+            crate::value::clorus_release(val2);
             crate::value::clorus_release(result);
             crate::value::clorus_release(derefed);
         }

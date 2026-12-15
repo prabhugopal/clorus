@@ -63,40 +63,7 @@ impl<'ctx> CodeGen<'ctx> {
             return self.nil_value();
         }
 
-        let vector_empty_fn = self
-            .module
-            .get_function("clorus_vector_empty")
-            .ok_or("clorus_vector_empty not declared")?;
-        let vector_conj_fn = self
-            .module
-            .get_function("clorus_vector_conj")
-            .ok_or("clorus_vector_conj not declared")?;
-
-        let mut rest_vec = self
-            .builder
-            .build_call(vector_empty_fn, &[], "rest_vec_empty")
-            .unwrap()
-            .try_as_basic_value()
-            .left()
-            .unwrap()
-            .into_pointer_value();
-
-        for (i, val) in values.iter().enumerate() {
-            rest_vec = self
-                .builder
-                .build_call(
-                    vector_conj_fn,
-                    &[rest_vec.into(), (*val).into()],
-                    &format!("rest_vec_conj_{}", i),
-                )
-                .unwrap()
-                .try_as_basic_value()
-                .left()
-                .unwrap()
-                .into_pointer_value();
-        }
-
-        Ok(rest_vec)
+        self.call_with_values("clorus_vector_of", values, values.len())
     }
 
 }

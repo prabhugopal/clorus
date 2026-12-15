@@ -1,0 +1,59 @@
+;; Every value an expression makes is freed once it is done with: running
+;; each form many times leaves no more live values than before. The count
+;; of live values exists in debug-rc builds; elsewhere this test passes
+;; without measuring.
+(ns tests.language.test-values-freed)
+
+(defn f [x] (inc x))
+(defn g2 [a b] b)
+(defn add2 [x y] (+ x y))
+(def a (atom 0))
+
+(defn run [thunk n] (loop [i 0] (when (< i n) (thunk) (recur (inc i)))))
+
+(defn leaked [thunk]
+  (run thunk 50)
+  (let [before (__clorus_live_values)]
+    (run thunk 1000)
+    (quot (- (__clorus_live_values) before) 1000)))
+
+(def forms
+  [["arithmetic" (fn [] (inc 1))]
+   ["user fn, owned arg" (fn [] (f (inc 1)))]
+   ["user fn, two owned args" (fn [] (g2 (inc 1) (inc 2)))]
+   ["local fn value" (fn [] (let [g f] (g (inc 1))))]
+   ["lambda called in place" (fn [] ((fn [x] x) 1))]
+   ["closure" (fn [] (let [y (inc 1)] (fn [] y)))]
+   ["letfn" (fn [] (letfn [(h [x] x)] (h 1)))]
+   ["if on a call" (fn [] (if (pos? (inc 1)) :a :b))]
+   ["str" (fn [] (str "a" (inc 1)))]
+   ["literals" (fn [] [{:a (inc 1)} #{(inc 2)}])]
+   ["assoc get conj" (fn [] (get (assoc {} :a (conj [] (inc 1))) :a))]
+   ["first rest count" (fn [] (count (first (rest [1 [2 3]]))))]
+   ["nth" (fn [] [(nth [1 2] 1) (nth [1] 3 :d)])]
+   ["reduce" (fn [] (reduce + [1 2 3]))]
+   ["reduce user fn" (fn [] (reduce add2 0 [1 2 3]))]
+   ["apply" (fn [] (apply + [1 2]))]
+   ["map" (fn [] (doall (map inc [1 2])))]
+   ["swap! deref" (fn [] (swap! a inc) @a)]
+   ["keyword as fn" (fn [] (:a {:a 1}))]
+   ["try, no throw" (fn [] (try (inc 1) (catch Exception e nil)))]
+   ["try catch" (fn [] (try (throw (ex-info "x" {:k 1})) (catch Exception e (ex-data e))))]
+   ["try catch finally" (fn [] (try (throw (ex-info "x" {})) (catch Exception e 1) (finally (inc 1))))]
+   ["let" (fn [] (let [x (inc 1) y [x]] y))]
+   ["loop" (fn [] (loop [i 0 v []] (if (< i 3) (recur (inc i) (conj v i)) v)))]
+   ["destructure" (fn [] (let [[x & more] [1 2 3] {:keys [k]} {:k 1}] [x more k]))]
+   ["quoted data" (fn [] ['(1 2) '[a b] '{a 1}])]
+   ["syntax-quote splice" (fn [] `(1 ~@[2 3]))]
+   ["pr-str" (fn [] (pr-str [1 2]))]])
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual))
+                    {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  (when (__clorus_live_values)
+    (doseq [[label thunk] forms]
+      (assert-eq (str "values leaked per run: " label) (leaked thunk) 0)))
+  :ok)

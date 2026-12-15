@@ -19,6 +19,22 @@ impl<'ctx> CodeGen<'ctx> {
         // ===== Vector Functions =====
         self.declare_no_arg_value_fn("clorus_vector_empty");
         self.declare_value_fn("clorus_vector_conj", 2);
+        self.declare_value_fn("clorus_nth_value", 2);
+        self.declare_value_fn("clorus_nth_or", 3);
+        // Collection literals: (values, count) -> the collection
+        for constructor in [
+            "clorus_vector_of",
+            "clorus_set_of",
+            "clorus_map_of",
+            "clorus_list_of",
+            "clorus_vector_of_seqs",
+            "clorus_list_of_seqs",
+            "clorus_set_of_seqs",
+        ] {
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let count = self.context.i32_type();
+            self.module.add_function(constructor, ptr.fn_type(&[ptr.into(), count.into()], false), None);
+        }
         self.declare_value_fn("clorus_conj", 2); // Generic, dispatches by type
         self.declare_value_i64_fn("clorus_vector_nth");
         self.declare_value_to_i64_fn("clorus_vector_count");
@@ -137,23 +153,14 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value2_to_bool_fn("clorus_equals"); // General equality function
         self.declare_value_fn("clorus_eq", 2); // Same, boxed as a Value (parity with clorus_lt/clorus_gt/etc)
 
-        // ===== Variadic arithmetic/comparison wrappers =====
-        // Used only when +/-/*//=/<// etc. are captured as first-class
-        // function values (e.g. `(reduce + coll)`, `(def f +)`) rather than
-        // applied directly -- direct call sites are folded at compile time
-        // by compile_numeric_op and never reach these. Each takes a single
-        // pre-collected args Vector plus an environment pointer, matching
-        // clorus_function_call's variadic (fixed_count=0) calling convention.
-        self.declare_value_fn("clorus_add_variadic", 2);
-        self.declare_value_fn("clorus_sub_variadic", 2);
-        self.declare_value_fn("clorus_mul_variadic", 2);
-        self.declare_value_fn("clorus_div_variadic", 2);
-        self.declare_value_fn("clorus_eq_variadic", 2);
-        self.declare_value_fn("clorus_lt_variadic", 2);
-        self.declare_value_fn("clorus_num_eq_variadic", 2);
-        self.declare_value_fn("clorus_gt_variadic", 2);
-        self.declare_value_fn("clorus_lte_variadic", 2);
-        self.declare_value_fn("clorus_gte_variadic", 2);
+        // ===== Variadic arithmetic/comparison =====
+        // Any call but a two-argument one, and the operators as values: in
+        // the call-frame convention, (args array, count, environment).
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let frame_type = ptr.fn_type(&[ptr.into(), self.context.i32_type().into(), ptr.into()], false);
+        for (_, _, variadic) in Self::NUMERIC_OPS {
+            self.module.add_function(variadic, frame_type, None);
+        }
 
         // ===== Collection Access Functions =====
         self.declare_value_fn("clorus_get", 2);

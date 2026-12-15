@@ -19,6 +19,9 @@ pub struct ListNode {
     head: *mut Value,
     /// The rest of the list (may be null for empty list)
     tail: *mut ListNode,
+    /// The number of items from this node to the end, so a list counts
+    /// itself in constant time, as Clojure's does.
+    count: u64,
 }
 
 impl ListNode {
@@ -36,10 +39,12 @@ impl ListNode {
             }
         }
 
+        let count = if tail.is_null() { 1 } else { unsafe { (*tail).count + 1 } };
         let node = Box::new(ListNode {
             refcount: AtomicU64::new(1),
             head,
             tail,
+            count,
         });
 
         Box::into_raw(node)
@@ -117,15 +122,7 @@ impl PersistentList {
     ///
     /// O(n) operation - walks the entire list.
     pub fn count(&self) -> u64 {
-        let mut count = 0;
-        let mut current = self.head;
-        while !current.is_null() {
-            count += 1;
-            unsafe {
-                current = (*current).tail;
-            }
-        }
-        count
+        if self.head.is_null() { 0 } else { unsafe { (*self.head).count } }
     }
 }
 
@@ -169,31 +166,20 @@ pub(crate) unsafe fn list_hash(list: *mut PersistentList) -> u64 {
     state
 }
 
-/// Release a list node (decrement refcount, free if zero)
-///
-/// This is called from the Value deallocation code.
-pub(crate) unsafe fn release_list(node: *mut ListNode) {
-    if node.is_null() {
-        return;
-    }
-
-    if (*node).refcount.fetch_sub(1, Ordering::Relaxed) == 1 {
-        // Last reference - deallocate
-        let head = (*node).head;
-        let tail = (*node).tail;
-
-        // Release head value
-        if !head.is_null() {
-            crate::value::clorus_release(head);
+/// Release a list node, freeing it, and each following node it held the
+/// last reference to, once unreferenced. A loop, not recursion, so freeing
+/// a long list takes constant stack. Ordering as `Arc`'s: the decrement
+/// publishes this thread's writes, and the fence makes every other
+/// thread's visible before the node is freed.
+pub(crate) unsafe fn release_list(mut node: *mut ListNode) {
+    while !node.is_null() {
+        if (*node).refcount.fetch_sub(1, Ordering::Release) != 1 {
+            return;
         }
-
-        // Release tail (recursive)
-        if !tail.is_null() {
-            release_list(tail);
-        }
-
-        // Free the node itself
-        drop(Box::from_raw(node));
+        std::sync::atomic::fence(Ordering::Acquire);
+        let ListNode { head, tail, .. } = *Box::from_raw(node);
+        crate::value::clorus_release(head);
+        node = tail;
     }
 }
 

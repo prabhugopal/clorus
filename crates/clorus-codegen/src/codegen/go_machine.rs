@@ -136,11 +136,7 @@ impl<'ctx> CodeGen<'ctx> {
         let name = self.next_generated_name("go_machine");
         let function =
             self.add_defined_function(&name, ptr.fn_type(&[ptr.into(), ptr.into(), ptr.into()], false));
-        let caller_block = self.builder.get_insert_block();
-        let caller_vars = std::mem::take(&mut self.variables);
-        let caller_params = std::mem::take(&mut self.parameter_context);
-        let caller_loop = self.loop_context.take();
-        let caller_recur = self.current_recur_fn.take();
+        let caller = self.enter_function_scope();
 
         // Restore compilation context even if a nested expression is rejected.
         let emitted = (|| -> Result<(), String> {
@@ -205,7 +201,7 @@ impl<'ctx> CodeGen<'ctx> {
 
             // A raise anywhere in the go body completes the go block with
             // that exception, exactly like a failed parked operation.
-            self.exception_handlers.push(ExceptionTarget { function, slot: completion, block: finish });
+            self.exception_handlers.push(ExceptionTarget { function, slot: completion, block: finish, temporaries: 0 });
             let compiled = (|| -> Result<(), String> {
             for (index, node) in plan.nodes.iter().enumerate() {
                 self.builder.position_at_end(blocks[index]);
@@ -358,13 +354,7 @@ impl<'ctx> CodeGen<'ctx> {
             Ok(())
         })();
 
-        self.variables = caller_vars;
-        self.parameter_context = caller_params;
-        self.loop_context = caller_loop;
-        self.current_recur_fn = caller_recur;
-        if let Some(block) = caller_block {
-            self.builder.position_at_end(block);
-        }
+        self.leave_function_scope(caller);
         emitted?;
         self.functions.insert(name, function);
 
@@ -374,7 +364,6 @@ impl<'ctx> CodeGen<'ctx> {
             let alloca = self
                 .variables
                 .get(name)
-                .or_else(|| self.parameter_context.get(name))
                 .ok_or_else(|| format!("go capture not found: {name}"))?;
             initial.push(self.go_load(*alloca));
         }

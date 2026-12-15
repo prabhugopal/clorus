@@ -1,5 +1,6 @@
 mod arithmetic;
 mod arity;
+mod bodies;
 mod calls;
 mod checkpoint;
 pub use checkpoint::Checkpoint;
@@ -56,29 +57,24 @@ pub struct RustParam {
     pub type_name: String,
 }
 
-/// Context for loop/recur compilation
+/// A recur target: the innermost `loop`, or the function body (see
+/// `bodies.rs`).
 #[derive(Clone)]
 struct LoopContext<'ctx> {
-    /// The basic block to jump to when recur is called
+    /// Where `recur` jumps.
     loop_start: BasicBlock<'ctx>,
-    /// The binding variable names in order
-    binding_names: Vec<String>,
-    /// Phi nodes for loop parameters (for proper recur updates)
+    /// One phi per binding, carrying its current value: the loop's
+    /// bindings, or the function's parameters (its rest seq last).
     phi_nodes: Vec<PhiValue<'ctx>>,
-    /// Set only for a variadic function's implicit self-loop (see
-    /// setup_fn_recur_loop): a phi node carrying the rest-param vector.
-    /// When present, recur may pass more args than phi_nodes.len() --
-    /// the extras get packed into a fresh vector fed to this phi, matching
-    /// how a normal call to this function packs trailing args. Real `loop`
-    /// forms never set this; their recur must match binding count exactly.
-    rest_phi: Option<PhiValue<'ctx>>,
-}
-
-#[derive(Clone)]
-struct RecurFnContext {
-    name: String,
-    fixed_param_count: usize,
-    has_rest_param: bool,
+    /// How many `owned_locals` were bound outside the target: `recur`
+    /// releases the ones after them.
+    owned_depth: usize,
+    /// `recur_barriers` at the target: `recur` may not cross another.
+    barrier_depth: usize,
+    /// `temporaries` at the target: more means `recur` is in an argument.
+    temporaries: usize,
+    /// Set when some `recur` jumps here.
+    recurred: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 /// Where a raised exception goes: store it in `slot`, branch to `block`.
@@ -87,6 +83,9 @@ pub(super) struct ExceptionTarget<'ctx> {
     function: FunctionValue<'ctx>,
     slot: PointerValue<'ctx>,
     block: inkwell::basic_block::BasicBlock<'ctx>,
+    /// How many `temporaries` were pending when the target was made: a
+    /// raise to it releases the ones after them.
+    temporaries: usize,
 }
 
 pub struct CodeGen<'ctx> {
@@ -116,8 +115,15 @@ pub struct CodeGen<'ctx> {
     lambda_counter: usize,
     /// Current loop context (for loop/recur)
     loop_context: Option<LoopContext<'ctx>>,
-    /// Current named function context for recur fallback outside loop.
-    current_recur_fn: Option<RecurFnContext>,
+    /// Slots of the `let` and `letfn` locals in scope, which their scope
+    /// owns, innermost last.
+    owned_locals: Vec<PointerValue<'ctx>>,
+    /// How many forms that `recur` may not cross (`try`, `binding`,
+    /// `dosync`) enclose the code being compiled, in this function.
+    recur_barriers: usize,
+    /// Owned argument values awaiting the call that borrows them, innermost
+    /// last (see `compile_argument`).
+    temporaries: Vec<PointerValue<'ctx>>,
     /// Forward declared functions (from declare form) - allows mutual recursion
     forward_declarations: HashSet<String>,
     /// Innermost-last stack of exception targets (see `raise_if_exception`).
@@ -126,8 +132,6 @@ pub struct CodeGen<'ctx> {
     function_exception_exits: HashMap<FunctionValue<'ctx>, ExceptionTarget<'ctx>>,
     /// Namespaces provided by .clip packages (Phase 4)
     clip_namespaces: HashSet<String>,
-    /// Parameter context for nested closures to capture defn parameters
-    parameter_context: HashMap<String, PointerValue<'ctx>>,
     /// Compilation start time for timeout detection
     compile_start: Instant,
     /// Compilation timeout duration
@@ -198,12 +202,13 @@ impl<'ctx> CodeGen<'ctx> {
             generated_symbol_prefix: Self::sanitize_symbol_fragment(module_name),
             lambda_counter: 0,
             loop_context: None,
-            current_recur_fn: None,
+            owned_locals: Vec::new(),
+            recur_barriers: 0,
+            temporaries: Vec::new(),
             forward_declarations: HashSet::new(),
             exception_handlers: Vec::new(),
             function_exception_exits: HashMap::new(),
             clip_namespaces: HashSet::new(),
-            parameter_context: HashMap::new(),
             compile_start: Instant::now(),
             compile_timeout: Duration::from_secs(60), // 60 second default timeout
             expr_count: 0,
@@ -282,6 +287,58 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(self.functions.get(name, &self.module).map(|f| (name.to_string(), f)))
     }
 
+    /// A direct call of the compiled function `function` (registered as
+    /// `resolved_name`) with `arg_values`, the arguments pending since `mark`:
+    /// a variadic function gets its extra arguments as one rest seq, and
+    /// every function a null environment. The arguments are released once
+    /// the call returns.
+    fn compile_static_call(
+        &mut self,
+        mark: usize,
+        resolved_name: &str,
+        function: FunctionValue<'ctx>,
+        mut arg_values: Vec<PointerValue<'ctx>>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        // The signature is keyed by the registered name, never by
+        // `function.get_name()`: LLVM renames a global that collides with
+        // one already in the module, and that name was never registered.
+        if let Some((fixed_params, has_rest)) = self.function_signatures.get(resolved_name).copied() {
+            if has_rest {
+                if arg_values.len() < fixed_params {
+                    return Err(format!(
+                        "Arity mismatch: function '{}' expects at least {} argument(s), got {}",
+                        resolved_name,
+                        fixed_params,
+                        arg_values.len()
+                    ));
+                }
+                let rest_vec = self.build_rest_args(&arg_values[fixed_params..])?;
+                self.hold_temporary(rest_vec);
+                arg_values.truncate(fixed_params);
+                arg_values.push(rest_vec);
+            } else if arg_values.len() != fixed_params {
+                return Err(format!(
+                    "Arity mismatch: function '{}' expects {}, got {}",
+                    resolved_name,
+                    fixed_params,
+                    arg_values.len()
+                ));
+            }
+        }
+        arg_values.push(self.context.ptr_type(AddressSpace::default()).const_null());
+        let call_args: Vec<BasicMetadataValueEnum> = arg_values.iter().map(|v| (*v).into()).collect();
+        let result = self
+            .builder
+            .build_call(function, &call_args, "call")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .unwrap()
+            .into_pointer_value();
+        self.release_arguments(mark)?;
+        Ok(result)
+    }
+
     /// The namespace the startup stdlib (core.clr) is compiled into: it has
     /// no `ns` form, so its definitions live in the root namespace.
     pub(super) const CORE_NAMESPACE: &'static str = "user";
@@ -295,7 +352,13 @@ impl<'ctx> CodeGen<'ctx> {
     const UNLOWERED_PROTOCOLS: &'static str =
         "internal error: protocol and type forms must be lowered before code generation";
 
+    /// `(f args)` -> `f` called with the items of `args`: `apply`.
+    pub(super) const APPLY_PRIMITIVE: &'static str = "__clorus_apply";
+
     pub(super) const RUNTIME_PRIMITIVES: &'static [(&'static str, &'static str, usize)] = &[
+        (Self::APPLY_PRIMITIVE, "clorus_apply", 2),
+        // () -> values allocated and not freed (debug-rc builds), else nil
+        ("__clorus_live_values", "clorus_debug_live_values", 0),
         // (args) -> readable forms joined by spaces: pr-str, pr, prn
         ("__clorus_pr_str", "clorus_pr_str_args", 1),
         // (timeout-ms agent) -> whether its actions finished in time
@@ -362,6 +425,38 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_text_split", "clorus_text_split", 3),
         ("__clorus_text_replace", "clorus_text_replace", 4),
         ("__clorus_text_join", "clorus_join", 2),
+        // Hierarchies
+        ("derive", "clorus_derive", 2),
+        ("underive", "clorus_underive", 2),
+        ("assoc-in", "clorus_map_assoc_in", 3),
+        // Reduced values are kernel control markers consumed by reduce.
+        // The public `reduced` wrapper delegates to this explicit
+        // intrinsic, keeping one canonical runtime representation.
+        ("__clorus_reduced", "clorus_reduced", 1),
+        ("first", "clorus_first", 1),
+        ("rest", "clorus_rest", 1),
+        ("seq", "clorus_seq", 1),
+        ("last", "clorus_last", 1),
+        ("empty", "clorus_empty", 1),
+        // Internal stdlib primitive: construct one sequence step while
+        // preserving a lazy tail. It is deliberately not public API.
+        ("__clorus_seq_cons", "clorus_seq_cons", 2),
+        // Builtins that are variadic, or whose arguments differ from the
+        // runtime's (merge, interleave, interpose), have their own lowering;
+        // keys and vals are core.clr functions, which check the argument.
+        ("parents", "clorus_parents", 1),
+        ("ancestors", "clorus_ancestors", 1),
+        ("descendants", "clorus_descendants", 1),
+        // File and TCP I/O: failures are exception values. stdlib net.clr
+        // builds the higher-level API on the TCP ones.
+        ("slurp", "clorus_slurp", 1),
+        ("spit", "clorus_spit", 2),
+        ("tcp-listen", "clorus_tcp_listen", 1),
+        ("tcp-connect", "clorus_tcp_connect", 2),
+        ("tcp-accept", "clorus_tcp_accept", 1),
+        ("tcp-read", "clorus_tcp_read", 2),
+        ("tcp-write", "clorus_tcp_write", 2),
+        ("tcp-close", "clorus_tcp_close", 1),
     ];
 
     pub(super) fn runtime_primitive(func: &str) -> Option<(&'static str, usize)> {
@@ -382,8 +477,6 @@ impl<'ctx> CodeGen<'ctx> {
         "last",
         "count",
         "empty",
-        "reduce",
-        "apply",
         "inc",
         "dec",
         "zero?",
@@ -560,27 +653,29 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
 
-    /// Create a stack allocation for a variable (stores Value*)
+    /// A stack slot for a Value* local; see `entry_alloca`.
     fn create_entry_block_alloca(&self, name: &str) -> PointerValue<'ctx> {
-        let builder = self.context.create_builder();
+        self.entry_alloca(self.context.ptr_type(AddressSpace::default()), name)
+    }
 
-        // Find the entry block of the current function
+    /// A stack slot of type `ty` in the current function's entry block. A
+    /// slot allocated where code runs repeatedly (in a loop, or before each
+    /// call) would take new stack space every time; in the entry block it is
+    /// one slot per call of the function, which each use overwrites.
+    /// `verify_static_allocas` checks that every fixed-size slot is here.
+    pub(super) fn entry_alloca<T: inkwell::types::BasicType<'ctx>>(&self, ty: T, name: &str) -> PointerValue<'ctx> {
+        let builder = self.context.create_builder();
         let function = self
             .builder
             .get_insert_block()
             .and_then(|block| block.get_parent())
-            .expect("No parent function");
-
-        let entry = function.get_first_basic_block().unwrap();
-
+            .expect("a stack slot is allocated inside a function");
+        let entry = function.get_first_basic_block().expect("a function being compiled has an entry block");
         match entry.get_first_instruction() {
-            Some(first_instr) => builder.position_before(&first_instr),
+            Some(first) => builder.position_before(&first),
             None => builder.position_at_end(entry),
         }
-
-        // Allocate Value* pointer (i8* in LLVM)
-        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-        builder.build_alloca(value_ptr_type, name).unwrap()
+        builder.build_alloca(ty, name).expect("alloca in the entry block")
     }
 
     /// If the given value is a Var, auto-deref to its root value.
@@ -607,26 +702,23 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Invoke a runtime function value when the callee is an expression
     /// rather than a statically resolvable symbol, such as `((juxt inc dec) 3)`.
+    /// Releases the arguments pending since `mark`, which include the callee
+    /// when this code owns it, once the call returns.
     fn compile_function_value_call(
         &mut self,
+        mark: usize,
         function_value: PointerValue<'ctx>,
         args: &[Expr],
         label: &str,
     ) -> Result<PointerValue<'ctx>, String> {
         let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-        let mut arg_values = Vec::with_capacity(args.len());
-        for arg in args {
-            arg_values.push(self.compile_expr(arg)?);
-        }
+        let arg_values = self.compile_arguments(args)?;
 
         let args_array_ptr = if arg_values.is_empty() {
             self.context.ptr_type(AddressSpace::default()).const_null()
         } else {
             let array_type = value_ptr_type.array_type(arg_values.len() as u32);
-            let array_alloca = self
-                .builder
-                .build_alloca(array_type, &format!("{}_args", label))
-                .unwrap();
+            let array_alloca = self.entry_alloca(array_type, &format!("{}_args", label));
 
             for (index, arg_value) in arg_values.iter().enumerate() {
                 let element_ptr = unsafe {
@@ -667,6 +759,7 @@ impl<'ctx> CodeGen<'ctx> {
                 label,
             )
             .unwrap();
+        self.release_arguments(mark)?;
 
         Ok(call_result
             .try_as_basic_value()
@@ -675,72 +768,35 @@ impl<'ctx> CodeGen<'ctx> {
             .into_pointer_value())
     }
 
-    /// True if `expr`, in tail position, might evaluate to a bare symbol
-    /// read (a *borrowed* alias of an existing binding -- see
-    /// retain_if_bare_symbol_alias) rather than a freshly-created value.
-    /// Looks through `if`/`do` tail positions (the common "validate and
-    /// return unchanged" shape, e.g. `(if (number? n) n (throw ...))`)
-    /// without trying to prove anything about non-tail positions or other
-    /// expression kinds -- conservative in the "might retain a value that
-    /// didn't strictly need it" direction, never in the direction that
-    /// misses a real alias.
-    fn expr_may_yield_bare_symbol(expr: &Expr) -> bool {
+    /// Whether `expr` evaluates to a value borrowed from where it is stored,
+    /// rather than one this code owns. Only reads of locals (and `set!`,
+    /// which yields the place it assigned) borrow: a global's value is read
+    /// retained, since another thread may replace it, and every other form
+    /// builds or returns an owned value. An `if` borrows only when both
+    /// branches do; when one does and the other owns, the `if` retains the
+    /// borrowed branch, so its result is owned either way. Decided in the
+    /// scope where `expr` is evaluated.
+    pub(super) fn borrows(&self, expr: &Expr) -> bool {
         match expr {
-            Expr::Symbol(_) => true,
-            // `set!` yields the assigned place's value, borrowed.
+            Expr::Symbol(name) => self.variables.contains_key(name),
             Expr::SetBang { .. } => true,
-            Expr::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                Self::expr_may_yield_bare_symbol(then_branch)
-                    || Self::expr_may_yield_bare_symbol(else_branch)
-            }
-            Expr::Do { exprs } => exprs
-                .last()
-                .map(Self::expr_may_yield_bare_symbol)
-                .unwrap_or(false),
-            // `let`/`letfn` don't create a new ownership boundary -- their
-            // tail position is whatever their body's tail position is (e.g.
-            // `(let [v (if override (get override k :__missing) :__missing)]
-            // (if (= v :__missing) (get @active-theme k default) v))`, whose
-            // outer body must be inspected the same as a bare `if`).
-            Expr::Let { body, .. } => Self::expr_may_yield_bare_symbol(body),
-            Expr::Letfn { body, .. } => Self::expr_may_yield_bare_symbol(body),
+            Expr::If { then_branch, else_branch, .. } => self.borrows(then_branch) && self.borrows(else_branch),
+            Expr::Do { exprs } => exprs.last().is_some_and(|last| self.borrows(last)),
             _ => false,
         }
     }
 
-    /// Retain `value` if `source_expr` might evaluate (in tail position) to
-    /// a bare symbol read.
-    ///
-    /// Compiling `Expr::Symbol` for a local/global never retains -- it's
-    /// just a load, a *borrowed* read (see the Expr::Symbol case above),
-    /// which is correct for most uses (arithmetic operands, call arguments,
-    /// etc.) since those don't keep the value around past the read.
-    ///
-    /// But two call sites give a borrowed read its own independent,
-    /// unconditionally-released lifetime instead of just using it in place:
-    /// a `let` binding whose value expression is a bare symbol (aliasing an
-    /// existing, still-live binding into a new name), and a function body
-    /// whose top-level expression resolves to a bare symbol (returning a
-    /// parameter or other local directly, which the caller then treats as
-    /// an owned return value) -- including through an `if`/`do` guard
-    /// clause like `ensure-number`'s `(if (number? n) n (throw ...))`. In
-    /// both cases, without retaining here first, the eventual release drops
-    /// a reference the alias was never entitled to -- which can free the
-    /// value out from under whoever else still holds it (the original
-    /// binding, or the caller's own argument). Reproduced as a crash inside
-    /// clorus_sub when the freed memory gets reused before the original
-    /// holder reads it again; see tests/language/test-numeric.clr and its
-    /// `round` -> `floor` -> `ensure-number` call chain.
+    /// Make `value`, the result of `source_expr`, owned: retain it when the
+    /// expression borrows it (see `borrows`). Where a value outlives the
+    /// expression -- bound by `let` or `loop`, passed to `recur`, returned
+    /// from a function or scope -- it must be owned, or its eventual release
+    /// takes a reference the code never had.
     pub(super) fn retain_if_bare_symbol_alias(
         &mut self,
         source_expr: &Expr,
         value: PointerValue<'ctx>,
     ) -> Result<(), String> {
-        if Self::expr_may_yield_bare_symbol(source_expr) {
+        if self.borrows(source_expr) {
             let retain_fn = self
                 .module
                 .get_function("clorus_retain")
@@ -752,6 +808,16 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(())
     }
 
+    /// Run `expr` for its effects: its value, unused, is released.
+    pub(super) fn compile_discarded(&mut self, expr: &Expr) -> Result<(), String> {
+        let value = self.compile_expr(expr)?;
+        let reachable = self.builder.get_insert_block().and_then(|b| b.get_terminator()).is_none();
+        if reachable && !self.borrows(expr) {
+            self.release_value(value)?;
+        }
+        Ok(())
+    }
+
     /// Compile an expression to a Value*.
     ///
     /// Exceptions are values tagged `Exception`. Any expression that can
@@ -759,7 +825,13 @@ impl<'ctx> CodeGen<'ctx> {
     /// is followed by a check that transfers control to the innermost
     /// handler, so an exception never flows onward as an ordinary argument.
     pub fn compile_expr(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
-        let value = self.compile_expr_inner(expr)?;
+        // As in Clojure, `recur` may not jump out of a form that must run
+        // code on the way out (see `compile_recur`).
+        let barrier = usize::from(matches!(expr, Expr::Try { .. } | Expr::Binding { .. } | Expr::Dosync { .. }));
+        self.recur_barriers += barrier;
+        let value = self.compile_expr_inner(expr);
+        self.recur_barriers -= barrier;
+        let value = value?;
         let can_raise = matches!(
             expr,
             Expr::Call { .. } | Expr::Throw { .. } | Expr::Try { .. } | Expr::Deref { .. }
@@ -806,6 +878,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.build_conditional_branch(is_exception, raise, cont).unwrap();
 
         self.builder.position_at_end(raise);
+        self.release_pending(target.temporaries, self.temporaries.len());
         self.builder.build_store(target.slot, value).unwrap();
         self.builder.build_unconditional_branch(target.block).unwrap();
 
@@ -852,6 +925,9 @@ impl<'ctx> CodeGen<'ctx> {
         cleanup(self);
         match self.current_exception_target() {
             Some(next) => {
+                // Arguments pending outside this handler belong to calls the
+                // exception abandons.
+                self.release_pending(next.temporaries, unwind.temporaries);
                 self.builder.build_store(next.slot, exception).unwrap();
                 self.builder.build_unconditional_branch(next.block).unwrap();
             }
@@ -894,7 +970,7 @@ impl<'ctx> CodeGen<'ctx> {
         if let Some(saved) = saved {
             self.builder.position_at_end(saved);
         }
-        let exit = ExceptionTarget { function, slot, block };
+        let exit = ExceptionTarget { function, slot, block, temporaries: 0 };
         self.function_exception_exits.insert(function, exit);
         Some(exit)
     }
@@ -909,7 +985,7 @@ impl<'ctx> CodeGen<'ctx> {
             .expect("exception handler outside a function");
         let slot = self.create_entry_block_alloca("__exception");
         let block = self.context.append_basic_block(function, name);
-        let target = ExceptionTarget { function, slot, block };
+        let target = ExceptionTarget { function, slot, block, temporaries: self.temporaries.len() };
         self.exception_handlers.push(target);
         target
     }
@@ -1018,69 +1094,40 @@ impl<'ctx> CodeGen<'ctx> {
                     let val_ptr = val.into_pointer_value();
                     self.maybe_deref_var_value(val_ptr, "symbol_global")
                 } else {
-                    // Built-in arithmetic/comparison operators as first-class function values.
-                    // This enables forms like `(reduce + [1 2 3])` with Clojure-like semantics.
-                    // These wrap the *_variadic runtime functions, not the raw 2-arg
-                    // primitives (clorus_add etc.) directly: real Clojure's `+`/`-`/`*`//`/
-                    // `=`/`<`/`>`/`<=`/`>=` all accept 0, 1, or N arguments with real
-                    // semantics at each arity (e.g. `(+ 5)` => 5, `(< 1 2 3)` => true),
-                    // and clorus_function_call enforces an exact arity match for any
-                    // non-variadic function value -- wrapping the 2-arg primitive as a
-                    // fixed arity=2 value would make `(reduce + coll)` silently return nil
-                    // the moment coll has anything other than exactly 2 elements. The
-                    // negative arity encodes "0 fixed args, then a rest vector" per
-                    // clorus_function_call's variadic calling convention.
-                    // Bare, or core-qualified as syntax-quote writes it (`clojure.core/+`).
-                    if let Some(operator) = self.core_operator_name(name) {
-                        let builtin_fn = Self::numeric_op(operator).map(|(_, variadic)| (variadic, -1));
-
-                        if let Some((runtime_name, arity)) = builtin_fn {
-                            if let Some(function) = self.module.get_function(runtime_name) {
-                                let func_new_fn = self
-                                    .module
-                                    .get_function("clorus_function_new")
-                                    .ok_or("clorus_function_new not declared")?;
-
-                                let func_ptr = function.as_global_value().as_pointer_value();
-                                let i8_ptr_type =
-                                    self.context.ptr_type(AddressSpace::default());
-                                let func_ptr_cast = self
-                                    .builder
-                                    .build_pointer_cast(
-                                        func_ptr,
-                                        i8_ptr_type,
-                                        "builtin_func_ptr_cast",
-                                    )
-                                    .unwrap();
-
-                                let arity_val =
-                                    self.context.i32_type().const_int(arity as u64, true);
-                                let value_ptr_type =
-                                    self.context.ptr_type(AddressSpace::default());
-                                let env_ptr = value_ptr_type.const_null();
-                                let env_size = self.context.i32_type().const_int(0, false);
-
-                                let func_val = self
-                                    .builder
-                                    .build_call(
-                                        func_new_fn,
-                                        &[
-                                            func_ptr_cast.into(),
-                                            arity_val.into(),
-                                            env_ptr.into(),
-                                            env_size.into(),
-                                        ],
-                                        "builtin_func_value",
-                                    )
-                                    .unwrap();
-
-                                return Ok(func_val
-                                    .try_as_basic_value()
-                                    .left()
-                                    .unwrap()
-                                    .into_pointer_value());
-                            }
-                        }
+                    // An arithmetic or comparison operator, bare or core-qualified
+                    // as syntax-quote writes it (`clojure.core/+`), as a value: its
+                    // variadic runtime function, which takes any number of arguments
+                    // as a call frame, so a call through it builds no rest seq.
+                    if let Some((_, variadic)) =
+                        self.core_operator_name(name).and_then(Self::numeric_op)
+                    {
+                        let ptr = self.context.ptr_type(AddressSpace::default());
+                        let function = self
+                            .module
+                            .get_function(variadic)
+                            .ok_or_else(|| format!("{variadic} not declared"))?;
+                        let new_fn = self
+                            .module
+                            .get_function("clorus_function_new_call_frame")
+                            .ok_or("clorus_function_new_call_frame not declared")?;
+                        let any_arity = self.context.i32_type().const_int(Self::runtime_arity(0, true) as u64, true);
+                        return Ok(self
+                            .builder
+                            .build_call(
+                                new_fn,
+                                &[
+                                    function.as_global_value().as_pointer_value().into(),
+                                    any_arity.into(),
+                                    ptr.const_null().into(),
+                                    self.context.i32_type().const_zero().into(),
+                                ],
+                                "operator_value",
+                            )
+                            .unwrap()
+                            .try_as_basic_value()
+                            .left()
+                            .unwrap()
+                            .into_pointer_value());
                     }
 
                     // Try to find function - check both unmangled and mangled names
@@ -1269,7 +1316,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // Ownership: the assigned place takes one reference to the
                 // new value and releases the value it replaces. Like a
                 // variable read, `set!` yields a borrowed reference to the
-                // stored value (see expr_may_yield_bare_symbol).
+                // stored value (see `borrows`).
                 let new_value = self.compile_expr(value)?;
                 self.retain_if_bare_symbol_alias(value, new_value)?;
                 let release_fn = self
@@ -1595,152 +1642,15 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            Expr::Vector(elements) => {
-                // Vector literals: [1 2 3]
-                // Create empty vector
-                let vec_empty_fn = self
-                    .module
-                    .get_function("clorus_vector_empty")
-                    .ok_or("clorus_vector_empty not declared")?;
-                let empty_vec_call = self
-                    .builder
-                    .build_call(vec_empty_fn, &[], "vec_empty")
-                    .unwrap();
-                let mut vec_val = empty_vec_call
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
+            Expr::Vector(elements) => self.compile_collection("clorus_vector_of", elements.iter(), elements.len()),
 
-                // Add each element using clorus_vector_conj
-                let vec_conj_fn = self
-                    .module
-                    .get_function("clorus_vector_conj")
-                    .ok_or("clorus_vector_conj not declared")?;
+            Expr::Map(entries) => self.compile_collection(
+                "clorus_map_of",
+                entries.iter().flat_map(|(key, value)| [key, value]),
+                entries.len(),
+            ),
 
-                for (i, elem) in elements.iter().enumerate() {
-                    // Compile the element
-                    let elem_val = self.compile_expr(elem)?;
-
-                    // Call clorus_vector_conj(vec, elem) -> new_vec
-                    let conj_call = self
-                        .builder
-                        .build_call(
-                            vec_conj_fn,
-                            &[vec_val.into(), elem_val.into()],
-                            &format!("vec_conj_{}", i),
-                        )
-                        .unwrap();
-
-                    // Update vec_val to the new vector
-                    vec_val = conj_call
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                Ok(vec_val)
-            }
-
-            Expr::Map(entries) => {
-                // Map literals: {:key1 val1 :key2 val2}
-                // Create empty map
-                let map_empty_fn = self
-                    .module
-                    .get_function("clorus_map_empty")
-                    .ok_or("clorus_map_empty not declared")?;
-                let empty_map_call = self
-                    .builder
-                    .build_call(map_empty_fn, &[], "map_empty")
-                    .unwrap();
-                let mut map_val = empty_map_call
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                // Add each key-value pair using clorus_map_assoc
-                let map_assoc_fn = self
-                    .module
-                    .get_function("clorus_map_assoc")
-                    .ok_or("clorus_map_assoc not declared")?;
-
-                for (i, (key_expr, val_expr)) in entries.iter().enumerate() {
-                    // Compile the key
-                    let key_val = self.compile_expr(key_expr)?;
-
-                    // Compile the value
-                    let val_val = self.compile_expr(val_expr)?;
-
-                    // Call clorus_map_assoc(map, key, val) -> new_map
-                    let assoc_call = self
-                        .builder
-                        .build_call(
-                            map_assoc_fn,
-                            &[map_val.into(), key_val.into(), val_val.into()],
-                            &format!("map_assoc_{}", i),
-                        )
-                        .unwrap();
-
-                    // Update map_val to the new map
-                    map_val = assoc_call
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                Ok(map_val)
-            }
-
-            Expr::Set(elements) => {
-                // Set literals: #{1 2 3}
-                // Create empty set
-                let set_empty_fn = self
-                    .module
-                    .get_function("clorus_set_empty")
-                    .ok_or("clorus_set_empty not declared")?;
-                let empty_set_call = self
-                    .builder
-                    .build_call(set_empty_fn, &[], "set_empty")
-                    .unwrap();
-                let mut set_val = empty_set_call
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                // Add each element using clorus_set_conj
-                let set_conj_fn = self
-                    .module
-                    .get_function("clorus_set_conj")
-                    .ok_or("clorus_set_conj not declared")?;
-
-                for (i, elem) in elements.iter().enumerate() {
-                    // Compile the element
-                    let elem_val = self.compile_expr(elem)?;
-
-                    // Call clorus_set_conj(set, elem) -> new_set
-                    let conj_call = self
-                        .builder
-                        .build_call(
-                            set_conj_fn,
-                            &[set_val.into(), elem_val.into()],
-                            &format!("set_conj_{}", i),
-                        )
-                        .unwrap();
-
-                    // Update set_val to the new set
-                    set_val = conj_call
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                Ok(set_val)
-            }
+            Expr::Set(elements) => self.compile_collection("clorus_set_of", elements.iter(), elements.len()),
 
             Expr::Let { bindings, body } => {
                 let saved_vars = self.variables.clone();
@@ -1755,37 +1665,32 @@ impl<'ctx> CodeGen<'ctx> {
                 // innermost one, which releases that binding's locals and
                 // passes the exception outward to the next, so exactly the
                 // locals bound so far are released.
+                // The scope owns each binding's value; `recur` out of the
+                // body releases them too (see `owned_locals`).
+                let owned_depth = self.owned_locals.len();
                 let mut local_vars = Vec::new();
                 let mut unwinds = Vec::new();
                 for (pattern, value_expr) in bindings {
                     let value = self.compile_expr(value_expr)?;
-
-                    // See retain_if_bare_symbol_alias's doc comment: a let
-                    // binding that's a bare symbol read gives an existing,
-                    // still-live value a second independent lifetime, which
-                    // this scope's cleanup below releases unconditionally.
                     self.retain_if_bare_symbol_alias(value_expr, value)?;
-
                     let pattern_bindings = self.destructure_pattern(pattern, value)?;
-                    let unwind = self.push_exception_handler("let_unwind");
-                    unwinds.push((unwind, pattern_bindings.clone()));
+                    self.owned_locals.extend(pattern_bindings.iter().map(|(_, slot)| *slot));
                     local_vars.extend(pattern_bindings);
+                    let unwind = self.push_exception_handler("let_unwind");
+                    unwinds.push((unwind, local_vars.len()));
                 }
 
                 let body_result = self.compile_expr(body);
                 for _ in &unwinds {
                     self.exception_handlers.pop();
                 }
+                self.owned_locals.truncate(owned_depth);
                 let result = body_result?;
 
-                // Retain the result so it survives the scope's cleanup.
-                let retain_fn = self
-                    .module
-                    .get_function("clorus_retain")
-                    .ok_or("clorus_retain not declared")?;
-                self.builder
-                    .build_call(retain_fn, &[result.into()], "retain_result")
-                    .unwrap();
+                // The result is owned before the locals it may read are
+                // released, and whether it borrows is decided in the body's
+                // scope.
+                self.retain_if_bare_symbol_alias(body, result)?;
                 self.release_locals(release_fn, value_ptr_type, &local_vars);
                 self.variables = saved_vars;
 
@@ -1795,10 +1700,11 @@ impl<'ctx> CodeGen<'ctx> {
                 self.builder.build_unconditional_branch(merge_bb).unwrap();
                 let mut incoming = vec![(result, normal_end)];
 
-                // Unwind blocks, innermost first. Functions with no
-                // exception exit (only `main`) yield the exception as the
-                // let's value instead.
-                for (unwind, locals) in unwinds.into_iter().rev() {
+                // Unwind blocks, innermost first, each releasing the locals
+                // bound by then. Functions with no exception exit (only
+                // `main`) yield the exception as the let's value instead.
+                for (unwind, bound) in unwinds.into_iter().rev() {
+                    let locals = local_vars[..bound].to_vec();
                     self.emit_unwind(unwind, merge_bb, &mut incoming, |this| {
                         this.release_locals(release_fn, value_ptr_type, &locals)
                     });
@@ -1892,365 +1798,7 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(phi.as_basic_value().into_pointer_value())
             }
 
-            Expr::Letfn { bindings, body } => {
-                // letfn creates local function bindings with mutual recursion support
-                // Strategy:
-                // 1. Save current variable scope
-                // 2. Create function prototypes for all letfn functions (so they can reference each other)
-                // 3. Compile all function bodies
-                // 4. Create function Value* objects and bind to variables
-                // 5. Compile letfn body
-                // 6. Cleanup and restore scope
-
-                // Save current variable scope
-                let saved_vars = self.variables.clone();
-                let saved_recur_ctx = self.current_recur_fn.clone();
-                let saved_loop_context = self.loop_context.clone();
-                let mut local_vars = Vec::new();
-
-                // Step 1: Create function prototypes (declarations)
-                let mut fn_values = Vec::new();
-                for (name, params, rest_param, _body) in bindings {
-                    // Use the same calling convention as defn/fn:
-                    // Value* fn(Value* arg1, ..., Value* rest_vec?, Value* env)
-                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                    let mut param_types: Vec<_> =
-                        params.iter().map(|_| value_ptr_type.into()).collect();
-
-                    if rest_param.is_some() {
-                        param_types.push(value_ptr_type.into());
-                    }
-
-                    // Environment parameter (unused for letfn; kept for ABI consistency)
-                    param_types.push(value_ptr_type.into());
-
-                    let fn_type = value_ptr_type.fn_type(&param_types, false);
-
-                    // Create function with unique name
-                    let fn_name = self.next_generated_name(&format!("letfn_{name}"));
-                    let function = self.add_defined_function(&Self::symbol_name(&fn_name), fn_type);
-
-                    fn_values.push((name.clone(), function, params.clone(), rest_param.clone()));
-                }
-
-                let mut fn_call_frames = Vec::with_capacity(fn_values.len());
-                for (_name, function, params, rest_param) in &fn_values {
-                    fn_call_frames.push(self.create_call_frame_adapter(
-                        *function,
-                        params.len(),
-                        rest_param.is_some(),
-                    )?);
-                }
-
-                // `letfn` functions are closures just like anonymous `fn`s:
-                // they may refer to bindings from the enclosing lexical
-                // scope. Use one shared, stable capture layout for every
-                // function in the group so mutual recursive calls can pass
-                // their received environment straight through unchanged.
-                let mut letfn_free_vars = Vec::new();
-                let mut letfn_free_seen = HashSet::new();
-                let letfn_names: HashSet<String> = bindings
-                    .iter()
-                    .map(|(name, _, _, _)| name.clone())
-                    .collect();
-                for (_name, params, rest_param, fn_body) in bindings {
-                    let mut bound = letfn_names.clone();
-                    for pattern in params {
-                        for name in Self::collect_pattern_names(pattern) {
-                            bound.insert(name);
-                        }
-                    }
-                    if let Some(rest_name) = rest_param {
-                        bound.insert(rest_name.clone());
-                    }
-                    self.collect_free_vars(
-                        fn_body,
-                        &mut letfn_free_vars,
-                        &mut letfn_free_seen,
-                        &bound,
-                    );
-                }
-                let letfn_env_size = self
-                    .context
-                    .i32_type()
-                    .const_int(letfn_free_vars.len() as u64, false);
-
-                // Step 2: Compile function bodies
-                for (i, (_name, function, params, rest_param)) in fn_values.iter().enumerate() {
-                    let (_fn_name, _fn_params, _fn_rest, fn_body) = &bindings[i];
-
-                    // Create entry block for function
-                    let entry_block = self.context.append_basic_block(*function, "entry");
-                    let saved_block = self.builder.get_insert_block();
-                    self.builder.position_at_end(entry_block);
-
-                    // Compile in an isolated function scope. The previous
-                    // implementation copied `saved_vars` here, which let an
-                    // LLVM instruction from the enclosing function leak into
-                    // this function whenever a letfn body referenced an outer
-                    // local. Captures must instead be unpacked from `env`.
-                    let saved_fn_vars = self.variables.clone();
-                    self.variables.clear();
-
-                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                    let env_param_index = params.len() + if rest_param.is_some() { 1 } else { 0 };
-                    let env_param = function
-                        .get_nth_param(env_param_index as u32)
-                        .unwrap()
-                        .into_pointer_value();
-
-                    for (capture_index, capture_name) in letfn_free_vars.iter().enumerate() {
-                        let offset = self
-                            .context
-                            .i64_type()
-                            .const_int(capture_index as u64, false);
-                        let capture_ptr = unsafe {
-                            self.builder
-                                .build_gep(
-                                    value_ptr_type,
-                                    env_param,
-                                    &[offset],
-                                    &format!("letfn_env_{}", capture_name),
-                                )
-                                .unwrap()
-                        };
-                        let capture_value = self
-                            .builder
-                            .build_load(
-                                value_ptr_type,
-                                capture_ptr,
-                                &format!("letfn_load_{}", capture_name),
-                            )
-                            .unwrap()
-                            .into_pointer_value();
-                        let capture_alloca = self.create_entry_block_alloca(capture_name);
-                        self.builder.build_store(capture_alloca, capture_value).unwrap();
-                        self.variables.insert(capture_name.clone(), capture_alloca);
-                    }
-
-                    // Make all letfn functions visible to each other during compilation
-                    // Create function Value* objects for each letfn function
-                    let clorus_make_fn = self
-                        .module
-                        .get_function("clorus_function_new_call_frame")
-                        .ok_or("clorus_function_new_call_frame not declared")?;
-
-                    for (fn_index, (letfn_name, _letfn_fn, letfn_params, letfn_rest)) in
-                        fn_values.iter().enumerate()
-                    {
-                        let runtime_arity =
-                            Self::runtime_arity(letfn_params.len(), letfn_rest.is_some());
-                        let arity_val = self
-                            .context
-                            .i32_type()
-                            .const_int(runtime_arity as u64, true);
-
-                        // Cast function pointer to *const u8
-                        let fn_ptr = fn_call_frames[fn_index].as_global_value().as_pointer_value();
-
-                        // Create function Value*
-                        // Every member shares the current function's capture
-                        // layout, including recursive/mutual calls.
-                        let fn_value = self
-                            .builder
-                            .build_call(
-                                clorus_make_fn,
-                                &[
-                                    fn_ptr.into(),
-                                    arity_val.into(),
-                                    env_param.into(),
-                                    letfn_env_size.into(),
-                                ],
-                                &format!("make_{}", letfn_name),
-                            )
-                            .unwrap()
-                            .try_as_basic_value()
-                            .left()
-                            .unwrap()
-                            .into_pointer_value();
-
-                        // Bind to variable so it's accessible during compilation
-                        let alloca = self.create_entry_block_alloca(letfn_name);
-                        self.builder.build_store(alloca, fn_value).unwrap();
-                        self.variables.insert(letfn_name.clone(), alloca);
-                    }
-
-                    // Bind fixed parameters to allocas with destructuring.
-                    // Guaranteed-TCO path: see setup_fn_recur_loop's doc comment.
-                    self.loop_context = None;
-                    let (phi_values, rest_phi_value) = self.setup_fn_recur_loop(
-                        *function,
-                        entry_block,
-                        params.len(),
-                        rest_param.is_some(),
-                    );
-                    for (pattern, phi_val) in params.iter().zip(phi_values.iter()) {
-                        self.destructure_pattern(pattern, *phi_val)?;
-                    }
-
-                    // Handle rest parameter if present
-                    if let Some(rest_name) = rest_param {
-                        let rest_vec = rest_phi_value.expect("rest_phi_value set when rest_param is Some");
-                        let alloca = self.create_entry_block_alloca(rest_name);
-                        self.builder.build_store(alloca, rest_vec).unwrap();
-                        self.variables.insert(rest_name.clone(), alloca);
-                    }
-
-                    // Compile function body
-                    self.current_recur_fn = Some(RecurFnContext {
-                        name: _fn_name.clone(),
-                        fixed_param_count: params.len(),
-                        has_rest_param: rest_param.is_some(),
-                    });
-                    let result = self.compile_expr(fn_body)?;
-                    self.current_recur_fn = saved_recur_ctx.clone();
-                    self.loop_context = saved_loop_context.clone();
-                    self.retain_if_bare_symbol_alias(fn_body, result)?;
-
-                    // Return the result
-                    self.builder.build_return(Some(&result)).unwrap();
-
-                    // Restore variables and block
-                    self.variables = saved_fn_vars;
-                    if let Some(block) = saved_block {
-                        self.builder.position_at_end(block);
-                    }
-                }
-
-                // Step 3: In the outer scope, create function Value* objects and bind to variables
-                let clorus_make_fn = self
-                    .module
-                    .get_function("clorus_function_new_call_frame")
-                    .ok_or("clorus_function_new_call_frame not declared")?;
-
-                // Materialize the shared capture environment once in the
-                // enclosing function. `clorus_function_new_call_frame` copies
-                // and retains these values into each FunctionData object, so
-                // the temporary LLVM alloca does not escape.
-                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                let outer_env_ptr = if letfn_free_vars.is_empty() {
-                    self.context.ptr_type(AddressSpace::default())
-                        .const_null()
-                } else {
-                    let env_array_type = value_ptr_type.array_type(letfn_free_vars.len() as u32);
-                    let env_array = self.builder.build_alloca(env_array_type, "letfn_env_array").unwrap();
-                    for (capture_index, capture_name) in letfn_free_vars.iter().enumerate() {
-                        let capture_value = if let Some(capture_ptr) = saved_vars.get(capture_name) {
-                            self.builder
-                                .build_load(value_ptr_type, *capture_ptr, capture_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else if let Some(capture_ptr) = self.parameter_context.get(capture_name) {
-                            self.builder
-                                .build_load(value_ptr_type, *capture_ptr, capture_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else if let Some(global) = self.globals.get(capture_name, &self.module) {
-                            self.builder
-                                .build_load(value_ptr_type, global.as_pointer_value(), capture_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else {
-                            return Err(format!("Captured letfn variable not found: {}", capture_name));
-                        };
-                        let env_slot = unsafe {
-                            self.builder
-                                .build_gep(
-                                    env_array_type,
-                                    env_array,
-                                    &[
-                                        self.context.i32_type().const_zero(),
-                                        self.context.i32_type().const_int(capture_index as u64, false),
-                                    ],
-                                    &format!("letfn_env_slot_{}", capture_name),
-                                )
-                                .unwrap()
-                        };
-                        self.builder.build_store(env_slot, capture_value).unwrap();
-                    }
-                    self.builder
-                        .build_pointer_cast(
-                            env_array,
-                            self.context.ptr_type(AddressSpace::default()),
-                            "letfn_env_ptr",
-                        )
-                        .unwrap()
-                };
-
-                for (fn_index, (name, _function, params, rest_param)) in fn_values.iter().enumerate() {
-                    let runtime_arity = Self::runtime_arity(params.len(), rest_param.is_some());
-                    let arity_val = self
-                        .context
-                        .i32_type()
-                        .const_int(runtime_arity as u64, true);
-
-                    // Function pointer
-                    let fn_ptr = fn_call_frames[fn_index].as_global_value().as_pointer_value();
-
-                    // Create function Value*
-                    // All letfn members receive the identical capture layout.
-                    let fn_value = self
-                        .builder
-                        .build_call(
-                            clorus_make_fn,
-                                &[
-                                    fn_ptr.into(),
-                                    arity_val.into(),
-                                    outer_env_ptr.into(),
-                                    letfn_env_size.into(),
-                                ],
-                            &format!("make_{}", name),
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Bind to variable
-                    let alloca = self.create_entry_block_alloca(name);
-                    self.builder.build_store(alloca, fn_value).unwrap();
-                    self.variables.insert(name.clone(), alloca);
-                    local_vars.push((name.clone(), alloca));
-                }
-
-                // Step 4: Compile letfn body
-                let result = self.compile_expr(body)?;
-
-                // Step 5: Cleanup
-                let retain_fn = self
-                    .module
-                    .get_function("clorus_retain")
-                    .ok_or("clorus_retain not declared")?;
-                self.builder
-                    .build_call(retain_fn, &[result.into()], "retain_result")
-                    .unwrap();
-
-                // Release local variables
-                let release_fn = self
-                    .module
-                    .get_function("clorus_release")
-                    .ok_or("clorus_release not declared")?;
-
-                for (var_name, var_ptr) in &local_vars {
-                    let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                    let val = self
-                        .builder
-                        .build_load(value_ptr_type, *var_ptr, &format!("{}_cleanup", var_name))
-                        .unwrap()
-                        .into_pointer_value();
-
-                    self.builder
-                        .build_call(release_fn, &[val.into()], &format!("release_{}", var_name))
-                        .unwrap();
-                }
-
-                // Restore scope
-                self.variables = saved_vars;
-                self.current_recur_fn = saved_recur_ctx;
-
-                Ok(result)
-            }
+            Expr::Letfn { bindings, body } => self.compile_letfn(bindings, body),
 
             Expr::Def {
                 name,
@@ -2328,153 +1876,15 @@ impl<'ctx> CodeGen<'ctx> {
                 // Add function to table (for potential recursive calls)
                 self.functions.insert(lambda_name.clone(), function);
 
-                // Save current state
-                let saved_vars = self.variables.clone();
-                let saved_block = self.builder.get_insert_block();
-
-                // Create entry block for the lambda
-                let entry = self.context.append_basic_block(function, "entry");
-                self.builder.position_at_end(entry);
-
-                // Clear variables for function scope
-                self.variables.clear();
-
-                // Bind fixed parameters to allocas (parameters are Value*)
-                // Support destructuring in function parameters
-                for (i, param_pattern) in params.iter().enumerate() {
-                    let param_val = function
-                        .get_nth_param(i as u32)
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // Destructure parameter pattern
-                    self.destructure_pattern(param_pattern, param_val)?;
-                }
-
-                // Handle rest parameter if present
-                if let Some(rest_name) = rest_param {
-                    let rest_vec = function
-                        .get_nth_param(params.len() as u32)
-                        .unwrap()
-                        .into_pointer_value();
-                    let rest_alloca = self.create_entry_block_alloca(rest_name);
-                    self.builder.build_store(rest_alloca, rest_vec).unwrap();
-                    self.variables.insert(rest_name.clone(), rest_alloca);
-                }
-
-                // Unpack captured variables from environment (LAST parameter)
-                if !free_vars.is_empty() {
-                    let env_param_index = params.len() + if rest_param.is_some() { 1 } else { 0 };
-                    let env_param = function
-                        .get_nth_param(env_param_index as u32)
-                        .unwrap()
-                        .into_pointer_value();
-
-                    for (i, var_name) in free_vars.iter().enumerate() {
-                        // Each captured variable is a *mut Value in the environment
-                        // Environment is passed as a *mut Value pointing to the first element
-                        // We need to offset by i to get to the i-th captured variable
-
-                        let offset = self.context.i64_type().const_int(i as u64, false);
-                        let var_ptr = unsafe {
-                            self.builder
-                                .build_gep(
-                                    value_ptr_type,
-                                    env_param,
-                                    &[offset],
-                                    &format!("env_{}", var_name),
-                                )
-                                .unwrap()
-                        };
-
-                        // Load the value from environment
-                        let var_value = self
-                            .builder
-                            .build_load(value_ptr_type, var_ptr, &format!("load_{}", var_name))
-                            .unwrap()
-                            .into_pointer_value();
-
-                        // Store in local variable
-                        let alloca = self.create_entry_block_alloca(var_name);
-                        self.builder.build_store(alloca, var_value).unwrap();
-                        self.variables.insert(var_name.clone(), alloca);
-                    }
-                }
-
-                // Compile function body (returns Value*)
-                let saved_recur_ctx = self.current_recur_fn.clone();
-                self.current_recur_fn = None;
-                let result = self.compile_expr(body)?;
-                self.current_recur_fn = saved_recur_ctx;
-                self.builder.build_return(Some(&result)).unwrap();
-
-                // Restore previous state
-                self.variables = saved_vars.clone();
-                if let Some(block) = saved_block {
-                    self.builder.position_at_end(block);
-                }
-
-                // Build environment array with captured values
-                let env_ptr = if !free_vars.is_empty() {
-                    // Allocate array for environment: [*mut Value; free_vars.len()]
-                    let env_array_type = value_ptr_type.array_type(free_vars.len() as u32);
-                    let env_array = self
-                        .builder
-                        .build_alloca(env_array_type, "env_array")
-                        .unwrap();
-
-                    for (i, var_name) in free_vars.iter().enumerate() {
-                        // Get the value from current scope (check saved_vars, parameter_context, then globals)
-                        let var_value = if let Some(var_ptr) = saved_vars.get(var_name) {
-                            self.builder
-                                .build_load(value_ptr_type, *var_ptr, var_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else if let Some(param_ptr) = self.parameter_context.get(var_name) {
-                            // Check parameter context for captured defn parameters
-                            self.builder
-                                .build_load(value_ptr_type, *param_ptr, var_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else if let Some(global) = self.globals.get(var_name, &self.module) {
-                            self.builder
-                                .build_load(value_ptr_type, global.as_pointer_value(), var_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else {
-                            return Err(format!("Captured variable not found: {}", var_name));
-                        };
-
-                        // Store in environment array
-                        let elem_ptr = unsafe {
-                            self.builder
-                                .build_gep(
-                                    env_array_type,
-                                    env_array,
-                                    &[
-                                        self.context.i32_type().const_zero(),
-                                        self.context.i32_type().const_int(i as u64, false),
-                                    ],
-                                    &format!("env_elem_{}", i),
-                                )
-                                .unwrap()
-                        };
-                        self.builder.build_store(elem_ptr, var_value).unwrap();
-                    }
-
-                    // Cast to *const *mut Value
-                    self.builder
-                        .build_pointer_cast(
-                            env_array,
-                            self.context.ptr_type(AddressSpace::default()),
-                            "env_ptr",
-                        )
-                        .unwrap()
-                } else {
-                    // No captures - pass null
-                    self.context.ptr_type(AddressSpace::default())
-                        .const_null()
-                };
+                self.compile_function_body(
+                    function,
+                    bodies::Arity { params, rest_param: rest_param.as_ref(), body },
+                    |this, env| {
+                        this.bind_captures(env, &free_vars);
+                        Ok(Vec::new())
+                    },
+                )?;
+                let env_ptr = self.capture_environment(&free_vars)?;
 
                 // Create a proper Function value using clorus_function_new
                 // clorus_function_new(func_ptr: *const u8, arity: i32, env: *const *mut Value, env_size: u32) -> *mut Value
@@ -2570,85 +1980,14 @@ impl<'ctx> CodeGen<'ctx> {
                         arity.rest_param.is_some(),
                     )?;
 
-                    // Save current state
-                    let saved_vars = self.variables.clone();
-                    let saved_block = self.builder.get_insert_block();
-
-                    // Create entry block
-                    let entry = self.context.append_basic_block(function, "entry");
-                    self.builder.position_at_end(entry);
-
-                    // Clear variables
-                    self.variables.clear();
-
-                    // Bind parameters with destructuring support
-                    for (i, param_pattern) in arity.params.iter().enumerate() {
-                        let param_val = function
-                            .get_nth_param(i as u32)
-                            .unwrap()
-                            .into_pointer_value();
-
-                        self.destructure_pattern(param_pattern, param_val)?;
-                    }
-
-                    // Handle rest parameter if present
-                    if let Some(rest_name) = &arity.rest_param {
-                        let rest_vec = function
-                            .get_nth_param(arity.params.len() as u32)
-                            .unwrap()
-                            .into_pointer_value();
-                        let rest_alloca = self.create_entry_block_alloca(rest_name);
-                        self.builder.build_store(rest_alloca, rest_vec).unwrap();
-                        self.variables.insert(rest_name.clone(), rest_alloca);
-                    }
-
-                    // Unpack captured variables from environment (LAST parameter)
-                    if !free_vars.is_empty() {
-                        let env_param_index =
-                            arity.params.len() + if arity.rest_param.is_some() { 1 } else { 0 };
-                        let env_param = function
-                            .get_nth_param(env_param_index as u32)
-                            .unwrap()
-                            .into_pointer_value();
-
-                        for (i, var_name) in free_vars.iter().enumerate() {
-                            // Each captured variable is a *mut Value in the environment
-                            // Environment is passed as a *mut Value pointing to the first element
-                            let offset = self.context.i64_type().const_int(i as u64, false);
-                            let var_ptr = unsafe {
-                                self.builder
-                                    .build_gep(
-                                        value_ptr_type,
-                                        env_param,
-                                        &[offset],
-                                        &format!("env_{}", var_name),
-                                    )
-                                    .unwrap()
-                            };
-
-                            // Load the captured value
-                            let captured_val = self
-                                .builder
-                                .build_load(value_ptr_type, var_ptr, &format!("load_{}", var_name))
-                                .unwrap()
-                                .into_pointer_value();
-
-                            // Create alloca and store the captured value
-                            let alloca = self.create_entry_block_alloca(var_name);
-                            self.builder.build_store(alloca, captured_val).unwrap();
-                            self.variables.insert(var_name.clone(), alloca);
-                        }
-                    }
-
-                    // Compile body
-                    let result = self.compile_expr(&arity.body)?;
-                    self.builder.build_return(Some(&result)).unwrap();
-
-                    // Restore state
-                    self.variables = saved_vars.clone();
-                    if let Some(block) = saved_block {
-                        self.builder.position_at_end(block);
-                    }
+                    self.compile_function_body(
+                        function,
+                        bodies::Arity { params: &arity.params, rest_param: arity.rest_param.as_ref(), body: &arity.body },
+                        |this, env| {
+                            this.bind_captures(env, &free_vars);
+                            Ok(Vec::new())
+                        },
+                    )?;
 
                     // Store function with its arity
                     let arity_count =
@@ -2656,68 +1995,7 @@ impl<'ctx> CodeGen<'ctx> {
                     arity_functions.push((arity_count, function, call_frame));
                 }
 
-                // Now create the multi-arity closure value with captured environment
-                // Build environment array with captured values (similar to single-arity Fn)
-                let env_ptr = if !free_vars.is_empty() {
-                    // Allocate array for environment: [*mut Value; free_vars.len()]
-                    let env_array_type = value_ptr_type.array_type(free_vars.len() as u32);
-                    let env_array = self
-                        .builder
-                        .build_alloca(env_array_type, "env_array")
-                        .unwrap();
-
-                    for (i, var_name) in free_vars.iter().enumerate() {
-                        // Get the value from current scope (check variables, parameter_context, then globals)
-                        let var_value = if let Some(var_ptr) = self.variables.get(var_name) {
-                            self.builder
-                                .build_load(value_ptr_type, *var_ptr, var_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else if let Some(param_ptr) = self.parameter_context.get(var_name) {
-                            // Check parameter context for captured defn parameters
-                            self.builder
-                                .build_load(value_ptr_type, *param_ptr, var_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else if let Some(global) = self.globals.get(var_name, &self.module) {
-                            self.builder
-                                .build_load(value_ptr_type, global.as_pointer_value(), var_name)
-                                .unwrap()
-                                .into_pointer_value()
-                        } else {
-                            return Err(format!("Captured variable not found: {}", var_name));
-                        };
-
-                        // Store in environment array
-                        let elem_ptr = unsafe {
-                            self.builder
-                                .build_gep(
-                                    env_array_type,
-                                    env_array,
-                                    &[
-                                        self.context.i32_type().const_zero(),
-                                        self.context.i32_type().const_int(i as u64, false),
-                                    ],
-                                    &format!("env_elem_{}", i),
-                                )
-                                .unwrap()
-                        };
-                        self.builder.build_store(elem_ptr, var_value).unwrap();
-                    }
-
-                    // Cast to *const *mut Value
-                    self.builder
-                        .build_pointer_cast(
-                            env_array,
-                            self.context.ptr_type(AddressSpace::default()),
-                            "env_ptr",
-                        )
-                        .unwrap()
-                } else {
-                    // No captures - pass null
-                    self.context.ptr_type(AddressSpace::default())
-                        .const_null()
-                };
+                let env_ptr = self.capture_environment(&free_vars)?;
 
                 // Create ArityVariant array
                 // struct ArityVariant { arity: i32, func_ptr: *const u8 }
@@ -2727,10 +2005,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .struct_type(&[i32_type.into(), value_ptr_type.into()], false);
                 let arity_variants_array_type =
                     arity_variant_type.array_type(arity_functions.len() as u32);
-                let arity_variants_array = self
-                    .builder
-                    .build_alloca(arity_variants_array_type, "arity_variants")
-                    .unwrap();
+                let arity_variants_array = self.entry_alloca(arity_variants_array_type, "arity_variants");
 
                 for (i, (arity_count, _function, call_frame)) in arity_functions.iter().enumerate() {
                     // Create ArityVariant struct: { arity: i32, func_ptr: *const u8 }
@@ -2822,7 +2097,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .split_last()
                     .ok_or("do expression cannot be empty")?;
                 for statement in statements {
-                    self.compile_expr(statement)?;
+                    self.compile_discarded(statement)?;
                 }
                 self.compile_expr(last)
             }
@@ -2939,218 +2214,9 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(result_phi.as_basic_value().into_pointer_value())
             }
 
-            Expr::Loop { bindings, body } => {
-                // Compile loop with tail-call optimization using LLVM basic blocks and phi nodes
-                // CRITICAL FIX: Use phi nodes to properly update loop parameters on recur
-                //
-                // Strategy:
-                // 1. Compile initial values in pre-loop block
-                // 2. Branch to loop_start
-                // 3. At loop_start: Create phi nodes for each binding
-                // 4. Store phi values into allocas (so body can read them normally)
-                // 5. Compile body reading from allocas
-                // 6. On recur: Load from allocas, add to phi nodes, branch back
-                // This ensures loop parameters update via phi nodes between iterations
+            Expr::Loop { bindings, body } => self.compile_loop(bindings, body),
 
-                let current_fn = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|b| b.get_parent())
-                    .ok_or("Loop must be inside a function")?;
-
-                // Create basic blocks
-                let loop_start = self.context.append_basic_block(current_fn, "loop_start");
-                let loop_end = self.context.append_basic_block(current_fn, "loop_end");
-
-                // Save current loop context (for nested loops)
-                let saved_loop_context = self.loop_context.clone();
-
-                // A loop phi carries one *source binding value*, not one
-                // destructured local.  For example, `[x y]` is a single loop
-                // binding and `(recur [next-x next-y])` must provide one new
-                // value.  Keep internal names only for recurrence arity and
-                // destructure each phi after it is selected for an iteration.
-                let binding_names: Vec<String> = (0..bindings.len())
-                    .map(|index| format!("loop_binding_{}", index))
-                    .collect();
-
-                // Compile initial values IN PRE-LOOP BLOCK
-                let mut init_values = Vec::new();
-                for (_pattern, init_expr) in bindings {
-                    let val = self.compile_expr(init_expr)?;
-                    init_values.push(val);
-                }
-
-                // Branch from pre-loop to loop_start. The predecessor is the
-                // block the init values finished in, not the one the loop
-                // started in: init expressions may themselves branch.
-                let pre_loop_block = self.builder.get_insert_block().unwrap();
-                self.builder.build_unconditional_branch(loop_start).unwrap();
-
-                // Position at loop_start
-                self.builder.position_at_end(loop_start);
-
-                // CREATE PHI NODES for each binding variable
-                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                let mut phi_nodes = Vec::new();
-                for (i, name) in binding_names.iter().enumerate() {
-                    let phi = self
-                        .builder
-                        .build_phi(value_ptr_type, &format!("loop_phi_{}", name))
-                        .unwrap();
-                    phi.add_incoming(&[(&init_values[i], pre_loop_block)]);
-                    phi_nodes.push(phi);
-                }
-
-                // Destructure each current binding value into the iteration's
-                // lexical locals. This uses the same pattern machinery as
-                // `let` and function parameters, so nested vector/map
-                // patterns retain their normal behavior on every recur.
-                let saved_variables = self.variables.clone();
-                for ((pattern, _), phi) in bindings.iter().zip(phi_nodes.iter()) {
-                    let phi_value = phi.as_basic_value().into_pointer_value();
-                    self.destructure_pattern(pattern, phi_value)?;
-                }
-
-                // Set new loop context WITH PHI NODES
-                self.loop_context = Some(LoopContext {
-                    loop_start,
-                    rest_phi: None,
-                    binding_names: binding_names.clone(),
-                    phi_nodes: phi_nodes.clone(),
-                });
-
-                // Compile body (will read from allocas)
-                let result = self.compile_expr(body)?;
-
-                // Restore variables map
-                self.variables = saved_variables;
-
-                // If we reach here (no recur), branch to loop_end with result value
-                // Check if the current block already has a terminator (from recur/return/throw)
-                let result_block = self.builder.get_insert_block().unwrap();
-                let has_terminator = result_block.get_terminator().is_some();
-                if !has_terminator {
-                    self.builder.build_unconditional_branch(loop_end).unwrap();
-                }
-
-                // Position builder at loop_end
-                self.builder.position_at_end(loop_end);
-
-                // Restore previous loop context
-                self.loop_context = saved_loop_context;
-
-                // Create phi node if the loop_end is reachable
-                // If the body always recurses (has terminator), loop_end is unreachable
-                if !has_terminator {
-                    let phi = self
-                        .builder
-                        .build_phi(value_ptr_type, "loop_result")
-                        .unwrap();
-                    phi.add_incoming(&[(&result, result_block)]);
-                    Ok(phi.as_basic_value().into_pointer_value())
-                } else {
-                    // The loop never exits (it always recurs, returns or
-                    // throws); this value is unreachable.
-                    self.nil_value()
-                }
-            }
-
-            Expr::Recur { args } => {
-                // Jump back to the nearest loop with new values
-                // CRITICAL FIX: Add incoming values to phi nodes instead of updating allocas
-                // The phi nodes will carry updated values to the next iteration
-                let Some(loop_ctx) = self.loop_context.clone() else {
-                    // Function recur fallback: when inside a named function body and no loop
-                    // context is active, compile recur as a self tail call.
-                    let recur_ctx = self
-                        .current_recur_fn
-                        .clone()
-                        .ok_or("recur can only be used inside a loop")?;
-
-                    if !recur_ctx.has_rest_param && args.len() != recur_ctx.fixed_param_count {
-                        return Err(format!(
-                            "recur argument count mismatch: expected {}, got {}",
-                            recur_ctx.fixed_param_count,
-                            args.len()
-                        ));
-                    }
-                    if recur_ctx.has_rest_param && args.len() < recur_ctx.fixed_param_count {
-                        return Err(format!(
-                            "recur argument count mismatch: expected at least {}, got {}",
-                            recur_ctx.fixed_param_count,
-                            args.len()
-                        ));
-                    }
-
-                    let recur_call = Expr::Call {
-                        func: recur_ctx.name,
-                        args: args.clone(),
-                    };
-                    return self.compile_expr(&recur_call);
-                };
-
-                let fixed_count = loop_ctx.binding_names.len();
-
-                // Check that arg count matches: exact match for a real loop
-                // form, or at least the fixed count for a variadic function's
-                // implicit loop (extras get packed into the rest vector,
-                // same convention the old self-call fallback used).
-                if loop_ctx.rest_phi.is_none() {
-                    if args.len() != fixed_count {
-                        return Err(format!(
-                            "recur argument count mismatch: expected {}, got {}",
-                            fixed_count,
-                            args.len()
-                        ));
-                    }
-                } else if args.len() != fixed_count + 1 {
-                    // As Clojure: in a variadic function, recur supplies the
-                    // rest parameter itself (a seq or nil), not its elements.
-                    return Err(format!(
-                        "Mismatched argument count to recur, expected: {} args, got: {}",
-                        fixed_count + 1,
-                        args.len()
-                    ));
-                }
-
-                // Evaluate all new values first (before any phi updates)
-                let mut new_values = Vec::new();
-                for arg in args {
-                    new_values.push(self.compile_expr(arg)?);
-                }
-
-                // Get current block (recur source block)
-                let current_block = self.builder.get_insert_block().unwrap();
-
-                // ADD INCOMING VALUES TO PHI NODES
-                // This is the key fix - phi nodes properly merge control flow
-                for (i, phi) in loop_ctx.phi_nodes.iter().enumerate() {
-                    phi.add_incoming(&[(&new_values[i], current_block)]);
-                }
-
-                // The last recur argument is the rest parameter's new value.
-                if let Some(rest_phi) = loop_ctx.rest_phi {
-                    rest_phi.add_incoming(&[(&new_values[fixed_count], current_block)]);
-                }
-
-                // Branch back to loop start
-                // When execution returns to loop_start, phi nodes will have the new values
-                self.builder
-                    .build_unconditional_branch(loop_ctx.loop_start)
-                    .unwrap();
-
-                // Position builder after the branch (unreachable code, but required)
-                let current_fn = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|b| b.get_parent())
-                    .ok_or("recur must be inside a function")?;
-                let unreachable_block = self.context.append_basic_block(current_fn, "after_recur");
-                self.builder.position_at_end(unreachable_block);
-
-                self.nil_value()
-            }
+            Expr::Recur { args } => self.compile_recur(args),
 
             Expr::Defmacro { .. } => {
                 // A macro definition is compile-time only: its value is nil.
@@ -3368,6 +2434,11 @@ impl<'ctx> CodeGen<'ctx> {
                             .unwrap();
 
                         self.builder.position_at_end(handler_bb);
+                        // The handler consumes the exception: it holds it
+                        // (and so the payload it binds) until it is done,
+                        // or until it raises.
+                        let caught = self.temporaries.len();
+                        self.hold_temporary(body_result);
                         let catch_saved_vars = self.variables.clone();
                         let catch_alloca = self.create_entry_block_alloca(&catch_clause.binding);
                         self.builder.build_store(catch_alloca, payload).unwrap();
@@ -3375,6 +2446,12 @@ impl<'ctx> CodeGen<'ctx> {
                             .insert(catch_clause.binding.clone(), catch_alloca);
 
                         let handler_value = self.compile_expr(&catch_clause.handler)?;
+                        if self.builder.get_insert_block().is_some_and(|b| b.get_terminator().is_none()) {
+                            self.retain_if_bare_symbol_alias(&catch_clause.handler, handler_value)?;
+                            self.release_arguments(caught)?;
+                        } else {
+                            self.temporaries.truncate(caught);
+                        }
                         self.variables = catch_saved_vars;
 
                         let handler_end = self.builder.get_insert_block().unwrap();
@@ -3411,7 +2488,7 @@ impl<'ctx> CodeGen<'ctx> {
                     let merge_bb = self.context.append_basic_block(function, "try_finally_merge");
                     let mut incoming = Vec::new();
 
-                    self.compile_expr(finally_expr)?;
+                    self.compile_discarded(finally_expr)?;
                     if let Some(end) = self.builder.get_insert_block().filter(|b| b.get_terminator().is_none()) {
                         self.builder.build_unconditional_branch(merge_bb).unwrap();
                         incoming.push((result_value, end));
@@ -3423,7 +2500,7 @@ impl<'ctx> CodeGen<'ctx> {
                         .build_load(value_ptr_type, raised.slot, "try_raised")
                         .unwrap()
                         .into_pointer_value();
-                    self.compile_expr(finally_expr)?;
+                    self.compile_discarded(finally_expr)?;
                     if let Some(end) = self.builder.get_insert_block().filter(|b| b.get_terminator().is_none()) {
                         self.builder.build_unconditional_branch(merge_bb).unwrap();
                         incoming.push((exception, end));
@@ -3444,8 +2521,11 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             Expr::Throw { expr } => {
-                // throw returns a language-level exception wrapper that propagates through expressions.
-                let payload = self.compile_expr(expr)?;
+                // throw returns a language-level exception wrapper that
+                // propagates through expressions. The wrapper takes its own
+                // reference to the payload.
+                let mark = self.temporaries.len();
+                let payload = self.compile_argument(expr)?;
                 let wrap_fn = self
                     .module
                     .get_function("clorus_value_exception")
@@ -3458,6 +2538,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .left()
                     .unwrap()
                     .into_pointer_value();
+                self.release_arguments(mark)?;
                 Ok(wrapped)
             }
 
@@ -3540,98 +2621,13 @@ impl<'ctx> CodeGen<'ctx> {
                             }
                         };
 
-                        if let Some(function) = self.functions.get(&mangled_name, &self.module) {
-                            // Found a Clorus function under this qualified name. Compile
-                            // args, then pick the exact arity variant instead of always
-                            // calling through `function` as-is: multi-arity functions
-                            // register their LAST-declared arity clause under this base
-                            // mangled_name (see compile_defn_multi_expr), which usually
-                            // has a different fixed-param/rest-param shape than whatever
-                            // arity this call site actually needs. Blindly calling
-                            // through that mismatched signature silently reads
-                            // garbage/uninitialized values for any parameter beyond what
-                            // was actually passed, rather than erroring -- this mirrors
-                            // the arity-variant selection and rest-vector shaping the
-                            // unqualified call path below already does.
-                            let function = function.clone();
-                            let mut arg_values = Vec::new();
-                            for arg in args {
-                                arg_values.push(self.compile_expr(arg)?);
-                            }
-
-                            let arity_variant =
-                                format!("{}_arity_{}", mangled_name, arg_values.len());
-                            let (resolved_name, resolved_function) =
-                                if let Some(f) = self.functions.get(&arity_variant, &self.module) {
-                                    (arity_variant, f)
-                                } else if let Some(variadic_name) = self
-                                    .find_variadic_arity_variant(&mangled_name, arg_values.len())
-                                {
-                                    let f = self.functions.get(&variadic_name, &self.module).ok_or_else(|| {
-                                        format!(
-                                            "Undefined variadic function variant: {} for call {}",
-                                            variadic_name, func
-                                        )
-                                    })?;
-                                    (variadic_name, f)
-                                } else {
-                                    (mangled_name.clone(), function)
-                                };
-
-                            if let Some((fixed_params, has_rest)) =
-                                self.function_signatures.get(&resolved_name).copied()
-                            {
-                                if has_rest {
-                                    if arg_values.len() < fixed_params {
-                                        return Err(format!(
-                                            "Arity mismatch: function '{}' expects at least {} argument(s), got {}",
-                                            resolved_name,
-                                            fixed_params,
-                                            arg_values.len()
-                                        ));
-                                    }
-
-                                    let fixed_args: Vec<_> =
-                                        arg_values.iter().take(fixed_params).cloned().collect();
-                                    let rest_args: Vec<_> =
-                                        arg_values.iter().skip(fixed_params).copied().collect();
-                                    let rest_vec = self.build_rest_args(&rest_args)?;
-
-                                    arg_values.clear();
-                                    for arg in fixed_args {
-                                        arg_values.push(arg);
-                                    }
-                                    arg_values.push(rest_vec);
-                                } else if arg_values.len() != fixed_params {
-                                    return Err(format!(
-                                        "Arity mismatch: function '{}' expects {}, got {}",
-                                        resolved_name,
-                                        fixed_params,
-                                        arg_values.len()
-                                    ));
-                                }
-                            }
-
-                            // All Clorus functions take an environment parameter as the last argument
-                            // For direct calls, pass NULL (no captured environment)
-                            let i8_ptr_type =
-                                self.context.ptr_type(AddressSpace::default());
-                            let null_env = i8_ptr_type.const_null();
-                            arg_values.push(null_env);
-
-                            let metadata_args: Vec<BasicMetadataValueEnum> =
-                                arg_values.iter().map(|v| (*v).into()).collect();
-
-                            let call_result = self
-                                .builder
-                                .build_call(resolved_function, &metadata_args, "call")
-                                .unwrap();
-
-                            return Ok(call_result
-                                .try_as_basic_value()
-                                .left()
-                                .unwrap()
-                                .into_pointer_value());
+                        if self.functions.contains_key(&mangled_name) {
+                            let mark = self.temporaries.len();
+                            let arg_values = self.compile_arguments(args)?;
+                            let (resolved_name, function) = self
+                                .resolve_static_function(&mangled_name, arg_values.len())?
+                                .ok_or_else(|| format!("Undefined function: {func}"))?;
+                            return self.compile_static_call(mark, &resolved_name, function, arg_values);
                         }
 
                         // Not a Clorus function - try Rust FFI libraries
@@ -3710,12 +2706,9 @@ impl<'ctx> CodeGen<'ctx> {
 
                             // Now call it like a normal Clorus function
                             if let Some(function) = self.module.get_function(&mangled_name) {
+                                let mark = self.temporaries.len();
                                 let mut arg_values: Vec<inkwell::values::BasicMetadataValueEnum> =
-                                    Vec::new();
-                                for arg in args {
-                                    let val = self.compile_expr(arg)?;
-                                    arg_values.push(val.into());
-                                }
+                                    self.compile_arguments(args)?.into_iter().map(Into::into).collect();
 
                                 // Add NULL environment (no captured variables for .clip functions)
                                 let null_env = i8_ptr_type.const_null();
@@ -3725,6 +2718,7 @@ impl<'ctx> CodeGen<'ctx> {
                                     .builder
                                     .build_call(function, &arg_values, "call")
                                     .unwrap();
+                                self.release_arguments(mark)?;
 
                                 return Ok(call_result
                                     .try_as_basic_value()
@@ -3738,8 +2732,9 @@ impl<'ctx> CodeGen<'ctx> {
                     // A qualified var holding a value rather than a defn -- a
                     // MultiFn, a function stored with def, a callable
                     // collection -- is called through the value.
-                    if let Ok(value) = self.compile_expr(&Expr::Symbol(func.clone())) {
-                        return self.compile_function_value_call(value, args, "qualified_value_call");
+                    let mark = self.temporaries.len();
+                    if let Ok(value) = self.compile_argument(&Expr::Symbol(func.clone())) {
+                        return self.compile_function_value_call(mark, value, args, "qualified_value_call");
                     }
                     return Err(format!(
                         "Unknown function: {}. Did you (use rust.{})?",
@@ -3778,7 +2773,10 @@ impl<'ctx> CodeGen<'ctx> {
                         .unwrap()
                         .into_pointer_value();
 
-                    return self.compile_function_value_call(func_val, args, "dynamic_call");
+                    // The deref retains the callee.
+                    let mark = self.temporaries.len();
+                    self.hold_temporary(func_val);
+                    return self.compile_function_value_call(mark, func_val, args, "dynamic_call");
                 }
 
                 // A local defn in the current namespace must shadow a
@@ -3865,19 +2863,20 @@ impl<'ctx> CodeGen<'ctx> {
                             .unwrap()
                             .into_pointer_value();
 
-                        return self.compile_function_value_call(func_val, args, "global_dynamic_call");
+                        // The deref retains the callee.
+                        let mark = self.temporaries.len();
+                        self.hold_temporary(func_val);
+                        return self.compile_function_value_call(mark, func_val, args, "global_dynamic_call");
                     }
                 }
 
                 // Look up the function (clone to avoid borrow issues)
                 // Try the resolved name first, then fall back to simple name
                 // For multi-arity functions, try to find the specific arity variant
+                let mark = self.temporaries.len();
                 let function = {
                     // Compile arguments first to know the count
-                    let mut arg_values = Vec::new();
-                    for arg in args {
-                        arg_values.push(self.compile_expr(arg)?);
-                    }
+                    let arg_values = self.compile_arguments(args)?;
 
                     // Resolve each candidate name completely, in priority
                     // order -- this namespace's own definition, then the
@@ -3903,76 +2902,8 @@ impl<'ctx> CodeGen<'ctx> {
                     (resolved_name, f, arg_values)
                 };
 
-                let (resolved_name, function, mut arg_values) = function;
-
-                // Shape direct-call args for variadic functions:
-                // fixed args + collected rest vector + env
-                //
-                // IMPORTANT: the signature lookup below must use the resolved lookup key
-                // above, not function.get_name(). If this call's callee name collides with
-                // an LLVM global already defined earlier in this module (e.g. a user
-                // redefining a name the auto-loaded stdlib already used for its own
-                // top-level function), LLVM silently renames the new global to keep names
-                // unique within the module (e.g. "identity" -> "identity.1").
-                // function.get_name() would then return that renamed symbol, which was
-                // never inserted into function_signatures (that map is always keyed by the
-                // Rust-level mangled name), so the lookup would silently miss, fall through
-                // with no rest-arg wrapping, and pass a raw scalar straight into the
-                // callee's rest-vector slot instead of a collected vector.
-                if let Some((fixed_params, has_rest)) =
-                    self.function_signatures.get(&resolved_name).copied()
-                {
-                    if has_rest {
-                        if arg_values.len() < fixed_params {
-                            return Err(format!(
-                                "Arity mismatch: function '{}' expects at least {} argument(s), got {}",
-                                resolved_name,
-                                fixed_params,
-                                arg_values.len()
-                            ));
-                        }
-
-                        let fixed_args: Vec<_> =
-                            arg_values.iter().take(fixed_params).cloned().collect();
-                        let rest_args: Vec<_> =
-                            arg_values.iter().skip(fixed_params).copied().collect();
-                        let rest_vec = self.build_rest_args(&rest_args)?;
-
-                        arg_values.clear();
-                        for arg in fixed_args {
-                            arg_values.push(arg);
-                        }
-                        arg_values.push(rest_vec);
-                    } else if arg_values.len() != fixed_params {
-                        return Err(format!(
-                            "Arity mismatch: function '{}' expects {}, got {}",
-                            resolved_name,
-                            fixed_params,
-                            arg_values.len()
-                        ));
-                    }
-                }
-
-                // All Clorus functions take an environment parameter as the last argument
-                // For direct calls, pass NULL (no captured environment)
-                let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
-                let null_env = i8_ptr_type.const_null();
-                arg_values.push(null_env);
-
-                let metadata_args: Vec<BasicMetadataValueEnum> =
-                    arg_values.iter().map(|v| (*v).into()).collect();
-
-                // Build call (function now returns Value*)
-                let call_result = self
-                    .builder
-                    .build_call(function, &metadata_args, "call")
-                    .unwrap();
-
-                Ok(call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
+                let (resolved_name, function, arg_values) = function;
+                self.compile_static_call(mark, &resolved_name, function, arg_values)
             }
 
             Expr::If {
@@ -4039,6 +2970,9 @@ impl<'ctx> CodeGen<'ctx> {
                     .left()
                     .unwrap()
                     .into_int_value();
+                if !self.borrows(condition) {
+                    self.release_value(cond_val_ptr)?;
+                }
 
                 // Convert i32 to i1 (bool) for conditional branch
                 let cond_bool = self
@@ -4061,9 +2995,17 @@ impl<'ctx> CodeGen<'ctx> {
                     .build_conditional_branch(cond_bool, then_bb, else_bb)
                     .unwrap();
 
+                // A branch that borrows, beside one that owns, is retained:
+                // the `if` then owns its result on both paths (see `borrows`).
+                let retain_then = self.borrows(then_branch) && !self.borrows(else_branch);
+                let retain_else = self.borrows(else_branch) && !self.borrows(then_branch);
+
                 // Build then block
                 self.builder.position_at_end(then_bb);
                 let then_val = self.compile_expr(then_branch)?;
+                if retain_then {
+                    self.retain_all(&[then_val])?;
+                }
 
                 // Only branch to merge if block doesn't already have a terminator (from recur/return/throw)
                 let then_bb_after = self.builder.get_insert_block().unwrap();
@@ -4076,6 +3018,9 @@ impl<'ctx> CodeGen<'ctx> {
                 // Build else block
                 self.builder.position_at_end(else_bb);
                 let else_val = self.compile_expr(else_branch)?;
+                if retain_else {
+                    self.retain_all(&[else_val])?;
+                }
 
                 // Only branch to merge if block doesn't already have a terminator
                 let else_bb_after = self.builder.get_insert_block().unwrap();
@@ -4209,8 +3154,10 @@ impl<'ctx> CodeGen<'ctx> {
                         None => Err(format!("Unknown operator: {}", op)),
                     }
                 } else {
-                    let function_value = self.compile_expr(&list[0])?;
+                    let mark = self.temporaries.len();
+                    let function_value = self.compile_argument(&list[0])?;
                     self.compile_function_value_call(
+                        mark,
                         function_value,
                         &list[1..],
                         "expression_function_call",
@@ -4418,13 +3365,36 @@ impl<'ctx> CodeGen<'ctx> {
         &self.builder
     }
 
-    /// Check the module with LLVM's verifier. Invalid IR is a compiler bug;
-    /// reporting it here turns what would be a crash inside instruction
-    /// selection into an error that names the problem.
+    /// Check the module being compiled; see `verify_module`.
     pub fn verify(&self) -> Result<(), String> {
-        self.module.verify().map_err(|error| {
+        Self::verify_module(&self.module)
+    }
+
+    /// Check `module` with LLVM's verifier, and that every stack slot is in
+    /// its function's entry block (see `entry_alloca`). Either failing is a
+    /// compiler bug; reporting it here turns a crash in instruction
+    /// selection, or a stack that grows on every loop iteration, into an
+    /// error that names the problem.
+    pub fn verify_module(module: &Module<'ctx>) -> Result<(), String> {
+        module.verify().map_err(|error| {
             format!("internal compiler error: invalid LLVM IR\n{}", error.to_string().trim_end())
-        })
+        })?;
+        for function in module.get_functions() {
+            for block in function.get_basic_blocks().into_iter().skip(1) {
+                let mut instruction = block.get_first_instruction();
+                while let Some(current) = instruction {
+                    if current.get_opcode() == inkwell::values::InstructionOpcode::Alloca {
+                        return Err(format!(
+                            "internal compiler error: stack slot {:?} of {} is not in its entry block",
+                            current.get_name().unwrap_or_default(),
+                            function.get_name().to_string_lossy()
+                        ));
+                    }
+                    instruction = current.get_next_instruction();
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn add_function(&mut self, name: String, function: FunctionValue<'ctx>) {

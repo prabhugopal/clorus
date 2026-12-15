@@ -1,0 +1,594 @@
+//! Function bodies, `loop` and `recur`, and who owns their values.
+//!
+//! Every function body (defn, its arities, fn, letfn) and every `loop` is a
+//! recur target: a block whose phi nodes carry the current values of its
+//! bindings. Those values are owned by the target. `recur` computes the new
+//! values, releases what the iteration owns (the target's current values and
+//! the locals of any `let` between the target and the `recur`), and jumps
+//! back. Leaving the target, normally or by an exception, releases the
+//! current values once.
+//!
+//! A function's parameters arrive borrowed from its caller. A function that
+//! never recurs leaves them so; one that recurs retains them on entry, so
+//! every iteration owns its values in the same way.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use clorus_syntax::{Expr, Pattern};
+use inkwell::basic_block::BasicBlock;
+use inkwell::values::{FunctionValue, PhiValue, PointerValue};
+use inkwell::AddressSpace;
+
+use super::{CodeGen, LoopContext};
+
+/// The compiler state that belongs to the function being compiled. Entering
+/// a nested function saves it and starts afresh; leaving restores it.
+pub(super) struct FunctionScope<'ctx> {
+    variables: HashMap<String, PointerValue<'ctx>>,
+    loop_context: Option<LoopContext<'ctx>>,
+    owned_locals: Vec<PointerValue<'ctx>>,
+    recur_barriers: usize,
+    temporaries: Vec<PointerValue<'ctx>>,
+    block: Option<BasicBlock<'ctx>>,
+}
+
+/// A `letfn` member: its function, the call frame its values use, and its
+/// runtime arity.
+struct LetfnMember<'ctx> {
+    name: String,
+    function: FunctionValue<'ctx>,
+    call_frame: FunctionValue<'ctx>,
+    arity: i32,
+}
+
+/// One arity of a function, as `compile_function_body` compiles it.
+pub(super) struct Arity<'e> {
+    pub params: &'e [Pattern],
+    pub rest_param: Option<&'e String>,
+    pub body: &'e Expr,
+}
+
+impl<'ctx> CodeGen<'ctx> {
+    pub(super) fn enter_function_scope(&mut self) -> FunctionScope<'ctx> {
+        FunctionScope {
+            variables: std::mem::take(&mut self.variables),
+            loop_context: self.loop_context.take(),
+            owned_locals: std::mem::take(&mut self.owned_locals),
+            recur_barriers: std::mem::take(&mut self.recur_barriers),
+            temporaries: std::mem::take(&mut self.temporaries),
+            block: self.builder.get_insert_block(),
+        }
+    }
+
+    pub(super) fn leave_function_scope(&mut self, scope: FunctionScope<'ctx>) {
+        self.variables = scope.variables;
+        self.loop_context = scope.loop_context;
+        self.owned_locals = scope.owned_locals;
+        self.recur_barriers = scope.recur_barriers;
+        self.temporaries = scope.temporaries;
+        if let Some(block) = scope.block {
+            self.builder.position_at_end(block);
+        }
+    }
+
+    /// Compile `arity` as the body of `function`, whose parameters are the
+    /// fixed ones, then the rest seq when variadic, then the environment.
+    /// `prologue` runs once per call, in the function's own scope, before
+    /// the body: given the environment, it binds what the function captures
+    /// and returns the values it created, which the function releases when
+    /// it returns.
+    pub(super) fn compile_function_body(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        arity: Arity<'_>,
+        prologue: impl FnOnce(&mut Self, PointerValue<'ctx>) -> Result<Vec<PointerValue<'ctx>>, String>,
+    ) -> Result<(), String> {
+        let scope = self.enter_function_scope();
+        let compiled = self.compile_function_body_in_scope(function, arity, prologue);
+        self.leave_function_scope(scope);
+        compiled
+    }
+
+    fn compile_function_body_in_scope(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        arity: Arity<'_>,
+        prologue: impl FnOnce(&mut Self, PointerValue<'ctx>) -> Result<Vec<PointerValue<'ctx>>, String>,
+    ) -> Result<(), String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let entry = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(entry);
+
+        let bound = arity.params.len() + usize::from(arity.rest_param.is_some());
+        let env = function
+            .get_nth_param(bound as u32)
+            .ok_or("a compiled function takes its environment last")?
+            .into_pointer_value();
+        let created = prologue(self, env)?;
+        let arguments: Vec<PointerValue<'ctx>> = (0..bound)
+            .map(|i| function.get_nth_param(i as u32).unwrap().into_pointer_value())
+            .collect();
+
+        // The recur target: one phi per parameter, the arguments on entry.
+        let before_loop = self.builder.get_insert_block().unwrap();
+        let loop_start = self.context.append_basic_block(function, "fn_recur_start");
+        self.builder.build_unconditional_branch(loop_start).unwrap();
+        self.builder.position_at_end(loop_start);
+        let mut phi_nodes = Vec::with_capacity(bound);
+        for (i, argument) in arguments.iter().enumerate() {
+            let phi = self.builder.build_phi(ptr, &format!("param_{i}")).unwrap();
+            phi.add_incoming(&[(argument, before_loop)]);
+            phi_nodes.push(phi);
+        }
+        let current = Self::phi_values(&phi_nodes);
+        let names = arity
+            .params
+            .iter()
+            .cloned()
+            .chain(arity.rest_param.map(|rest| Pattern::Symbol(rest.clone())));
+        for (pattern, value) in names.zip(&current) {
+            self.destructure_pattern(&pattern, *value)?;
+        }
+
+        let unwind = self.push_exception_handler("fn_unwind");
+        let recurred = Rc::new(Cell::new(false));
+        self.loop_context = Some(LoopContext {
+            loop_start,
+            phi_nodes,
+            owned_depth: 0,
+            barrier_depth: 0,
+            temporaries: 0,
+            recurred: recurred.clone(),
+        });
+        let body = self.compile_expr(arity.body);
+        self.exception_handlers.pop();
+        self.loop_context = None;
+        let result = body?;
+        self.retain_if_bare_symbol_alias(arity.body, result)?;
+
+        let recurred = recurred.get();
+        let owned: Vec<PointerValue<'ctx>> = created
+            .iter()
+            .copied()
+            .chain(if recurred { current.clone() } else { Vec::new() })
+            .collect();
+        if self.builder.get_insert_block().unwrap().get_terminator().is_none() {
+            self.release_all(&owned)?;
+            self.builder.build_return(Some(&result)).unwrap();
+        }
+
+        self.builder.position_at_end(unwind.block);
+        let exception = self.builder.build_load(ptr, unwind.slot, "unwinding").unwrap();
+        self.release_all(&owned)?;
+        let exit = self
+            .current_exception_target()
+            .ok_or("a function returning a value has an exception exit")?;
+        self.builder.build_store(exit.slot, exception).unwrap();
+        self.builder.build_unconditional_branch(exit.block).unwrap();
+
+        if recurred {
+            let branch = before_loop.get_terminator().expect("the entry branches to the recur target");
+            self.builder.position_before(&branch);
+            self.retain_all(&arguments)?;
+        }
+        Ok(())
+    }
+
+    /// Bind each name in `names` to its value in the closure environment
+    /// `env`, an array of captured values in that order.
+    pub(super) fn bind_captures(&mut self, env: PointerValue<'ctx>, names: &[String]) {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        for (i, name) in names.iter().enumerate() {
+            let offset = self.context.i64_type().const_int(i as u64, false);
+            let element = unsafe { self.builder.build_gep(ptr, env, &[offset], &format!("env_{name}")) }.unwrap();
+            let value = self.builder.build_load(ptr, element, &format!("load_{name}")).unwrap();
+            let slot = self.create_entry_block_alloca(name);
+            self.builder.build_store(slot, value).unwrap();
+            self.variables.insert(name.clone(), slot);
+        }
+    }
+
+    /// The closure environment of the locals `names`, in that order: an
+    /// array of their current values, which the function value constructors
+    /// copy and retain. Null when there are none.
+    pub(super) fn capture_environment(&mut self, names: &[String]) -> Result<PointerValue<'ctx>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        if names.is_empty() {
+            return Ok(ptr.const_null());
+        }
+        let array_type = ptr.array_type(names.len() as u32);
+        let array = self.entry_alloca(array_type, "env_array");
+        let i32_type = self.context.i32_type();
+        for (i, name) in names.iter().enumerate() {
+            let slot = *self
+                .variables
+                .get(name)
+                .ok_or_else(|| format!("Captured variable not found: {name}"))?;
+            let value = self.builder.build_load(ptr, slot, name).unwrap();
+            let indices = [i32_type.const_zero(), i32_type.const_int(i as u64, false)];
+            let element = unsafe { self.builder.build_gep(array_type, array, &indices, &format!("env_{name}")) }.unwrap();
+            self.builder.build_store(element, value).unwrap();
+        }
+        Ok(array)
+    }
+
+    /// `(letfn [(name [params] body) ...] body)`. Each member is a closure
+    /// over the same captured locals, and sees every member by name: it
+    /// makes their function values from its own environment when called,
+    /// which keeps the members free of reference cycles.
+    pub(super) fn compile_letfn(
+        &mut self,
+        bindings: &[(String, Vec<Pattern>, Option<String>, Box<Expr>)],
+        body: &Expr,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+
+        // Declare every member first, so their bodies can call each other.
+        let mut members = Vec::with_capacity(bindings.len());
+        for (name, params, rest_param, _) in bindings {
+            let parameters = params.len() + usize::from(rest_param.is_some()) + 1;
+            let fn_type = ptr.fn_type(&vec![ptr.into(); parameters], false);
+            let symbol = Self::symbol_name(&self.next_generated_name(&format!("letfn_{name}")));
+            let function = self.add_defined_function(&symbol, fn_type);
+            members.push(LetfnMember {
+                name: name.clone(),
+                function,
+                call_frame: self.create_call_frame_adapter(function, params.len(), rest_param.is_some())?,
+                arity: Self::runtime_arity(params.len(), rest_param.is_some()),
+            });
+        }
+
+        // One capture layout for the whole group.
+        let mut captured = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (_, params, rest_param, member_body) in bindings {
+            let bound: std::collections::HashSet<String> = bindings
+                .iter()
+                .map(|(name, ..)| name.clone())
+                .chain(params.iter().flat_map(Self::collect_pattern_names))
+                .chain(rest_param.iter().cloned())
+                .collect();
+            self.collect_free_vars(member_body, &mut captured, &mut seen, &bound);
+        }
+
+        for ((_, params, rest_param, member_body), member) in bindings.iter().zip(&members) {
+            let arity = Arity { params, rest_param: rest_param.as_ref(), body: member_body };
+            self.compile_function_body(member.function, arity, |this, env| {
+                this.bind_captures(env, &captured);
+                this.bind_letfn_members(&members, env, captured.len())
+            })?;
+        }
+
+        // The letfn's own scope owns the members it makes.
+        let saved_variables = self.variables.clone();
+        let env = self.capture_environment(&captured)?;
+        let values = self.bind_letfn_members(&members, env, captured.len())?;
+        let owned_depth = self.owned_locals.len();
+        self.owned_locals.extend(members.iter().map(|member| self.variables[&member.name]));
+        let unwind = self.push_exception_handler("letfn_unwind");
+        let compiled = self.compile_expr(body);
+        self.exception_handlers.pop();
+        self.owned_locals.truncate(owned_depth);
+
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("letfn outside a function")?;
+        let merge = self.context.append_basic_block(function, "letfn_merge");
+        let mut incoming = Vec::new();
+        let finished = compiled.and_then(|result| {
+            if self.builder.get_insert_block().unwrap().get_terminator().is_none() {
+                self.retain_if_bare_symbol_alias(body, result)?;
+                self.release_all(&values)?;
+                incoming.push((result, self.builder.get_insert_block().unwrap()));
+                self.builder.build_unconditional_branch(merge).unwrap();
+            }
+            Ok(())
+        });
+        self.variables = saved_variables;
+        finished?;
+        self.emit_unwind(unwind, merge, &mut incoming, |this| {
+            this.release_all(&values).expect("clorus_release is declared");
+        });
+
+        self.builder.position_at_end(merge);
+        if incoming.is_empty() {
+            return self.nil_value();
+        }
+        let phi = self.builder.build_phi(ptr, "letfn_result").unwrap();
+        for (value, block) in &incoming {
+            phi.add_incoming(&[(value, *block)]);
+        }
+        Ok(phi.as_basic_value().into_pointer_value())
+    }
+
+    /// Make each `letfn` member's function value over the closure
+    /// environment `env` of `env_size` values, and bind it to its name.
+    /// Returns the values, which the caller owns.
+    fn bind_letfn_members(
+        &mut self,
+        members: &[LetfnMember<'ctx>],
+        env: PointerValue<'ctx>,
+        env_size: usize,
+    ) -> Result<Vec<PointerValue<'ctx>>, String> {
+        let make = self
+            .module
+            .get_function("clorus_function_new_call_frame")
+            .ok_or("clorus_function_new_call_frame not declared")?;
+        let i32_type = self.context.i32_type();
+        let env_size = i32_type.const_int(env_size as u64, false);
+        let mut values = Vec::with_capacity(members.len());
+        for member in members {
+            let arguments = [
+                member.call_frame.as_global_value().as_pointer_value().into(),
+                i32_type.const_int(member.arity as u64, true).into(),
+                env.into(),
+                env_size.into(),
+            ];
+            let value = self
+                .builder
+                .build_call(make, &arguments, &format!("make_{}", member.name))
+                .unwrap()
+                .try_as_basic_value()
+                .left()
+                .ok_or("clorus_function_new_call_frame returns a value")?
+                .into_pointer_value();
+            let slot = self.create_entry_block_alloca(&member.name);
+            self.builder.build_store(slot, value).unwrap();
+            self.variables.insert(member.name.clone(), slot);
+            values.push(value);
+        }
+        Ok(values)
+    }
+
+    /// `(loop [bindings] body)`. Initial values bind in order, each seeing
+    /// the ones before it, as in `let`; the loop owns them, and `recur`
+    /// replaces them.
+    pub(super) fn compile_loop(&mut self, bindings: &[(Pattern, Box<Expr>)], body: &Expr) -> Result<PointerValue<'ctx>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|block| block.get_parent())
+            .ok_or("loop outside a function")?;
+        let saved_variables = self.variables.clone();
+
+        // Each initial value gets an unwind handler once it is computed: a
+        // raise in a later one releases the values computed so far.
+        let mut inits = Vec::with_capacity(bindings.len());
+        let mut init_unwinds = Vec::with_capacity(bindings.len());
+        for (pattern, init) in bindings {
+            let value = self.compile_expr(init)?;
+            self.retain_if_bare_symbol_alias(init, value)?;
+            self.destructure_pattern(pattern, value)?;
+            inits.push(value);
+            init_unwinds.push(self.push_exception_handler("loop_init_unwind"));
+        }
+        for _ in &init_unwinds {
+            self.exception_handlers.pop();
+        }
+
+        let before_loop = self.builder.get_insert_block().unwrap();
+        let loop_start = self.context.append_basic_block(function, "loop_start");
+        let loop_end = self.context.append_basic_block(function, "loop_end");
+        self.builder.build_unconditional_branch(loop_start).unwrap();
+        self.builder.position_at_end(loop_start);
+        let mut phi_nodes = Vec::with_capacity(bindings.len());
+        for (i, init) in inits.iter().enumerate() {
+            let phi = self.builder.build_phi(ptr, &format!("loop_binding_{i}")).unwrap();
+            phi.add_incoming(&[(init, before_loop)]);
+            phi_nodes.push(phi);
+        }
+        let current = Self::phi_values(&phi_nodes);
+        self.variables = saved_variables.clone();
+        for ((pattern, _), value) in bindings.iter().zip(&current) {
+            self.destructure_pattern(pattern, *value)?;
+        }
+
+        let unwind = self.push_exception_handler("loop_unwind");
+        let saved_loop = self.loop_context.replace(LoopContext {
+            loop_start,
+            phi_nodes,
+            owned_depth: self.owned_locals.len(),
+            barrier_depth: self.recur_barriers,
+            temporaries: self.temporaries.len(),
+            recurred: Rc::new(Cell::new(false)),
+        });
+        let compiled = self.compile_expr(body);
+        self.exception_handlers.pop();
+        self.loop_context = saved_loop;
+
+        // The result is owned before the bindings it may read are released,
+        // and whether it borrows is decided in the body's scope.
+        let mut incoming = Vec::new();
+        let exited = compiled.and_then(|result| {
+            if self.builder.get_insert_block().unwrap().get_terminator().is_none() {
+                self.retain_if_bare_symbol_alias(body, result)?;
+                self.release_all(&current)?;
+                incoming.push((result, self.builder.get_insert_block().unwrap()));
+                self.builder.build_unconditional_branch(loop_end).unwrap();
+            }
+            Ok(())
+        });
+        self.variables = saved_variables;
+        exited?;
+        self.emit_unwind(unwind, loop_end, &mut incoming, |this| {
+            this.release_all(&current).expect("clorus_release is declared");
+        });
+        for (count, init_unwind) in init_unwinds.into_iter().enumerate().rev() {
+            let computed = inits[..=count].to_vec();
+            self.emit_unwind(init_unwind, loop_end, &mut incoming, |this| {
+                this.release_all(&computed).expect("clorus_release is declared");
+            });
+        }
+
+        self.builder.position_at_end(loop_end);
+        if incoming.is_empty() {
+            // Every path recurs or raises: the loop has no value.
+            return self.nil_value();
+        }
+        let phi = self.builder.build_phi(ptr, "loop_result").unwrap();
+        for (value, block) in &incoming {
+            phi.add_incoming(&[(value, *block)]);
+        }
+        Ok(phi.as_basic_value().into_pointer_value())
+    }
+
+    /// `(recur args)`: jump back to the innermost loop or function with new
+    /// values for its bindings.
+    pub(super) fn compile_recur(&mut self, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let target = self
+            .loop_context
+            .clone()
+            .ok_or("recur must be inside a loop or a function")?;
+        if self.recur_barriers != target.barrier_depth {
+            return Err("Cannot recur across try".to_string());
+        }
+        if self.temporaries.len() != target.temporaries {
+            return Err("Can only recur from tail position".to_string());
+        }
+        if args.len() != target.phi_nodes.len() {
+            return Err(format!(
+                "Mismatched argument count to recur, expected: {} args, got: {}",
+                target.phi_nodes.len(),
+                args.len()
+            ));
+        }
+
+        // Every new value is computed before any binding changes.
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            let value = self.compile_expr(arg)?;
+            self.retain_if_bare_symbol_alias(arg, value)?;
+            values.push(value);
+        }
+
+        // Release what this iteration owns: the locals of the `let`s being
+        // left, and the target's current values.
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let left: Vec<PointerValue<'ctx>> = self.owned_locals[target.owned_depth..]
+            .iter()
+            .map(|slot| self.builder.build_load(ptr, *slot, "recur_local").unwrap().into_pointer_value())
+            .collect();
+        self.release_all(&left)?;
+        self.release_all(&Self::phi_values(&target.phi_nodes))?;
+
+        let block = self.builder.get_insert_block().unwrap();
+        for (phi, value) in target.phi_nodes.iter().zip(&values) {
+            phi.add_incoming(&[(value, block)]);
+        }
+        self.builder.build_unconditional_branch(target.loop_start).unwrap();
+        target.recurred.set(true);
+
+        let function = block.get_parent().expect("recur inside a function");
+        let after = self.context.append_basic_block(function, "after_recur");
+        self.builder.position_at_end(after);
+        self.nil_value()
+    }
+
+    /// Compile `expr` as an argument that the call being built borrows. A
+    /// value this code owns is pending until `release_arguments` releases
+    /// it after the call, or a raise before the call completes does.
+    pub(super) fn compile_argument(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
+        let value = self.compile_expr(expr)?;
+        if !self.borrows(expr) {
+            self.temporaries.push(value);
+        }
+        Ok(value)
+    }
+
+    /// Compile each of `exprs` with `compile_argument`.
+    pub(super) fn compile_arguments(&mut self, exprs: &[Expr]) -> Result<Vec<PointerValue<'ctx>>, String> {
+        exprs.iter().map(|expr| self.compile_argument(expr)).collect()
+    }
+
+    /// A collection literal: `constructor` (`clorus_vector_of` and the like)
+    /// called with the values of `exprs`, evaluated in order as arguments,
+    /// and `count`, the number of elements or entries.
+    pub(super) fn compile_collection<'e>(
+        &mut self,
+        constructor: &str,
+        exprs: impl Iterator<Item = &'e Expr>,
+        count: usize,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let mark = self.temporaries.len();
+        let values = exprs.map(|expr| self.compile_argument(expr)).collect::<Result<Vec<_>, _>>()?;
+        let collection = self.call_with_values(constructor, &values, count)?;
+        self.release_arguments(mark)?;
+        Ok(collection)
+    }
+
+    /// Call `runtime_name`, which takes an array of values and a count (and,
+    /// in the call-frame convention, an environment), with `values`
+    /// (borrowed) and `count`.
+    pub(super) fn call_with_values(
+        &self,
+        runtime_name: &str,
+        values: &[PointerValue<'ctx>],
+        count: usize,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let function = self.module.get_function(runtime_name).ok_or_else(|| format!("{runtime_name} not declared"))?;
+        let array = if values.is_empty() {
+            ptr.const_null()
+        } else {
+            let array_type = ptr.array_type(values.len() as u32);
+            let array = self.entry_alloca(array_type, "values");
+            let i32_type = self.context.i32_type();
+            for (i, value) in values.iter().enumerate() {
+                let indices = [i32_type.const_zero(), i32_type.const_int(i as u64, false)];
+                let element = unsafe { self.builder.build_gep(array_type, array, &indices, "value") }.unwrap();
+                self.builder.build_store(element, *value).unwrap();
+            }
+            array
+        };
+        let count = self.context.i32_type().const_int(count as u64, false);
+        let mut call_args: Vec<inkwell::values::BasicMetadataValueEnum> = vec![array.into(), count.into()];
+        if function.count_params() == 3 {
+            // A call-frame function: no environment for a direct call.
+            call_args.push(ptr.const_null().into());
+        }
+        Ok(self
+            .builder
+            .build_call(function, &call_args, runtime_name)
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{runtime_name} returns a value"))?
+            .into_pointer_value())
+    }
+
+    /// Hold `value`, an owned value the compiler made for the call being
+    /// built (such as its rest seq), pending as an argument is.
+    pub(super) fn hold_temporary(&mut self, value: PointerValue<'ctx>) {
+        self.temporaries.push(value);
+    }
+
+    /// Release the arguments pending since `mark`: the call that borrowed
+    /// them has returned.
+    pub(super) fn release_arguments(&mut self, mark: usize) -> Result<(), String> {
+        let done = self.temporaries.split_off(mark);
+        self.release_all(&done)
+    }
+
+    /// Release the pending arguments `from..to`, for a raise that abandons
+    /// their calls. They stay pending for the code that continues normally.
+    pub(super) fn release_pending(&self, from: usize, to: usize) {
+        self.release_all(&self.temporaries[from..to]).expect("clorus_release is declared");
+    }
+
+    fn phi_values(phi_nodes: &[PhiValue<'ctx>]) -> Vec<PointerValue<'ctx>> {
+        phi_nodes.iter().map(|phi| phi.as_basic_value().into_pointer_value()).collect()
+    }
+
+    pub(super) fn release_all(&self, values: &[PointerValue<'ctx>]) -> Result<(), String> {
+        values.iter().try_for_each(|value| self.release_value(*value))
+    }
+
+    pub(super) fn retain_all(&self, values: &[PointerValue<'ctx>]) -> Result<(), String> {
+        let retain = self.module.get_function("clorus_retain").ok_or("clorus_retain not declared")?;
+        for value in values {
+            self.builder.build_call(retain, &[(*value).into()], "retain").unwrap();
+        }
+        Ok(())
+    }
+}

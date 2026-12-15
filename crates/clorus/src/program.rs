@@ -356,11 +356,17 @@ impl<'ctx> Program<'ctx> {
         }
     }
 
-    /// `path` as messages show it: relative to the project, when it is in it.
+    /// `path` as messages show it: relative to the project, or to the
+    /// standard library's directory (`clorus/core.clr`), when it is in one.
     fn shown_path(&self, path: &Path) -> String {
-        let absolute = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let root = self.project_root.canonicalize().unwrap_or_else(|_| self.project_root.clone());
-        absolute.strip_prefix(&root).unwrap_or(path).display().to_string()
+        let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let absolute = canonical(path);
+        std::iter::once(self.project_root.clone())
+            .chain(crate::toolchain::stdlib_dirs())
+            .find_map(|root| absolute.strip_prefix(canonical(&root)).ok().map(Path::to_path_buf))
+            .unwrap_or_else(|| path.to_path_buf())
+            .display()
+            .to_string()
     }
 
     /// Load the namespace `namespace`, unless it is loaded, being loaded, or

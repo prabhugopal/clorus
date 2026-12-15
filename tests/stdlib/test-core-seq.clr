@@ -12,7 +12,7 @@
     (assert-eq "vector is not itself a seq" (seq? [1 2]) false)
     (let [s (seq [1 2 3])]
       (assert-eq "vector becomes a seq" (seq? s) true)
-      (assert-eq "seq is a list representation" (list? s) true)
+      (assert-eq "seq of a vector is not a list, as in Clojure" (list? s) false)
       (assert-eq "vector sequence preserves order" s '(1 2 3))
       (assert-eq "seq first" (first s) 1)
       (assert-eq "seq rest remains a seq" (seq? (rest s)) true)

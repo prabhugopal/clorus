@@ -33,7 +33,7 @@ pub fn intern_keyword(name: &str) -> *mut Value {
         existing as *mut Value
     } else {
         // Create new keyword value
-        let keyword_val = Value::keyword(name);
+        let keyword_val = Value::new_keyword(name);
 
         // Store in intern table (as usize for Send safety)
         table.insert(name.to_string(), keyword_val as usize);

@@ -13,15 +13,24 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(c_str.as_pointer_value())
             }
             Expr::Symbol(_) => {
-                let value_ptr = self.compile_expr(expr)?;
+                let value_ptr = self.compile_argument(expr)?;
                 Ok(self.extract_cstring_from_value(value_ptr))
             }
             _ => Err("Expected string literal or string variable".to_string()),
         }
     }
 
-    /// Compile clorus.core function calls (Clojure-style convenience functions)
-    pub(super) fn compile_core_call(
+    /// Compile a call of the core function `func`. Its arguments are
+    /// compiled with `compile_argument`; the ones this code owns are released
+    /// once the call is made.
+    pub(super) fn compile_core_call(&mut self, func: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let mark = self.temporaries.len();
+        let result = self.compile_core_call_inner(func, args)?;
+        self.release_arguments(mark)?;
+        Ok(result)
+    }
+
+    fn compile_core_call_inner(
         &mut self,
         func: &str,
         args: &[Expr],
@@ -62,7 +71,7 @@ impl<'ctx> CodeGen<'ctx> {
                     exprs: args.to_vec(),
                 }
             };
-            let thunk = self.compile_expr(&Expr::Fn {
+            let thunk = self.compile_argument(&Expr::Fn {
                 params: Vec::new(),
                 rest_param: None,
                 body: Box::new(body),
@@ -107,10 +116,6 @@ impl<'ctx> CodeGen<'ctx> {
                 return self.compile_binary_runtime_call("clorus_num_eq", &rewritten);
             }
             _ => {}
-        }
-
-        if let Some(result) = self.compile_simple_mapped_call(func, args) {
-            return result;
         }
 
         if let Some(runtime_predicate) = match func {
@@ -166,8 +171,6 @@ impl<'ctx> CodeGen<'ctx> {
                     .unwrap()
                     .into_pointer_value())
             }
-            "derive" => self.compile_simple_2arg_call("derive", "clorus_derive", args),
-            "underive" => self.compile_simple_2arg_call("underive", "clorus_underive", args),
             "keyword" => {
                 // keyword accepts a name or namespace/name pair. Different
                 // from compiler-internal clorus_keyword calls, this path
@@ -182,7 +185,7 @@ impl<'ctx> CodeGen<'ctx> {
                         return Err("keyword requires 1 or 2 arguments: [namespace] name".to_string())
                     }
                 };
-                let str_val = self.compile_expr(&name_expr)?;
+                let str_val = self.compile_argument(&name_expr)?;
                 let cstr_ptr = self.extract_cstring_from_value(str_val);
                 let keyword_fn = self
                     .module
@@ -207,7 +210,7 @@ impl<'ctx> CodeGen<'ctx> {
                         return Err("symbol requires 1 or 2 arguments: [namespace] name".to_string())
                     }
                 };
-                let str_val = self.compile_expr(&name_expr)?;
+                let str_val = self.compile_argument(&name_expr)?;
                 let cstr_ptr = self.extract_cstring_from_value(str_val);
                 let symbol_fn = self
                     .module
@@ -223,7 +226,7 @@ impl<'ctx> CodeGen<'ctx> {
                 if args.len() != 1 {
                     return Err("namespace requires 1 argument: keyword or symbol".to_string());
                 }
-                let val = self.compile_expr(&args[0])?;
+                let val = self.compile_argument(&args[0])?;
                 let namespace_fn = self
                     .module
                     .get_function("clorus_namespace")
@@ -241,7 +244,7 @@ impl<'ctx> CodeGen<'ctx> {
                 if args.len() != 1 {
                     return Err("name requires 1 argument: keyword, symbol, or string".to_string());
                 }
-                let val = self.compile_expr(&args[0])?;
+                let val = self.compile_argument(&args[0])?;
                 let name_fn = self
                     .module
                     .get_function("clorus_name")
@@ -261,8 +264,8 @@ impl<'ctx> CodeGen<'ctx> {
                     );
                 }
 
-                let coll_ptr = self.compile_expr(&args[0])?;
-                let key_ptr = self.compile_expr(&args[1])?;
+                let coll_ptr = self.compile_argument(&args[0])?;
+                let key_ptr = self.compile_argument(&args[1])?;
 
                 let get_fn = self
                     .module
@@ -270,7 +273,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .ok_or("get not declared")?;
 
                 if args.len() == 3 {
-                    let default_ptr = self.compile_expr(&args[2])?;
+                    let default_ptr = self.compile_argument(&args[2])?;
                     let get_or_fn = self
                         .module
                         .get_function("clorus_get_or")
@@ -310,10 +313,10 @@ impl<'ctx> CodeGen<'ctx> {
                     );
                 }
 
-                let map_ptr = self.compile_expr(&args[0])?;
-                let path_ptr = self.compile_expr(&args[1])?;
+                let map_ptr = self.compile_argument(&args[0])?;
+                let path_ptr = self.compile_argument(&args[1])?;
                 if args.len() == 3 {
-                    let default_ptr = self.compile_expr(&args[2])?;
+                    let default_ptr = self.compile_argument(&args[2])?;
                     self.call_runtime_fn(
                         "clorus_map_get_in_or",
                         &[map_ptr.into(), path_ptr.into(), default_ptr.into()],
@@ -328,13 +331,6 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
 
-            "assoc-in" => {
-                if args.len() != 3 {
-                    return Err("assoc-in requires 3 arguments: map, key-path, value".to_string());
-                }
-                self.compile_simple_3arg_call("assoc-in", "clorus_map_assoc_in", args)
-            }
-
             "update-in" => {
                 // update-in takes 3+ args:
                 // (update-in m ks f) or (update-in m ks f a b ...)
@@ -345,9 +341,9 @@ impl<'ctx> CodeGen<'ctx> {
                     );
                 }
 
-                let map_ptr = self.compile_expr(&args[0])?;
-                let path_ptr = self.compile_expr(&args[1])?;
-                let func_ptr = self.compile_expr(&args[2])?;
+                let map_ptr = self.compile_argument(&args[0])?;
+                let path_ptr = self.compile_argument(&args[1])?;
+                let func_ptr = self.compile_argument(&args[2])?;
                 let current_value = self.call_runtime_fn(
                     "clorus_map_get_in",
                     &[map_ptr.into(), path_ptr.into()],
@@ -357,14 +353,14 @@ impl<'ctx> CodeGen<'ctx> {
                 let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut call_args: Vec<PointerValue<'ctx>> = vec![current_value];
                 for arg in args.iter().skip(3) {
-                    call_args.push(self.compile_expr(arg)?);
+                    call_args.push(self.compile_argument(arg)?);
                 }
 
                 let args_array_ptr = if call_args.is_empty() {
                     self.context.ptr_type(AddressSpace::default()).const_null()
                 } else {
                     let array_type = i8_ptr_type.array_type(call_args.len() as u32);
-                    let array_alloca = self.builder.build_alloca(array_type, "update_in_args_array").unwrap();
+                    let array_alloca = self.entry_alloca(array_type, "update_in_args_array");
                     for (i, arg_val) in call_args.iter().enumerate() {
                         let elem_ptr = unsafe {
                             self.builder
@@ -418,99 +414,11 @@ impl<'ctx> CodeGen<'ctx> {
                 )
             }
 
-            "nth" => {
-                // nth takes 2-3 args: collection, index, [default]
-                if args.len() < 2 || args.len() > 3 {
-                    return Err("nth requires 2 or 3 arguments: collection, index, [default]".to_string());
-                }
-
-                let coll_ptr = self.compile_expr(&args[0])?;
-                let index_ptr = self.compile_expr(&args[1])?;
-
-                // Unbox index to i64
-                let index_float = self.unbox_number(index_ptr);
-                let index_i64 = self
-                    .builder
-                    .build_float_to_signed_int(index_float, self.context.i64_type(), "index_to_i64")
-                    .unwrap();
-
-                let nth_fn = self
-                    .module
-                    .get_function("clorus_nth")
-                    .ok_or("nth not declared")?;
-
-                let result = self
-                    .builder
-                    .build_call(nth_fn, &[coll_ptr.into(), index_i64.into()], "nth_call")
-                    .unwrap();
-                let result_ptr = result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                // If we have a default value and result is nil, return default.
-                if args.len() == 3 {
-                    let is_nil_fn = self
-                        .module
-                        .get_function("clorus_value_is_nil")
-                        .ok_or("clorus_value_is_nil not declared")?;
-                    let is_nil_result = self
-                        .builder
-                        .build_call(is_nil_fn, &[result_ptr.into()], "nth_is_nil_check")
-                        .unwrap();
-                    let is_nil_i32 = is_nil_result
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_int_value();
-
-                    let zero = self.context.i32_type().const_zero();
-                    let is_nil = self
-                        .builder
-                        .build_int_compare(IntPredicate::NE, is_nil_i32, zero, "nth_is_nil_bool")
-                        .unwrap();
-
-                    let current_fn = self
-                        .builder
-                        .get_insert_block()
-                        .unwrap()
-                        .get_parent()
-                        .unwrap();
-                    let then_block = self
-                        .context
-                        .append_basic_block(current_fn, "nth_return_default");
-                    let else_block = self
-                        .context
-                        .append_basic_block(current_fn, "nth_return_value");
-                    let merge_block = self.context.append_basic_block(current_fn, "nth_merge");
-
-                    self.builder
-                        .build_conditional_branch(is_nil, then_block, else_block)
-                        .unwrap();
-
-                    self.builder.position_at_end(then_block);
-                    let default_ptr = self.compile_expr(&args[2])?;
-                    self.builder
-                        .build_unconditional_branch(merge_block)
-                        .unwrap();
-
-                    self.builder.position_at_end(else_block);
-                    self.builder
-                        .build_unconditional_branch(merge_block)
-                        .unwrap();
-
-                    self.builder.position_at_end(merge_block);
-                    let phi = self.builder.build_phi(
-                        self.context.ptr_type(AddressSpace::default()),
-                        "nth_result",
-                    ).unwrap();
-                    phi.add_incoming(&[(&default_ptr, then_block), (&result_ptr, else_block)]);
-                    Ok(phi.as_basic_value().into_pointer_value())
-                } else {
-                    Ok(result_ptr)
-                }
-            }
+            "nth" => match args.len() {
+                2 => self.compile_runtime_primitive("nth", "clorus_nth_value", 2, args),
+                3 => self.compile_runtime_primitive("nth", "clorus_nth_or", 3, args),
+                n => Err(format!("Wrong number of args ({n}) passed to: nth")),
+            },
 
             "count" => {
                 // count takes 1 arg: collection
@@ -518,7 +426,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("count requires 1 argument: collection".to_string());
                 }
 
-                let coll_ptr = self.compile_expr(&args[0])?;
+                let coll_ptr = self.compile_argument(&args[0])?;
 
                 let count_fn = self
                     .module
@@ -542,7 +450,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("meta requires 1 argument".to_string());
                 }
 
-                let target = self.compile_expr(&args[0])?;
+                let target = self.compile_argument(&args[0])?;
                 let meta_fn = self
                     .module
                     .get_function("clorus_meta")
@@ -563,8 +471,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("with-meta requires 2 arguments".to_string());
                 }
 
-                let target = self.compile_expr(&args[0])?;
-                let meta_map = self.compile_expr(&args[1])?;
+                let target = self.compile_argument(&args[0])?;
+                let meta_map = self.compile_argument(&args[1])?;
                 let with_meta_fn = self
                     .module
                     .get_function("clorus_with_meta")
@@ -591,8 +499,8 @@ impl<'ctx> CodeGen<'ctx> {
                     );
                 }
 
-                let target = self.compile_expr(&args[0])?;
-                let fn_value = self.compile_expr(&args[1])?;
+                let target = self.compile_argument(&args[0])?;
+                let fn_value = self.compile_argument(&args[1])?;
 
                 let meta_fn = self
                     .module
@@ -610,7 +518,7 @@ impl<'ctx> CodeGen<'ctx> {
                 let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut dynamic_args: Vec<PointerValue> = vec![current_meta];
                 for arg in &args[2..] {
-                    dynamic_args.push(self.compile_expr(arg)?);
+                    dynamic_args.push(self.compile_argument(arg)?);
                 }
 
                 let args_array_ptr = if dynamic_args.is_empty() {
@@ -618,10 +526,7 @@ impl<'ctx> CodeGen<'ctx> {
                         .const_null()
                 } else {
                     let array_type = value_ptr_type.array_type(dynamic_args.len() as u32);
-                    let array_alloca = self
-                        .builder
-                        .build_alloca(array_type, "vary_meta_args")
-                        .unwrap();
+                    let array_alloca = self.entry_alloca(array_type, "vary_meta_args");
 
                     for (i, arg_val) in dynamic_args.iter().enumerate() {
                         let elem_ptr = unsafe {
@@ -694,8 +599,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("reset-meta! requires 2 arguments: value, meta-map".to_string());
                 }
 
-                let target = self.compile_expr(&args[0])?;
-                let new_meta = self.compile_expr(&args[1])?;
+                let target = self.compile_argument(&args[0])?;
+                let new_meta = self.compile_argument(&args[1])?;
 
                 let with_meta_fn = self
                     .module
@@ -797,8 +702,8 @@ impl<'ctx> CodeGen<'ctx> {
                     );
                 }
 
-                let target = self.compile_expr(&args[0])?;
-                let fn_value = self.compile_expr(&args[1])?;
+                let target = self.compile_argument(&args[0])?;
+                let fn_value = self.compile_argument(&args[1])?;
 
                 let meta_fn = self
                     .module
@@ -816,7 +721,7 @@ impl<'ctx> CodeGen<'ctx> {
                 let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let mut dynamic_args: Vec<PointerValue> = vec![current_meta];
                 for arg in &args[2..] {
-                    dynamic_args.push(self.compile_expr(arg)?);
+                    dynamic_args.push(self.compile_argument(arg)?);
                 }
 
                 let args_array_ptr = if dynamic_args.is_empty() {
@@ -824,10 +729,7 @@ impl<'ctx> CodeGen<'ctx> {
                         .const_null()
                 } else {
                     let array_type = value_ptr_type.array_type(dynamic_args.len() as u32);
-                    let array_alloca = self
-                        .builder
-                        .build_alloca(array_type, "alter_meta_args")
-                        .unwrap();
+                    let array_alloca = self.entry_alloca(array_type, "alter_meta_args");
 
                     for (i, arg_val) in dynamic_args.iter().enumerate() {
                         let elem_ptr = unsafe {
@@ -976,77 +878,11 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
 
-            "conj" | "__clorus_conj" => {
-                // conj takes a collection followed by zero or more elements.
-                if args.is_empty() {
-                    return Err("conj requires at least 1 argument: collection".to_string());
-                }
-
-                let coll_ptr = self.compile_expr(&args[0])?;
-                let elem_ptrs = args[1..]
-                    .iter()
-                    .map(|arg| self.compile_expr(arg))
-                    .collect::<Result<Vec<_>, _>>()?;
-
-                // Use generic clorus_conj which dispatches based on collection type
-                let conj_fn = self
-                    .module
-                    .get_function("clorus_conj")
-                    .ok_or("clorus_conj not declared")?;
-
-                let mut result_ptr = coll_ptr;
-                for elem_ptr in elem_ptrs {
-                    result_ptr = self
-                        .builder
-                        .build_call(conj_fn, &[result_ptr.into(), elem_ptr.into()], "conj_call")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                Ok(result_ptr)
-            }
+            "conj" | "__clorus_conj" => self.compile_chained_call("conj", "clorus_conj", args, 1),
 
             "list" => {
-                // list takes 0+ args and returns a list with the same element order.
-                let list_empty_fn = self
-                    .module
-                    .get_function("clorus_list_empty")
-                    .ok_or("clorus_list_empty not declared")?;
-                let list_cons_fn = self
-                    .module
-                    .get_function("clorus_list_cons")
-                    .ok_or("clorus_list_cons not declared")?;
-
-                // Build list from right to left because cons prepends.
-                let mut list_ptr = self
-                    .builder
-                    .build_call(list_empty_fn, &[], "list_empty")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                for arg in args.iter().rev() {
-                    let elem_ptr = self.compile_expr(arg)?;
-                    list_ptr = self
-                        .builder
-                        .build_call(
-                            list_cons_fn,
-                            &[list_ptr.into(), elem_ptr.into()],
-                            "list_cons",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                Ok(list_ptr)
+                let values = self.compile_arguments(args)?;
+                self.call_with_values("clorus_list_of", &values, values.len())
             }
 
             "cons" => {
@@ -1055,116 +891,16 @@ impl<'ctx> CodeGen<'ctx> {
                 if args.len() != 2 {
                     return Err("cons requires 2 arguments: element, collection".to_string());
                 }
-                let elem_ptr = self.compile_expr(&args[0])?;
-                let coll_ptr = self.compile_expr(&args[1])?;
+                let elem_ptr = self.compile_argument(&args[0])?;
+                let coll_ptr = self.compile_argument(&args[1])?;
                 self.call_runtime_fn("clorus_seq_cons", &[elem_ptr.into(), coll_ptr.into()], "cons_call")
             }
 
-            "disj" => {
-                // disj takes a set followed by zero or more elements.
-                if args.is_empty() {
-                    return Err("disj requires at least 1 argument: set".to_string());
-                }
+            "disj" => self.compile_chained_call("disj", "clorus_set_disj", args, 1),
 
-                let set_ptr = self.compile_expr(&args[0])?;
-                let elem_ptrs = args[1..]
-                    .iter()
-                    .map(|arg| self.compile_expr(arg))
-                    .collect::<Result<Vec<_>, _>>()?;
+            "assoc" => self.compile_chained_call("assoc", "clorus_map_assoc", args, 2),
 
-                let disj_fn = self
-                    .module
-                    .get_function("clorus_set_disj")
-                    .ok_or("clorus_set_disj not declared")?;
-
-                let mut result_ptr = set_ptr;
-                for elem_ptr in elem_ptrs {
-                    result_ptr = self
-                        .builder
-                        .build_call(disj_fn, &[result_ptr.into(), elem_ptr.into()], "set_disj_call")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                Ok(result_ptr)
-            }
-
-            "assoc" => {
-                // assoc takes a map followed by zero or more key/value pairs.
-                if args.is_empty() || args[1..].len() % 2 != 0 {
-                    return Err(
-                        "assoc requires a map followed by zero or more key/value pairs".to_string(),
-                    );
-                }
-
-                let map_ptr = self.compile_expr(&args[0])?;
-                let mut pairs = Vec::with_capacity(args[1..].len() / 2);
-                for pair in args[1..].chunks_exact(2) {
-                    pairs.push((self.compile_expr(&pair[0])?, self.compile_expr(&pair[1])?));
-                }
-
-                let assoc_fn = self
-                    .module
-                    .get_function("clorus_map_assoc")
-                    .ok_or("clorus_map_assoc not declared")?;
-
-                let mut result_ptr = map_ptr;
-                for (key_ptr, val_ptr) in pairs {
-                    result_ptr = self
-                        .builder
-                        .build_call(
-                            assoc_fn,
-                            &[result_ptr.into(), key_ptr.into(), val_ptr.into()],
-                            "map_assoc_call",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                Ok(result_ptr)
-            }
-
-            "dissoc" => {
-                // dissoc takes a map followed by zero or more keys.
-                if args.is_empty() {
-                    return Err("dissoc requires at least 1 argument: map".to_string());
-                }
-
-                let map_ptr = self.compile_expr(&args[0])?;
-                let key_ptrs = args[1..]
-                    .iter()
-                    .map(|arg| self.compile_expr(arg))
-                    .collect::<Result<Vec<_>, _>>()?;
-
-                let dissoc_fn = self
-                    .module
-                    .get_function("clorus_map_dissoc")
-                    .ok_or("clorus_map_dissoc not declared")?;
-
-                let mut result_ptr = map_ptr;
-                for key_ptr in key_ptrs {
-                    result_ptr = self
-                        .builder
-                        .build_call(
-                            dissoc_fn,
-                            &[result_ptr.into(), key_ptr.into()],
-                            "map_dissoc_call",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                }
-
-                Ok(result_ptr)
-            }
+            "dissoc" => self.compile_chained_call("dissoc", "clorus_map_dissoc", args, 1),
 
             "contains?" => {
                 // contains? takes 2 args: collection, key/index/element
@@ -1172,8 +908,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("contains? requires 2 arguments: collection, key/index/element".to_string());
                 }
 
-                let coll_ptr = self.compile_expr(&args[0])?;
-                let key_ptr = self.compile_expr(&args[1])?;
+                let coll_ptr = self.compile_argument(&args[0])?;
+                let key_ptr = self.compile_argument(&args[1])?;
 
                 let contains_fn = self
                     .module
@@ -1196,516 +932,13 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            "reduce" => {
-                // reduce takes 2-3 args: function, init-val (optional), collection
-                if args.len() < 2 || args.len() > 3 {
-                    return Err(
-                        "reduce requires 2 or 3 arguments: function, [init], collection"
-                            .to_string(),
-                    );
-                }
-
-                // Compile the reducing function - supports both named functions and inline lambdas
-                let func_val = self.compile_expr(&args[0])?;
-
-                let coll_ptr = if args.len() == 3 {
-                    self.compile_expr(&args[2])?
-                } else {
-                    self.compile_expr(&args[1])?
-                };
-
-                // Reduction must use the sequence protocol rather than an
-                // index/count loop.  A native lazy sequence deliberately has
-                // no eager count, and indexing it repeatedly would both skip
-                // it under the old count-based implementation and make a
-                // finite lazy reduction quadratic.  `seq`, `first`, and
-                // `rest` are the common contract for every sequential value.
-                let seq_fn = self
-                    .module
-                    .get_function("clorus_seq")
-                    .ok_or("seq not declared")?;
-                let first_fn = self
-                    .module
-                    .get_function("clorus_first")
-                    .ok_or("first not declared")?;
-                let rest_fn = self
-                    .module
-                    .get_function("clorus_rest")
-                    .ok_or("rest not declared")?;
-                let sequence = self
-                    .builder
-                    .build_call(seq_fn, &[coll_ptr.into()], "reduce_sequence")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                // `seq` is a forcing boundary. Preserve an exception from an
-                // invalid lazy body rather than treating it as an empty input
-                // or feeding nil into the reducing function.
-                let current_fn = self
-                    .builder
-                    .get_insert_block()
-                    .unwrap()
-                    .get_parent()
-                    .unwrap();
-                let is_exception_fn = self
-                    .module
-                    .get_function("clorus_is_exception_i32")
-                    .ok_or("clorus_is_exception_i32 not declared")?;
-                let initial_is_exception_i32 = self
-                    .builder
-                    .build_call(
-                        is_exception_fn,
-                        &[sequence.into()],
-                        "reduce_initial_is_exception",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-                let initial_is_exception = self
-                    .builder
-                    .build_int_compare(
-                        inkwell::IntPredicate::NE,
-                        initial_is_exception_i32,
-                        self.context.i32_type().const_zero(),
-                        "reduce_initial_exception",
-                    )
-                    .unwrap();
-                let initial_error_block = self
-                    .context
-                    .append_basic_block(current_fn, "reduce_initial_error");
-                let reduce_start_block = self
-                    .context
-                    .append_basic_block(current_fn, "reduce_start");
-                let result_block = self
-                    .context
-                    .append_basic_block(current_fn, "reduce_result");
-                self.builder
-                    .build_conditional_branch(
-                        initial_is_exception,
-                        initial_error_block,
-                        reduce_start_block,
-                    )
-                    .unwrap();
-                self.builder.position_at_end(initial_error_block);
-                self.builder.build_unconditional_branch(result_block).unwrap();
-                let initial_error_exit = self.builder.get_insert_block().unwrap();
-                self.builder.position_at_end(reduce_start_block);
-
-                let (init_val, initial_remaining) = if args.len() == 3 {
-                    // (reduce f init coll) - explicit init value
-                    let init_val = self.compile_expr(&args[1])?;
-                    (init_val, sequence)
-                } else {
-                    // (reduce f coll) - use the first sequence element as
-                    // init and begin at its remainder.
-                    let first_elem = self
-                        .builder
-                        .build_call(
-                            first_fn,
-                            &[sequence.into()],
-                            "first_elem",
-                        )
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    let rest = self
-                        .builder
-                        .build_call(rest_fn, &[sequence.into()], "initial_rest")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                    // `rest` returns the canonical empty list at the end;
-                    // normalize it with `seq` so the loop's nil sentinel is
-                    // consistent for every collection representation.
-                    let remaining = self
-                        .builder
-                        .build_call(seq_fn, &[rest.into()], "initial_remaining")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-                    (first_elem, remaining)
-                };
-
-                // Loop setup
-                let loop_block = self.context.append_basic_block(current_fn, "reduce_loop");
-                let loop_error_block = self
-                    .context
-                    .append_basic_block(current_fn, "reduce_sequence_error");
-                let loop_check_block = self
-                    .context
-                    .append_basic_block(current_fn, "reduce_sequence_check");
-                let body_block = self.context.append_basic_block(current_fn, "reduce_body");
-                let end_block = self.context.append_basic_block(current_fn, "reduce_end");
-
-                let remaining_alloca = self
-                    .builder
-                    .build_alloca(coll_ptr.get_type(), "remaining")
-                    .unwrap();
-                self.builder
-                    .build_store(remaining_alloca, initial_remaining)
-                    .unwrap();
-
-                let acc_alloca = self
-                    .builder
-                    .build_alloca(init_val.get_type(), "accumulator")
-                    .unwrap();
-                self.builder.build_store(acc_alloca, init_val).unwrap();
-
-                self.builder.build_unconditional_branch(loop_block).unwrap();
-
-                // Loop condition
-                self.builder.position_at_end(loop_block);
-                let current_remaining = self
-                    .builder
-                    .build_load(coll_ptr.get_type(), remaining_alloca, "current_remaining")
-                    .unwrap()
-                    .into_pointer_value();
-                let remaining_is_exception_i32 = self
-                    .builder
-                    .build_call(
-                        is_exception_fn,
-                        &[current_remaining.into()],
-                        "reduce_remaining_is_exception",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-                let remaining_is_exception = self
-                    .builder
-                    .build_int_compare(
-                        inkwell::IntPredicate::NE,
-                        remaining_is_exception_i32,
-                        self.context.i32_type().const_zero(),
-                        "reduce_remaining_exception",
-                    )
-                    .unwrap();
-                self.builder
-                    .build_conditional_branch(
-                        remaining_is_exception,
-                        loop_error_block,
-                        loop_check_block,
-                    )
-                    .unwrap();
-
-                self.builder.position_at_end(loop_error_block);
-                self.builder
-                    .build_store(acc_alloca, current_remaining)
-                    .unwrap();
-                self.builder.build_unconditional_branch(end_block).unwrap();
-
-                self.builder.position_at_end(loop_check_block);
-                let is_nil_fn = self
-                    .module
-                    .get_function("clorus_value_is_nil")
-                    .ok_or("clorus_value_is_nil not declared")?;
-                let is_nil_i32 = self
-                    .builder
-                    .build_call(is_nil_fn, &[current_remaining.into()], "remaining_is_nil")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-                let condition = self
-                    .builder
-                    .build_int_compare(
-                        inkwell::IntPredicate::EQ,
-                        is_nil_i32,
-                        self.context.i32_type().const_zero(),
-                        "remaining_not_empty",
-                    )
-                    .unwrap();
-                self.builder
-                    .build_conditional_branch(condition, body_block, end_block)
-                    .unwrap();
-
-                // Loop body
-                self.builder.position_at_end(body_block);
-                let elem = self
-                    .builder
-                    .build_call(first_fn, &[current_remaining.into()], "elem")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                let current_acc = self
-                    .builder
-                    .build_load(init_val.get_type(), acc_alloca, "current_acc")
-                    .unwrap()
-                    .into_pointer_value();
-
-                // Call reducing function with (acc, elem) using dynamic dispatch
-                let function_call_fn = self
-                    .module
-                    .get_function("clorus_function_call")
-                    .ok_or("clorus_function_call not declared")?;
-
-                let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
-                let args_array_type = i8_ptr_type.array_type(2);
-                let args_array = self
-                    .builder
-                    .build_alloca(args_array_type, "reduce_args")
-                    .unwrap();
-
-                // Store acc as first arg
-                let acc_ptr = unsafe {
-                    self.builder
-                        .build_gep(
-                            args_array_type,
-                            args_array,
-                            &[
-                                self.context.i32_type().const_zero(),
-                                self.context.i32_type().const_zero(),
-                            ],
-                            "acc_ptr",
-                        )
-                        .unwrap()
-                };
-                self.builder.build_store(acc_ptr, current_acc).unwrap();
-
-                // Store elem as second arg
-                let elem_ptr = unsafe {
-                    self.builder
-                        .build_gep(
-                            args_array_type,
-                            args_array,
-                            &[
-                                self.context.i32_type().const_zero(),
-                                self.context.i32_type().const_int(1, false),
-                            ],
-                            "elem_ptr",
-                        )
-                        .unwrap()
-                };
-                self.builder.build_store(elem_ptr, elem).unwrap();
-
-                let args_array_ptr = self
-                    .builder
-                    .build_pointer_cast(
-                        args_array,
-                        self.context.ptr_type(AddressSpace::default()),
-                        "args_cast",
-                    )
-                    .unwrap();
-
-                let new_acc = self
-                    .builder
-                    .build_call(
-                        function_call_fn,
-                        &[
-                            func_val.into(),
-                            args_array_ptr.into(),
-                            self.context.i32_type().const_int(2, false).into(),
-                        ],
-                        "new_acc",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                // A reducing function may itself fail. This is an immediate
-                // result, just like an error forced from a lazy tail.
-                let new_acc_is_exception_i32 = self
-                    .builder
-                    .build_call(
-                        is_exception_fn,
-                        &[new_acc.into()],
-                        "reduce_acc_is_exception",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-                let new_acc_is_exception = self
-                    .builder
-                    .build_int_compare(
-                        inkwell::IntPredicate::NE,
-                        new_acc_is_exception_i32,
-                        self.context.i32_type().const_zero(),
-                        "reduce_acc_exception",
-                    )
-                    .unwrap();
-                let reducer_error_block = self
-                    .context
-                    .append_basic_block(current_fn, "reduce_acc_error");
-                let reduced_check_block = self
-                    .context
-                    .append_basic_block(current_fn, "reduce_reduced_check");
-                self.builder
-                    .build_conditional_branch(
-                        new_acc_is_exception,
-                        reducer_error_block,
-                        reduced_check_block,
-                    )
-                    .unwrap();
-
-                self.builder.position_at_end(reducer_error_block);
-                self.builder.build_store(acc_alloca, new_acc).unwrap();
-                self.builder.build_unconditional_branch(end_block).unwrap();
-
-                self.builder.position_at_end(reduced_check_block);
-                self.builder.build_store(acc_alloca, new_acc).unwrap();
-
-                // Early termination: a reducing function signals "stop" by
-                // returning a `(reduced x)`-wrapped value (used pervasively
-                // by transducers -- take/take-while wrap their result once
-                // their condition first fails). Without this check, reduce
-                // ignored that signal entirely and kept iterating the whole
-                // collection regardless -- confirmed via transduce+take-while
-                // silently including elements *after* the point it should
-                // have stopped, since nothing ever unwrapped-and-broke on
-                // the wrapper. Reduced values are {:type :reduced :value x}
-                // maps (see clorus_reduced/clorus_is_reduced and stdlib's
-                // reduced?/unreduced, which share this same representation).
-                let is_reduced_fn = self
-                    .module
-                    .get_function("clorus_is_reduced")
-                    .ok_or("clorus_is_reduced not declared")?;
-                let is_reduced = self
-                    .builder
-                    .build_call(is_reduced_fn, &[new_acc.into()], "is_reduced")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-                let is_reduced_bool = self
-                    .builder
-                    .build_int_compare(
-                        inkwell::IntPredicate::NE,
-                        is_reduced,
-                        // clorus_is_reduced was declared via
-                        // declare_value_to_bool_fn, which uses LLVM i8 (C
-                        // ABI bool) for the return type, not i1 -- comparing
-                        // against bool_type()'s i1 zero was a real operand
-                        // type mismatch, invisible under JIT/-O0 but fatal
-                        // during AOT's SelectionDAG type legalization
-                        // (confirmed via lldb: crashed inside
-                        // DAGTypeLegalizer::SExtOrZExtPromotedOperands).
-                        self.context.i8_type().const_zero(),
-                        "is_reduced_bool",
-                    )
-                    .unwrap();
-
-                let unwrap_block = self.context.append_basic_block(current_fn, "reduce_unwrap");
-                let continue_block = self.context.append_basic_block(current_fn, "reduce_continue");
-                self.builder
-                    .build_conditional_branch(is_reduced_bool, unwrap_block, continue_block)
-                    .unwrap();
-
-                self.builder.position_at_end(unwrap_block);
-                let keyword_fn = self
-                    .module
-                    .get_function("clorus_keyword")
-                    .ok_or("clorus_keyword not declared")?;
-                let map_get_fn = self
-                    .module
-                    .get_function("clorus_map_get")
-                    .ok_or("clorus_map_get not declared")?;
-                let value_key_str = self
-                    .builder
-                    .build_global_string_ptr("value", "reduced_value_key")
-                    .unwrap();
-                let value_key = self
-                    .builder
-                    .build_call(
-                        keyword_fn,
-                        &[value_key_str.as_pointer_value().into()],
-                        "reduced_value_kw",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                let unwrapped = self
-                    .builder
-                    .build_call(
-                        map_get_fn,
-                        &[new_acc.into(), value_key.into()],
-                        "reduced_unwrapped",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                self.builder.build_store(acc_alloca, unwrapped).unwrap();
-                self.builder.build_unconditional_branch(end_block).unwrap();
-
-                self.builder.position_at_end(continue_block);
-                let next_rest = self
-                    .builder
-                    .build_call(rest_fn, &[current_remaining.into()], "next_rest")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                let next_remaining = self
-                    .builder
-                    .build_call(seq_fn, &[next_rest.into()], "next_remaining")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                self.builder
-                    .build_store(remaining_alloca, next_remaining)
-                    .unwrap();
-                self.builder.build_unconditional_branch(loop_block).unwrap();
-
-                // End
-                self.builder.position_at_end(end_block);
-                let final_acc = self
-                    .builder
-                    .build_load(init_val.get_type(), acc_alloca, "final_acc")
-                    .unwrap()
-                    .into_pointer_value();
-                self.builder.build_unconditional_branch(result_block).unwrap();
-                let end_exit = self.builder.get_insert_block().unwrap();
-
-                self.builder.position_at_end(result_block);
-                let result = self
-                    .builder
-                    .build_phi(
-                        self.context.ptr_type(AddressSpace::default()),
-                        "reduce_result_value",
-                    )
-                    .unwrap();
-                result.add_incoming(&[
-                    (&sequence, initial_error_exit),
-                    (&final_acc, end_exit),
-                ]);
-                Ok(result.as_basic_value().into_pointer_value())
-            }
-
             "atom" => {
                 // atom takes 1 arg: initial value
                 if args.len() != 1 {
                     return Err("atom requires 1 argument: initial value".to_string());
                 }
 
-                let initial_val = self.compile_expr(&args[0])?;
+                let initial_val = self.compile_argument(&args[0])?;
 
                 let atom_fn = self
                     .module
@@ -1730,8 +963,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("reset! requires 2 arguments: atom, new-value".to_string());
                 }
 
-                let atom_val = self.compile_expr(&args[0])?;
-                let new_val = self.compile_expr(&args[1])?;
+                let atom_val = self.compile_argument(&args[0])?;
+                let new_val = self.compile_argument(&args[1])?;
 
                 let reset_fn = self
                     .module
@@ -1757,12 +990,12 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("swap! requires at least 2 arguments: atom, function".to_string());
                 }
 
-                let atom_val = self.compile_expr(&args[0])?;
+                let atom_val = self.compile_argument(&args[0])?;
 
                 // Function value argument for swap! (supports fn literals and symbols)
                 let func_val = match &args[1] {
                     Expr::Symbol(func_name) => {
-                        match self.compile_expr(&args[1]) {
+                        match self.compile_argument(&args[1]) {
                             Ok(v) => v,
                             Err(_) => {
                                 // Fallback: wrap core runtime function as a first-class function value.
@@ -1819,12 +1052,12 @@ impl<'ctx> CodeGen<'ctx> {
                             }
                         }
                     }
-                    _ => self.compile_expr(&args[1])?,
+                    _ => self.compile_argument(&args[1])?,
                 };
 
                 // For now, support single additional argument
                 let arg_val = if args.len() >= 3 {
-                    self.compile_expr(&args[2])?
+                    self.compile_argument(&args[2])?
                 } else {
                     // No additional arg - pass null as sentinel for 1-arity swap! call.
                     self.context.ptr_type(AddressSpace::default())
@@ -1858,7 +1091,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("ref requires 1 argument: initial value".to_string());
                 }
 
-                let initial_val = self.compile_expr(&args[0])?;
+                let initial_val = self.compile_argument(&args[0])?;
 
                 let ref_fn = self
                     .module
@@ -1884,8 +1117,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("ref-set requires 2 arguments: ref, new-value".to_string());
                 }
 
-                let ref_val = self.compile_expr(&args[0])?;
-                let new_val = self.compile_expr(&args[1])?;
+                let ref_val = self.compile_argument(&args[0])?;
+                let new_val = self.compile_argument(&args[1])?;
 
                 let ref_set_fn = self
                     .module
@@ -1916,7 +1149,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("alter requires at least 2 arguments: ref, function".to_string());
                 }
 
-                let ref_val = self.compile_expr(&args[0])?;
+                let ref_val = self.compile_argument(&args[0])?;
 
                 let ref_deref_fn = self
                     .module
@@ -1931,7 +1164,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .unwrap()
                     .into_pointer_value();
 
-                let func_val = self.compile_expr(&args[1])?;
+                let func_val = self.compile_argument(&args[1])?;
                 let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
                 let function_call_fn = self
                     .module
@@ -1941,13 +1174,13 @@ impl<'ctx> CodeGen<'ctx> {
                 let mut arg_values = Vec::new();
                 arg_values.push(current_val);
                 for arg in &args[2..] {
-                    arg_values.push(self.compile_expr(arg)?);
+                    arg_values.push(self.compile_argument(arg)?);
                 }
 
                 let arg_count = arg_values.len();
                 let args_array_ptr = if arg_count > 0 {
                     let array_type = i8_ptr_type.array_type(arg_count as u32);
-                    let array_alloca = self.builder.build_alloca(array_type, "alter_args_array").unwrap();
+                    let array_alloca = self.entry_alloca(array_type, "alter_args_array");
                     for (i, arg_val) in arg_values.iter().enumerate() {
                         let elem_ptr = unsafe {
                             self.builder
@@ -2012,9 +1245,9 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("commute requires at least 2 arguments: ref, function".to_string());
                 }
 
-                let ref_val = self.compile_expr(&args[0])?;
-                let func_val = self.compile_expr(&args[1])?;
-                let extra_args: Result<Vec<_>, String> = args[2..].iter().map(|arg| self.compile_expr(arg)).collect();
+                let ref_val = self.compile_argument(&args[0])?;
+                let func_val = self.compile_argument(&args[1])?;
+                let extra_args: Result<Vec<_>, String> = args[2..].iter().map(|arg| self.compile_argument(arg)).collect();
                 let args_vec = self.build_rest_vector_from_values(&extra_args?)?;
 
                 let commute_fn = self
@@ -2038,7 +1271,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("ensure requires 1 argument: ref".to_string());
                 }
 
-                let ref_val = self.compile_expr(&args[0])?;
+                let ref_val = self.compile_argument(&args[0])?;
                 let ensure_fn = self
                     .module
                     .get_function("clorus_ensure")
@@ -2061,7 +1294,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("agent requires 1 argument: initial value".to_string());
                 }
 
-                let initial_val = self.compile_expr(&args[0])?;
+                let initial_val = self.compile_argument(&args[0])?;
 
                 let agent_fn = self
                     .module
@@ -2086,11 +1319,11 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("send requires at least 2 arguments: agent, function".to_string());
                 }
 
-                let agent_val = self.compile_expr(&args[0])?;
+                let agent_val = self.compile_argument(&args[0])?;
 
                 // Get the function value to apply.
                 // This supports named functions, closures, vars, and any first-class function value.
-                let func_val = self.compile_expr(&args[1])?;
+                let func_val = self.compile_argument(&args[1])?;
 
                 // Pack remaining args into vector
                 let vector_empty_fn = self
@@ -2114,7 +1347,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .ok_or("clorus_vector_conj not declared")?;
 
                 for i in 2..args.len() {
-                    let arg_val = self.compile_expr(&args[i])?;
+                    let arg_val = self.compile_argument(&args[i])?;
                     args_vec = self
                         .builder
                         .build_call(
@@ -2157,7 +1390,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("agent-error requires 1 argument: agent".to_string());
                 }
 
-                let agent_val = self.compile_expr(&args[0])?;
+                let agent_val = self.compile_argument(&args[0])?;
 
                 let agent_error_fn = self
                     .module
@@ -2182,7 +1415,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("await requires 1 argument: agent or vector of agents".to_string());
                 }
 
-                let agents_val = self.compile_expr(&args[0])?;
+                let agents_val = self.compile_argument(&args[0])?;
 
                 let await_fn = self
                     .module
@@ -2209,7 +1442,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.context.i64_type().const_int(-1i64 as u64, false)
                 } else if args.len() == 1 {
                     // Get capacity from argument
-                    let cap_expr = self.compile_expr(&args[0])?;
+                    let cap_expr = self.compile_argument(&args[0])?;
 
                     // Channel capacities are normally integer literals, which
                     // are Long values.  Use the numeric accessor rather than
@@ -2260,8 +1493,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err(">!! requires 2 arguments: channel, value".to_string());
                 }
 
-                let chan_val = self.compile_expr(&args[0])?;
-                let value_val = self.compile_expr(&args[1])?;
+                let chan_val = self.compile_argument(&args[0])?;
+                let value_val = self.compile_argument(&args[1])?;
 
                 let chan_put_fn = self
                     .module
@@ -2290,7 +1523,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("<!! requires 1 argument: channel".to_string());
                 }
 
-                let chan_val = self.compile_expr(&args[0])?;
+                let chan_val = self.compile_argument(&args[0])?;
 
                 let chan_take_fn = self
                     .module
@@ -2320,7 +1553,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("close! requires 1 argument: channel".to_string());
                 }
 
-                let chan_val = self.compile_expr(&args[0])?;
+                let chan_val = self.compile_argument(&args[0])?;
 
                 let chan_close_fn = self
                     .module
@@ -2346,7 +1579,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("alts!! requires 1 argument: vector of channels".to_string());
                 }
 
-                let channels_val = self.compile_expr(&args[0])?;
+                let channels_val = self.compile_argument(&args[0])?;
 
                 let alts_fn = self
                     .module
@@ -2366,256 +1599,6 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             "go" => self.compile_go_state_machine(args),
-
-            "apply" => {
-                // apply takes 2+ args: function, [arg1 ...], collection
-                if args.len() < 2 {
-                    return Err(
-                        "apply requires at least 2 arguments: function, [args...], collection"
-                            .to_string(),
-                    );
-                }
-
-                // Compile the function expression - supports both named functions and closures
-                let func_val = self.compile_expr(&args[0])?;
-
-                // Last argument must be a collection whose elements are appended.
-                let coll_ptr = self.compile_expr(args.last().unwrap())?;
-                let fixed_args: Vec<PointerValue<'ctx>> = args[1..args.len() - 1]
-                    .iter()
-                    .map(|arg| self.compile_expr(arg))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let fixed_count = fixed_args.len() as u64;
-
-                // `apply` must realize a finite lazy argument sequence before
-                // sizing its native argument array. The raw i64 count helper
-                // intentionally treats LazySeq as opaque for runtime kernels;
-                // use the value-level count operation here because language
-                // `apply` follows normal sequence semantics.
-                let count_fn = self
-                    .module
-                    .get_function("clorus_count_value")
-                    .ok_or("clorus_count_value not declared")?;
-                let count_result = self
-                    .builder
-                    .build_call(count_fn, &[coll_ptr.into()], "apply_count")
-                    .unwrap();
-                let count_value = count_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                // Counting a lazy sequence is a forcing boundary. Preserve a
-                // failure from its thunk exactly as `count` does instead of
-                // unboxing an exception payload as though it were a number.
-                let current_fn = self
-                    .builder
-                    .get_insert_block()
-                    .unwrap()
-                    .get_parent()
-                    .unwrap();
-                let is_exception_fn = self
-                    .module
-                    .get_function("clorus_is_exception_i32")
-                    .ok_or("clorus_is_exception_i32 not declared")?;
-                let is_exception_i32 = self
-                    .builder
-                    .build_call(
-                        is_exception_fn,
-                        &[count_value.into()],
-                        "apply_count_is_exception",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-                let is_exception = self
-                    .builder
-                    .build_int_compare(
-                        inkwell::IntPredicate::NE,
-                        is_exception_i32,
-                        self.context.i32_type().const_zero(),
-                        "apply_count_exception",
-                    )
-                    .unwrap();
-                let exception_block = self
-                    .context
-                    .append_basic_block(current_fn, "apply_count_exception_block");
-                let apply_block = self
-                    .context
-                    .append_basic_block(current_fn, "apply_count_ok");
-                let result_block = self
-                    .context
-                    .append_basic_block(current_fn, "apply_result");
-                self.builder
-                    .build_conditional_branch(is_exception, exception_block, apply_block)
-                    .unwrap();
-
-                self.builder.position_at_end(exception_block);
-                self.builder.build_unconditional_branch(result_block).unwrap();
-                let exception_exit = self.builder.get_insert_block().unwrap();
-
-                self.builder.position_at_end(apply_block);
-                let count_i64 = self
-                    .builder
-                    .build_float_to_signed_int(
-                        self.unbox_number(count_value),
-                        self.context.i64_type(),
-                        "apply_count_i64",
-                    )
-                    .unwrap();
-                let fixed_count_i64 = self.context.i64_type().const_int(fixed_count, false);
-                let total_count_i64 = self
-                    .builder
-                    .build_int_add(count_i64, fixed_count_i64, "apply_total_count")
-                    .unwrap();
-
-                // Get nth function
-                let nth_fn = self
-                    .module
-                    .get_function("clorus_nth")
-                    .ok_or("clorus_nth not declared")?;
-
-                // Create loop blocks to append collection elements after fixed args.
-                let loop_block = self.context.append_basic_block(current_fn, "apply_loop");
-                let body_block = self.context.append_basic_block(current_fn, "apply_body");
-                let end_block = self.context.append_basic_block(current_fn, "apply_end");
-
-                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                // Allocate exact-size argument array at runtime.
-                let args_array = self
-                    .builder
-                    .build_array_alloca(value_ptr_type, total_count_i64, "apply_args_array")
-                    .unwrap();
-
-                // Pre-fill fixed args at indices [0..fixed_count).
-                for (i, arg_val) in fixed_args.iter().enumerate() {
-                    let idx = self.context.i64_type().const_int(i as u64, false);
-                    let elem_ptr = unsafe {
-                        self.builder
-                            .build_gep(value_ptr_type, args_array, &[idx], "apply_fixed_arg_ptr")
-                            .unwrap()
-                    };
-                    self.builder.build_store(elem_ptr, *arg_val).unwrap();
-                }
-
-                // Index counter over collection elements.
-                let index_alloca = self
-                    .builder
-                    .build_alloca(self.context.i64_type(), "apply_coll_index")
-                    .unwrap();
-                self.builder
-                    .build_store(index_alloca, self.context.i64_type().const_zero())
-                    .unwrap();
-                self.builder.build_unconditional_branch(loop_block).unwrap();
-
-                // Loop condition: index < collection_count
-                self.builder.position_at_end(loop_block);
-                let current_index = self
-                    .builder
-                    .build_load(self.context.i64_type(), index_alloca, "current_index")
-                    .unwrap()
-                    .into_int_value();
-
-                let condition = self
-                    .builder
-                    .build_int_compare(
-                        inkwell::IntPredicate::SLT,
-                        current_index,
-                        count_i64,
-                        "apply_loop_cond",
-                    )
-                    .unwrap();
-                self.builder
-                    .build_conditional_branch(condition, body_block, end_block)
-                    .unwrap();
-
-                // Loop body: extract collection element and store after fixed args.
-                self.builder.position_at_end(body_block);
-                let elem = self
-                    .builder
-                    .build_call(
-                        nth_fn,
-                        &[coll_ptr.into(), current_index.into()],
-                        "apply_elem",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                let target_index = self
-                    .builder
-                    .build_int_add(current_index, fixed_count_i64, "apply_target_index")
-                    .unwrap();
-                let elem_ptr = unsafe {
-                    self.builder
-                        .build_gep(
-                            value_ptr_type,
-                            args_array,
-                            &[target_index],
-                            "apply_elem_ptr",
-                        )
-                        .unwrap()
-                };
-                self.builder.build_store(elem_ptr, elem).unwrap();
-
-                // Increment index
-                let next_index = self
-                    .builder
-                    .build_int_add(
-                        current_index,
-                        self.context.i64_type().const_int(1, false),
-                        "next_index",
-                    )
-                    .unwrap();
-                self.builder.build_store(index_alloca, next_index).unwrap();
-                self.builder.build_unconditional_branch(loop_block).unwrap();
-
-                // After loop: call function with extracted arguments using dynamic dispatch
-                self.builder.position_at_end(end_block);
-                let count_i32 = self
-                    .builder
-                    .build_int_cast(total_count_i64, self.context.i32_type(), "count_i32")
-                    .unwrap();
-
-                // Call clorus_function_call for dynamic dispatch
-                let function_call_fn = self
-                    .module
-                    .get_function("clorus_function_call")
-                    .ok_or("clorus_function_call not declared")?;
-
-                let apply_result = self
-                    .builder
-                    .build_call(
-                        function_call_fn,
-                        &[func_val.into(), args_array.into(), count_i32.into()],
-                        "apply_call",
-                    )
-                    .unwrap();
-
-                let apply_result = apply_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-                self.builder.build_unconditional_branch(result_block).unwrap();
-                let apply_exit = self.builder.get_insert_block().unwrap();
-
-                self.builder.position_at_end(result_block);
-                let result = self
-                    .builder
-                    .build_phi(value_ptr_type, "apply_result_value")
-                    .unwrap();
-                result.add_incoming(&[
-                    (&count_value, exception_exit),
-                    (&apply_result, apply_exit),
-                ]);
-                Ok(result.as_basic_value().into_pointer_value())
-            }
 
             "concat" => {
                 // Inputs are evaluated eagerly, as ordinary arguments, but
@@ -2708,8 +1691,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("subs requires 2 or 3 arguments: string, start, [end]".to_string());
                 }
 
-                let str_val = self.compile_expr(&args[0])?;
-                let start_val = self.compile_expr(&args[1])?;
+                let str_val = self.compile_argument(&args[0])?;
+                let start_val = self.compile_argument(&args[1])?;
                 let start_float = self.unbox_number(start_val);
                 let start_i64 = self
                     .builder
@@ -2733,7 +1716,7 @@ impl<'ctx> CodeGen<'ctx> {
                         .into_pointer_value())
                 } else {
                     // Call clorus_subs3
-                    let end_val = self.compile_expr(&args[2])?;
+                    let end_val = self.compile_argument(&args[2])?;
                     let end_float = self.unbox_number(end_val);
                     let end_i64 = self
                         .builder
@@ -2765,8 +1748,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err("compare requires 2 arguments".to_string());
                 }
 
-                let left = self.compile_expr(&args[0])?;
-                let right = self.compile_expr(&args[1])?;
+                let left = self.compile_argument(&args[0])?;
+                let right = self.compile_argument(&args[1])?;
 
                 let compare_fn = self
                     .module
@@ -2870,7 +1853,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.variables.insert(ARGS.to_string(), args_slot);
 
         let call = Expr::Call {
-            func: "apply".to_string(),
+            func: Self::APPLY_PRIMITIVE.to_string(),
             args: vec![Expr::Symbol("-main".to_string()), Expr::Symbol(ARGS.to_string())],
         };
         let result = self.compile_expr(&call);
@@ -2951,12 +1934,8 @@ impl<'ctx> CodeGen<'ctx> {
             .module
             .get_function(runtime_name)
             .ok_or_else(|| format!("{runtime_name} not declared"))?;
-        let mut values = Vec::with_capacity(args.len());
-        for arg in args {
-            let value = self.compile_expr(arg)?;
-            self.retain_if_bare_symbol_alias(arg, value)?;
-            values.push(value);
-        }
+        let mark = self.temporaries.len();
+        let values = self.compile_arguments(args)?;
         let call_args: Vec<_> = values.iter().map(|v| (*v).into()).collect();
         let result = self
             .builder
@@ -2966,58 +1945,26 @@ impl<'ctx> CodeGen<'ctx> {
             .left()
             .ok_or_else(|| format!("{runtime_name} returns no value"))?
             .into_pointer_value();
-        let release = self
-            .module
-            .get_function("clorus_release")
-            .ok_or("clorus_release not declared")?;
-        for value in values {
-            self.builder.build_call(release, &[value.into()], "release_arg").unwrap();
-        }
+        self.release_arguments(mark)?;
         Ok(result)
     }
 
-    /// Evaluate `args` into a fresh vector, call `runtime_name` with it (the
-    /// runtime borrows the vector), then release the vector. Each argument
-    /// is owned while it is added, and released after: the vector holds its
-    /// own reference. Intermediate vectors are released as they are replaced.
+    /// Call `runtime_name` with one vector of the values of `args` (the
+    /// runtime borrows it), for runtime functions that take their arguments
+    /// as a vector.
     pub(super) fn call_with_args_vector(
         &mut self,
         runtime_name: &str,
         args: &[Expr],
     ) -> Result<PointerValue<'ctx>, String> {
-        let get = |this: &Self, name: &str| {
-            this.module
-                .get_function(name)
-                .ok_or_else(|| format!("{name} not declared"))
-        };
-        let vec_empty = get(self, "clorus_vector_empty")?;
-        let vec_conj = get(self, "clorus_vector_conj")?;
-        let release = get(self, "clorus_release")?;
-        let target = get(self, runtime_name)?;
-
-        let mut vector = self
-            .builder
-            .build_call(vec_empty, &[], "args_vec")
-            .unwrap()
-            .try_as_basic_value()
-            .left()
-            .unwrap()
-            .into_pointer_value();
-        for arg in args {
-            let value = self.compile_expr(arg)?;
-            self.retain_if_bare_symbol_alias(arg, value)?;
-            let next = self
-                .builder
-                .build_call(vec_conj, &[vector.into(), value.into()], "args_vec_conj")
-                .unwrap()
-                .try_as_basic_value()
-                .left()
-                .unwrap()
-                .into_pointer_value();
-            self.builder.build_call(release, &[value.into()], "release_arg").unwrap();
-            self.builder.build_call(release, &[vector.into()], "release_args_vec").unwrap();
-            vector = next;
-        }
+        let target = self
+            .module
+            .get_function(runtime_name)
+            .ok_or_else(|| format!("{runtime_name} not declared"))?;
+        let mark = self.temporaries.len();
+        let values = self.compile_arguments(args)?;
+        let vector = self.call_with_values("clorus_vector_of", &values, values.len())?;
+        self.hold_temporary(vector);
         // Runtime functions in the variadic calling convention also take an
         // environment pointer; a direct call has none.
         let mut call_args: Vec<inkwell::values::BasicMetadataValueEnum> = vec![vector.into()];
@@ -3032,7 +1979,48 @@ impl<'ctx> CodeGen<'ctx> {
             .left()
             .ok_or_else(|| format!("{runtime_name} returns no value"))?
             .into_pointer_value();
-        self.builder.build_call(release, &[vector.into()], "release_args_vec").unwrap();
+        self.release_arguments(mark)?;
+        Ok(result)
+    }
+
+    /// `(name coll items...)` where `step`, a runtime function of a
+    /// collection and one group of `width` items, is applied to each group in
+    /// turn: conj, assoc and the like. With no items the result is `coll`.
+    fn compile_chained_call(
+        &mut self,
+        name: &str,
+        step: &str,
+        args: &[Expr],
+        width: usize,
+    ) -> Result<PointerValue<'ctx>, String> {
+        if args.is_empty() || (args.len() - 1) % width != 0 {
+            let items = if width == 2 { "key/value pairs" } else { "items" };
+            return Err(format!("{name} requires a collection followed by zero or more {items}"));
+        }
+        let function = self.module.get_function(step).ok_or_else(|| format!("{step} not declared"))?;
+        let start = self.compile_argument(&args[0])?;
+        let items = self.compile_arguments(&args[1..])?;
+        if items.is_empty() {
+            self.retain_all(&[start])?;
+            return Ok(start);
+        }
+        let mut result = start;
+        for group in items.chunks_exact(width) {
+            if result != start {
+                // An intermediate collection: pending until the call ends.
+                self.hold_temporary(result);
+            }
+            let call_args: Vec<inkwell::values::BasicMetadataValueEnum> =
+                std::iter::once(result).chain(group.iter().copied()).map(Into::into).collect();
+            result = self
+                .builder
+                .build_call(function, &call_args, &format!("{name}_call"))
+                .unwrap()
+                .try_as_basic_value()
+                .left()
+                .ok_or_else(|| format!("{step} returns no value"))?
+                .into_pointer_value();
+        }
         Ok(result)
     }
 }

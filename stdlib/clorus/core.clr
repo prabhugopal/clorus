@@ -12,7 +12,55 @@
 (defn inc [x] (+ x 1))
 (defn dec [x] (- x 1))
 
-;; ex-info - Build structured exception payloads. Defined first: anything
+;; The arguments of a variadic apply call as one seq: all but the last,
+;; then the items of the last (Clojure's spread).
+(defn apply-spread [args]
+  (if (seq (rest args))
+    (cons (first args) (apply-spread (rest args)))
+    (seq (first args))))
+
+;; apply - Call f with the items of the last argument, after any others,
+;; as Clojure's: (apply + 1 2 [3 4]) is (+ 1 2 3 4).
+(defn apply
+  ([f args] (__clorus_apply f args))
+  ([f x args] (__clorus_apply f (cons x args)))
+  ([f x y args] (__clorus_apply f (cons x (cons y args))))
+  ([f x y z args] (__clorus_apply f (cons x (cons y (cons z args)))))
+  ([f a b c d & args]
+   ;; The last of `args` is the sequence; the ones before it go in front.
+   (__clorus_apply f (cons a (cons b (cons c (cons d (apply-spread args))))))))
+
+;; Reduced values are a small runtime control marker.  The public helpers
+;; remain source-level APIs; only construction crosses the explicit private
+;; intrinsic boundary so `reduce` sees one canonical representation.
+(defn reduced? [x]
+  (and (map? x) (= (:type x) :reduced)))
+
+(defn reduced [x]
+  (if (reduced? x) x (__clorus_reduced x)))
+
+(defn unreduced [x]
+  (if (reduced? x) (:value x) x))
+
+(defn ensure-reduced [x]
+  (if (reduced? x) x (reduced x)))
+
+;; reduce - Fold f over coll, from init or else from its first item, as
+;; Clojure's: (reduce f coll) of no items is (f), of one item is that item;
+;; a reduced value stops the fold early.
+(defn reduce
+  ([f coll]
+   (let [s (seq coll)]
+     (if s (reduce f (first s) (rest s)) (f))))
+  ([f init coll]
+   (loop [acc init
+          s (seq coll)]
+     (if s
+       (let [acc (f acc (first s))]
+         (if (reduced? acc) (unreduced acc) (recur acc (seq (rest s)))))
+       acc))))
+
+;; ex-info - Build structured exception payloads. Defined early: anything
 ;; below may throw. Use with throw: (throw (ex-info "msg" {:k 1}))
 (defn ex-info
   ([message data]
@@ -94,21 +142,6 @@
       (if (>= i len)
         acc
         (recur (inc i) (conj acc (nth v i)))))))
-
-;; Reduced values are a small runtime control marker.  The public helpers
-;; remain source-level APIs; only construction crosses the explicit private
-;; intrinsic boundary so `reduce` sees one canonical representation.
-(defn reduced? [x]
-  (and (map? x) (= (:type x) :reduced)))
-
-(defn reduced [x]
-  (if (reduced? x) x (__clorus_reduced x)))
-
-(defn unreduced [x]
-  (if (reduced? x) (:value x) x))
-
-(defn ensure-reduced [x]
-  (if (reduced? x) x (reduced x)))
 
 ;; empty? - Check whether a countable Clojure value is empty.
 ;;
@@ -977,37 +1010,6 @@
        result
        (recur (__clorus_conj result (first remaining))
               (rest remaining))))))
-
-;; Native collection primitives remain direct compiler lowerings at ordinary
-;; call sites.  These adapters provide the same operations as proper function
-;; values for higher-order code.  Their direct calls still lower to the native
-;; kernel; only calls through a value use these portable dispatch loops.
-(defn reduce
-  ([f coll]
-   (reduce f coll))
-  ([f init coll]
-   (reduce f init coll)))
-
-(defn apply-with-final-args [f prefix args]
-  (if (empty? (rest args))
-    (apply f prefix (first args))
-    (apply-with-final-args f
-                           (conj prefix (first args))
-                           (rest args))))
-
-(defn apply
-  ([f args]
-   (apply f args))
-  ([f x args]
-   (apply f x args))
-  ([f x y args]
-   (apply f x y args))
-  ([f x y z args]
-   (apply f x y z args))
-  ([f x y z & args]
-   ;; Keep the final collection separate, exactly as core `apply` does, while
-   ;; combining every preceding value into a single fixed-argument sequence.
-   (apply-with-final-args f [x y z] args)))
 
 (defn list [& items]
   (reverse (reduce (fn [result item] (cons item result)) '() items)))

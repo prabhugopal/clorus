@@ -292,6 +292,113 @@ pub extern "C" fn clorus_nth(coll: *mut Value, index: i64) -> *mut Value {
     }
 }
 
+/// The item of `coll` at `index`, owned, as Clojure's `nth` finds it:
+/// `Ok(None)` when there is none (past the end, a negative index, or a nil
+/// collection), `Err` an exception for a collection `nth` does not take.
+unsafe fn nth_entry(coll: *mut Value, index: *mut Value) -> Result<Option<*mut Value>, *mut Value> {
+    if index.is_null() || !matches!((*index).tag(), ValueTag::Long | ValueTag::Double) {
+        let class = crate::protocols::type_chain(index)[0];
+        return Err(crate::value::runtime_error(&format!("class {class} cannot be cast to class Number"), Value::nil()));
+    }
+    let index = match (*index).tag() {
+        ValueTag::Long => (*index).as_long(),
+        _ => (*index).as_double() as i64,
+    };
+    if coll.is_null() || (*coll).tag() == ValueTag::Nil || index < 0 {
+        return Ok(None);
+    }
+    match (*coll).tag() {
+        ValueTag::Vector | ValueTag::List | ValueTag::String | ValueTag::VectorSeq => {
+            Ok((index < clorus_count(coll)).then(|| clorus_nth(coll, index)))
+        }
+        ValueTag::LazySeq | ValueTag::SeqNode => {
+            // Walk the sequence: it may be lazy, so it has no count.
+            let mut current = clorus_seq(coll);
+            let mut position = 0;
+            loop {
+                if crate::value::clorus_is_exception(current) {
+                    return Err(current);
+                }
+                if current.is_null() || (*current).tag() == ValueTag::Nil {
+                    crate::value::clorus_release(current);
+                    return Ok(None);
+                }
+                if position == index {
+                    let item = clorus_first(current);
+                    crate::value::clorus_release(current);
+                    return Ok(Some(item));
+                }
+                let rest = clorus_rest(current);
+                crate::value::clorus_release(current);
+                if crate::value::clorus_is_exception(rest) {
+                    return Err(rest);
+                }
+                current = clorus_seq(rest);
+                crate::value::clorus_release(rest);
+                position += 1;
+            }
+        }
+        _ => {
+            let class = crate::protocols::type_chain(coll)[0];
+            Err(crate::value::runtime_error(&format!("nth not supported on this type: {class}"), Value::nil()))
+        }
+    }
+}
+
+/// `(nth coll index)`: the item at `index`; an index with no item is an
+/// error, as in Clojure, except in a nil collection. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_nth_value(coll: *mut Value, index: *mut Value) -> *mut Value {
+    unsafe {
+        match nth_entry(coll, index) {
+            Ok(Some(item)) => item,
+            Ok(None) if coll.is_null() || (*coll).tag() == ValueTag::Nil => Value::nil(),
+            Ok(None) => crate::value::runtime_error("Index out of bounds", Value::nil()),
+            Err(exception) => exception,
+        }
+    }
+}
+
+/// `(nth coll index not-found)`: the item at `index`, or `not_found` when
+/// there is none. Borrows its arguments; the result is owned.
+#[no_mangle]
+pub extern "C" fn clorus_nth_or(coll: *mut Value, index: *mut Value, not_found: *mut Value) -> *mut Value {
+    unsafe {
+        match nth_entry(coll, index) {
+            Ok(Some(item)) => item,
+            Ok(None) => {
+                crate::value::clorus_retain(not_found);
+                not_found
+            }
+            Err(exception) => exception,
+        }
+    }
+}
+
+/// Whether `tag` is a value `seq` takes: nil, a collection, a string or a
+/// sequence.
+fn is_seqable(tag: ValueTag) -> bool {
+    matches!(
+        tag,
+        ValueTag::Nil
+            | ValueTag::List
+            | ValueTag::Vector
+            | ValueTag::HashMap
+            | ValueTag::HashSet
+            | ValueTag::String
+            | ValueTag::LazySeq
+            | ValueTag::SeqNode
+            | ValueTag::VectorSeq
+    )
+}
+
+/// The error Clojure raises for `seq` (and `first`, `rest`, ...) of a value
+/// that is not seqable.
+pub(crate) unsafe fn not_seqable(value: *mut Value) -> *mut Value {
+    let class = crate::protocols::type_chain(value)[0];
+    crate::value::runtime_error(&format!("Don't know how to create ISeq from: {class}"), Value::nil())
+}
+
 /// Return a real sequence for a non-empty collection.
 ///
 /// Finite collections materialize to `ValueTag::List`; native `SeqNode`
@@ -315,6 +422,9 @@ pub extern "C" fn clorus_seq(coll: *mut Value) -> *mut Value {
             (*coll).header().retain();
             return coll;
         }
+        if !is_seqable((*coll).header().tag()) {
+            return not_seqable(coll);
+        }
         if clorus_count(coll) == 0 {
             return Value::nil();
         }
@@ -323,7 +433,8 @@ pub extern "C" fn clorus_seq(coll: *mut Value) -> *mut Value {
                 (*coll).header().retain();
                 coll
             }
-            ValueTag::Vector => crate::list::clorus_vector_to_list(coll),
+            // A cursor into the vector, as `rest` makes: no copy.
+            ValueTag::Vector => Value::from_vector_seq(coll, 0),
             ValueTag::HashMap | ValueTag::HashSet => {
                 let seq_vec = coll_as_seqable_vector(coll)
                     .expect("map and set are sequenceable by construction");
@@ -414,7 +525,8 @@ pub extern "C" fn clorus_first(coll: *mut Value) -> *mut Value {
                 crate::value::clorus_release(seq_vec);
                 result
             }
-            _ => Value::nil(),
+            ValueTag::Nil => Value::nil(),
+            _ => not_seqable(coll),
         }
     }
 }
@@ -484,7 +596,8 @@ pub extern "C" fn clorus_rest(coll: *mut Value) -> *mut Value {
                 crate::value::clorus_release(seq_vec);
                 result
             }
-            _ => crate::list::clorus_list_empty(),
+            ValueTag::Nil => crate::list::clorus_list_empty(),
+            _ => not_seqable(coll),
         }
     }
 }
@@ -661,8 +774,13 @@ pub extern "C" fn clorus_count_value(coll: *mut Value) -> *mut Value {
     }
 
     unsafe {
-        if matches!((*coll).header().tag(), ValueTag::LazySeq | ValueTag::SeqNode) {
+        let tag = (*coll).header().tag();
+        if matches!(tag, ValueTag::LazySeq | ValueTag::SeqNode) {
             return clorus_count_sequence_value(coll);
+        }
+        if !is_seqable(tag) {
+            let class = crate::protocols::type_chain(coll)[0];
+            return crate::value::runtime_error(&format!("count not supported on this type: {class}"), Value::nil());
         }
     }
 
@@ -999,6 +1117,126 @@ pub extern "C" fn clorus_conj(coll: *mut Value, elem: *mut Value) -> *mut Value 
     }
 }
 
+/// The `count` values at `items`, borrowed. Null `items` is no values.
+unsafe fn items<'a>(items: *const *mut Value, count: u32) -> &'a [*mut Value] {
+    if items.is_null() || count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(items, count as usize)
+    }
+}
+
+/// Start from `empty` and add each group of `width` items with `add`,
+/// releasing each intermediate collection.
+unsafe fn build_from(
+    empty: *mut Value,
+    values: &[*mut Value],
+    width: usize,
+    add: impl Fn(*mut Value, &[*mut Value]) -> *mut Value,
+) -> *mut Value {
+    values.chunks_exact(width).fold(empty, |collection, group| {
+        let next = add(collection, group);
+        crate::value::clorus_release(collection);
+        next
+    })
+}
+
+/// A vector of the `count` values at `items`, in order: a vector literal.
+/// Borrows the values.
+#[no_mangle]
+pub extern "C" fn clorus_vector_of(values: *const *mut Value, count: u32) -> *mut Value {
+    unsafe {
+        build_from(crate::vector::clorus_vector_empty(), items(values, count), 1, |vector, item| {
+            crate::vector::clorus_vector_conj(vector, item[0])
+        })
+    }
+}
+
+/// A list of the `count` values at `items`, in order: `(list ...)`. Borrows
+/// them.
+#[no_mangle]
+pub extern "C" fn clorus_list_of(values: *const *mut Value, count: u32) -> *mut Value {
+    unsafe {
+        let reversed: Vec<*mut Value> = items(values, count).iter().rev().copied().collect();
+        build_from(crate::list::clorus_list_empty(), &reversed, 1, |list, item| {
+            crate::list::clorus_list_cons(list, item[0])
+        })
+    }
+}
+
+/// A set of the `count` values at `items`: a set literal. Borrows them.
+#[no_mangle]
+pub extern "C" fn clorus_set_of(values: *const *mut Value, count: u32) -> *mut Value {
+    unsafe {
+        build_from(crate::set::clorus_set_empty(), items(values, count), 1, |set, item| {
+            crate::set::clorus_set_conj(set, item[0])
+        })
+    }
+}
+
+/// A map of the `count` key-value pairs at `items` (keys and values
+/// alternating): a map literal. Borrows them.
+#[no_mangle]
+pub extern "C" fn clorus_map_of(values: *const *mut Value, count: u32) -> *mut Value {
+    unsafe {
+        build_from(crate::map::clorus_map_empty(), items(values, count * 2), 2, |map, entry| {
+            crate::map::clorus_map_assoc(map, entry[0], entry[1])
+        })
+    }
+}
+
+/// The items of the `count` seqables at `segments`, in order, joined into
+/// one collection by `constructor`: `(apply vector (concat ...))`, which is
+/// what a syntax-quoted form with `~@` builds. Borrows the segments.
+unsafe fn of_seqs(
+    segments: *const *mut Value,
+    count: u32,
+    constructor: extern "C" fn(*const *mut Value, u32) -> *mut Value,
+) -> *mut Value {
+    let mut joined = Vec::new();
+    let release = |values: &[*mut Value]| values.iter().for_each(|value| crate::value::clorus_release(*value));
+    for &segment in items(segments, count) {
+        let mut current = clorus_seq(segment);
+        while !current.is_null() && (*current).tag() != ValueTag::Nil {
+            if crate::value::clorus_is_exception(current) {
+                release(&joined);
+                return current;
+            }
+            joined.push(clorus_first(current));
+            let rest = clorus_rest(current);
+            crate::value::clorus_release(current);
+            current = clorus_seq(rest);
+            crate::value::clorus_release(rest);
+        }
+        if crate::value::clorus_is_exception(current) {
+            release(&joined);
+            return current;
+        }
+        crate::value::clorus_release(current);
+    }
+    let collection = constructor(joined.as_ptr(), joined.len() as u32);
+    release(&joined);
+    collection
+}
+
+/// A vector of the items of the seqables at `segments`. Borrows them.
+#[no_mangle]
+pub extern "C" fn clorus_vector_of_seqs(segments: *const *mut Value, count: u32) -> *mut Value {
+    unsafe { of_seqs(segments, count, clorus_vector_of) }
+}
+
+/// A list of the items of the seqables at `segments`. Borrows them.
+#[no_mangle]
+pub extern "C" fn clorus_list_of_seqs(segments: *const *mut Value, count: u32) -> *mut Value {
+    unsafe { of_seqs(segments, count, clorus_list_of) }
+}
+
+/// A set of the items of the seqables at `segments`. Borrows them.
+#[no_mangle]
+pub extern "C" fn clorus_set_of_seqs(segments: *const *mut Value, count: u32) -> *mut Value {
+    unsafe { of_seqs(segments, count, clorus_set_of) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1124,14 +1362,15 @@ mod tests {
     }
 
     #[test]
-    fn test_seq_materializes_non_empty_vector_as_list() {
+    fn test_seq_of_non_empty_vector_is_a_cursor() {
         unsafe {
             let vec = crate::vector::clorus_vector_empty();
             let vec1 = crate::vector::clorus_vector_conj(vec, Value::double(1.0));
             let vec2 = crate::vector::clorus_vector_conj(vec1, Value::double(2.0));
 
+            // A cursor into the vector, not a copy of it.
             let seq = clorus_seq(vec2);
-            assert_eq!((*seq).header().tag(), ValueTag::List);
+            assert_eq!((*seq).header().tag(), ValueTag::VectorSeq);
             assert_eq!(clorus_count(seq), 2);
 
             let first = clorus_first(seq);

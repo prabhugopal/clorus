@@ -198,8 +198,6 @@ pub fn printed(value: *mut clorus_runtime::value::Value) -> String {
 }
 
 fn verify(module: &Module) -> Result<(), String> {
-    module.verify().map_err(|error| {
-        format!("internal compiler error: invalid LLVM IR\n{}", error.to_string().trim_end())
-    })
+    CodeGen::verify_module(module)
 }
 

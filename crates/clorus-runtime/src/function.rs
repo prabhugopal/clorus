@@ -307,8 +307,9 @@ unsafe fn call_variadic_function(
         return wrong_arg_count(arg_count);
     }
 
+    // The callee borrows its parameters, the rest seq among them.
     let rest_vec = clorus_call_frame_rest(args, fixed_count, arg_count);
-    match fixed_count {
+    let result = match fixed_count {
         0 => {
             let f: extern "C" fn(*mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(rest_vec, env_ptr)
@@ -336,10 +337,44 @@ unsafe fn call_variadic_function(
         _ => {
             call_error(format!("internal error: no direct-call adapter for {fixed_count} fixed arguments; compiled functions are called through call frames"))
         }
-    }
+    };
+    crate::value::clorus_release(rest_vec);
+    result
 }
 
 /// Call a function with arguments
+/// `(apply f args)`, as Clojure's `applyTo`: call `f` with the items of
+/// the seqable `args`, each realized once, in order. Borrows both. An
+/// exception realizing `args` is the result, and `f` is not called.
+#[no_mangle]
+pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
+    use crate::collections::{clorus_first, clorus_rest, clorus_seq};
+    use crate::value::{clorus_is_exception, clorus_release, ValueTag};
+
+    let mut items: Vec<*mut Value> = Vec::new();
+    let mut current = clorus_seq(args);
+    let result = loop {
+        if clorus_is_exception(current) {
+            break current;
+        }
+        // SAFETY: seq returns a live value, nil at the end.
+        if current.is_null() || unsafe { (*current).header().tag() } == ValueTag::Nil {
+            clorus_release(current);
+            break clorus_function_call(f, items.as_ptr(), items.len() as i32);
+        }
+        items.push(clorus_first(current));
+        let rest = clorus_rest(current);
+        clorus_release(current);
+        if clorus_is_exception(rest) {
+            break rest;
+        }
+        current = clorus_seq(rest);
+        clorus_release(rest);
+    };
+    items.into_iter().for_each(|item| clorus_release(item));
+    result
+}
+
 #[no_mangle]
 pub extern "C" fn clorus_function_call(
     func_val: *mut Value,

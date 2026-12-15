@@ -70,9 +70,7 @@ pub extern "C" fn clorus_seq_cons(head: *mut Value, tail: *mut Value) -> *mut Va
                 ValueTag::Vector | ValueTag::HashMap | ValueTag::HashSet | ValueTag::String => {
                     clorus_seq(tail)
                 }
-                _ => {
-                    return crate::value::runtime_error("cons: tail must be seqable or nil", Value::nil());
-                }
+                _ => return crate::collections::not_seqable(tail),
             }
         };
 

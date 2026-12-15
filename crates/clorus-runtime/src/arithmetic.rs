@@ -269,28 +269,17 @@ pub extern "C" fn clorus_num_eq(a: *mut Value, b: *mut Value) -> *mut Value {
 }
 
 // ============================================================================
-// Variadic forms, for `(+ a b c)` and for the operators used as values.
+// Variadic forms, for `(+ a b c)` and for the operators used as values. In
+// the call-frame convention: the arguments as an array and a count, and an
+// environment (unused), so a call through a value builds no rest seq.
 // ============================================================================
 
-/// The arguments of a variadic call, each owned until dropped.
-struct Args {
-    items: Vec<*mut Value>,
-}
-
-impl Args {
-    unsafe fn of(args_vec: *mut Value) -> Self {
-        // `(+)` passes nil, not an empty vector.
-        let count = crate::collections::clorus_count(args_vec);
-        let items = (0..count).map(|i| crate::collections::clorus_nth(args_vec, i)).collect();
-        Args { items }
-    }
-}
-
-impl Drop for Args {
-    fn drop(&mut self) {
-        for item in &self.items {
-            crate::value::clorus_release(*item);
-        }
+/// The arguments of a call frame: `count` values at `args`, borrowed.
+unsafe fn frame<'a>(args: *const *mut Value, count: i32) -> &'a [*mut Value] {
+    if args.is_null() || count <= 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(args, count as usize)
     }
 }
 
@@ -302,14 +291,13 @@ fn arity_error(op: &str, count: usize) -> *mut Value {
 /// `unary(x)`, more arguments fold pairwise left to right. Stops at the
 /// first exception.
 unsafe fn fold(
-    args_vec: *mut Value,
+    args: &[*mut Value],
     op: extern "C" fn(*mut Value, *mut Value) -> *mut Value,
     identity: Option<i64>,
     unary: impl Fn(*mut Value) -> *mut Value,
     name: &str,
 ) -> *mut Value {
-    let args = Args::of(args_vec);
-    match args.items.as_slice() {
+    match args {
         [] => match identity {
             Some(n) => Value::long(n),
             None => arity_error(name, 0),
@@ -339,19 +327,19 @@ unsafe fn checked_identity(x: *mut Value) -> *mut Value {
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_add_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { fold(args, clorus_add, Some(0), |x| checked_identity(x), "+") }
+pub extern "C" fn clorus_add_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+    unsafe { fold(frame(args, count), clorus_add, Some(0), |x| checked_identity(x), "+") }
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_mul_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { fold(args, clorus_mul, Some(1), |x| checked_identity(x), "*") }
+pub extern "C" fn clorus_mul_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+    unsafe { fold(frame(args, count), clorus_mul, Some(1), |x| checked_identity(x), "*") }
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_sub_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
+pub extern "C" fn clorus_sub_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe {
-        fold(args, clorus_sub, None, |x| {
+        fold(frame(args, count), clorus_sub, None, |x| {
             let zero = Value::long(0);
             let negated = clorus_sub(zero, x);
             crate::value::clorus_release(zero);
@@ -361,9 +349,9 @@ pub extern "C" fn clorus_sub_variadic(args: *mut Value, _env: *mut i8) -> *mut V
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_div_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
+pub extern "C" fn clorus_div_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe {
-        fold(args, clorus_div, None, |x| {
+        fold(frame(args, count), clorus_div, None, |x| {
             let one = Value::long(1);
             let inverse = clorus_div(one, x);
             crate::value::clorus_release(one);
@@ -377,15 +365,14 @@ pub extern "C" fn clorus_div_variadic(args: *mut Value, _env: *mut i8) -> *mut V
 /// pair must hold. Stops at the first pair that does not hold, so later
 /// arguments are not checked (`(< 2 1 :a)` is false).
 unsafe fn chain(
-    args_vec: *mut Value,
+    args: &[*mut Value],
     pairwise: extern "C" fn(*mut Value, *mut Value) -> *mut Value,
     name: &str,
 ) -> *mut Value {
-    let args = Args::of(args_vec);
-    if args.items.is_empty() {
+    if args.is_empty() {
         return arity_error(name, 0);
     }
-    for pair in args.items.windows(2) {
+    for pair in args.windows(2) {
         let holds = pairwise(pair[0], pair[1]);
         if crate::value::clorus_is_exception(holds) {
             return holds;
@@ -400,33 +387,33 @@ unsafe fn chain(
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_eq_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain(args, crate::value::clorus_eq, "=") }
+pub extern "C" fn clorus_eq_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+    unsafe { chain(frame(args, count), crate::value::clorus_eq, "=") }
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_num_eq_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain(args, clorus_num_eq, "==") }
+pub extern "C" fn clorus_num_eq_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+    unsafe { chain(frame(args, count), clorus_num_eq, "==") }
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_lt_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain(args, clorus_lt, "<") }
+pub extern "C" fn clorus_lt_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+    unsafe { chain(frame(args, count), clorus_lt, "<") }
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_gt_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain(args, clorus_gt, ">") }
+pub extern "C" fn clorus_gt_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+    unsafe { chain(frame(args, count), clorus_gt, ">") }
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_lte_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain(args, clorus_lte, "<=") }
+pub extern "C" fn clorus_lte_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+    unsafe { chain(frame(args, count), clorus_lte, "<=") }
 }
 
 #[no_mangle]
-pub extern "C" fn clorus_gte_variadic(args: *mut Value, _env: *mut i8) -> *mut Value {
-    unsafe { chain(args, clorus_gte, ">=") }
+pub extern "C" fn clorus_gte_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+    unsafe { chain(frame(args, count), clorus_gte, ">=") }
 }
 
 // ============================================================================

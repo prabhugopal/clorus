@@ -4,8 +4,9 @@ impl<'ctx> CodeGen<'ctx> {
     /// Numeric and comparison operators: (symbol, two-argument runtime
     /// function, variadic runtime function). A two-argument call goes to the
     /// first, any other count to the second (which implements Clojure's
-    /// 0/1/N-argument semantics); used as a value, an operator is the
-    /// variadic function. Both borrow their arguments.
+    /// 0/1/N-argument semantics, in the call-frame convention); used as a
+    /// value, an operator is the variadic function. Both borrow their
+    /// arguments.
     pub(super) const NUMERIC_OPS: &'static [(&'static str, &'static str, &'static str)] = &[
         ("+", "clorus_add", "clorus_add_variadic"),
         ("-", "clorus_sub", "clorus_sub_variadic"),
@@ -33,10 +34,13 @@ impl<'ctx> CodeGen<'ctx> {
         args: &[Expr],
     ) -> Result<PointerValue<'ctx>, String> {
         if args.len() == 2 {
-            self.compile_binary_runtime_call(binary, args)
-        } else {
-            self.call_with_args_vector(variadic, args)
+            return self.compile_binary_runtime_call(binary, args);
         }
+        let mark = self.temporaries.len();
+        let values = self.compile_arguments(args)?;
+        let result = self.call_with_values(variadic, &values, values.len())?;
+        self.release_arguments(mark)?;
+        Ok(result)
     }
 
     /// Call a two-argument runtime function that borrows its arguments:

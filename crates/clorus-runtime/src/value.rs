@@ -378,9 +378,14 @@ impl Value {
         ptr
     }
 
-    /// Create a keyword value
-    /// Note: Keywords should be interned via keyword::intern_keyword for efficiency
+    /// The keyword named `s`. Keywords are interned: one value per name,
+    /// which lives for the whole program (`clorus_release` never frees one).
     pub fn keyword(s: &str) -> *mut Self {
+        crate::keyword::intern_keyword(s)
+    }
+
+    /// A new keyword value, for the intern table alone.
+    pub(crate) fn new_keyword(s: &str) -> *mut Self {
         let boxed_string = Box::new(s.to_string());
         let val = Box::new(Value {
             header: Header::new(ValueTag::Keyword),
@@ -592,7 +597,22 @@ pub extern "C" fn clorus_retain(val: *mut Value) {
     }
 }
 
-/// Decrement reference count and free if zero
+/// Values on this thread whose last reference went while another value was
+/// being freed. Freeing them waits for the outermost release, so freeing a
+/// long chain (a realized lazy seq, a deep list) takes a constant amount of
+/// stack, not one frame per link.
+struct Freeing {
+    active: std::cell::Cell<bool>,
+    pending: std::cell::RefCell<Vec<*mut Value>>,
+}
+
+thread_local! {
+    static FREEING: Freeing = const {
+        Freeing { active: std::cell::Cell::new(false), pending: std::cell::RefCell::new(Vec::new()) }
+    };
+}
+
+/// Decrement the reference count, and free the value once it reaches zero.
 #[no_mangle]
 pub extern "C" fn clorus_release(val: *mut Value) {
     if val.is_null() || !crate::rc_debug::before_release(val) {
@@ -603,15 +623,24 @@ pub extern "C" fn clorus_release(val: *mut Value) {
             // Keywords are interned and live for the whole program.
             return;
         }
-        if (*val).header.release() {
-            crate::rc_debug::on_deallocate(val);
-            deallocate_value(val);
+        if !(*val).header.release() {
+            return;
         }
     }
+    FREEING.with(|freeing| {
+        if freeing.active.replace(true) {
+            freeing.pending.borrow_mut().push(val);
+            return;
+        }
+        let mut next = Some(val);
+        while let Some(value) = next {
+            crate::rc_debug::on_deallocate(value);
+            unsafe { deallocate_value(value) };
+            next = freeing.pending.borrow_mut().pop();
+        }
+        freeing.active.set(false);
+    });
 }
-
-
-
 
 
 /// Get reference count (for debugging)

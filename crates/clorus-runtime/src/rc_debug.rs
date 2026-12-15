@@ -37,6 +37,11 @@ mod hooks {
 
     #[inline(always)]
     pub(crate) fn on_deallocate(_val: *mut Value) {}
+
+    /// Not counted in a normal build.
+    pub(crate) fn live_values() -> Option<i64> {
+        None
+    }
 }
 
 #[cfg(feature = "debug-rc")]
@@ -144,7 +149,15 @@ mod hooks {
         }
     }
 
+    /// Values allocated and not yet freed.
+    static LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+    pub(crate) fn live_values() -> Option<i64> {
+        Some(LIVE.load(Ordering::SeqCst))
+    }
+
     pub(crate) fn on_alloc(val: *mut Value, tag: ValueTag) {
+        LIVE.fetch_add(1, Ordering::SeqCst);
         let mut tracker = tracker();
         // The allocator reused this address: it is live again.
         tracker.freed.remove(&(val as usize));
@@ -184,6 +197,7 @@ mod hooks {
     }
 
     pub(crate) fn on_deallocate(val: *mut Value) {
+        LIVE.fetch_sub(1, Ordering::SeqCst);
         let tag = unsafe { (*val).header().tag() };
         trace("deallocate", val);
         let mut tracker = tracker();
@@ -194,3 +208,13 @@ mod hooks {
 }
 
 pub(crate) use hooks::{before_release, on_alloc, on_deallocate, on_retain};
+
+/// How many values are allocated and not yet freed, in a `debug-rc` build;
+/// nil otherwise. Tests use it to check that code leaves nothing behind.
+#[no_mangle]
+pub extern "C" fn clorus_debug_live_values() -> *mut Value {
+    match hooks::live_values() {
+        Some(count) => Value::long(count),
+        None => Value::nil(),
+    }
+}
