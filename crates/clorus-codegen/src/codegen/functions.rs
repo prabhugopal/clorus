@@ -192,6 +192,7 @@ impl<'ctx> CodeGen<'ctx> {
         // defn is def of a function: the var, which it evaluates to.
         let var = self.define_var(name, fn_value, metadata)?;
         self.release_value(fn_value)?;
+        self.track_direct_calls(name, var)?;
         Ok(var)
     }
 
@@ -357,6 +358,7 @@ impl<'ctx> CodeGen<'ctx> {
         // defn is def of a function: the var, which it evaluates to.
         let var = self.define_var(name, multi_fn_value, metadata)?;
         self.release_value(multi_fn_value)?;
+        self.track_direct_calls(name, var)?;
         Ok(var)
     }
 }

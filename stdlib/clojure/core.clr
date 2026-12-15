@@ -124,6 +124,115 @@
 (defn next [coll]
   (seq (rest coll)))
 
+;; Arithmetic and comparison, as Clojure defines them: functions with an
+;; arity for each count of arguments. A call with one or two arguments is
+;; compiled inline; these definitions are what the operators are as values
+;; ((reduce + xs), (#{> >=} test)), each one function, and what calls with
+;; more arguments run.
+
+(defn +
+  ([] 0)
+  ([x] (+ x))
+  ([x y] (+ x y))
+  ([x y & more]
+   (loop [acc (+ x y) more more]
+     (if more (recur (+ acc (first more)) (next more)) acc))))
+
+(defn *
+  ([] 1)
+  ([x] (* x))
+  ([x y] (* x y))
+  ([x y & more]
+   (loop [acc (* x y) more more]
+     (if more (recur (* acc (first more)) (next more)) acc))))
+
+(defn -
+  ([x] (- x))
+  ([x y] (- x y))
+  ([x y & more]
+   (loop [acc (- x y) more more]
+     (if more (recur (- acc (first more)) (next more)) acc))))
+
+(defn /
+  ([x] (/ x))
+  ([x y] (/ x y))
+  ([x y & more]
+   (loop [acc (/ x y) more more]
+     (if more (recur (/ acc (first more)) (next more)) acc))))
+
+(defn <
+  ([x] true)
+  ([x y] (< x y))
+  ([x y & more]
+   (if (< x y)
+     (if (next more) (recur y (first more) (next more)) (< y (first more)))
+     false)))
+
+(defn >
+  ([x] true)
+  ([x y] (> x y))
+  ([x y & more]
+   (if (> x y)
+     (if (next more) (recur y (first more) (next more)) (> y (first more)))
+     false)))
+
+(defn <=
+  ([x] true)
+  ([x y] (<= x y))
+  ([x y & more]
+   (if (<= x y)
+     (if (next more) (recur y (first more) (next more)) (<= y (first more)))
+     false)))
+
+(defn >=
+  ([x] true)
+  ([x y] (>= x y))
+  ([x y & more]
+   (if (>= x y)
+     (if (next more) (recur y (first more) (next more)) (>= y (first more)))
+     false)))
+
+(defn ==
+  ([x] true)
+  ([x y] (== x y))
+  ([x y & more]
+   (if (== x y)
+     (if (next more) (recur y (first more) (next more)) (== y (first more)))
+     false)))
+
+(defn =
+  ([x] true)
+  ([x y] (= x y))
+  ([x y & more]
+   (if (= x y)
+     (if (next more) (recur y (first more) (next more)) (= y (first more)))
+     false)))
+
+(defn mod [num div] (mod num div))
+
+;; Atoms
+
+(defn reset!
+  "Sets the value of atom a to v; returns v."
+  [a v]
+  (__clorus_reset a v))
+
+(defn reset-vals!
+  "Sets the value of atom a to v; returns [old new]."
+  [a v]
+  (__clorus_reset_vals a v))
+(defn compare-and-set! [a old new] (__clorus_compare_and_set a old new))
+(defn swap!
+  "Sets the value of atom a to (apply f old args), retried until no other
+  thread changed it meanwhile; returns the new value."
+  [a f & args]
+  (__clorus_swap a f args))
+
+(defn swap-vals!
+  "As swap!; returns [old new]."
+  [a f & args]
+  (__clorus_swap_vals a f args))
+
 ;; second - Get second element
 (defn second [coll]
   (first (rest coll)))
@@ -1076,10 +1185,11 @@
         coll (ensure-coll "replace" coll)]
     (replace-lazy smap coll)))
 
-;; compare - generic ordering helper
-;; Returns negative/zero/positive like clojure.core/compare.
-(defn compare [a b]
-  (__clorus_compare_values a b))
+(defn compare
+  "Negative, zero or positive as x is before, equal to or after y, as
+  Clojure orders values; throws for values that do not order."
+  [x y]
+  (__clorus_compare x y))
 
 (defn list [& items]
   (reverse (reduce (fn [result item] (cons item result)) '() items)))
@@ -1168,16 +1278,21 @@
 (defn hash-set [& args]
   (set args))
 
+;; m with each key of keyvals associated to the value after it, as
+;; Clojure's map constructors read their arguments.
+(defn- assoc-pairs [m keyvals]
+  (loop [result m
+         remaining (seq keyvals)]
+    (if remaining
+      (if (next remaining)
+        (recur (assoc result (first remaining) (second remaining))
+               (next (next remaining)))
+        (throw (ex-info (str "No value supplied for key: " (first remaining)) {})))
+      result)))
+
 ;; hash-map - Construct a map from key/value argument pairs.
-(defn hash-map [& args]
-  (if (odd? (count args))
-    (throw (ex-info (str "No value supplied for key: " (pr-str (last args))) {}))
-    (loop [result {}
-           remaining args]
-      (if (empty? remaining)
-        result
-        (recur (assoc result (first remaining) (first (rest remaining)))
-               (rest (rest remaining)))))))
+(defn hash-map [& keyvals]
+  (assoc-pairs {} keyvals))
 
 ;; array-map - A map of the key/value arguments, in the order given.
 (defn array-map [& args]
@@ -1411,11 +1526,6 @@
   ([x y] (if (> x y) x y))
   ([x y & more] (reduce max (max x y) more)))
 
-;; not= - (not (= ...))
-(defn not=
-  ([x] false)
-  ([x y] (not (= x y)))
-  ([x y & more] (not (apply = x y more))))
 
 ;; sum - Sum of collection
 (defn sum [coll]
@@ -1527,110 +1637,20 @@
           nil
           (__clorus_seq_cons (first coll) (butlast tail)))))))
 
-;; stable merge helper for numeric sort
-(defn merge-sorted-numeric [left right]
-  (if (empty? left)
-    right
-    (if (empty? right)
-      left
-      (let [l (first left)
-            r (first right)]
-        (if (<= l r)
-          (concat [l] (merge-sorted-numeric (rest left) right))
-          (concat [r] (merge-sorted-numeric left (rest right))))))))
-
-;; stable merge helper for comparator-based sort
-(defn sort-comp-before? [comp a b]
-  (let [v (comp a b)]
-    (if (boolean? v)
-      v
-      (if (number? v)
-        (< v 0)
-        (throw (cast-error v "java.lang.Number"))))))
-
-(defn merge-sorted-with [comp left right]
-  (if (empty? left)
-    right
-    (if (empty? right)
-      left
-      (let [l (first left)
-            r (first right)]
-        ;; Stable tie-break: if neither element is strictly before the other,
-        ;; keep left first.
-        (if (sort-comp-before? comp l r)
-          (concat [l] (merge-sorted-with comp (rest left) right))
-          (if (sort-comp-before? comp r l)
-            (concat [r] (merge-sorted-with comp left (rest right)))
-            (concat [l] (merge-sorted-with comp (rest left) right))))))))
-
-;; sort - Stable sort
-;; 1-arity: numeric baseline
-;; 2-arity: comparator function
+;; sort and sort-by, as Clojure's: a stable sort of the items, by
+;; compare or a comparator (a function of two items returning a number,
+;; or a boolean that is true when the first comes first), as a seq.
 (defn sort
-  ([coll]
-   (sort compare coll))
-  ([comp coll]
-   (let [comp (ensure-fn "sort" comp)
-         coll (ensure-coll "sort" coll)]
-     (if (< (count coll) 2)
-       coll
-       (let [n (count coll)
-             mid (quot n 2)
-             left (sort comp (take mid coll))
-             right (sort comp (drop mid coll))]
-         (merge-sorted-with comp left right))))))
-
-;; sort-by - Sort by key function
-(defn merge-sorted-by-key [keyfn left right]
-  (if (empty? left)
-    right
-    (if (empty? right)
-      left
-      (let [l (first left)
-            r (first right)
-            lk (keyfn l)
-            rk (keyfn r)]
-        (if (<= lk rk)
-          (concat [l] (merge-sorted-by-key keyfn (rest left) right))
-          (concat [r] (merge-sorted-by-key keyfn left (rest right))))))))
-
-(defn merge-sorted-by-key-with [keyfn comp left right]
-  (if (empty? left)
-    right
-    (if (empty? right)
-      left
-      (let [l (first left)
-            r (first right)
-            lk (keyfn l)
-            rk (keyfn r)]
-        (let [before? (fn [a b]
-                        (let [v (comp a b)]
-                          (if (boolean? v)
-                            v
-                            (if (number? v)
-                              (< v 0)
-                              (throw (cast-error v "java.lang.Number"))))))]
-        ;; Stable tie-break for equal keys.
-          (if (before? lk rk)
-            (concat [l] (merge-sorted-by-key-with keyfn comp (rest left) right))
-            (if (before? rk lk)
-              (concat [r] (merge-sorted-by-key-with keyfn comp left (rest right)))
-              (concat [l] (merge-sorted-by-key-with keyfn comp (rest left) right)))))))))
+  "The items of coll in order, by compare or comp; stable."
+  ([coll] (__clorus_sort nil coll))
+  ([comp coll] (__clorus_sort comp coll)))
 
 (defn sort-by
-  ([keyfn coll]
-   (sort-by keyfn compare coll))
+  "The items of coll in the order of (keyfn item), by compare or comp;
+  stable."
+  ([keyfn coll] (sort-by keyfn compare coll))
   ([keyfn comp coll]
-   (let [keyfn (ensure-fn "sort-by" keyfn)
-         comp (ensure-fn "sort-by" comp)
-         coll (ensure-coll "sort-by" coll)]
-     (if (< (count coll) 2)
-       coll
-       (let [n (count coll)
-             mid (quot n 2)
-             left (sort-by keyfn comp (take mid coll))
-             right (sort-by keyfn comp (drop mid coll))]
-         (merge-sorted-by-key-with keyfn comp left right))))))
+   (sort (fn [x y] (__clorus_compare_with comp (keyfn x) (keyfn y))) coll)))
 
 ;; range - A lazy seq of numbers from start (0) by step (1) up to, not
 ;; including, end (none: infinite). (range 0 10 2) is (0 2 4 6 8).
@@ -1808,10 +1828,30 @@
 ;; find - Return [key value] when k is present in an associative collection.
 ;; Presence is checked separately from `get` so stored nil and false values
 ;; remain distinguishable from an absent key.
-(defn find [coll k]
-  (if (contains? coll k)
-    [k (get coll k)]
-    nil))
+(defn map-entry?
+  "Whether x is an entry of a map, as its seq and find give them."
+  [x]
+  (__clorus_map_entry_q x))
+
+(defn find
+  "The entry of key in map, or nil."
+  [map key]
+  (when (contains? map key)
+    (__clorus_map_entry key (get map key))))
+
+(defn key
+  "The key of a map entry."
+  [e]
+  (if (map-entry? e)
+    (nth e 0)
+    (throw (cast-error e "java.util.Map$Entry"))))
+
+(defn val
+  "The value of a map entry."
+  [e]
+  (if (map-entry? e)
+    (nth e 1)
+    (throw (cast-error e "java.util.Map$Entry"))))
 
 ;; update - Update value in map using function
 ;; Example: (update {:count 5} :count inc) ; => {:count 6}
@@ -1997,9 +2037,7 @@
 (defn pop [coll]
   (cond
     (nil? coll) nil
-    (vector? coll) (if (seq coll)
-                     (vec (take (dec (count coll)) coll))
-                     (throw (ex-info "Can't pop empty vector" {})))
+    (vector? coll) (__clorus_vector_pop coll)
     (list? coll) (if (seq coll)
                    (rest coll)
                    (throw (ex-info "Can't pop empty list" {})))
@@ -2672,12 +2710,21 @@
 (defn get-in
   ([m ks] (get-in m ks))
   ([m ks not-found] (get-in m ks not-found)))
-(defn assoc-in [m ks v] (assoc-in m ks v))
+(defn assoc-in
+  "m with the value at the path ks of nested associative structures set
+  to v, creating maps where levels are missing."
+  [m [k & ks] v]
+  (if ks
+    (assoc m k (assoc-in (get m k) ks v))
+    (assoc m k v)))
 (defn update-in
-  ([m ks f] (update-in m ks f))
-  ([m ks f x] (update-in m ks f x))
-  ([m ks f x y] (update-in m ks f x y))
-  ([m ks f x y & more] (update-in m ks (fn [v] (apply f v x y more)))))
+  "m with the value at the path ks of nested associative structures set
+  to (apply f old args), creating maps where levels are missing."
+  [m ks f & args]
+  (let [[k & ks] ks]
+    (if ks
+      (assoc m k (apply update-in (get m k) ks f args))
+      (assoc m k (apply f (get m k) args)))))
 (defn meta [x] (meta x))
 (defn with-meta [x m] (with-meta x m))
 (defn vary-meta [x f & args] (with-meta x (apply f (meta x) args)))
@@ -2693,13 +2740,6 @@
 (defn deref
   ([r] @r)
   ([r timeout-ms timeout-val] (__clorus_deref_timeout r timeout-ms timeout-val)))
-(defn reset! [a v] (reset! a v))
-(defn compare-and-set! [a old new] (__clorus_compare_and_set a old new))
-(defn swap!
-  ([a f] (swap! a f))
-  ([a f x] (swap! a f x))
-  ([a f x y] (swap! a f x y))
-  ([a f x y & more] (swap! a (fn [v] (apply f v x y more)))))
 (defn ref [x] (ref x))
 (defn ref-set [r v] (ref-set r v))
 (defn ensure [r] (ensure r))
@@ -3088,3 +3128,201 @@
   "Prints (apply format fmt args)."
   [fmt & args]
   (print (apply format fmt args)))
+
+;; ============================================================================
+;; Sorted maps and sets, as Clojure's PersistentTreeMap and PersistentTreeSet
+;; ============================================================================
+;; A sorted map is a map kept in key order by compare, or by a comparator;
+;; a sorted set is the set of one. Every map and set function works on them.
+
+(defn comparator
+  "A comparator function from pred, a function of two arguments that is
+  true when the first comes before the second."
+  [pred]
+  (fn [x y]
+    (cond (pred x y) -1
+          (pred y x) 1
+          :else 0)))
+
+(defn sorted-map
+  "A map of keyvals, kept in key order."
+  [& keyvals]
+  (assoc-pairs (__clorus_sorted_map nil) keyvals))
+
+(defn sorted-map-by
+  "A map of keyvals, kept in the order of comparator."
+  [comparator & keyvals]
+  (assoc-pairs (__clorus_sorted_map comparator) keyvals))
+
+(defn sorted-set
+  "A set of keys, kept in order."
+  [& keys]
+  (reduce conj (__clorus_sorted_set nil) keys))
+
+(defn sorted-set-by
+  "A set of keys, kept in the order of comparator."
+  [comparator & keys]
+  (reduce conj (__clorus_sorted_set comparator) keys))
+
+(defn sorted?
+  "Whether coll is a sorted map or set."
+  [coll]
+  (__clorus_sorted_q coll))
+
+(defn rseq
+  "The items of a vector or sorted collection in reverse, or nil."
+  [rev]
+  (cond
+    (vector? rev) (seq (reverse rev))
+    (sorted? rev) (__clorus_sorted_seq rev false nil)
+    :else (throw (cast-error rev "clojure.lang.Reversible"))))
+
+;; Whether an entry of the sorted collection sc is within (test key): its
+;; key compared with key by sc's order, then (test that 0).
+(defn- sorted-bound [sc test key]
+  (let [entry-key (if (map? sc) first identity)]
+    (fn [e] (test (__clorus_sorted_compare sc (entry-key e) key) 0))))
+
+(defn subseq
+  "The entries of sorted collection sc, in order, for which (test entry-key
+  key) holds, or those between a start and an end test."
+  ([sc test key]
+   (let [include (sorted-bound sc test key)]
+     (if (#{> >=} test)
+       (when-let [s (__clorus_sorted_seq sc true [key])]
+         (if (include (first s)) s (next s)))
+       (take-while include (__clorus_sorted_seq sc true nil)))))
+  ([sc start-test start-key end-test end-key]
+   (when-let [s (__clorus_sorted_seq sc true [start-key])]
+     (take-while (sorted-bound sc end-test end-key)
+                 (if ((sorted-bound sc start-test start-key) (first s)) s (next s))))))
+
+(defn rsubseq
+  "As subseq, in reverse order."
+  ([sc test key]
+   (let [include (sorted-bound sc test key)]
+     (if (#{< <=} test)
+       (when-let [s (__clorus_sorted_seq sc false [key])]
+         (if (include (first s)) s (next s)))
+       (take-while include (__clorus_sorted_seq sc false nil)))))
+  ([sc start-test start-key end-test end-key]
+   (when-let [s (__clorus_sorted_seq sc false [end-key])]
+     (take-while (sorted-bound sc start-test start-key)
+                 (if ((sorted-bound sc end-test end-key) (first s)) s (next s))))))
+
+;; ============================================================================
+;; Vars' roots: alter-var-root and with-redefs
+;; ============================================================================
+
+(defn var-get
+  "The value of the var: this thread's binding of it, else its root."
+  [v]
+  (deref v))
+
+(defn alter-var-root
+  "Makes the var's root (apply f root args), atomically; returns it."
+  [v f & args]
+  (__clorus_alter_var_root v (fn [root] (apply f root args))))
+
+(defn with-redefs-fn
+  "Calls func with each var of binding-map given the value it maps to as
+  its root, visible to every thread; the roots are restored after."
+  [binding-map func]
+  (let [root-bind (fn [m] (doseq [[a-var a-val] m] (__clorus_var_bind_root a-var a-val)))
+        old-vals (zipmap (keys binding-map) (map (fn [v] (__clorus_var_root v)) (keys binding-map)))]
+    (try
+      (root-bind binding-map)
+      (func)
+      (finally
+        (root-bind old-vals)))))
+
+(defmacro with-redefs
+  "Evaluates body with each var named in bindings given the value after
+  it as its root, visible to every thread; the roots are restored after."
+  [bindings & body]
+  `(with-redefs-fn ~(zipmap (map (fn [v] (list 'var v)) (take-nth 2 bindings))
+                            (take-nth 2 (next bindings)))
+     (fn [] ~@body)))
+
+;; ============================================================================
+;; memoize and lazy-cat
+;; ============================================================================
+
+(defn memoize
+  "A function like f that returns, for arguments it has seen, the result
+  it returned for them then, without calling f again."
+  [f]
+  (let [mem (atom {})]
+    (fn [& args]
+      (if-let [e (find @mem args)]
+        (val e)
+        (let [ret (apply f args)]
+          (swap! mem assoc args ret)
+          ret)))))
+
+(defmacro lazy-cat
+  "A lazy seq of the items of each coll, each coll evaluated only when
+  its items are first needed."
+  [& colls]
+  `(concat ~@(map (fn [c] (list 'clojure.core/lazy-seq c)) colls)))
+
+(defn shutdown-agents
+  "In Clojure, lets the JVM exit while agent threads are idle. A Clorus
+  program ends when its main function returns, whatever its agents' and
+  futures' threads are doing, so there is nothing to shut down."
+  []
+  nil)
+
+;; ============================================================================
+;; Transients
+;; ============================================================================
+;; A transient vector, hash map or hash set is edited with the ! functions,
+;; each returning the transient, then made persistent with persistent!.
+
+(defn transient
+  "A transient of the vector, hash map or hash set coll."
+  [coll]
+  (__clorus_transient coll))
+
+(defn persistent!
+  "The persistent collection transient t has become; t may not be used
+  afterwards."
+  [t]
+  (__clorus_persistent t))
+
+(defn conj!
+  "Adds x to transient coll; returns it."
+  ([] (transient []))
+  ([coll] coll)
+  ([coll x] (__clorus_conj_bang coll x)))
+
+(defn assoc!
+  "Associates each key with the value after it in transient coll; returns it."
+  ([coll key val] (__clorus_assoc_bang coll key val))
+  ([coll key val & kvs]
+   (let [ret (__clorus_assoc_bang coll key val)]
+     (if kvs
+       (if (next kvs)
+         (recur ret (first kvs) (second kvs) (nnext kvs))
+         (throw (ex-info "assoc! expects even number of arguments after map/vector, found odd number" {})))
+       ret))))
+
+(defn dissoc!
+  "Removes each key from transient map; returns it."
+  ([map key] (__clorus_dissoc_bang map key))
+  ([map key & ks]
+   (let [ret (__clorus_dissoc_bang map key)]
+     (if ks (recur ret (first ks) (next ks)) ret))))
+
+(defn disj!
+  "Removes each val from transient set; returns it."
+  ([set] set)
+  ([set val] (__clorus_disj_bang set val))
+  ([set val & vals]
+   (let [ret (__clorus_disj_bang set val)]
+     (if vals (recur ret (first vals) (next vals)) ret))))
+
+(defn pop!
+  "Removes the last item from transient vector coll; returns it."
+  [coll]
+  (__clorus_pop_bang coll))

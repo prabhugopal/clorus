@@ -94,7 +94,12 @@ fn current(cache: &OnceLock<usize>, name: &str, default: &'static Writer, f: imp
     if let Some(var) = core_var(cache, name) {
         let value = crate::var::clorus_var_get(var);
         if let Some(writer) = unsafe { writer_of(value) } {
-            return f(writer);
+            f(writer);
+            crate::value::clorus_release(value);
+            return;
+        }
+        if !value.is_null() {
+            crate::value::clorus_release(value);
         }
     }
     f(default)

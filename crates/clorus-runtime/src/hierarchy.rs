@@ -93,10 +93,13 @@ where
     let mut set_ptr = ClorusHashSet::empty();
     for key in keys.into_iter() {
         if let Some(v) = key_to_value(&key) {
-            let new_set = ClorusHashSet::conj(set_ptr, v);
+            let added = ClorusHashSet::conj(set_ptr, v);
             release_set(set_ptr);
-            set_ptr = new_set;
             clorus_release(v);
+            match added {
+                Ok(new_set) => set_ptr = new_set,
+                Err(e) => return e,
+            }
         }
     }
     Value::from_ptr(ValueTag::HashSet, set_ptr as *mut u8)

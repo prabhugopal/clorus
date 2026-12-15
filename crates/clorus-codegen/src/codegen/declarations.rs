@@ -49,6 +49,7 @@ impl<'ctx> CodeGen<'ctx> {
         // ===== Map Functions =====
         self.declare_no_arg_value_fn("clorus_map_empty");
         self.declare_value_fn("clorus_map_assoc", 3);
+        self.declare_value_fn("clorus_assoc", 3);
         self.declare_value_fn("clorus_map_get", 2);
         self.declare_value_to_i64_fn("clorus_map_count");
 
@@ -64,7 +65,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_atom", 1);
         self.declare_value_fn("clorus_deref", 1);
         self.declare_value_fn("clorus_reset", 2);
-        self.declare_value_fn("clorus_swap", 3);
 
         // ===== Ref Functions (STM) =====
         self.declare_value_fn("clorus_ref", 1);
@@ -131,7 +131,10 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_i32_fn("clorus_report_uncaught_exception");
         self.declare_value_fn("clorus_var_new", 2);
         self.declare_value_fn("clorus_define_var", 4);
-        self.declare_value_fn("clorus_var_get", 1);
+        self.declare_void_fn("clorus_var_track_direct", 2);
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let arity_error = ptr.fn_type(&[ptr.into(), ptr.into(), self.context.i32_type().into()], false);
+        self.module.add_function("clorus_arity_error", arity_error, None);
         self.declare_value_fn("clorus_var_set", 2);
         self.declare_void_fn("clorus_var_push_binding", 2);
         self.declare_void_fn("clorus_var_pop_binding", 1);
@@ -298,7 +301,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_map_vals", 1);
         self.declare_value_fn("clorus_map_get_in", 2);
         self.declare_value_fn("clorus_map_get_in_or", 3);
-        self.declare_value_fn("clorus_map_assoc_in", 3);
         self.declare_value_fn("clorus_map_update", 3);
 
         // ===== Sequential Operations =====
@@ -359,8 +361,6 @@ impl<'ctx> CodeGen<'ctx> {
         let string_data_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
         self.module
             .add_function("clorus_string_data", string_data_type, None);
-        self.declare_value2_to_i64_fn("clorus_compare_strings");
-        self.declare_value2_to_i64_fn("clorus_compare_values");
 
         // String utility functions
 
@@ -717,16 +717,6 @@ impl<'ctx> CodeGen<'ctx> {
         let fn_type = self
             .context
             .i32_type()
-            .fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes 2 Value* args and returns i64
-    pub(super) fn declare_value2_to_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
-        let fn_type = self
-            .context
-            .i64_type()
             .fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
         self.module.add_function(name, fn_type, None);
     }

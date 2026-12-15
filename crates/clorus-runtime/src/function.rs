@@ -21,6 +21,22 @@ fn call_error(message: String) -> *mut Value {
     crate::value::runtime_error(&message, Value::nil())
 }
 
+/// The error a call of the var `var` (or of the function named by the C
+/// string `name`, when `var` is null) with `arg_count` arguments raises
+/// when the function has no arity for that many, as Clojure's
+/// ArityException: "Wrong number of args (n) passed to: ns/name".
+#[no_mangle]
+pub extern "C" fn clorus_arity_error(var: *mut Value, name: *const std::os::raw::c_char, arg_count: i32) -> *mut Value {
+    let name = unsafe {
+        if !var.is_null() && (*var).tag() == crate::value::ValueTag::Var {
+            (*crate::var::clorus_value_as_var(var)).name.clone()
+        } else {
+            std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned()
+        }
+    };
+    call_error(format!("Wrong number of args ({arg_count}) passed to: {name}"))
+}
+
 fn wrong_arg_count(arg_count: i32) -> *mut Value {
     call_error(format!("Wrong number of args ({arg_count}) passed to function"))
 }
@@ -59,6 +75,11 @@ unsafe fn invoke_value(
 ) -> Option<*mut Value> {
     use crate::collections::{clorus_get, clorus_get_or};
     use crate::value::ValueTag;
+    if let Some(inner) = crate::transient::contents(target) {
+        let result = clorus_function_call(inner, args, arg_count);
+        crate::value::clorus_release(inner);
+        return Some(result);
+    }
     let arg = |i: isize| *args.offset(i);
     let wrong = |what: &str| {
         call_error(format!("Wrong number of args ({arg_count}) passed to: {what}"))
@@ -364,37 +385,49 @@ unsafe fn call_variadic_function(
     result
 }
 
-/// Call a function with arguments
-/// `(apply f args)`, as Clojure's `applyTo`: call `f` with the items of
-/// the seqable `args`, each realized once, in order. Borrows both. An
-/// exception realizing `args` is the result, and `f` is not called.
-#[no_mangle]
-pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
+/// The items of the seqable `args`, each realized once, in order, owned;
+/// or the exception realizing them raised. Borrows `args`.
+pub(crate) fn realize_items(args: *mut Value) -> Result<Vec<*mut Value>, *mut Value> {
     use crate::collections::{clorus_first, clorus_rest, clorus_seq};
     use crate::value::{clorus_is_exception, clorus_release, ValueTag};
 
     let mut items: Vec<*mut Value> = Vec::new();
     let mut current = clorus_seq(args);
-    let result = loop {
+    loop {
         if clorus_is_exception(current) {
-            break current;
+            items.into_iter().for_each(|item| clorus_release(item));
+            return Err(current);
         }
         // SAFETY: seq returns a live value, nil at the end.
         if current.is_null() || unsafe { (*current).header().tag() } == ValueTag::Nil {
             clorus_release(current);
-            break clorus_function_call(f, items.as_ptr(), items.len() as i32);
+            return Ok(items);
         }
         items.push(clorus_first(current));
         let rest = clorus_rest(current);
         clorus_release(current);
         if clorus_is_exception(rest) {
-            break rest;
+            items.into_iter().for_each(|item| clorus_release(item));
+            return Err(rest);
         }
         current = clorus_seq(rest);
         clorus_release(rest);
-    };
-    items.into_iter().for_each(|item| clorus_release(item));
-    result
+    }
+}
+
+/// `(apply f args)`, as Clojure's `applyTo`: call `f` with the items of
+/// the seqable `args`, each realized once, in order. Borrows both. An
+/// exception realizing `args` is the result, and `f` is not called.
+#[no_mangle]
+pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
+    match realize_items(args) {
+        Ok(items) => {
+            let result = clorus_function_call(f, items.as_ptr(), items.len() as i32);
+            items.into_iter().for_each(|item| crate::value::clorus_release(item));
+            result
+        }
+        Err(e) => e,
+    }
 }
 
 #[no_mangle]
@@ -413,14 +446,16 @@ pub extern "C" fn clorus_function_call(
 
         // Be defensive at the runtime boundary: call sites should pass function values.
         // If a Var is passed, auto-deref it here to avoid UB in mixed call paths.
-        let mut target = func_val;
-        if (*target).tag() == crate::value::ValueTag::Var {
-            let deref = crate::var::clorus_var_get((*target).as_var());
-            if deref.is_null() {
+        if (*func_val).tag() == crate::value::ValueTag::Var {
+            let value = crate::var::clorus_var_get((*func_val).as_var());
+            if value.is_null() {
                 return call_error("Attempted to call an unbound var".to_string());
             }
-            target = deref;
+            let result = clorus_function_call(value, args, arg_count);
+            crate::value::clorus_release(value);
+            return result;
         }
+        let target = func_val;
 
         let target_tag = (*target).tag();
         if target_tag != crate::value::ValueTag::Function

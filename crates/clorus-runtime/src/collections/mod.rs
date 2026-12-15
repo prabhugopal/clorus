@@ -13,6 +13,7 @@ use crate::set::ClorusHashSet;
 pub mod map_ops;
 pub mod concat;
 pub mod set_ops;
+pub mod sorted;
 
 pub use map_ops::*;
 pub use concat::*;
@@ -54,32 +55,84 @@ pub(crate) unsafe fn coll_as_seqable_vector(coll: *mut Value) -> Option<*mut Val
     match (*coll).header().tag() {
         ValueTag::HashMap => {
             let map_ptr = (*coll).as_ptr() as *mut ClorusHashMap;
-            let mut result = crate::vector::clorus_vector_empty();
-            for (k, v) in (*map_ptr).entries_iter() {
-                let pair = crate::vector::clorus_vector_empty();
-                let pair_k = crate::vector::clorus_vector_conj(pair, k);
-                crate::value::clorus_release(pair);
-                let pair_kv = crate::vector::clorus_vector_conj(pair_k, v);
-                crate::value::clorus_release(pair_k);
-                let next = crate::vector::clorus_vector_conj(result, pair_kv);
-                crate::value::clorus_release(result);
-                crate::value::clorus_release(pair_kv);
-                result = next;
-            }
-            Some(result)
+            Some(entries_vector(&(*map_ptr).entries_iter(), true))
         }
         ValueTag::HashSet => {
             let set_ptr = (*coll).as_ptr() as *mut ClorusHashSet;
-            let mut result = crate::vector::clorus_vector_empty();
-            for elem in (*set_ptr).values() {
-                let next = crate::vector::clorus_vector_conj(result, elem);
-                crate::value::clorus_release(result);
-                result = next;
-            }
-            Some(result)
+            Some(entries_vector(&(*set_ptr).as_map().entries_iter(), false))
         }
         _ => None,
     }
+}
+
+/// A vector of a map's entries (borrowed), each as the `[k v]` vector a
+/// map's seq gives; for a set's map (`as_map` false), of its elements.
+/// `(assoc coll k v)`, as Clojure's: a map (nil is the empty map) with `k`
+/// mapped to `v`; a vector with the item at index `k` replaced, or added
+/// when `k` is its count. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_assoc(coll: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
+    unsafe {
+        match if coll.is_null() { ValueTag::Nil } else { (*coll).tag() } {
+            ValueTag::Nil | ValueTag::HashMap => crate::map::clorus_map_assoc(coll, k, v),
+            ValueTag::Vector => {
+                if k.is_null() || (*k).tag() != ValueTag::Long {
+                    return crate::value::runtime_error("Key must be integer", Value::nil());
+                }
+                let index = (*k).as_long();
+                let count = crate::vector::clorus_vector_count(coll) as i64;
+                if index == count {
+                    crate::vector::clorus_vector_conj(coll, v)
+                } else if (0..count).contains(&index) {
+                    crate::vector::clorus_vector_assoc(coll, index as u64, v)
+                } else {
+                    crate::value::runtime_error("", Value::nil())
+                }
+            }
+            _ => crate::protocols::cast_error(coll, "clojure.lang.Associative"),
+        }
+    }
+}
+
+/// The map entry `[k v]`, Clojure's MapEntry: a vector of the two, which
+/// `key` and `val` take. Borrows `k` and `v`.
+pub(crate) unsafe fn map_entry(k: *mut Value, v: *mut Value) -> *mut Value {
+    let empty = crate::vector::clorus_vector_empty();
+    let with_k = crate::vector::clorus_vector_conj(empty, k);
+    crate::value::clorus_release(empty);
+    let entry = crate::vector::clorus_vector_conj(with_k, v);
+    crate::value::clorus_release(with_k);
+    (*entry).header().flags.fetch_or(crate::value::HEADER_MAP_ENTRY, std::sync::atomic::Ordering::Release);
+    entry
+}
+
+/// `(clojure.lang.MapEntry. k v)`. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_map_entry(k: *mut Value, v: *mut Value) -> *mut Value {
+    unsafe { map_entry(k, v) }
+}
+
+/// `(map-entry? x)`.
+#[no_mangle]
+pub extern "C" fn clorus_map_entry_q(x: *mut Value) -> *mut Value {
+    Value::boolean(!x.is_null() && unsafe { (*x).header().is_map_entry() })
+}
+
+pub(crate) unsafe fn entries_vector(entries: &[(*mut Value, *mut Value)], as_map: bool) -> *mut Value {
+    let mut result = crate::vector::clorus_vector_empty();
+    for &(k, v) in entries {
+        let item = if as_map {
+            map_entry(k, v)
+        } else {
+            crate::value::clorus_retain(k);
+            k
+        };
+        let next = crate::vector::clorus_vector_conj(result, item);
+        crate::value::clorus_release(result);
+        crate::value::clorus_release(item);
+        result = next;
+    }
+    result
 }
 
 /// Get element from collection
@@ -94,6 +147,11 @@ pub extern "C" fn clorus_get(coll: *mut Value, key: *mut Value) -> *mut Value {
     }
 
     unsafe {
+        if let Some(inner) = crate::transient::contents(coll) {
+            let result = clorus_get(inner, key);
+            crate::value::clorus_release(inner);
+            return result;
+        }
         match (*coll).header().tag() {
             ValueTag::HashMap => {
                 crate::map::clorus_map_get(coll, key)
@@ -122,11 +180,13 @@ pub extern "C" fn clorus_get(coll: *mut Value, key: *mut Value) -> *mut Value {
                 // (get set k) => k itself if present (equality is what
                 // matters here, not object identity), else nil.
                 let set_ptr = (*coll).as_ptr() as *mut ClorusHashSet;
-                if (*set_ptr).contains(key) {
-                    (*key).header().retain();
-                    key
-                } else {
-                    Value::nil()
+                match (*set_ptr).lookup(key) {
+                    Ok(true) => {
+                        (*key).header().retain();
+                        key
+                    }
+                    Ok(false) => Value::nil(),
+                    Err(e) => e,
                 }
             }
             _ => Value::nil(),
@@ -145,6 +205,11 @@ pub extern "C" fn clorus_get_or(
     not_found: *mut Value,
 ) -> *mut Value {
     unsafe {
+        if let Some(inner) = crate::transient::contents(coll) {
+            let result = clorus_get_or(inner, key, not_found);
+            crate::value::clorus_release(inner);
+            return result;
+        }
         let retained_not_found = || {
             if not_found.is_null() {
                 Value::nil()
@@ -194,6 +259,11 @@ pub extern "C" fn clorus_contains(coll: *mut Value, key: *mut Value) -> *mut Val
     }
 
     unsafe {
+        if let Some(inner) = crate::transient::contents(coll) {
+            let result = clorus_contains(inner, key);
+            crate::value::clorus_release(inner);
+            return result;
+        }
         match (*coll).header().tag() {
             ValueTag::HashMap => {
                 let map_ptr = (*coll).as_ptr() as *mut ClorusHashMap;
@@ -225,7 +295,10 @@ pub extern "C" fn clorus_contains(coll: *mut Value, key: *mut Value) -> *mut Val
             }
             ValueTag::HashSet => {
                 let set_ptr = (*coll).as_ptr() as *mut ClorusHashSet;
-                Value::boolean((*set_ptr).contains(key))
+                match (*set_ptr).lookup(key) {
+                    Ok(found) => Value::boolean(found),
+                    Err(e) => e,
+                }
             }
             _ => Value::boolean(false),
         }
@@ -305,6 +378,13 @@ unsafe fn nth_entry(coll: *mut Value, index: *mut Value) -> Result<Option<*mut V
     };
     if coll.is_null() || (*coll).tag() == ValueTag::Nil || index < 0 {
         return Ok(None);
+    }
+    if let Some(inner) = crate::transient::contents(coll) {
+        let item = Value::long(index);
+        let result = nth_entry(inner, item);
+        crate::value::clorus_release(item);
+        crate::value::clorus_release(inner);
+        return result;
     }
     match (*coll).tag() {
         ValueTag::Vector | ValueTag::List | ValueTag::String | ValueTag::VectorSeq => {
@@ -773,6 +853,11 @@ pub extern "C" fn clorus_count_value(coll: *mut Value) -> *mut Value {
     }
 
     unsafe {
+        if let Some(inner) = crate::transient::contents(coll) {
+            let result = clorus_count_value(inner);
+            crate::value::clorus_release(inner);
+            return result;
+        }
         let tag = (*coll).header().tag();
         if matches!(tag, ValueTag::LazySeq | ValueTag::SeqNode) {
             return clorus_count_sequence_value(coll);
@@ -868,8 +953,15 @@ pub extern "C" fn clorus_empty(coll: *mut Value) -> *mut Value {
             ValueTag::Vector => crate::vector::clorus_vector_empty(),
             ValueTag::List => crate::list::clorus_list_empty(),
             ValueTag::VectorSeq => crate::list::clorus_list_empty(),
-            ValueTag::HashMap => crate::map::clorus_map_empty(),
-            ValueTag::HashSet => crate::set::clorus_set_empty(),
+            // Sorted the same way, as Clojure's empty keeps a comparator.
+            ValueTag::HashMap => {
+                let map = (*coll).as_ptr() as *mut ClorusHashMap;
+                Value::from_ptr(ValueTag::HashMap, (*map).empty_like() as *mut u8)
+            }
+            ValueTag::HashSet => {
+                let set = (*coll).as_ptr() as *mut ClorusHashSet;
+                Value::from_ptr(ValueTag::HashSet, (*set).as_map().empty_like() as *mut u8)
+            }
             ValueTag::String => Value::nil(),
             ValueTag::Nil => Value::nil(),
             _ => Value::nil(),

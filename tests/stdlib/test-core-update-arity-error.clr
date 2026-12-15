@@ -1,0 +1,17 @@
+;; A call with no arity for its argument count raises when it runs, as
+;; Clojure's ArityException, naming the var; it is not a compile error.
+(ns tests.stdlib.test-core-update-arity-error)
+
+(defn two [a b] [a b])
+
+(defn -main [& _args]
+  (let [message (fn [f] (try (f) nil (catch e (ex-message e))))]
+    (assert (= "Wrong number of args (1) passed to: clojure.core/update"
+               (message #(update {:a 1}))))
+    (assert (= "Wrong number of args (3) passed to: tests.stdlib.test-core-update-arity-error/two"
+               (message #(two 1 2 3))))
+    ;; The arguments are evaluated first.
+    (let [seen (atom 0)]
+      (message #(two (swap! seen inc) (swap! seen inc) (swap! seen inc)))
+      (assert (= 3 @seen)))
+    (println "PASS")))

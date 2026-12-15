@@ -26,8 +26,10 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
                 && t.fields.iter().any(|f| f == (*key).as_keyword());
             !(t.kind == crate::map::TypeKind::Record && field)
         });
-        let new_map = ClorusHashMap::dissoc(map_ptr, key, type_info.cloned());
-        Value::from_ptr(ValueTag::HashMap, new_map as *mut u8)
+        match ClorusHashMap::dissoc(map_ptr, key, type_info.cloned()) {
+            Ok(map) => Value::from_ptr(ValueTag::HashMap, map as *mut u8),
+            Err(e) => e,
+        }
     }
 }
 
@@ -149,82 +151,6 @@ pub extern "C" fn clorus_map_get_in_or(
         }
 
         current
-    }
-}
-
-/// Update nested value in a map using a path of keys (assoc-in)
-#[no_mangle]
-pub extern "C" fn clorus_map_assoc_in(
-    map_val: *mut Value,
-    keys: *mut Value,
-    value: *mut Value
-) -> *mut Value {
-    unsafe {
-        let count = match path_count(keys) {
-            Some(c) => c,
-            None => {
-                if map_val.is_null() {
-                    return crate::map::clorus_map_empty();
-                }
-                (*map_val).header().retain();
-                return map_val;
-            }
-        };
-
-        // assoc-in on nil/non-map should create nested maps.
-        let base_map = if map_val.is_null() || (*map_val).header().tag() != ValueTag::HashMap {
-            crate::map::clorus_map_empty()
-        } else {
-            map_val
-        };
-
-        if count == 0 {
-            // Clojure parity: (assoc-in m [] v) => (assoc m nil v)
-            return crate::map::clorus_map_assoc(base_map, Value::nil(), value);
-        }
-
-        if count == 1 {
-            // Base case: single key
-            let key = clorus_nth(keys, 0);
-            let result = crate::map::clorus_map_assoc(base_map, key, value);
-            crate::value::clorus_release(key);
-            return result;
-        }
-
-        // Recursive case: assoc-in on nested map
-        let first_key = clorus_nth(keys, 0);
-        let nested_map = clorus_get(base_map, first_key);
-        let nested_base = if nested_map.is_null() || (*nested_map).header().tag() != ValueTag::HashMap {
-            crate::map::clorus_map_empty()
-        } else {
-            nested_map
-        };
-
-        // Create rest of keys vector
-        let mut rest_keys = PersistentVector::empty();
-        for i in 1..count {
-            let key = clorus_nth(keys, i as i64);
-            rest_keys = PersistentVector::conj(rest_keys, key);
-            crate::value::clorus_release(key);
-        }
-        let rest_keys_val = Value::from_ptr(ValueTag::Vector, rest_keys as *mut u8);
-
-        // Recursively update nested map
-        let updated_nested = clorus_map_assoc_in(nested_base, rest_keys_val, value);
-
-        // Assoc the updated nested map back into the original map
-        let result = crate::map::clorus_map_assoc(base_map, first_key, updated_nested);
-
-        crate::value::clorus_release(first_key);
-        crate::value::clorus_release(rest_keys_val);
-        crate::value::clorus_release(updated_nested);
-        if !nested_map.is_null() {
-            crate::value::clorus_release(nested_map);
-        }
-        if nested_base != nested_map {
-            crate::value::clorus_release(nested_base);
-        }
-        result
     }
 }
 

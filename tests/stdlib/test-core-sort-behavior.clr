@@ -15,13 +15,18 @@
           (recur (+ i 1)))
         true))))
 
+;; Clojure's compare and sort throw when items cannot be ordered.
+(defn assert-throws [label f]
+  (when (= ::none (try (f) ::none (catch e ::thrown)))
+    (throw (str "assert failed [" label "] expected an exception"))))
+
 (defn -main [& _args]
   (do
     (assert-eq "compare num lt" (compare 1 2) -1)
     (assert-eq "compare num eq" (compare 2 2) 0)
     (assert-eq "compare num gt" (compare 3 2) 1)
     (assert-eq "compare string lt" (compare "a" "b") -1)
-    (assert-eq "compare mixed deterministic" (compare 1 "x") -1)
+    (assert-throws "compare mixed types" #(compare 1 "x"))
     (assert-eq "compare nil eq" (compare nil nil) 0)
     (assert-eq "compare nil first" (compare nil 1) -1)
     (assert-eq "compare bool order" (compare false true) -1)
@@ -38,10 +43,13 @@
     (assert-vec "sort strings" (sort ["b" "a" "c"]) ["a" "b" "c"])
     (assert-vec "sort booleans" (sort [true false true]) [false true true])
     (assert-vec "sort symbols" (sort ['b 'a 'c]) ['a 'b 'c])
-    (assert-vec "sort mixed deterministic" (sort [1 "x" :k]) [1 "x" :k])
-    (assert-vec "sort mixed with nil/bool deterministic"
-                (sort [true nil :k "a" 1 false])
-                [nil 1 "a" :k false true])
+    (assert-throws "sort mixed types" #(sort [1 "x" :k]))
+    (assert-throws "sort mixed with nil and booleans" #(sort [true nil :k "a" 1 false]))
+    (assert-eq "sort of nothing" (sort []) ())
+    (assert-eq "sort is a seq" (seq? (sort [3 1])) true)
+    (assert-eq "sort string" (sort "cba") [\a \b \c])
+    (assert-eq "sort map entries" (sort {:b 1 :a 2}) [[:a 2] [:b 1]])
+    (assert-throws "sort non-number comparator result" #(sort (fn [a b] (if (< a b) :x :y)) [2 1]))
 
     (assert-vec "sort-by numeric keys"
                 (sort-by (fn [x] (nth x 0)) [[2 "b"] [1 "a"] [3 "c"]])
@@ -57,9 +65,7 @@
     (assert-vec "sort-by duplicate keys keeps partition order"
                 (sort-by (fn [x] (nth x 0)) [[2 "b"] [1 "a"] [1 "x"] [3 "c"]])
                 [[1 "a"] [1 "x"] [2 "b"] [3 "c"]])
-    (assert-vec "sort-by mixed keys deterministic"
-                (sort-by (fn [x] (nth x 0)) [[1 "n"] ["x" "s"] [:k "k"]])
-                [[1 "n"] ["x" "s"] [:k "k"]])
+    (assert-throws "sort-by mixed keys" #(sort-by (fn [x] (nth x 0)) [[1 "n"] ["x" "s"] [:k "k"]]))
     (assert-vec "sort-by comparator stability on equal keys"
                 (sort-by (fn [x] (nth x 0)) > [[2 "b"] [1 "a"] [1 "x"] [3 "c"]])
                 [[3 "c"] [2 "b"] [1 "a"] [1 "x"]])

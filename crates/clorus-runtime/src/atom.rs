@@ -65,33 +65,31 @@ impl ClorusAtom {
         new_val
     }
 
-    /// Update the atom by applying a function value (swap!). Returns the
-    /// new value, owned by the caller. If the function raises, the atom is
-    /// unchanged and the exception is returned.
-    pub unsafe fn swap(&self, func_val: *mut Value, arg: *mut Value) -> *mut Value {
+    /// `(swap-vals! atom f & args)`: the value becomes `(f old args...)`,
+    /// retried until no other thread changed it meanwhile. Returns the old
+    /// and new values, owned; if `f` throws, the atom is unchanged and the
+    /// exception is the error. Borrows `func_val` and `args`.
+    pub unsafe fn swap(&self, func_val: *mut Value, args: &[*mut Value]) -> Result<(*mut Value, *mut Value), *mut Value> {
+        let mut call_args = Vec::with_capacity(args.len() + 1);
         loop {
             let current = self.deref();
-            let new_val = if arg.is_null() {
-                let call_args = [current];
-                crate::function::clorus_function_call(func_val, call_args.as_ptr(), 1)
-            } else {
-                let call_args = [current, arg];
-                crate::function::clorus_function_call(func_val, call_args.as_ptr(), 2)
-            };
+            call_args.clear();
+            call_args.push(current);
+            call_args.extend_from_slice(args);
+            let new_val = crate::function::clorus_function_call(func_val, call_args.as_ptr(), call_args.len() as i32);
             if is_exception(new_val) {
                 if !current.is_null() {
                     clorus_release(current);
                 }
-                return new_val;
+                return Err(new_val);
             }
-            let swapped = self.compare_and_set(current, new_val);
+            if self.compare_and_set(current, new_val) {
+                return Ok((current, new_val));
+            }
+            // Another thread updated the atom first: discard and retry.
             if !current.is_null() {
                 clorus_release(current);
             }
-            if swapped {
-                return new_val;
-            }
-            // Another thread updated the atom first: discard and retry.
             if !new_val.is_null() {
                 clorus_release(new_val);
             }
@@ -199,65 +197,104 @@ pub extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
     }
 }
 
-/// Reset an atom to a new value (`reset!`). Borrows `new_val`, as every
-/// primitive borrows its arguments, and returns it owned.
+/// The atom `val` is, borrowed, or the cast error `swap!` and the rest
+/// raise for anything else.
+unsafe fn atom_of<'a>(val: *mut Value) -> Result<&'a ClorusAtom, *mut Value> {
+    if val.is_null() || (*val).header().tag() != ValueTag::Atom {
+        return Err(crate::protocols::cast_error(val, "clojure.lang.IAtom"));
+    }
+    Ok(&*((*val).as_ptr() as *mut ClorusAtom))
+}
+
+/// The vector `[old new]`, of owned values it takes.
+unsafe fn old_and_new(old: *mut Value, new: *mut Value) -> *mut Value {
+    let old = if old.is_null() { Value::nil() } else { old };
+    let new = if new.is_null() { Value::nil() } else { new };
+    let empty = crate::vector::clorus_vector_empty();
+    let with_old = crate::vector::clorus_vector_conj(empty, old);
+    crate::value::clorus_release(empty);
+    let result = crate::vector::clorus_vector_conj(with_old, new);
+    crate::value::clorus_release(with_old);
+    crate::value::clorus_release(old);
+    crate::value::clorus_release(new);
+    result
+}
+
+/// `(reset! atom new)`: borrows `new_val`; returns it, owned.
 #[no_mangle]
 pub extern "C" fn clorus_reset(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
-    if atom_val.is_null() {
-        return Value::nil();
-    }
-
     unsafe {
-        if (*atom_val).header().tag() != ValueTag::Atom {
-            return Value::nil();
+        match atom_of(atom_val) {
+            Ok(atom) => atom.reset(new_val),
+            Err(e) => e,
         }
-
-        let atom_ptr = (*atom_val).as_ptr() as *mut ClorusAtom;
-        (*atom_ptr).reset(new_val)
     }
 }
 
-/// Swap an atom - update by applying a function
-/// For now, simplified version without retry loop
+/// `(reset-vals! atom new)`: `[old new]`. Borrows its arguments.
 #[no_mangle]
-pub extern "C" fn clorus_swap(
-    atom_val: *mut Value,
-    func_val: *mut Value,
-    arg: *mut Value
-) -> *mut Value {
-    if atom_val.is_null() || func_val.is_null() {
-        return Value::nil();
-    }
-
+pub extern "C" fn clorus_reset_vals(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
     unsafe {
-        if (*atom_val).header().tag() != ValueTag::Atom {
-            return Value::nil();
+        let atom = match atom_of(atom_val) {
+            Ok(atom) => atom,
+            Err(e) => return e,
+        };
+        if !new_val.is_null() {
+            clorus_retain(new_val);
         }
-
-        let atom_ptr = (*atom_val).as_ptr() as *mut ClorusAtom;
-        (*atom_ptr).swap(func_val, arg)
+        let old = std::mem::replace(&mut atom.slot().0, new_val);
+        if !new_val.is_null() {
+            clorus_retain(new_val);
+        }
+        old_and_new(old, new_val)
     }
 }
 
-/// Compare and set
+/// `atom` swapped with `(apply f old args)`, `args` a seqable (nil for
+/// none): the old and new values, owned, or the exception raised.
+unsafe fn swap_with(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> Result<(*mut Value, *mut Value), *mut Value> {
+    let atom = atom_of(atom_val)?;
+    let extra = crate::function::realize_items(args)?;
+    let result = atom.swap(f, &extra);
+    extra.into_iter().for_each(|item| clorus_release(item));
+    result
+}
+
+/// `(swap! atom f & args)`: the new value, owned. Borrows its arguments.
 #[no_mangle]
-pub extern "C" fn clorus_compare_and_set(
-    atom_val: *mut Value,
-    old_val: *mut Value,
-    new_val: *mut Value
-) -> *mut Value {
-    if atom_val.is_null() {
-        return Value::boolean(false);
-    }
-
+pub extern "C" fn clorus_swap(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
-        if (*atom_val).header().tag() != ValueTag::Atom {
-            return Value::boolean(false);
+        match swap_with(atom_val, f, args) {
+            Ok((old, new)) => {
+                if !old.is_null() {
+                    clorus_release(old);
+                }
+                new
+            }
+            Err(e) => e,
         }
+    }
+}
 
-        let atom_ptr = (*atom_val).as_ptr() as *mut ClorusAtom;
-        let success = (*atom_ptr).compare_and_set(old_val, new_val);
-        Value::boolean(success)
+/// `(swap-vals! atom f & args)`: `[old new]`. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_swap_vals(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
+    unsafe {
+        match swap_with(atom_val, f, args) {
+            Ok((old, new)) => old_and_new(old, new),
+            Err(e) => e,
+        }
+    }
+}
+
+/// `(compare-and-set! atom old new)`.
+#[no_mangle]
+pub extern "C" fn clorus_compare_and_set(atom_val: *mut Value, old_val: *mut Value, new_val: *mut Value) -> *mut Value {
+    unsafe {
+        match atom_of(atom_val) {
+            Ok(atom) => Value::boolean(atom.compare_and_set(old_val, new_val)),
+            Err(e) => e,
+        }
     }
 }
 

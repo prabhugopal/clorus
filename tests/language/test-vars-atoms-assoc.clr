@@ -1,0 +1,102 @@
+;; Vars redefined under direct calls, atoms, assoc on every collection,
+;; map entries, pop and sort, as Clojure 1.12's: every expected value below
+;; is what Clojure printed for the same expression (JVM module notes
+;; dropped from error messages).
+(ns tests.language.test-vars-atoms-assoc)
+
+(defn plus1 [x] (inc x))
+(defn multi ([] 0) ([x] x))
+(defn caller [] (plus1 1))
+(def v 10)
+(defn read-v [] v)
+(def cases
+  [["direct call sees alter-var-root" #(do (alter-var-root #'plus1 (constantly (fn [x] (* 100 x)))) [(plus1 2) (caller) (map plus1 [1])])]
+   ["def root altered" #(do (alter-var-root #'v + 10) [(read-v) v])]
+   ["multi-arity redefined" #(do (alter-var-root #'multi (constantly (fn ([] :new0) ([x] :new1)))) [(multi) (multi 5)])]
+   ["var-get" #((var-get #'plus1) 3)]
+   ["swap! extra args" #(let [a (atom {})] (swap! a assoc :k 2 :j 3) @a)]
+   ["swap-vals!" #(let [a (atom 1)] [(swap-vals! a + 2 3) @a])]
+   ["reset-vals!" #(let [a (atom 1)] [(reset-vals! a 9) @a])]
+   ["swap! non-atom" #(swap! 5 inc)]
+   ["compare-and-set!" #(let [a (atom :x)] [(compare-and-set! a :y 1) (compare-and-set! a :x 2) @a])]
+   ["assoc vector" #(assoc [1 2 3] 1 :x)]
+   ["assoc vector end" #(assoc [1 2 3] 3 :x)]
+   ["assoc vector past end" #(assoc [1] 5 2)]
+   ["assoc vector non-integer key" #(assoc [1] :a 1)]
+   ["assoc nil" #(assoc nil :a 1)]
+   ["assoc number" #(assoc 5 :a 1)]
+   ["assoc list" #(assoc (list 1) 0 1)]
+   ["assoc-in vectors" #(assoc-in [[1 2] [3]] [0 1] :x)]
+   ["assoc-in creates maps" #(assoc-in {} [:a :b] 1)]
+   ["assoc-in map of vector" #(assoc-in {:a [1 2]} [:a 0] 9)]
+   ["update-in vector" #(update-in [[1 2]] [0 1] inc)]
+   ["update-in args" #(update-in {:a {:b 1}} [:a :b] + 10 20 30)]
+   ["update-in empty path" #(update-in {} [] assoc :z 1)]
+   ["key val" #(let [e (first {:a 1})] [(key e) (val e) (map-entry? e)])]
+   ["find entry" #(let [e (find {:a 1} :a)] [e (key e) (map-entry? e)])]
+   ["key of vector" #(key [1 2])]
+   ["map-entry? vector" #(map-entry? [1 2])]
+   ["find vector" #(find [5 6] 1)]
+   ["pop vector" #(pop [1 2 3])]
+   ["pop large" #(let [v (vec (range 1057))] [(count (pop v)) (peek (pop v)) (peek (pop (pop v)))])]
+   ["pop empty" #(pop [])]
+   ["sort" #(sort [3 1 2 1])]
+   ["sort comparator fn" #(sort (fn [a b] (- a b)) [3 1 2 1])]
+   ["sort boolean comparator" #(sort > (list 3 1 2))]
+   ["sort-by stable" #(sort-by first [[2 :b] [1 :a] [2 :a]])]
+   ["sort-by comparator" #(sort-by count > ["a" "ccc" "bb"])]
+   ["sort empty" #(sort [])]
+   ["sort nil" #(sort nil)]
+   ["sort mixed" #(sort [1 "x"])]
+   ["operators are functions" #(let [ops [+ - * / < > <= >= = ==]] [(= ops ops) (identical? > >) (boolean (#{> >=} >)) (apply + (range 10)) (apply < (range 5)) (reduce max [3 9 2])])]
+   ["arity error" #(try (update {:a 1}) (catch e (ex-message e)))]])
+
+(def expected
+  {
+   "direct call sees alter-var-root" "[200 100 (100)]"
+   "def root altered" "[20 20]"
+   "multi-arity redefined" "[:new0 :new1]"
+   "var-get" "300"
+   "swap! extra args" "{:k 2, :j 3}"
+   "swap-vals!" "[[1 6] 6]"
+   "reset-vals!" "[[1 9] 9]"
+   "swap! non-atom" "ERR class java.lang.Long cannot be cast to class clojure.lang.IAtom"
+   "compare-and-set!" "[false true 2]"
+   "assoc vector" "[1 :x 3]"
+   "assoc vector end" "[1 2 3 :x]"
+   "assoc vector past end" "ERR "
+   "assoc vector non-integer key" "ERR Key must be integer"
+   "assoc nil" "{:a 1}"
+   "assoc number" "ERR class java.lang.Long cannot be cast to class clojure.lang.Associative"
+   "assoc list" "ERR class clojure.lang.PersistentList cannot be cast to class clojure.lang.Associative"
+   "assoc-in vectors" "[[1 :x] [3]]"
+   "assoc-in creates maps" "{:a {:b 1}}"
+   "assoc-in map of vector" "{:a [9 2]}"
+   "update-in vector" "[[1 3]]"
+   "update-in args" "{:a {:b 61}}"
+   "update-in empty path" "{nil {:z 1}}"
+   "key val" "[:a 1 true]"
+   "find entry" "[[:a 1] :a true]"
+   "key of vector" "ERR class clojure.lang.PersistentVector cannot be cast to class java.util.Map$Entry"
+   "map-entry? vector" "false"
+   "find vector" "[1 6]"
+   "pop vector" "[1 2]"
+   "pop large" "[1056 1055 1054]"
+   "pop empty" "ERR Can't pop empty vector"
+   "sort" "(1 1 2 3)"
+   "sort comparator fn" "(1 1 2 3)"
+   "sort boolean comparator" "(3 2 1)"
+   "sort-by stable" "([1 :a] [2 :b] [2 :a])"
+   "sort-by comparator" "(\"ccc\" \"bb\" \"a\")"
+   "sort empty" "()"
+   "sort nil" "()"
+   "sort mixed" "ERR class java.lang.Long cannot be cast to class java.lang.String"
+   "operators are functions" "[true true true 45 true 9]"
+   "arity error" "\"Wrong number of args (1) passed to: clojure.core/update\""})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (try (pr-str (f)) (catch e (str "ERR " (ex-message e))))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

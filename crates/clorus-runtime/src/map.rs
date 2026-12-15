@@ -435,6 +435,17 @@ pub struct ClorusHashMap {
     /// Set for an instance of a record, a `deftype` or a `reify`: the map
     /// holds its fields; the type is not one of its entries.
     type_info: Option<Arc<TypeInfo>>,
+    /// A sorted map's tree and order (`sorted-map`, and the map under a
+    /// `sorted-set`); its entries are there, not in `root` or `array`.
+    sorted: Option<Sorted>,
+}
+
+/// A sorted map's entries: a persistent search tree, ordered by `compare`
+/// or a comparator (see crate::tree).
+#[derive(Clone)]
+struct Sorted {
+    root: crate::tree::Link,
+    order: Arc<crate::tree::Order>,
 }
 
 /// What kind of user-defined type a typed map is an instance of.
@@ -499,7 +510,66 @@ impl ClorusHashMap {
             array,
             hashed: false,
             type_info,
+            sorted: None,
         }))
+    }
+
+    fn sorted_map(root: crate::tree::Link, order: Arc<crate::tree::Order>, count: u64) -> *mut Self {
+        Box::into_raw(Box::new(ClorusHashMap {
+            refcount: AtomicU64::new(1),
+            count,
+            root: null_mut(),
+            array: Vec::new(),
+            hashed: false,
+            type_info: None,
+            sorted: Some(Sorted { root, order }),
+        }))
+    }
+
+    /// An empty sorted map, ordered by the comparator `by` (borrowed), or
+    /// by `compare` when it is nil.
+    pub(crate) fn empty_sorted(by: *mut Value) -> *mut Self {
+        Self::sorted_map(None, crate::tree::Order::new(by), 0)
+    }
+
+    /// An empty map like this one: sorted the same way, or plain.
+    pub(crate) fn empty_like(&self) -> *mut Self {
+        match &self.sorted {
+            Some(sorted) => Self::sorted_map(None, sorted.order.clone(), 0),
+            None if self.hashed => Self::empty_hashed(),
+            None => Self::empty(),
+        }
+    }
+
+    /// Whether this is a sorted map.
+    pub(crate) fn is_sorted(&self) -> bool {
+        self.sorted.is_some()
+    }
+
+    /// `a` and `b` ordered as this sorted map orders its keys; None for a
+    /// map that is not sorted.
+    pub(crate) fn sorted_compare(&self, a: *mut Value, b: *mut Value) -> Option<Result<i64, *mut Value>> {
+        let sorted = self.sorted.as_ref()?;
+        Some(unsafe { sorted.order.compare(a, b) })
+    }
+
+    /// A sorted map's entries, borrowed, in key order (`ascending`) or
+    /// reverse; with `from`, only those from that key on, as Clojure's
+    /// `seqFrom`. None for a map that is not sorted.
+    pub(crate) fn sorted_entries(
+        &self,
+        ascending: bool,
+        from: Option<*mut Value>,
+    ) -> Option<Result<Vec<(*mut Value, *mut Value)>, *mut Value>> {
+        let sorted = self.sorted.as_ref()?;
+        let mut out = Vec::new();
+        Some(match from {
+            None => {
+                crate::tree::entries(&sorted.root, ascending, &mut out);
+                Ok(out)
+            }
+            Some(key) => unsafe { crate::tree::entries_from(&sorted.root, &sorted.order, key, ascending, &mut out) }.map(|()| out),
+        })
     }
 
     fn trie_map(root: *mut MapNode, count: u64, type_info: Option<Arc<TypeInfo>>, hashed: bool) -> *mut Self {
@@ -510,11 +580,12 @@ impl ClorusHashMap {
             array: Vec::new(),
             hashed,
             type_info,
+            sorted: None,
         }))
     }
 
     pub(crate) fn is_array_map(&self) -> bool {
-        self.root.is_null() && !self.hashed
+        self.root.is_null() && !self.hashed && self.sorted.is_none()
     }
 
     /// Where `key` is in an array map's entries.
@@ -532,10 +603,19 @@ impl ClorusHashMap {
     }
 
     /// Return a new map with `key` associated to `val`. Does not modify
-    /// `map` -- any other reference to it keeps seeing the old value.
-    pub unsafe fn assoc(map: *const Self, key: *mut Value, val: *mut Value) -> *mut Self {
+    /// `map` -- any other reference to it keeps seeing the old value. A
+    /// sorted map raises when `key` does not order with its keys.
+    pub unsafe fn assoc(map: *const Self, key: *mut Value, val: *mut Value) -> Result<*mut Self, *mut Value> {
         let map_ref = &*map;
         let type_info = map_ref.type_info.clone();
+        if let Some(sorted) = &map_ref.sorted {
+            let (root, added) = crate::tree::insert(&sorted.root, &sorted.order, key, val)?;
+            return Ok(Self::sorted_map(root, sorted.order.clone(), map_ref.count + u64::from(added)));
+        }
+        Ok(Self::assoc_hashed(map_ref, key, val, type_info))
+    }
+
+    unsafe fn assoc_hashed(map_ref: &Self, key: *mut Value, val: *mut Value, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
         if map_ref.is_array_map() {
             let at = map_ref.array_position(key);
             if at.is_some() || map_ref.array.len() < ARRAY_MAP_LIMIT {
@@ -576,8 +656,16 @@ impl ClorusHashMap {
     /// Return a new map without `key`, of the given type. Does not modify
     /// `map`. An array map stays one, keeping its order; a trie map copies
     /// only the path to the key.
-    pub unsafe fn dissoc(map: *const Self, key: *mut Value, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
+    pub unsafe fn dissoc(map: *const Self, key: *mut Value, type_info: Option<Arc<TypeInfo>>) -> Result<*mut Self, *mut Value> {
         let map_ref = &*map;
+        if let Some(sorted) = &map_ref.sorted {
+            let (root, removed) = crate::tree::remove(&sorted.root, &sorted.order, key)?;
+            return Ok(Self::sorted_map(root, sorted.order.clone(), map_ref.count - u64::from(removed)));
+        }
+        Ok(Self::dissoc_hashed(map_ref, key, type_info))
+    }
+
+    unsafe fn dissoc_hashed(map_ref: &Self, key: *mut Value, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
         if map_ref.is_array_map() {
             let at = map_ref.array_position(key);
             let kept = map_ref.array.iter().enumerate().filter(|(i, _)| Some(*i) != at);
@@ -612,23 +700,42 @@ impl ClorusHashMap {
     }
 
     /// Get a value by key, returns nil if not found. Retains the returned
-    /// value before returning it; the caller releases it when done.
+    /// value before returning it; the caller releases it when done. A
+    /// sorted map returns the exception for a key that does not order with
+    /// its keys, as Clojure's raises.
     pub fn get(&self, key: *mut Value) -> *mut Value {
-        match self.get_entry(key) {
-            Some(v) => {
+        match self.lookup(key) {
+            Ok(Some(v)) => {
                 crate::value::clorus_retain(v);
                 v
             }
-            None => Value::nil(),
+            Ok(None) => Value::nil(),
+            Err(e) => e,
         }
     }
 
-    /// Get a value by key without retaining (internal use).
-    pub fn get_entry(&self, key: *mut Value) -> Option<*mut Value> {
-        if self.is_array_map() {
-            return self.array_position(key).map(|i| self.array[i].1);
+    /// The value for `key`, borrowed; for a sorted map, the exception when
+    /// `key` does not order with its keys.
+    pub(crate) fn lookup(&self, key: *mut Value) -> Result<Option<*mut Value>, *mut Value> {
+        if let Some(sorted) = &self.sorted {
+            return unsafe { crate::tree::get(&sorted.root, &sorted.order, key) }.map(|n| n.map(|n| n.val));
         }
-        unsafe { lookup(self.root, 0, crate::hash::clorus_hash(key), key) }
+        if self.is_array_map() {
+            return Ok(self.array_position(key).map(|i| self.array[i].1));
+        }
+        Ok(unsafe { lookup(self.root, 0, crate::hash::clorus_hash(key), key) })
+    }
+
+    /// Get a value by key without retaining (internal use). A key that does
+    /// not order with a sorted map's keys is not in it.
+    pub fn get_entry(&self, key: *mut Value) -> Option<*mut Value> {
+        match self.lookup(key) {
+            Ok(found) => found,
+            Err(e) => {
+                crate::value::clorus_release(e);
+                None
+            }
+        }
     }
 
     pub fn count(&self) -> u64 {
@@ -640,6 +747,11 @@ impl ClorusHashMap {
     /// lists its declared fields first, in order, as Clojure's do. Pointers
     /// are borrowed (not retained).
     pub fn entries_iter(&self) -> Vec<(*mut Value, *mut Value)> {
+        if let Some(sorted) = &self.sorted {
+            let mut out = Vec::with_capacity(self.count as usize);
+            crate::tree::entries(&sorted.root, true, &mut out);
+            return out;
+        }
         if self.is_array_map() {
             return self.array.clone();
         }
@@ -712,7 +824,10 @@ pub extern "C" fn clorus_map_assoc(
 
         let new_map = ClorusHashMap::assoc(map_ptr, key, value_to_store);
         crate::value::clorus_release(target_map);
-        Value::from_ptr(crate::value::ValueTag::HashMap, new_map as *mut u8)
+        match new_map {
+            Ok(map) => Value::from_ptr(crate::value::ValueTag::HashMap, map as *mut u8),
+            Err(e) => e,
+        }
     }
 }
 

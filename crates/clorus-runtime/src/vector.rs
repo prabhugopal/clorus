@@ -18,24 +18,11 @@
 use crate::value::{Value, ValueTag};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::ptr::null_mut;
-use std::sync::{Mutex, OnceLock};
-use std::collections::HashSet;
 
 /// Branching factor (32 = 2^5)
 const BRANCHING_FACTOR: usize = 32;
 const SHIFT_INCREMENT: u8 = 5;
 
-static FREED_VECS: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
-
-#[inline]
-fn mark_vector_alloc(ptr: *mut PersistentVector) {
-    if ptr.is_null() {
-        return;
-    }
-    if let Ok(mut set) = FREED_VECS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
-        set.remove(&(ptr as usize));
-    }
-}
 
 /// Vector node - internal node in the trie
 ///
@@ -113,7 +100,6 @@ impl PersistentVector {
             tail_len: 0,
         });
         let ptr = Box::into_raw(vec);
-        mark_vector_alloc(ptr);
         ptr
     }
 
@@ -164,7 +150,6 @@ impl PersistentVector {
             tail_len: vec_ref.tail_len + 1,
         });
         let new_vec_ptr = Box::into_raw(new_vec);
-        mark_vector_alloc(new_vec_ptr);
 
         // Retain root
         if !vec_ref.root.is_null() {
@@ -248,7 +233,6 @@ impl PersistentVector {
         });
 
         let new_vec_ptr = Box::into_raw(new_vec);
-        mark_vector_alloc(new_vec_ptr);
         new_vec_ptr
     }
 
@@ -391,7 +375,6 @@ impl PersistentVector {
             tail_len: vec_ref.tail_len,
         });
         let new_vec_ptr = Box::into_raw(new_vec);
-        mark_vector_alloc(new_vec_ptr);
 
         // Retain root
         if !vec_ref.root.is_null() {
@@ -434,7 +417,6 @@ impl PersistentVector {
             tail_len: vec_ref.tail_len,
         });
         let new_vec_ptr = Box::into_raw(new_vec);
-        mark_vector_alloc(new_vec_ptr);
 
         // Clone tail elements
         if !vec_ref.tail.is_null() {
@@ -450,6 +432,94 @@ impl PersistentVector {
         }
 
         new_vec_ptr
+    }
+
+    /// The vector without its last element, as Clojure's pop: O(log n),
+    /// sharing everything but the path to the last leaf. None when empty.
+    pub unsafe fn pop(vec: *const Self) -> Option<*mut Self> {
+        let vec_ref = &*vec;
+        match vec_ref.count {
+            0 => return None,
+            1 => return Some(Self::empty()),
+            _ => {}
+        }
+        let retain_values = |values: &[*mut Value]| {
+            for &v in values {
+                if !v.is_null() {
+                    (*v).header().retain();
+                }
+            }
+        };
+        let new_vec = |count, shift, root, tail, tail_len| {
+            Box::into_raw(Box::new(PersistentVector { refcount: AtomicU64::new(1), count, shift, root, tail, tail_len }))
+        };
+
+        if vec_ref.tail_len > 1 {
+            // The last element is in the tail: a shorter copy of it.
+            let tail_len = vec_ref.tail_len - 1;
+            let tail = Box::into_raw(Box::new([null_mut(); BRANCHING_FACTOR]));
+            let kept = &(&(*vec_ref.tail))[..tail_len as usize];
+            (&mut (*tail))[..tail_len as usize].copy_from_slice(kept);
+            retain_values(kept);
+            if !vec_ref.root.is_null() {
+                (*vec_ref.root).refcount.fetch_add(1, Ordering::Relaxed);
+            }
+            return Some(new_vec(vec_ref.count - 1, vec_ref.shift, vec_ref.root, tail, tail_len));
+        }
+
+        // The tail holds only the last element: the tree's last leaf, which
+        // is full, becomes the tail, and the tree loses that leaf.
+        let tree_count = vec_ref.count - 1;
+        let last = tree_count - 1;
+        let mut leaf = vec_ref.root;
+        let mut level = vec_ref.shift;
+        while level > SHIFT_INCREMENT {
+            leaf = (*leaf).children[((last >> (level - SHIFT_INCREMENT)) & 0x1F) as usize] as *mut VectorNode;
+            level -= SHIFT_INCREMENT;
+        }
+        let tail = Box::into_raw(Box::new([null_mut(); BRANCHING_FACTOR]));
+        for i in 0..BRANCHING_FACTOR {
+            (*tail)[i] = (*leaf).children[i] as *mut Value;
+        }
+        retain_values(&(&(*tail))[..]);
+
+        let mut root = Self::pop_tail(vec_ref.root, vec_ref.shift, last);
+        let mut shift = vec_ref.shift;
+        if root.is_null() {
+            shift = SHIFT_INCREMENT;
+        } else if shift > SHIFT_INCREMENT && (*root).children[1].is_null() {
+            // One child left: it is the root, a level lower. The new root
+            // node holds the only reference this vector has to it.
+            let only = (*root).children[0] as *mut VectorNode;
+            drop(Box::from_raw(root));
+            root = only;
+            shift -= SHIFT_INCREMENT;
+        }
+        Some(new_vec(vec_ref.count - 1, shift, root, tail, BRANCHING_FACTOR as u8))
+    }
+
+    /// `node` (at `level`) without the leaf holding element `last`, its
+    /// last: a new node sharing the other children, or null when nothing
+    /// is left.
+    unsafe fn pop_tail(node: *mut VectorNode, level: u8, last: u64) -> *mut VectorNode {
+        if level == SHIFT_INCREMENT {
+            return null_mut();
+        }
+        let subidx = ((last >> (level - SHIFT_INCREMENT)) & 0x1F) as usize;
+        let child = (*node).children[subidx] as *mut VectorNode;
+        let new_child = Self::pop_tail(child, level - SHIFT_INCREMENT, last);
+        if new_child.is_null() && subidx == 0 {
+            return null_mut();
+        }
+        let new_node = VectorNode::clone_node(node);
+        for i in 0..BRANCHING_FACTOR {
+            let shared = (*new_node).children[i] as *mut VectorNode;
+            if i != subidx && !shared.is_null() {
+                (*shared).refcount.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        (*new_node).children[subidx] = new_child as *mut u8;
+        new_node
     }
 
     /// Recursive path copying for assoc
@@ -506,12 +576,6 @@ unsafe fn release_node(node: *mut VectorNode, level: u8) {
         return;
     }
 
-    // Guard against duplicate release attempts on already-released nodes.
-    // This prevents refcount underflow and use-after-free cascades.
-    if (*node).refcount.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-
     if crate::value::last_reference(&(*node).refcount) {
         // Last reference - recursively release children
         if level == SHIFT_INCREMENT {
@@ -540,37 +604,7 @@ pub(crate) unsafe fn release_vector(vec: *mut PersistentVector) {
         return;
     }
 
-    let ptr = vec as usize;
-    if let Ok(set) = FREED_VECS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
-        if set.contains(&ptr) {
-            if std::env::var("CLORUS_DEBUG_VECTOR_RELEASE").is_ok() {
-                eprintln!("[clorus] double free detected (vector ptr={:p})", vec);
-                if std::env::var("CLORUS_DEBUG_RELEASE_BT").is_ok() {
-                    let bt_now = std::backtrace::Backtrace::force_capture().to_string();
-                    eprintln!("[clorus] vector double free current backtrace:\n{}", bt_now);
-                }
-            }
-            return;
-        }
-    }
-
-    if std::env::var("CLORUS_SAFE_VECTOR").is_ok() {
-        // Temporary safety valve: avoid freeing shared nodes/values to prevent corruption.
-        // This intentionally leaks vector internals but keeps the process stable.
-        drop(Box::from_raw(vec));
-        return;
-    }
-
-    // Guard against duplicate release attempts on already-released vectors.
-    if (*vec).refcount.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-
     if crate::value::last_reference(&(*vec).refcount) {
-        if let Ok(mut set) = FREED_VECS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
-            set.insert(vec as usize);
-        }
-
         // Release root
         if !(*vec).root.is_null() {
             release_node((*vec).root, (*vec).shift);
@@ -642,6 +676,19 @@ pub extern "C" fn clorus_vector_assoc(
             return Value::nil();
         }
         Value::from_ptr(ValueTag::Vector, new_vec as *mut u8)
+    }
+}
+
+/// `(pop v)` of a vector: it without its last element, or the error
+/// Clojure raises when it is empty. Borrows `vec_val`.
+#[no_mangle]
+pub extern "C" fn clorus_vector_pop(vec_val: *mut Value) -> *mut Value {
+    unsafe {
+        let vec_ptr = (*vec_val).as_ptr() as *mut PersistentVector;
+        match PersistentVector::pop(vec_ptr) {
+            Some(popped) => Value::from_ptr(ValueTag::Vector, popped as *mut u8),
+            None => crate::value::runtime_error("Can't pop empty vector", Value::nil()),
+        }
     }
 }
 
@@ -824,6 +871,41 @@ mod tests {
             // assoc retains only on in-bounds path; release our test value.
             crate::value::clorus_release(new_val);
             release_vector(current);
+        }
+    }
+
+    #[test]
+    fn pops_every_size_back_to_empty() {
+        unsafe {
+            for n in [1u64, 2, 31, 32, 33, 64, 65, 1024, 1056, 1057, 33 * 1024 + 40] {
+                let mut vec = PersistentVector::empty();
+                for i in 0..n {
+                    let v = Value::long(i as i64);
+                    let next = PersistentVector::conj(vec, v);
+                    crate::value::clorus_release(v);
+                    release_vector(vec);
+                    vec = next;
+                }
+                for size in (0..n).rev() {
+                    let popped = PersistentVector::pop(vec).expect("non-empty");
+                    assert_eq!((*popped).count(), size);
+                    for i in [0, size / 2, size.saturating_sub(1)] {
+                        if i < size {
+                            let v = PersistentVector::nth(popped, i);
+                            assert_eq!((*v).as_long(), i as i64, "n={n} size={size} i={i}");
+                            crate::value::clorus_release(v);
+                        }
+                    }
+                    // The original is unchanged.
+                    let last = PersistentVector::nth(vec, size);
+                    assert_eq!((*last).as_long(), size as i64);
+                    crate::value::clorus_release(last);
+                    release_vector(vec);
+                    vec = popped;
+                }
+                assert!(PersistentVector::pop(vec).is_none());
+                release_vector(vec);
+            }
         }
     }
 

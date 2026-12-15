@@ -92,6 +92,10 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Regex => &["Pattern", "Object"],
         ValueTag::Namespace => &["Namespace", "Object"],
         ValueTag::Writer => &["Writer", "Object"],
+        ValueTag::Transient => {
+            let t = crate::transient::transient_of(val).expect("a transient");
+            return vec![t.class_name(), "Object"];
+        }
         ValueTag::Deferred => {
             let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
             return vec![d.class_name(), "clojure.lang.IDeref", "Object"];
@@ -118,6 +122,8 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::Char => "java.lang.Character",
         ValueTag::Regex => "java.util.regex.Pattern",
         ValueTag::HashMap if (*((*val).as_ptr() as *mut ClorusHashMap)).is_array_map() => "clojure.lang.PersistentArrayMap",
+        ValueTag::HashMap if (*((*val).as_ptr() as *mut ClorusHashMap)).is_sorted() => "clojure.lang.PersistentTreeMap",
+        ValueTag::HashSet if (*((*val).as_ptr() as *mut ClorusHashMap)).is_sorted() => "clojure.lang.PersistentTreeSet",
         ValueTag::SeqNode => "clojure.lang.Cons",
         ValueTag::VectorSeq => "clojure.lang.PersistentVector$ChunkedSeq",
         ValueTag::Function | ValueTag::MultiArityFunction => "clojure.lang.AFunction",
@@ -125,6 +131,7 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::OpaquePointer | ValueTag::Socket => return format!("clorus.lang.{}", type_chain(val)[0]),
         ValueTag::Deferred => return type_chain(val)[0].to_string(),
         ValueTag::Writer => return crate::writer::writer_of(val).map_or("java.io.Writer", |w| w.class_name()).to_string(),
+        ValueTag::Transient => return type_chain(val)[0].to_string(),
         _ => return format!("clojure.lang.{}", type_chain(val)[0]),
     };
     name.to_string()
@@ -387,36 +394,41 @@ pub extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut Value)
             return runtime_error("new instance: not a type", Value::nil());
         };
         let proto_map = (*prototype).as_ptr() as *mut ClorusHashMap;
-        (*proto_map).retain();
-        let mut map = proto_map;
         let source = (!fields.is_null() && (*fields).tag() == ValueTag::HashMap)
             .then(|| (*fields).as_ptr() as *mut ClorusHashMap);
-        let mut put = |key: *mut Value, val: *mut Value| {
-            let next = ClorusHashMap::assoc(map, key, val);
-            crate::map::release_map(map);
-            map = next;
-        };
+        // The declared fields in order (nil when absent), then the rest.
+        let mut entries: Vec<(*mut Value, *mut Value)> = Vec::new();
         for field in &info.fields {
             let key = Value::keyword(field);
             let val = source.and_then(|m| (*m).get_entry(key)).unwrap_or(std::ptr::null_mut());
-            if val.is_null() {
-                let nil = Value::nil();
-                put(key, nil);
-                clorus_release(nil);
-            } else {
-                put(key, val);
-            }
-            clorus_release(key);
+            entries.push((key, if val.is_null() { Value::nil() } else { crate::value::clorus_retain(val); val }));
         }
         if let Some(source) = source {
             for (key, val) in (*source).entries_iter() {
                 let declared = (*key).tag() == ValueTag::Keyword && info.fields.iter().any(|f| f == (*key).as_keyword());
                 if !declared {
-                    put(key, val);
+                    crate::value::clorus_retain(key);
+                    crate::value::clorus_retain(val);
+                    entries.push((key, val));
                 }
             }
         }
-        Value::from_ptr(ValueTag::HashMap, map as *mut u8)
+        (*proto_map).retain();
+        let mut map = Ok(proto_map);
+        for &(key, val) in &entries {
+            if let Ok(current) = map {
+                map = ClorusHashMap::assoc(current, key, val);
+                crate::map::release_map(current);
+            }
+        }
+        for (key, val) in entries {
+            clorus_release(key);
+            clorus_release(val);
+        }
+        match map {
+            Ok(map) => Value::from_ptr(ValueTag::HashMap, map as *mut u8),
+            Err(e) => e,
+        }
     }
 }
 

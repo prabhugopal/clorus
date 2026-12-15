@@ -26,14 +26,32 @@ impl ClorusHashSet {
         Self::of(ClorusHashMap::empty_hashed())
     }
 
-    /// Return a new set with `val` added. Does not modify `set`.
-    pub unsafe fn conj(set: *const Self, val: *mut Value) -> *mut Self {
-        Self::of(ClorusHashMap::assoc(Self::map(set), val, val))
+    /// An empty sorted set, ordered by the comparator `by` (borrowed), or
+    /// by `compare` when it is nil: the set of a sorted map.
+    pub(crate) fn empty_sorted(by: *mut Value) -> *mut Self {
+        Self::of(ClorusHashMap::empty_sorted(by))
+    }
+
+    /// The map of each element to itself that this set is.
+    pub(crate) fn as_map(&self) -> &ClorusHashMap {
+        &self.0
+    }
+
+    /// Return a new set with `val` added. Does not modify `set`. A sorted
+    /// set raises when `val` does not order with its elements.
+    pub unsafe fn conj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
+        ClorusHashMap::assoc(Self::map(set), val, val).map(Self::of)
     }
 
     /// Return a new set without `val`. Does not modify `set`.
-    pub unsafe fn disj(set: *const Self, val: *mut Value) -> *mut Self {
-        Self::of(ClorusHashMap::dissoc(Self::map(set), val, None))
+    pub unsafe fn disj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
+        ClorusHashMap::dissoc(Self::map(set), val, None).map(Self::of)
+    }
+
+    /// Whether `val` is in the set; for a sorted set, the exception when it
+    /// does not order with the elements.
+    pub(crate) fn lookup(&self, val: *mut Value) -> Result<bool, *mut Value> {
+        self.0.lookup(val).map(|found| found.is_some())
     }
 
     pub fn contains(&self, val: *mut Value) -> bool {
@@ -76,7 +94,10 @@ pub extern "C" fn clorus_set_empty() -> *mut Value {
 pub extern "C" fn clorus_set_conj(set_val: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         match set_of(set_val) {
-            Some(set) => Value::from_ptr(ValueTag::HashSet, ClorusHashSet::conj(set, val) as *mut u8),
+            Some(set) => match ClorusHashSet::conj(set, val) {
+                Ok(set) => Value::from_ptr(ValueTag::HashSet, set as *mut u8),
+                Err(e) => e,
+            },
             None => Value::nil(),
         }
     }
@@ -88,7 +109,10 @@ pub extern "C" fn clorus_set_conj(set_val: *mut Value, val: *mut Value) -> *mut 
 pub extern "C" fn clorus_set_disj(set_val: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         match set_of(set_val) {
-            Some(set) => Value::from_ptr(ValueTag::HashSet, ClorusHashSet::disj(set, val) as *mut u8),
+            Some(set) => match ClorusHashSet::disj(set, val) {
+                Ok(set) => Value::from_ptr(ValueTag::HashSet, set as *mut u8),
+                Err(e) => e,
+            },
             None => Value::nil(),
         }
     }
@@ -97,7 +121,13 @@ pub extern "C" fn clorus_set_disj(set_val: *mut Value, val: *mut Value) -> *mut 
 /// Check if a set contains a value
 #[no_mangle]
 pub extern "C" fn clorus_set_contains(set_val: *mut Value, val: *mut Value) -> *mut Value {
-    unsafe { Value::boolean(set_of(set_val).is_some_and(|set| (*set).contains(val))) }
+    unsafe {
+        match set_of(set_val).map(|set| (*set).lookup(val)) {
+            Some(Ok(found)) => Value::boolean(found),
+            Some(Err(e)) => e,
+            None => Value::boolean(false),
+        }
+    }
 }
 
 /// Get the count of elements in a set
@@ -223,12 +253,12 @@ mod tests {
             let mut versions = vec![ClorusHashSet::empty()];
             for i in 0..n {
                 let v = Value::long(i);
-                versions.push(ClorusHashSet::conj(*versions.last().unwrap(), v));
+                versions.push(ClorusHashSet::conj(*versions.last().unwrap(), v).unwrap());
                 crate::value::clorus_release(v);
             }
             for i in 0..n {
                 let v = Value::long(i);
-                versions.push(ClorusHashSet::disj(*versions.last().unwrap(), v));
+                versions.push(ClorusHashSet::disj(*versions.last().unwrap(), v).unwrap());
                 crate::value::clorus_release(v);
             }
             // Each version still holds exactly what it held when made.
@@ -238,7 +268,7 @@ mod tests {
             }
             let empty = *versions.last().unwrap();
             let v = Value::long(7);
-            let again = ClorusHashSet::conj(empty, v);
+            let again = ClorusHashSet::conj(empty, v).unwrap();
             assert!((*again).contains(v));
             assert!(!(*empty).contains(v));
             crate::value::clorus_release(v);

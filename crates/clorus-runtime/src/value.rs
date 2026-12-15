@@ -72,6 +72,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Deferred => "deferred",
         ValueTag::Namespace => "namespace",
         ValueTag::Writer => "writer",
+        ValueTag::Transient => "transient",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
         ValueTag::VectorSeq => "seq",
@@ -200,6 +201,8 @@ pub enum ValueTag {
     Namespace = 27,
     /// A writer: stdout, stderr or a string writer (see crate::writer).
     Writer = 28,
+    /// A transient vector, map or set (see crate::transient).
+    Transient = 29,
 }
 
 /// Header for all heap-allocated values
@@ -214,11 +217,15 @@ pub struct Header {
     tag: ValueTag,
     /// `HEADER_HAS_METADATA` and future per-value flags. Sits in what was
     /// padding, so `Value` stays 24 bytes and the tag offset is unchanged.
-    flags: AtomicU8,
+    pub(crate) flags: AtomicU8,
 }
 
 /// The value has an entry in the metadata table.
 const HEADER_HAS_METADATA: u8 = 1;
+
+/// The value is a vector of two that is an entry of a map, Clojure's
+/// MapEntry: what `key` and `val` take. Set once, when it is made.
+pub(crate) const HEADER_MAP_ENTRY: u8 = 2;
 
 impl Header {
     pub fn new(tag: ValueTag) -> Self {
@@ -259,6 +266,11 @@ impl Header {
         } else {
             self.flags.fetch_and(!HEADER_HAS_METADATA, Ordering::Release);
         }
+    }
+
+    #[inline]
+    pub(crate) fn is_map_entry(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & HEADER_MAP_ENTRY != 0
     }
 
     #[inline]
@@ -1097,6 +1109,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             crate::writer::release_writer_value(val);
             drop(Box::from_raw(val));
         }
+        ValueTag::Transient => {
+            crate::transient::release_transient_value(val);
+            drop(Box::from_raw(val));
+        }
         ValueTag::OpaquePointer => {
             // Opaque pointers are managed by FFI layer
             // Just free the Value wrapper, not the pointer itself
@@ -1549,7 +1565,7 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
             ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex
-            | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer => (*left).as_ptr() == (*right).as_ptr(),
+            | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient => (*left).as_ptr() == (*right).as_ptr(),
         }
     }
 }

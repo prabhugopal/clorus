@@ -148,6 +148,18 @@ pub struct CodeGen<'ctx> {
     finished_symbols: HashSet<String>,
 }
 
+
+/// What a direct call of a function name with some number of arguments
+/// compiles to.
+enum StaticTarget<'ctx> {
+    /// The compiled function (registered under the name) for that many.
+    Found(String, FunctionValue<'ctx>),
+    /// The function has no arity for that many: the call raises.
+    WrongArity,
+    /// No compiled function has the name.
+    Missing,
+}
+
 impl<'ctx> CodeGen<'ctx> {
     fn sanitize_symbol_fragment(input: &str) -> String {
         let mut out = String::with_capacity(input.len());
@@ -293,77 +305,140 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
-    fn resolve_static_function(
-        &self,
-        name: &str,
-        arg_count: usize,
-    ) -> Result<Option<(String, FunctionValue<'ctx>)>, String> {
+    /// The compiled function a call of `name` with `arg_count` arguments
+    /// runs: the arity for that many, else the variadic one.
+    fn resolve_static_function(&self, name: &str, arg_count: usize) -> Result<StaticTarget<'ctx>, String> {
         let fixed = format!("{}_arity_{}", name, arg_count);
         if let Some(f) = self.functions.get(&fixed, &self.module) {
-            return Ok(Some((fixed, f)));
+            return Ok(StaticTarget::Found(fixed, f));
         }
         if let Some(variadic) = self.find_variadic_arity_variant(name, arg_count) {
             return match self.functions.get(&variadic, &self.module) {
-                Some(f) => Ok(Some((variadic, f))),
+                Some(f) => Ok(StaticTarget::Found(variadic, f)),
                 None => Err(format!("Undefined variadic function variant: {variadic}")),
             };
         }
         if self.has_any_arity_variants(name) {
-            return Err(format!("Arity mismatch: function '{}' has no {}-arity variant", name, arg_count));
+            return Ok(StaticTarget::WrongArity);
         }
-        Ok(self.functions.get(name, &self.module).map(|f| (name.to_string(), f)))
+        Ok(match self.functions.get(name, &self.module) {
+            Some(f) => StaticTarget::Found(name.to_string(), f),
+            None => StaticTarget::Missing,
+        })
+    }
+
+    /// A call of the var `var_name` (written `symbol`) with the arguments
+    /// pending since `mark`, which the function has no arity for: the
+    /// arguments are evaluated, as Clojure's are, and the call raises
+    /// "Wrong number of args".
+    fn compile_arity_error(&mut self, mark: usize, var_name: &str, symbol: &str, arg_count: usize) -> Result<PointerValue<'ctx>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let var = match self.globals.get(var_name, &self.module) {
+            Some(global) => self.builder.build_load(ptr, global.as_pointer_value(), "var").map_err(|e| e.to_string())?.into_pointer_value(),
+            None => ptr.const_null(),
+        };
+        let name = self.builder.build_global_string_ptr(symbol, "fn_name").map_err(|e| e.to_string())?;
+        let error = self.module.get_function("clorus_arity_error").ok_or("clorus_arity_error not declared")?;
+        let count = self.context.i32_type().const_int(arg_count as u64, false);
+        let result = self
+            .builder
+            .build_call(error, &[var.into(), name.as_pointer_value().into(), count.into()], "arity_error")
+            .map_err(|e| e.to_string())?
+            .try_as_basic_value()
+            .left()
+            .ok_or("clorus_arity_error returns no value")?
+            .into_pointer_value();
+        self.release_arguments(mark)?;
+        Ok(result)
     }
 
     /// A direct call of the compiled function `function` (registered as
-    /// `resolved_name`) with `arg_values`, the arguments pending since `mark`:
-    /// a variadic function gets its extra arguments as one rest seq, and
-    /// every function a null environment. The arguments are released once
-    /// the call returns.
+    /// `resolved_name`, the function of the var `var_name`) with
+    /// `arg_values`, the arguments pending since `mark`: a variadic
+    /// function gets its extra arguments as one rest seq, and every
+    /// function a null environment. Once the var's root has been replaced
+    /// the call goes through the var instead (see `track_direct_calls`).
+    /// The arguments are released once the call returns.
     fn compile_static_call(
         &mut self,
         mark: usize,
+        var_name: &str,
         resolved_name: &str,
         function: FunctionValue<'ctx>,
         mut arg_values: Vec<PointerValue<'ctx>>,
     ) -> Result<PointerValue<'ctx>, String> {
+        let given = arg_values.clone();
         // The signature is keyed by the registered name, never by
         // `function.get_name()`: LLVM renames a global that collides with
         // one already in the module, and that name was never registered.
         if let Some((fixed_params, has_rest)) = self.function_signatures.get(resolved_name).copied() {
             if has_rest {
                 if arg_values.len() < fixed_params {
-                    return Err(format!(
-                        "Arity mismatch: function '{}' expects at least {} argument(s), got {}",
-                        resolved_name,
-                        fixed_params,
-                        arg_values.len()
-                    ));
+                    return self.compile_arity_error(mark, var_name, var_name, arg_values.len());
                 }
                 let rest_vec = self.build_rest_args(&arg_values[fixed_params..])?;
                 self.hold_temporary(rest_vec);
                 arg_values.truncate(fixed_params);
                 arg_values.push(rest_vec);
             } else if arg_values.len() != fixed_params {
-                return Err(format!(
-                    "Arity mismatch: function '{}' expects {}, got {}",
-                    resolved_name,
-                    fixed_params,
-                    arg_values.len()
-                ));
+                return self.compile_arity_error(mark, var_name, var_name, arg_values.len());
             }
         }
-        arg_values.push(self.context.ptr_type(AddressSpace::default()).const_null());
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        arg_values.push(ptr.const_null());
         let call_args: Vec<BasicMetadataValueEnum> = arg_values.iter().map(|v| (*v).into()).collect();
-        let result = self
+        let flag = self.globals.get(&Self::direct_flag_name(var_name), &self.module);
+        let var = self.globals.get(var_name, &self.module);
+        let (Some(flag), Some(var)) = (flag, var) else {
+            let result = self.direct_call(function, &call_args)?;
+            self.release_arguments(mark)?;
+            return Ok(result);
+        };
+
+        let current = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("call outside a function")?;
+        let direct_bb = self.context.append_basic_block(current, "call_direct");
+        let through_var_bb = self.context.append_basic_block(current, "call_through_var");
+        let merge_bb = self.context.append_basic_block(current, "call_merge");
+        let flag_value = self.builder.build_load(ptr, flag.as_pointer_value(), "direct_flag").map_err(|e| e.to_string())?;
+        if let Some(load) = flag_value.into_pointer_value().as_instruction() {
+            load.set_alignment(8).map_err(|e| e.to_string())?;
+            load.set_atomic_ordering(inkwell::AtomicOrdering::Monotonic).map_err(|e| e.to_string())?;
+        }
+        let is_direct = self.builder.build_is_null(flag_value.into_pointer_value(), "is_direct").map_err(|e| e.to_string())?;
+        self.builder.build_conditional_branch(is_direct, direct_bb, through_var_bb).map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(direct_bb);
+        let direct = self.direct_call(function, &call_args)?;
+        let direct_end = self.builder.get_insert_block().ok_or("no block")?;
+        self.builder.build_unconditional_branch(merge_bb).map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(through_var_bb);
+        let var_value = self.builder.build_load(ptr, var.as_pointer_value(), "var").map_err(|e| e.to_string())?;
+        let call_through = self.call_value(var_value.into_pointer_value(), &given, "call_var")?;
+        let through_end = self.builder.get_insert_block().ok_or("no block")?;
+        self.builder.build_unconditional_branch(merge_bb).map_err(|e| e.to_string())?;
+
+        self.builder.position_at_end(merge_bb);
+        let result = self.builder.build_phi(ptr, "call_result").map_err(|e| e.to_string())?;
+        result.add_incoming(&[(&direct, direct_end), (&call_through, through_end)]);
+        self.release_arguments(mark)?;
+        Ok(result.as_basic_value().into_pointer_value())
+    }
+
+    /// `function` called with `call_args`, its result.
+    fn direct_call(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        call_args: &[BasicMetadataValueEnum<'ctx>],
+    ) -> Result<PointerValue<'ctx>, String> {
+        Ok(self
             .builder
-            .build_call(function, &call_args, "call")
-            .unwrap()
+            .build_call(function, call_args, "call")
+            .map_err(|e| e.to_string())?
             .try_as_basic_value()
             .left()
-            .unwrap()
-            .into_pointer_value();
-        self.release_arguments(mark)?;
-        Ok(result)
+            .ok_or("a compiled function returns no value")?
+            .into_pointer_value())
     }
 
     /// The namespace the startup stdlib (core.clr) is compiled into, the
@@ -443,6 +518,31 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_unchecked_subtract", "clorus_unchecked_subtract", 2),
         ("__clorus_unchecked_multiply", "clorus_unchecked_multiply", 2),
         ("__clorus_rand", "clorus_rand", 0),
+        ("__clorus_compare", "clorus_compare", 2),
+        ("__clorus_sorted_map", "clorus_sorted_map", 1),
+        ("__clorus_sorted_set", "clorus_sorted_set", 1),
+        ("__clorus_sorted_q", "clorus_sorted_q", 1),
+        ("__clorus_sorted_seq", "clorus_sorted_seq", 3),
+        ("__clorus_sorted_compare", "clorus_sorted_compare", 3),
+        ("__clorus_var_root", "clorus_var_root", 1),
+        ("__clorus_map_entry", "clorus_map_entry", 2),
+        ("__clorus_reset", "clorus_reset", 2),
+        ("__clorus_reset_vals", "clorus_reset_vals", 2),
+        ("__clorus_swap", "clorus_swap", 3),
+        ("__clorus_swap_vals", "clorus_swap_vals", 3),
+        ("__clorus_transient", "clorus_transient", 1),
+        ("__clorus_persistent", "clorus_persistent", 1),
+        ("__clorus_conj_bang", "clorus_transient_conj", 2),
+        ("__clorus_assoc_bang", "clorus_transient_assoc", 3),
+        ("__clorus_dissoc_bang", "clorus_transient_dissoc", 2),
+        ("__clorus_disj_bang", "clorus_transient_disj", 2),
+        ("__clorus_pop_bang", "clorus_transient_pop", 1),
+        ("__clorus_vector_pop", "clorus_vector_pop", 1),
+        ("__clorus_sort", "clorus_sort", 2),
+        ("__clorus_compare_with", "clorus_compare_with", 3),
+        ("__clorus_map_entry_q", "clorus_map_entry_q", 1),
+        ("__clorus_var_bind_root", "clorus_var_bind_root", 2),
+        ("__clorus_alter_var_root", "clorus_alter_var_root", 2),
         ("__clorus_stdout_writer", "clorus_stdout_writer", 0),
         ("__clorus_stderr_writer", "clorus_stderr_writer", 0),
         ("__clorus_string_writer", "clorus_string_writer", 0),
@@ -491,7 +591,6 @@ impl<'ctx> CodeGen<'ctx> {
         // Hierarchies
         ("derive", "clorus_derive", 2),
         ("underive", "clorus_underive", 2),
-        ("assoc-in", "clorus_map_assoc_in", 3),
         // Reduced values are kernel control markers consumed by reduce.
         // The public `reduced` wrapper delegates to this explicit
         // intrinsic, keeping one canonical runtime representation.
@@ -572,8 +671,6 @@ impl<'ctx> CodeGen<'ctx> {
         "agent-error",
         // Atom operations
         "atom",
-        "reset!",
-        "swap!",
         // STM / refs
         "ref",
         "ref-set",
@@ -594,8 +691,6 @@ impl<'ctx> CodeGen<'ctx> {
         // String operations
         "str",
         "subs",
-        "compare",
-        "__clorus_compare_values",
         "__clorus_conj",
         "__clorus_seq_cons",
         "gensym",
@@ -640,8 +735,6 @@ impl<'ctx> CodeGen<'ctx> {
         "seq",
         // Collection helpers
         "get-in",
-        "assoc-in",
-        "update-in",
         "interleave",
         "interpose",
         // These public APIs are dispatched here only to rewrite them to
@@ -774,9 +867,21 @@ impl<'ctx> CodeGen<'ctx> {
         args: &[Expr],
         label: &str,
     ) -> Result<PointerValue<'ctx>, String> {
-        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
         let arg_values = self.compile_arguments(args)?;
+        let result = self.call_value(function_value, &arg_values, label)?;
+        self.release_arguments(mark)?;
+        Ok(result)
+    }
 
+    /// `function_value` called with `arg_values` (borrowed) through the
+    /// runtime: an array of them and its length.
+    fn call_value(
+        &mut self,
+        function_value: PointerValue<'ctx>,
+        arg_values: &[PointerValue<'ctx>],
+        label: &str,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
         let args_array_ptr = if arg_values.is_empty() {
             self.context.ptr_type(AddressSpace::default()).const_null()
         } else {
@@ -822,12 +927,10 @@ impl<'ctx> CodeGen<'ctx> {
                 label,
             )
             .unwrap();
-        self.release_arguments(mark)?;
-
         Ok(call_result
             .try_as_basic_value()
             .left()
-            .unwrap()
+            .ok_or("clorus_function_call returns no value")?
             .into_pointer_value())
     }
 
@@ -1120,42 +1223,6 @@ impl<'ctx> CodeGen<'ctx> {
                     let val_ptr = val.into_pointer_value();
                     self.maybe_deref_var_value(val_ptr, "symbol_global")
                 } else {
-                    // An arithmetic or comparison operator, bare or core-qualified
-                    // as syntax-quote writes it (`clojure.core/+`), as a value: its
-                    // variadic runtime function, which takes any number of arguments
-                    // as a call frame, so a call through it builds no rest seq.
-                    if let Some((_, variadic)) =
-                        self.core_operator_name(name).and_then(Self::numeric_op)
-                    {
-                        let ptr = self.context.ptr_type(AddressSpace::default());
-                        let function = self
-                            .module
-                            .get_function(variadic)
-                            .ok_or_else(|| format!("{variadic} not declared"))?;
-                        let new_fn = self
-                            .module
-                            .get_function("clorus_function_new_call_frame")
-                            .ok_or("clorus_function_new_call_frame not declared")?;
-                        let any_arity = self.context.i32_type().const_int(Self::runtime_arity(0, true) as u64, true);
-                        return Ok(self
-                            .builder
-                            .build_call(
-                                new_fn,
-                                &[
-                                    function.as_global_value().as_pointer_value().into(),
-                                    any_arity.into(),
-                                    ptr.const_null().into(),
-                                    self.context.i32_type().const_zero().into(),
-                                ],
-                                "operator_value",
-                            )
-                            .unwrap()
-                            .try_as_basic_value()
-                            .left()
-                            .unwrap()
-                            .into_pointer_value());
-                    }
-
                     // Try to find function - check both unmangled and mangled names
                     // Also handle qualified names (namespace/function or alias/function)
                     let function = if Self::is_qualified_name(name) {
@@ -2370,10 +2437,14 @@ impl<'ctx> CodeGen<'ctx> {
                         if self.functions.contains_key(&mangled_name) {
                             let mark = self.temporaries.len();
                             let arg_values = self.compile_arguments(args)?;
-                            let (resolved_name, function) = self
-                                .resolve_static_function(&mangled_name, arg_values.len())?
-                                .ok_or_else(|| format!("Wrong number of args ({}) passed to: {func}", arg_values.len()))?;
-                            return self.compile_static_call(mark, &resolved_name, function, arg_values);
+                            return match self.resolve_static_function(&mangled_name, arg_values.len())? {
+                                StaticTarget::Found(resolved_name, function) => {
+                                    self.compile_static_call(mark, &mangled_name, &resolved_name, function, arg_values)
+                                }
+                                StaticTarget::WrongArity | StaticTarget::Missing => {
+                                    self.compile_arity_error(mark, &mangled_name, func, arg_values.len())
+                                }
+                            };
                         }
 
                         // Not a Clorus function - try Rust FFI libraries
@@ -2634,17 +2705,25 @@ impl<'ctx> CodeGen<'ctx> {
                     }
                     let mut found = None;
                     for candidate in &candidates {
-                        if let Some(resolved) = self.resolve_static_function(candidate, arg_values.len())? {
-                            found = Some(resolved);
-                            break;
+                        match self.resolve_static_function(candidate, arg_values.len())? {
+                            StaticTarget::Missing => continue,
+                            target => {
+                                found = Some((candidate.clone(), target));
+                                break;
+                            }
                         }
                     }
-                    let (resolved_name, f) = found.ok_or_else(|| unresolved_symbol(func))?;
-                    (resolved_name, f, arg_values)
+                    let (var_name, target) = found.ok_or_else(|| unresolved_symbol(func))?;
+                    (var_name, target, arg_values)
                 };
 
-                let (resolved_name, function, arg_values) = function;
-                self.compile_static_call(mark, &resolved_name, function, arg_values)
+                let (var_name, target, arg_values) = function;
+                match target {
+                    StaticTarget::Found(resolved_name, function) => {
+                        self.compile_static_call(mark, &var_name, &resolved_name, function, arg_values)
+                    }
+                    _ => self.compile_arity_error(mark, &var_name, func, arg_values.len()),
+                }
             }
 
             Expr::If {
@@ -3071,16 +3150,29 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(var)
     }
 
-    /// `name` without its namespace when it names a core var: unqualified,
-    /// or qualified with the core namespace or an alias of it.
-    fn core_operator_name<'n>(&self, name: &'n str) -> Option<&'n str> {
-        match name.split_once('/') {
-            Some((namespace, bare)) if !namespace.is_empty() && !bare.is_empty() => {
-                let namespace = self.namespace.aliases.get(namespace).map(|s| s.as_str()).unwrap_or(namespace);
-                (namespace == Self::CORE_NAMESPACE).then_some(bare)
-            }
-            _ => Some(name),
-        }
+    /// The global compiled code tests before calling the function of the
+    /// var `mangled_name` directly; see `track_direct_calls`.
+    fn direct_flag_name(mangled_name: &str) -> String {
+        format!("{mangled_name}.direct")
+    }
+
+    /// Calls of the function `defn` just made the root of `var` (named
+    /// `name` in the current namespace) are compiled as direct calls that
+    /// first test a flag: the runtime sets it when the var's root is
+    /// replaced (redefinition, `alter-var-root`, `with-redefs`) or the var
+    /// is dynamic, and from then on those calls go through the var, so
+    /// they see its current value as Clojure's do.
+    pub(super) fn track_direct_calls(&mut self, name: &str, var: PointerValue<'ctx>) -> Result<(), String> {
+        let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
+        let flag = self.global_slot(&Self::direct_flag_name(&mangled_name));
+        let track = self
+            .module
+            .get_function("clorus_var_track_direct")
+            .ok_or("clorus_var_track_direct not declared")?;
+        self.builder
+            .build_call(track, &[var.into(), flag.as_pointer_value().into()], "")
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// The names of the core functions the compiler compiles itself

@@ -3,7 +3,7 @@
 use crate::value::{Value, ValueTag};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 thread_local! {
@@ -81,6 +81,16 @@ pub struct Var {
     /// read looks for this thread's binding only while there are some, as
     /// Clojure's Var checks `threadBound` first.
     bindings: AtomicUsize,
+
+    /// Held while `alter-var-root` computes the new root, so that
+    /// concurrent alterations apply one after the other, as Clojure's do.
+    altering: Mutex<()>,
+
+    /// The flag compiled code tests before calling this var's function
+    /// directly: null while direct calls may bypass the var, set once its
+    /// root is replaced or it is dynamic, from then on calls go through
+    /// the var and see its current value, as Clojure's do.
+    direct: AtomicPtr<*mut Value>,
 }
 
 impl Var {
@@ -94,13 +104,9 @@ impl Var {
             root: Arc::new(Mutex::new(root)),
             metadata: Arc::new(Mutex::new(HashMap::new())),
             bindings: AtomicUsize::new(0),
+            altering: Mutex::new(()),
+            direct: AtomicPtr::new(std::ptr::null_mut()),
         }
-    }
-
-    /// Get the root value
-    pub fn get_root(&self) -> *mut Value {
-        let root = self.root.lock().unwrap();
-        *root
     }
 
     /// Set the root value (alter-var-root)
@@ -111,8 +117,29 @@ impl Var {
         }
         if !(*root).is_null() {
             crate::value::clorus_release(*root);
+            self.call_through_var();
         }
         *root = new_value;
+    }
+
+    /// From now on, calls compiled against this var go through it.
+    fn call_through_var(&self) {
+        let flag = self.direct.load(Ordering::Acquire);
+        if !flag.is_null() {
+            // Any non-null value; compiled code only tests for null.
+            unsafe { (*(flag as *const AtomicPtr<Value>)).store(flag as *mut Value, Ordering::Release) };
+        }
+    }
+
+    /// The root value, retained under the lock that replacing it takes,
+    /// so it cannot be freed between reading and retaining it; null when
+    /// unbound.
+    pub fn root_owned(&self) -> *mut Value {
+        let root = self.root.lock().unwrap_or_else(|e| e.into_inner());
+        if !(*root).is_null() {
+            crate::value::clorus_retain(*root);
+        }
+        *root
     }
 
     /// Check if this var is dynamic (has :dynamic metadata)
@@ -190,6 +217,7 @@ impl Var {
 
 impl Drop for Var {
     fn drop(&mut self) {
+
         if let Ok(root) = self.root.lock() {
             if !(*root).is_null() {
                 crate::value::clorus_release(*root);
@@ -265,9 +293,8 @@ pub extern "C" fn clorus_define_var(
     }
 }
 
-/// Get Var's root value (deref the var)
-/// Args: var (Var*)
-/// Returns: Value*
+/// The var's value: this thread's binding of it, else its root; owned,
+/// null when unbound.
 #[no_mangle]
 pub extern "C" fn clorus_var_get(var_ptr: *mut Var) -> *mut Value {
     if var_ptr.is_null() {
@@ -282,10 +309,13 @@ pub extern "C" fn clorus_var_get(var_ptr: *mut Var) -> *mut Value {
             map.get(&key).and_then(|stack| stack.last().copied())
         });
         if let Some(v) = thread_bound {
+            if !v.is_null() {
+                crate::value::clorus_retain(v);
+            }
             return v;
         }
     }
-    var.get_root()
+    var.root_owned()
 }
 
 /// Set Var's root value (alter-var-root)
@@ -591,15 +621,87 @@ pub extern "C" fn clorus_deref_var_value(value_ptr: *mut Value) -> *mut Value {
         }
 
         let out = if (*value_ptr).tag() == ValueTag::Var {
-            let var_ptr = (*value_ptr).as_var();
-            clorus_var_get(var_ptr)
+            clorus_var_get((*value_ptr).as_var())
         } else {
+            crate::value::clorus_retain(value_ptr);
             value_ptr
         };
-
-        if !out.is_null() {
-            crate::value::clorus_retain(out);
-        }
         out
+    }
+}
+
+/// The Var a var value is, borrowed.
+unsafe fn var_of<'a>(val: *mut Value) -> Option<&'a Var> {
+    if val.is_null() || (*val).tag() != ValueTag::Var {
+        return None;
+    }
+    let var = clorus_value_as_var(val);
+    (!var.is_null()).then(|| &*var)
+}
+
+/// `(.getRawRoot v)`: the var's root value, whatever this thread binds it
+/// to. Borrows `v`; the result is owned.
+#[no_mangle]
+pub extern "C" fn clorus_var_root(v: *mut Value) -> *mut Value {
+    unsafe {
+        match var_of(v) {
+            Some(var) => {
+                let root = var.root_owned();
+                if root.is_null() { Value::nil() } else { root }
+            }
+            None => crate::protocols::cast_error(v, "clojure.lang.Var"),
+        }
+    }
+}
+
+/// `(.bindRoot v x)`: make `x` the var's root. Borrows both; returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_var_bind_root(v: *mut Value, x: *mut Value) -> *mut Value {
+    unsafe {
+        match var_of(v) {
+            Some(var) => {
+                var.set_root(x);
+                Value::nil()
+            }
+            None => crate::protocols::cast_error(v, "clojure.lang.Var"),
+        }
+    }
+}
+
+/// `(alter-var-root v f)`, `f` already given its other arguments: the
+/// root becomes `(f root)`, one alteration at a time. Returns the new root
+/// (owned), or `f`'s exception. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_alter_var_root(v: *mut Value, f: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(var) = var_of(v) else {
+            return crate::protocols::cast_error(v, "clojure.lang.Var");
+        };
+        let _one_at_a_time = var.altering.lock().unwrap_or_else(|e| e.into_inner());
+        let root = var.root_owned();
+        let root = if root.is_null() { Value::nil() } else { root };
+        let args = [root];
+        let new_root = crate::function::clorus_function_call(f, args.as_ptr(), 1);
+        crate::value::clorus_release(root);
+        if !new_root.is_null() && (*new_root).tag() == ValueTag::Exception {
+            return new_root;
+        }
+        var.set_root(new_root);
+        new_root
+    }
+}
+
+/// Registers `flag`, a global of compiled code, as the test its direct
+/// calls of the var `v` make (see `Var::direct`); set at once if `v` is
+/// dynamic, whose calls always go through it. Borrows `v`.
+#[no_mangle]
+pub extern "C" fn clorus_var_track_direct(v: *mut Value, flag: *mut *mut Value) {
+    unsafe {
+        if let Some(var) = var_of(v) {
+            var.direct.store(flag, Ordering::Release);
+            if var.is_dynamic() {
+                var.call_through_var();
+            }
+        }
     }
 }

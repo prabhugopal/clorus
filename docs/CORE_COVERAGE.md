@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 380 |
-| Missing, to implement | 221 |
+| Present in Clorus | 408 |
+| Missing, to implement | 193 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -29,25 +29,21 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint`
 
-### Collections and sequences (45)
+### Collections and sequences (32)
 
-`any?` `associative?` `bounded-count` `counted?` `distinct?` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `indexed?` `key` `val` `list*` `map-entry?` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `reversible?` `rseq` `rsubseq` `subseq` `seqable?` `sequence` `shuffle` `sorted-map` `sorted-map-by` `sorted-set` `sorted-set-by` `sorted?` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `lazy-cat` `seque` `to-array` `to-array-2d` `into-array` `object-array` `comparator` `seq-to-map-for-destructuring` `destructure`
+`any?` `associative?` `bounded-count` `counted?` `distinct?` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `indexed?` `list*` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `reversible?` `seqable?` `sequence` `shuffle` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `seque` `to-array` `to-array-2d` `into-array` `object-array` `seq-to-map-for-destructuring` `destructure`
 
 ### Typed arrays (the engine data path) (32)
 
 `aclone` `aget` `alength` `amap` `areduce` `aset` `aset-boolean` `aset-byte` `aset-char` `aset-double` `aset-float` `aset-int` `aset-long` `aset-short` `boolean-array` `booleans` `byte-array` `bytes` `bytes?` `char-array` `chars` `double-array` `doubles` `float-array` `floats` `int-array` `ints` `long-array` `longs` `make-array` `short-array` `shorts`
 
-### Transients (7)
+### State, concurrency and references (24)
 
-`transient` `persistent!` `conj!` `assoc!` `dissoc!` `disj!` `pop!`
+`add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*`
 
-### State, concurrency and references (27)
+### Vars, namespaces and evaluation (46)
 
-`add-watch` `remove-watch` `get-validator` `set-validator!` `swap-vals!` `reset-vals!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `shutdown-agents` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*`
-
-### Vars, namespaces and evaluation (50)
-
-`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `alter-var-root` `bound-fn` `bound-fn*` `bound?` `definline` `eval` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-get` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `with-redefs` `with-redefs-fn` `clojure-version`
+`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `eval` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version`
 
 ### Identity, types and keywords (20)
 
@@ -57,9 +53,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `read` `read-string` `read+string` `unquote` `unquote-splicing`
 
-### Functions and control (6)
+### Functions and control (5)
 
-`memoize` `time` `extend` `extenders` `make-hierarchy` `Throwable->map`
+`time` `extend` `extenders` `make-hierarchy` `Throwable->map`
 
 ### Taps and files (6)
 
@@ -109,4 +105,12 @@ they are listed above, backed by native buffers.
   `ensure-fn`): `(map inc 5)` throws when called, where Clojure's lazy
   seq throws when realized. Each function's audit against Clojure makes
   it lazy as Clojure's.
-- `pop` and `subvec` of a vector copy it (O(n)); Clojure's are O(1).
+- `subvec` of a vector copies it (O(n)); Clojure's is O(1). (`pop` is
+  O(log n), as Clojure's.)
+- Transients edit by replacing their collection with the persistent
+  result of each operation: they behave as Clojure's, but are only as fast
+  as persistent updates, where Clojure's edit their nodes in place.
+- Direct calls of a `defn` test one flag before calling the compiled
+  function, and go through the var once its root has been replaced, so
+  redefinition is visible to them as in Clojure; about 6% on a call-heavy
+  benchmark.

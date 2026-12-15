@@ -331,89 +331,6 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
 
-            "update-in" => {
-                // update-in takes 3+ args:
-                // (update-in m ks f) or (update-in m ks f a b ...)
-                if args.len() < 3 {
-                    return Err(
-                        "update-in requires at least 3 arguments: map, key-path, function, [args...]"
-                            .to_string(),
-                    );
-                }
-
-                let map_ptr = self.compile_argument(&args[0])?;
-                let path_ptr = self.compile_argument(&args[1])?;
-                let func_ptr = self.compile_argument(&args[2])?;
-                let current_value = self.call_runtime_fn(
-                    "clorus_map_get_in",
-                    &[map_ptr.into(), path_ptr.into()],
-                    "update_in_current",
-                )?;
-
-                let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
-                let mut call_args: Vec<PointerValue<'ctx>> = vec![current_value];
-                for arg in args.iter().skip(3) {
-                    call_args.push(self.compile_argument(arg)?);
-                }
-
-                let args_array_ptr = if call_args.is_empty() {
-                    self.context.ptr_type(AddressSpace::default()).const_null()
-                } else {
-                    let array_type = i8_ptr_type.array_type(call_args.len() as u32);
-                    let array_alloca = self.entry_alloca(array_type, "update_in_args_array");
-                    for (i, arg_val) in call_args.iter().enumerate() {
-                        let elem_ptr = unsafe {
-                            self.builder
-                                .build_gep(
-                                    array_type,
-                                    array_alloca,
-                                    &[
-                                        self.context.i32_type().const_zero(),
-                                        self.context.i32_type().const_int(i as u64, false),
-                                    ],
-                                    &format!("update_in_arg_{}_ptr", i),
-                                )
-                                .unwrap()
-                        };
-                        self.builder.build_store(elem_ptr, *arg_val).unwrap();
-                    }
-                    self.builder
-                        .build_pointer_cast(
-                            array_alloca,
-                            self.context.ptr_type(AddressSpace::default()),
-                            "update_in_args_array_cast",
-                        )
-                        .unwrap()
-                };
-
-                let function_call_fn = self
-                    .module
-                    .get_function("clorus_function_call")
-                    .ok_or("clorus_function_call not declared")?;
-                let arg_count_val = self
-                    .context
-                    .i32_type()
-                    .const_int(call_args.len() as u64, false);
-                let updated_value = self
-                    .builder
-                    .build_call(
-                        function_call_fn,
-                        &[func_ptr.into(), args_array_ptr.into(), arg_count_val.into()],
-                        "update_in_apply_call",
-                    )
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value();
-
-                self.call_runtime_fn(
-                    "clorus_map_assoc_in",
-                    &[map_ptr.into(), path_ptr.into(), updated_value.into()],
-                    "update_in_assoc_call",
-                )
-            }
-
             "nth" => match args.len() {
                 2 => self.compile_runtime_primitive("nth", "clorus_nth_value", 2, args),
                 3 => self.compile_runtime_primitive("nth", "clorus_nth_or", 3, args),
@@ -898,7 +815,7 @@ impl<'ctx> CodeGen<'ctx> {
 
             "disj" => self.compile_chained_call("disj", "clorus_set_disj", args, 1),
 
-            "assoc" => self.compile_chained_call("assoc", "clorus_map_assoc", args, 2),
+            "assoc" => self.compile_chained_call("assoc", "clorus_assoc", args, 2),
 
             "dissoc" => self.compile_chained_call("dissoc", "clorus_map_dissoc", args, 1),
 
@@ -948,134 +865,6 @@ impl<'ctx> CodeGen<'ctx> {
                 let result = self
                     .builder
                     .build_call(atom_fn, &[initial_val.into()], "atom_call")
-                    .unwrap();
-
-                Ok(result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
-
-            "reset!" => {
-                // reset! takes 2 args: atom, new-value
-                if args.len() != 2 {
-                    return Err("reset! requires 2 arguments: atom, new-value".to_string());
-                }
-
-                let atom_val = self.compile_argument(&args[0])?;
-                let new_val = self.compile_argument(&args[1])?;
-
-                let reset_fn = self
-                    .module
-                    .get_function("clorus_reset")
-                    .ok_or("clorus_reset not declared")?;
-
-                let result = self
-                    .builder
-                    .build_call(reset_fn, &[atom_val.into(), new_val.into()], "reset_call")
-                    .unwrap();
-
-                Ok(result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
-
-            "swap!" => {
-                // swap! takes 2+ args: atom, function, [args...]
-                // For now, support: (swap! atom func arg)
-                if args.len() < 2 {
-                    return Err("swap! requires at least 2 arguments: atom, function".to_string());
-                }
-
-                let atom_val = self.compile_argument(&args[0])?;
-
-                // Function value argument for swap! (supports fn literals and symbols)
-                let func_val = match &args[1] {
-                    Expr::Symbol(func_name) => {
-                        match self.compile_argument(&args[1]) {
-                            Ok(v) => v,
-                            Err(_) => {
-                                // Fallback: wrap core runtime function as a first-class function value.
-                                let runtime_name = match func_name.as_str() {
-                                    "+" => Some("clorus_add"),
-                                    "-" => Some("clorus_sub"),
-                                    "*" => Some("clorus_mul"),
-                                    "/" => Some("clorus_div"),
-                                    "mod" => Some("clorus_mod"),
-                                    "conj" | "__clorus_conj" => Some("clorus_conj"),
-                                    "disj" => Some("clorus_set_disj"),
-                                    _ => None,
-                                }
-                                .ok_or_else(|| {
-                                    format!("Function not found for swap!: {}", func_name)
-                                })?;
-
-                                let runtime_fn = self
-                                    .module
-                                    .get_function(runtime_name)
-                                    .ok_or_else(|| format!("{} not declared", runtime_name))?;
-                                let func_new_fn = self
-                                    .module
-                                    .get_function("clorus_function_new")
-                                    .ok_or("clorus_function_new not declared")?;
-
-                                let i8_ptr_type =
-                                    self.context.ptr_type(AddressSpace::default());
-                                let fn_ptr = runtime_fn.as_global_value().as_pointer_value();
-                                let fn_ptr_cast = self
-                                    .builder
-                                    .build_pointer_cast(fn_ptr, i8_ptr_type, "swap_runtime_fn_ptr")
-                                    .unwrap();
-                                let arity_val = self.context.i32_type().const_int(2, false);
-                                let env_ptr = i8_ptr_type.const_null();
-                                let env_size = self.context.i32_type().const_zero();
-
-                                self.builder
-                                    .build_call(
-                                        func_new_fn,
-                                        &[
-                                            fn_ptr_cast.into(),
-                                            arity_val.into(),
-                                            env_ptr.into(),
-                                            env_size.into(),
-                                        ],
-                                        "swap_runtime_func_val",
-                                    )
-                                    .unwrap()
-                                    .try_as_basic_value()
-                                    .left()
-                                    .unwrap()
-                                    .into_pointer_value()
-                            }
-                        }
-                    }
-                    _ => self.compile_argument(&args[1])?,
-                };
-
-                // For now, support single additional argument
-                let arg_val = if args.len() >= 3 {
-                    self.compile_argument(&args[2])?
-                } else {
-                    // No additional arg - pass null as sentinel for 1-arity swap! call.
-                    self.context.ptr_type(AddressSpace::default())
-                        .const_null()
-                };
-
-                let swap_fn = self
-                    .module
-                    .get_function("clorus_swap")
-                    .ok_or("clorus_swap not declared")?;
-
-                let result = self
-                    .builder
-                    .build_call(
-                        swap_fn,
-                        &[atom_val.into(), func_val.into(), arg_val.into()],
-                        "swap_call",
-                    )
                     .unwrap();
 
                 Ok(result
@@ -1743,42 +1532,6 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
 
-            "compare" | "__clorus_compare_values" => {
-                if args.len() != 2 {
-                    return Err("compare requires 2 arguments".to_string());
-                }
-
-                let left = self.compile_argument(&args[0])?;
-                let right = self.compile_argument(&args[1])?;
-
-                let compare_fn = self
-                    .module
-                    .get_function("clorus_compare_values")
-                    .ok_or("clorus_compare_values not declared")?;
-                let cmp_i64 = self
-                    .builder
-                    .build_call(compare_fn, &[left.into(), right.into()], "compare_call")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-
-                let value_long_fn = self
-                    .module
-                    .get_function("clorus_value_long")
-                    .ok_or("clorus_value_long not declared")?;
-                let boxed = self
-                    .builder
-                    .build_call(value_long_fn, &[cmp_i64.into()], "compare_boxed")
-                    .unwrap();
-
-                Ok(boxed
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
             // I/O operations: as Clojure, any number of arguments, written
             // in display form separated by spaces.
             "print" => self.call_with_args_vector("clorus_print_variadic", args),
