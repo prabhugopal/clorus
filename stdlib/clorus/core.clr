@@ -34,7 +34,7 @@
 ;; remain source-level APIs; only construction crosses the explicit private
 ;; intrinsic boundary so `reduce` sees one canonical representation.
 (defn reduced? [x]
-  (and (map? x) (= (:type x) :reduced)))
+  (if (map? x) (= (:type x) :reduced) false))
 
 (defn reduced [x]
   (if (reduced? x) x (__clorus_reduced x)))
@@ -121,6 +121,105 @@
 ;; not - Logical negation
 (defn not [x]
   (if x false true))
+
+;; next - The sequence after the first item, or nil when no items remain.
+;; `seq` preserves the language's canonical empty value across vectors, lists,
+;; maps, and lazy sequences.
+(defn next [coll]
+  (seq (rest coll)))
+
+;; second - Get second element
+(defn second [coll]
+  (first (rest coll)))
+
+;; conj - Add items to a collection, where it adds them best (the end of a
+;; vector, the front of a list).
+(defn conj
+  ([]
+   [])
+  ([coll]
+   coll)
+  ([coll x]
+   (__clorus_conj coll x))
+  ([coll x & xs]
+   (if xs
+     (recur (__clorus_conj coll x) (first xs) (next xs))
+     (__clorus_conj coll x))))
+
+(defn pr-str
+  "Readable forms of xs separated by spaces, as a string."
+  [& xs]
+  (__clorus_pr_str xs))
+
+;; vec - Realize coll into a vector.
+;; This is intentionally eager. It provides a stable conversion API without
+;; claiming that vectors are Clojure seqs; `seq` awaits the dedicated sequence
+;; representation and lazy realization contract.
+(defn vec [coll]
+  (reduce conj [] coll))
+
+;; vector - Construct a vector from its arguments.
+(defn vector [& args]
+  (vec args))
+
+
+;; ============================================================================
+;; Core macros, as Clojure's: a macro is a function from forms to a form,
+;; run when the code calling it is compiled. These come first, built from
+;; the functions above, so everything below may use them.
+;; ============================================================================
+
+(defmacro comment
+  "Ignores body, yields nil."
+  [& body]
+  nil)
+
+(defmacro when
+  "Evaluates test. If logical true, evaluates body in an implicit do."
+  [test & body]
+  (list 'if test (cons 'do body)))
+
+(defmacro when-not
+  "Evaluates test. If logical false, evaluates body in an implicit do."
+  [test & body]
+  (list 'if test nil (cons 'do body)))
+
+(defmacro if-not
+  "Evaluates test. If logical false, evaluates and returns then expr,
+  otherwise else expr, if supplied, else nil."
+  ([test then] `(if-not ~test ~then nil))
+  ([test then else] `(if (not ~test) ~then ~else)))
+
+(defmacro and
+  "Evaluates exprs one at a time, from left to right. If a form returns
+  logical false, and returns that value and doesn't evaluate the others,
+  otherwise it returns the value of the last expr. (and) returns true."
+  ([] true)
+  ([x] x)
+  ([x & more]
+   `(let [and# ~x]
+      (if and# (and ~@more) and#))))
+
+(defmacro or
+  "Evaluates exprs one at a time, from left to right. If a form returns a
+  logical true value, or returns that value and doesn't evaluate the others,
+  otherwise it returns the value of the last expr. (or) returns nil."
+  ([] nil)
+  ([x] x)
+  ([x & more]
+   `(let [or# ~x]
+      (if or# or# (or ~@more)))))
+
+(defmacro cond
+  "Takes test/expr pairs. Evaluates each test one at a time; for the first
+  that is logical true, returns the value of its expr. With no clauses, nil."
+  [& clauses]
+  (when clauses
+    (list 'if (first clauses)
+          (if (next clauses)
+            (second clauses)
+            (throw (ex-info "cond requires an even number of forms" {})))
+          (cons 'clojure.core/cond (next (next clauses))))))
 
 ;; not= is the variadic complement of equality.  Delegating to the existing
 ;; equality function keeps numeric and collection equality on one path.
@@ -839,11 +938,6 @@
   ([coll index not-found]
    (nth coll index not-found)))
 
-;; next - The sequence after the first item, or nil when no items remain.
-;; `seq` preserves the language's canonical empty value across vectors, lists,
-;; maps, and lazy sequences.
-(defn next [coll]
-  (seq (rest coll)))
 
 ;; (nthnext coll n): the seq after the first n items, nil when exhausted.
 ;; Destructuring binds `[a b & more]` rest values with it.
@@ -993,24 +1087,6 @@
 (defn compare [a b]
   (__clorus_compare_values a b))
 
-;; conj - Add element to collection (at end for vectors)
-;; Simple implementation that works with vectors
-;; Example: (conj [1 2 3] 4) ; => [1 2 3 4]
-(defn conj
-  ([]
-   [])
-  ([coll]
-   coll)
-  ([coll x]
-   (__clorus_conj coll x))
-  ([coll x & xs]
-   (loop [result (__clorus_conj coll x)
-          remaining xs]
-     (if (empty? remaining)
-       result
-       (recur (__clorus_conj result (first remaining))
-              (rest remaining))))))
-
 (defn list [& items]
   (reverse (reduce (fn [result item] (cons item result)) '() items)))
 
@@ -1061,16 +1137,6 @@
 (defn set [coll]
   (reduce conj #{} coll))
 
-;; vec - Realize coll into a vector.
-;; This is intentionally eager. It provides a stable conversion API without
-;; claiming that vectors are Clojure seqs; `seq` awaits the dedicated sequence
-;; representation and lazy realization contract.
-(defn vec [coll]
-  (reduce conj [] coll))
-
-;; vector - Construct a vector from its arguments.
-(defn vector [& args]
-  (vec args))
 
 ;; take-last needs a finite input because the tail is only known after the
 ;; collection has been consumed.  Realize once into a vector, then keep the
@@ -1323,11 +1389,9 @@
 ;; split-at - Split collection at index n
 ;; Example: (split-at 3 [1 2 3 4 5]) ; => [[1 2 3] [4 5]]
 (defn split-at [n coll]
-  (if (number? n)
-    (if (coll? coll)
-      [(take n coll) (drop n coll)]
-      (throw "split-at expects collection"))
-    (throw "split-at expects number")))
+  (when-not (number? n)
+    (throw (ex-info (str "split-at expects a number, not " (pr-str n)) {:n n})))
+  [(take n coll) (drop n coll)])
 
 ;; split-with - Split collection where predicate changes from true to false
 ;; Example: (split-with (partial > 5) [1 2 3 6 7 1]) ; => [[1 2 3] [6 7 1]]
@@ -1437,9 +1501,6 @@
 ;; Sequence Utilities
 ;; ============================================================================
 
-;; second - Get second element
-(defn second [coll]
-  (first (rest coll)))
 
 ;; third - Get third element
 (defn third [coll]
@@ -1449,17 +1510,17 @@
 (defn ffirst [coll]
   (first (first coll)))
 
-;; nfirst - Next of first (rest of first)
+;; nfirst - Next of first
 (defn nfirst [coll]
-  (rest (first coll)))
+  (next (first coll)))
 
 ;; fnext - First of next (first of rest)
 (defn fnext [coll]
   (first (rest coll)))
 
-;; nnext - Next of next (rest of rest)
+;; nnext - Next of next
 (defn nnext [coll]
-  (rest (rest coll)))
+  (next (next coll)))
 
 ;; butlast - All but last element
 (defn butlast [coll]
@@ -1975,6 +2036,352 @@
          (throw "subvec indices must be within the vector bounds")))
      (throw "subvec requires a vector"))))
 
+;; ============================================================================
+;; Binding, threading and looping macros, as Clojure's.
+;; ============================================================================
+
+;; The binding vector of a binding macro: a vector of `n` forms.
+(defn- check-bindings [macro bindings n]
+  (when-not (vector? bindings)
+    (throw (ex-info (str macro " requires a vector for its binding") {})))
+  (when-not (= n (count bindings))
+    (throw (ex-info (str macro " requires exactly " n " forms in binding vector") {}))))
+
+(defmacro if-let
+  "bindings => binding-form test
+
+  If test is true, evaluates then with binding-form bound to the value of
+  test, if not, yields else"
+  ([bindings then] `(if-let ~bindings ~then nil))
+  ([bindings then else]
+   (check-bindings "if-let" bindings 2)
+   (let [form (bindings 0) tst (bindings 1)]
+     `(let [temp# ~tst]
+        (if temp#
+          (let [~form temp#] ~then)
+          ~else)))))
+
+(defmacro when-let
+  "bindings => binding-form test
+
+  When test is true, evaluates body with binding-form bound to the value of
+  test"
+  [bindings & body]
+  (check-bindings "when-let" bindings 2)
+  (let [form (bindings 0) tst (bindings 1)]
+    `(let [temp# ~tst]
+       (when temp#
+         (let [~form temp#] ~@body)))))
+
+(defmacro if-some
+  "bindings => binding-form test
+
+  If test is not nil, evaluates then with binding-form bound to the value of
+  test, if not, yields else"
+  ([bindings then] `(if-some ~bindings ~then nil))
+  ([bindings then else]
+   (check-bindings "if-some" bindings 2)
+   (let [form (bindings 0) tst (bindings 1)]
+     `(let [temp# ~tst]
+        (if (nil? temp#)
+          ~else
+          (let [~form temp#] ~then))))))
+
+(defmacro when-some
+  "bindings => binding-form test
+
+  When test is not nil, evaluates body with binding-form bound to the value
+  of test"
+  [bindings & body]
+  (check-bindings "when-some" bindings 2)
+  (let [form (bindings 0) tst (bindings 1)]
+    `(let [temp# ~tst]
+       (if (nil? temp#)
+         nil
+         (let [~form temp#] ~@body)))))
+
+(defmacro when-first
+  "bindings => x xs
+
+  Roughly the same as (when (seq xs) (let [x (first xs)] body)) but xs is
+  evaluated only once"
+  [bindings & body]
+  (check-bindings "when-first" bindings 2)
+  (let [x (bindings 0) xs (bindings 1)]
+    `(when-let [xs# (seq ~xs)]
+       (let [~x (first xs#)]
+         ~@body))))
+
+(defmacro assert
+  "Evaluates expr and throws an exception if it does not evaluate to
+  logical true."
+  ([x] `(when-not ~x (throw (ex-info (str "Assert failed: " (pr-str '~x)) {}))))
+  ([x message]
+   `(when-not ~x (throw (ex-info (str "Assert failed: " ~message "\n" (pr-str '~x)) {})))))
+
+(defmacro ->
+  "Threads the expr through the forms. Inserts x as the second item in the
+  first form, making a list of it if it is not a list already. If there are
+  more forms, inserts the first form as the second item in second form, etc."
+  [x & forms]
+  (loop [x x
+         forms forms]
+    (if forms
+      (let [form (first forms)
+            threaded (if (seq? form)
+                       `(~(first form) ~x ~@(next form))
+                       (list form x))]
+        (recur threaded (next forms)))
+      x)))
+
+(defmacro ->>
+  "Threads the expr through the forms. Inserts x as the last item in the
+  first form, making a list of it if it is not a list already. If there are
+  more forms, inserts the first form as the last item in second form, etc."
+  [x & forms]
+  (loop [x x
+         forms forms]
+    (if forms
+      (let [form (first forms)
+            threaded (if (seq? form)
+                       `(~(first form) ~@(next form) ~x)
+                       (list form x))]
+        (recur threaded (next forms)))
+      x)))
+
+;; `(let [g step1 g step2 ...] last-step)`: the steps of a threading macro
+;; that rebinds g at every step.
+(defn- thread-steps [g init steps]
+  `(let [~g ~init
+         ~@(mapcat (fn [step] [g step]) (butlast steps))]
+     ~(if (empty? steps) g (last steps))))
+
+(defmacro as->
+  "Binds name to expr, evaluates the first form in the lexical context of
+  that binding, then binds name to that result, repeating for each
+  successive form, returning the result of the last form."
+  [expr name & forms]
+  (thread-steps name expr forms))
+
+(defmacro some->
+  "When expr is not nil, threads it into the first form (via ->), and when
+  that result is not nil, through the next etc"
+  [expr & forms]
+  (let [g (gensym)]
+    (thread-steps g expr (map (fn [step] `(if (nil? ~g) nil (-> ~g ~step))) forms))))
+
+(defmacro some->>
+  "When expr is not nil, threads it into the first form (via ->>), and when
+  that result is not nil, through the next etc"
+  [expr & forms]
+  (let [g (gensym)]
+    (thread-steps g expr (map (fn [step] `(if (nil? ~g) nil (->> ~g ~step))) forms))))
+
+(defmacro cond->
+  "Takes an expression and a set of test/form pairs. Threads expr (via ->)
+  through each form for which the corresponding test expression is true.
+  Note that, unlike cond branching, cond-> threading does not short circuit
+  after the first true test expression."
+  [expr & clauses]
+  (assert (even? (count clauses)))
+  (let [g (gensym)]
+    (thread-steps g expr (map (fn [[test step]] `(if ~test (-> ~g ~step) ~g)) (partition 2 clauses)))))
+
+(defmacro cond->>
+  "Takes an expression and a set of test/form pairs. Threads expr (via ->>)
+  through each form for which the corresponding test expression is true."
+  [expr & clauses]
+  (assert (even? (count clauses)))
+  (let [g (gensym)]
+    (thread-steps g expr (map (fn [[test step]] `(if ~test (->> ~g ~step) ~g)) (partition 2 clauses)))))
+
+(defmacro condp
+  "Takes a binary predicate, an expression, and a set of clauses. Each
+  clause can take the form of either:
+
+  test-expr result-expr
+
+  test-expr :>> result-fn
+
+  For each clause, (pred test-expr expr) is evaluated. If it returns logical
+  true, the clause is a match. If a binary clause matches, the result-expr
+  is returned, if a ternary clause matches, its result-fn, which must be a
+  unary function, is called with the result of the predicate as its
+  argument, the result of that call being the return value of condp. A
+  single default expression can follow the clauses, and its value will be
+  returned if no clause matches. If no default expression is provided and
+  no clause matches, an exception is thrown."
+  [pred expr & clauses]
+  (let [gpred (gensym "pred__")
+        gexpr (gensym "expr__")
+        emit (fn emit [args]
+               (let [[[a b c :as clause] more] (split-at (if (= :>> (second args)) 3 2) args)
+                     n (count clause)]
+                 (cond
+                   (= 0 n) `(throw (ex-info (str "No matching clause: " ~gexpr) {}))
+                   (= 1 n) a
+                   (= 2 n) `(if (~gpred ~a ~gexpr) ~b ~(emit more))
+                   :else `(if-let [p# (~gpred ~a ~gexpr)] (~c p#) ~(emit more)))))]
+    `(let [~gpred ~pred
+           ~gexpr ~expr]
+       ~(emit clauses))))
+
+(defmacro case
+  "Takes an expression, and a set of clauses. Each clause can take the form
+  of either:
+
+  test-constant result-expr
+
+  (test-constant1 ... test-constantN)  result-expr
+
+  The test-constants are not evaluated. They must be compile-time literals,
+  and need not be quoted. If the expression is equal to a test-constant,
+  the corresponding result-expr is returned. A single default expression
+  can follow the clauses, and its value will be returned if no clause
+  matches. If no default expression is provided and no clause matches, an
+  exception is thrown."
+  [e & clauses]
+  (let [ge (gensym)
+        default (if (odd? (count clauses))
+                  (last clauses)
+                  `(throw (ex-info (str "No matching clause: " ~ge) {})))
+        test (fn [constant]
+               (if (seq? constant)
+                 `(or ~@(map (fn [c] `(= ~ge '~c)) constant))
+                 `(= ~ge '~constant)))]
+    `(let [~ge ~e]
+       (cond ~@(mapcat (fn [[constant then]] [(test constant) then]) (partition 2 clauses))
+             :else ~default))))
+
+(defmacro doto
+  "Evaluates x then calls all of the functions with the value of x supplied
+  as the first argument. Returns x."
+  [x & forms]
+  (let [gx (gensym)]
+    `(let [~gx ~x]
+       ~@(map (fn [f]
+                (if (seq? f)
+                  `(~(first f) ~gx ~@(next f))
+                  `(~f ~gx)))
+              forms)
+       ~gx)))
+
+(defmacro while
+  "Repeatedly executes body while test expression is true. Presumes some
+  side-effect will cause test to become false/nil. Returns nil"
+  [test & body]
+  `(loop []
+     (when ~test
+       ~@body
+       (recur))))
+
+(defmacro dotimes
+  "bindings => name n
+
+  Repeatedly executes body (presumably for side-effects) with name bound to
+  integers from 0 through n-1."
+  [bindings & body]
+  (check-bindings "dotimes" bindings 2)
+  (let [i (bindings 0) n (bindings 1)]
+    `(let [n# ~n]
+       (loop [~i 0]
+         (when (< ~i n#)
+           ~@body
+           (recur (inc ~i)))))))
+
+(defmacro doseq
+  "Repeatedly executes body (presumably for side-effects) with bindings and
+  filtering as provided by \"for\". Does not retain the head of the
+  sequence. Returns nil."
+  [seq-exprs & body]
+  (when-not (vector? seq-exprs)
+    (throw (ex-info "doseq requires a vector for its binding" {})))
+  (when-not (even? (count seq-exprs))
+    (throw (ex-info "doseq requires an even number of forms in binding vector" {})))
+  (let [step (fn step [recform exprs]
+               (if-not exprs
+                 [true `(do ~@body)]
+                 (let [k (first exprs)
+                       v (second exprs)]
+                   (if (keyword? k)
+                     (let [[needrec subform] (step recform (nnext exprs))]
+                       (cond
+                         (= k :let) [needrec `(let ~v ~subform)]
+                         (= k :while) [false `(when ~v ~subform ~@(when needrec [recform]))]
+                         (= k :when) [false `(if ~v (do ~subform ~@(when needrec [recform])) ~recform)]
+                         :else (throw (ex-info (str "Invalid 'doseq' keyword " k) {}))))
+                     (let [s (gensym "seq_")
+                           recform `(recur (next ~s))
+                           [needrec subform] (step recform (nnext exprs))]
+                       [true `(loop [~s (seq ~v)]
+                                (when ~s
+                                  (let [~k (first ~s)]
+                                    ~subform
+                                    ~@(when needrec [recform]))))])))))]
+    (second (step nil (seq seq-exprs)))))
+
+(defmacro for
+  "List comprehension. Takes a vector of one or more
+  binding-form/collection-expr pairs, each followed by zero or more
+  modifiers, and yields a lazy sequence of evaluations of expr. Collections
+  are iterated in a nested fashion, rightmost fastest, and nested
+  coll-exprs can refer to bindings created in prior binding-forms.
+  Supported modifiers are: :let [binding-form expr ...], :while test,
+  :when test."
+  [seq-exprs body-expr]
+  (when-not (vector? seq-exprs)
+    (throw (ex-info "for requires a vector for its binding" {})))
+  (when-not (even? (count seq-exprs))
+    (throw (ex-info "for requires an even number of forms in binding vector" {})))
+  (let [to-groups (fn [seq-exprs]
+                    (reduce (fn [groups [k v]]
+                              (if (keyword? k)
+                                (conj (pop groups) (conj (peek groups) [k v]))
+                                (conj groups [k v])))
+                            [] (partition 2 seq-exprs)))
+        emit-bind (fn emit-bind [[[bind expr & mod-pairs] & [[_ next-expr] :as next-groups]]]
+                    (let [giter (gensym "iter__")
+                          gxs (gensym "s__")
+                          do-mod (fn do-mod [[[k v] & etc]]
+                                   (cond
+                                     (= k :let) `(let ~v ~(do-mod etc))
+                                     (= k :while) `(when ~v ~(do-mod etc))
+                                     (= k :when) `(if ~v ~(do-mod etc) (recur (rest ~gxs)))
+                                     (keyword? k) (throw (ex-info (str "Invalid 'for' keyword " k) {}))
+                                     next-groups `(let [iterys# ~(emit-bind next-groups)
+                                                        fs# (seq (iterys# ~next-expr))]
+                                                    (if fs#
+                                                      (concat fs# (~giter (rest ~gxs)))
+                                                      (recur (rest ~gxs))))
+                                     :else `(cons ~body-expr (~giter (rest ~gxs)))))]
+                      `(fn ~giter [~gxs]
+                         (lazy-seq
+                           (loop [~gxs ~gxs]
+                             (when-first [~bind ~gxs]
+                               ~(do-mod mod-pairs)))))))]
+    `(let [iter# ~(emit-bind (to-groups seq-exprs))]
+       (iter# ~(second seq-exprs)))))
+
+(defmacro with-open
+  "bindings => [name init ...]
+
+  Evaluates body in a try expression with names bound to the values of the
+  inits, and a finally clause that calls (.close name) on each name in
+  reverse order."
+  [bindings & body]
+  (when-not (vector? bindings)
+    (throw (ex-info "with-open requires a vector for its binding" {})))
+  (when-not (even? (count bindings))
+    (throw (ex-info "with-open requires an even number of forms in binding vector" {})))
+  (cond
+    (= (count bindings) 0) `(do ~@body)
+    (symbol? (bindings 0)) `(let [~(bindings 0) ~(bindings 1)]
+                              (try
+                                (with-open ~(subvec bindings 2) ~@body)
+                                (finally
+                                  (.close ~(bindings 0)))))
+    :else (throw (ex-info "with-open only allows Symbols in bindings" {}))))
+
 ;; map? - Check if value is a map
 (defn map? [x]
   (__clorus_is_map x))
@@ -2073,11 +2480,6 @@
 ;; and println write display forms; the -str variants return the text.
 ;; Arguments are separated by single spaces. (print and println are compiled
 ;; directly.)
-
-(defn pr-str
-  "Readable forms of xs separated by spaces, as a string."
-  [& xs]
-  (__clorus_pr_str xs))
 
 (defn prn-str
   "As pr-str, followed by a newline."

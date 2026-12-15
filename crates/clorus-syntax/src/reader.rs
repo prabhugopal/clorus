@@ -185,8 +185,7 @@ pub const READER_FEATURES: &[&str] = &["clorus"];
 
 const CORE: &str = "clojure.core";
 
-/// Forms the analyzer knows by their bare name: special forms, and the
-/// macros it still expands itself. A list headed by one of them qualified
+/// Forms the analyzer knows by their bare name: the special forms. A list headed by one of them qualified
 /// with the core namespace (as syntax-quote writes them) is analyzed as the
 /// bare form; core functions keep their qualified names, which the compiler
 /// resolves to the core definition whatever a local shadows.
@@ -194,10 +193,7 @@ const ANALYZED_FORMS: &[&str] = &[
     "ns", "require", "declare", "let", "letfn", "def", "defn", "defn-", "defonce", "defmacro",
     "defrecord", "deftype", "defprotocol", "extend-type", "extend-protocol", "reify", "defmulti",
     "defmethod", "fn", "if", "do", "dosync", "quote", "use", "loop", "recur", "binding", "try",
-    "throw", "set!", "->", "->>", "and", "or", "as->", "assert", "case", "comment", "cond", "cond->",
-    "cond->>", "condp", "doseq", "dotimes", "doto", "for", "if-let", "if-not", "if-some", "lazy-seq",
-    "macroexpand", "macroexpand-1", "some->", "some->>", "when", "when-first", "when-let",
-    "when-not", "when-some", "while", "with-open",
+    "throw", "set!", "lazy-seq", "macroexpand", "macroexpand-1",
 ];
 
 /// Whether the analyzer knows `name` as a special form or a built-in macro,
@@ -648,6 +644,12 @@ fn fresh(base: &str) -> String {
 impl Form {
     /// The tokens the parser analyzes this form from.
     pub fn to_tokens(&self, out: &mut Vec<Token>) {
+        self.tokens(out, false)
+    }
+
+    /// The tokens of `self`; as `data` (inside a quote) lists are written
+    /// as they are, with no head read as a special form.
+    fn tokens(&self, out: &mut Vec<Token>, data: bool) {
         let s = Span::dummy();
         match self {
             Form::Nil => out.push(Token::Nil(s)),
@@ -660,43 +662,55 @@ impl Form {
             Form::Symbol(v) => out.push(Token::Symbol(v.clone(), s)),
             Form::Keyword(v) => out.push(Token::Keyword(v.clone(), s)),
             Form::List(items) => match items.as_slice() {
+                _ if data => {
+                    out.push(Token::LParen(s));
+                    items.iter().for_each(|f| f.tokens(out, true));
+                    out.push(Token::RParen(s));
+                }
+                // A quoted form is data, whatever its lists begin with.
+                [Form::Symbol(head), target] if analyzed_head(head) == Some("quote") => {
+                    out.push(Token::LParen(s));
+                    out.push(Token::Symbol("quote".to_string(), s));
+                    target.tokens(out, true);
+                    out.push(Token::RParen(s));
+                }
                 // The reader's long forms, as the parser reads their short ones.
                 [Form::Symbol(head), target] if head == "var" => {
                     out.push(Token::VarQuote(s));
-                    target.to_tokens(out);
+                    target.tokens(out, data);
                 }
                 [Form::Symbol(head), target] if head == "clojure.core/deref" || head == "clorus.core/deref" => {
                     out.push(Token::Deref(s));
-                    target.to_tokens(out);
+                    target.tokens(out, data);
                 }
                 [Form::Symbol(head), rest @ ..] => {
                     out.push(Token::LParen(s));
                     let head = analyzed_head(head).unwrap_or(head);
                     out.push(Token::Symbol(head.to_string(), s));
-                    rest.iter().for_each(|f| f.to_tokens(out));
+                    rest.iter().for_each(|f| f.tokens(out, data));
                     out.push(Token::RParen(s));
                 }
                 _ => {
                     out.push(Token::LParen(s));
-                    items.iter().for_each(|f| f.to_tokens(out));
+                    items.iter().for_each(|f| f.tokens(out, data));
                     out.push(Token::RParen(s));
                 }
             },
             Form::Vector(items) => {
                 out.push(Token::LBracket(s));
-                items.iter().for_each(|f| f.to_tokens(out));
+                items.iter().for_each(|f| f.tokens(out, data));
                 out.push(Token::RBracket(s));
             }
             Form::Set(items) => {
                 out.push(Token::HashSetStart(s));
-                items.iter().for_each(|f| f.to_tokens(out));
+                items.iter().for_each(|f| f.tokens(out, data));
                 out.push(Token::RBrace(s));
             }
             Form::Map(entries) => {
                 out.push(Token::LBrace(s));
                 for (k, v) in entries {
-                    k.to_tokens(out);
-                    v.to_tokens(out);
+                    k.tokens(out, data);
+                    v.tokens(out, data);
                 }
                 out.push(Token::RBrace(s));
             }
@@ -707,23 +721,23 @@ impl Form {
                     Form::Map(entries) => {
                         out.push(Token::LBrace(s));
                         for (k, v) in entries {
-                            k.to_tokens(out);
+                            k.tokens(out, data);
                             match (k, v) {
                                 (Form::Keyword(key), Form::Symbol(_)) if key == "tag" => {
-                                    quote(v.clone()).to_tokens(out)
+                                    quote(v.clone()).tokens(out, data)
                                 }
-                                _ => v.to_tokens(out),
+                                _ => v.tokens(out, data),
                             }
                         }
                         out.push(Token::RBrace(s));
                     }
-                    other => other.to_tokens(out),
+                    other => other.tokens(out, data),
                 }
-                form.to_tokens(out);
+                form.tokens(out, data);
             }
             Form::Tagged { tag, form } => {
                 out.push(Token::Tag(tag.clone(), s));
-                form.to_tokens(out);
+                form.tokens(out, data);
             }
         }
     }

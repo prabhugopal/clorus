@@ -16,9 +16,6 @@ pub trait Macros {
     /// `locals` the names bound where it is called, its `&env`, `None` when
     /// there are none) and return the form it expands to.
     fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: Option<&[String]>) -> Result<Form, String>;
-    /// One step of the built-in macro `form` calls (`when`, `->`, ...), or
-    /// `None` if it calls none.
-    fn expand_builtin(&mut self, form: &Form) -> Result<Option<Form>, String>;
 }
 
 /// Expand every macro call in `form`.
@@ -120,7 +117,7 @@ impl Expander<'_> {
             _ => return Ok(Form::List(self.all(&items, locals)?)),
         };
         let expanded = match head.as_str() {
-            "quote" | "ns" | "require" | "import" | "defprotocol" | "definterface" | "comment" => items,
+            "quote" | "ns" | "require" | "import" | "defprotocol" | "definterface" => items,
             "macroexpand" | "macroexpand-1" => self.macroexpand_call(&head, items)?,
             "fn" | "fn*" => self.function(&items, 1, locals)?,
             "defn" | "defn-" | "defmacro" => self.function(&items, 2, locals)?,
@@ -131,18 +128,8 @@ impl Expander<'_> {
                 out.extend(self.function(&items[1..], 2, locals)?.into_iter().skip(2));
                 out
             }
-            "let" | "let*" | "loop" | "loop*" | "when-let" | "if-let" | "when-some" | "if-some"
-            | "when-first" | "with-open" | "dotimes" | "binding" => self.binding_form(&items, locals)?,
-            "for" | "doseq" => self.comprehension(&items, locals)?,
+            "let" | "let*" | "loop" | "loop*" | "binding" => self.binding_form(&items, locals)?,
             "letfn" | "letfn*" => self.letfn(&items, locals)?,
-            "as->" => {
-                // (as-> expr name forms...)
-                let mut out = vec![items[0].clone(), self.form(&items[1], locals)?, items[2].clone()];
-                let inner = locals.with(symbols_of(&items[2]));
-                out.extend(self.all(&items[3..], &inner)?);
-                out
-            }
-            "case" => self.case(&items, locals)?,
             "try" => self.try_form(&items, locals)?,
             "deftype" | "defrecord" => {
                 // (deftype Name [fields] Protocol (method [params] body)...)
@@ -178,22 +165,13 @@ impl Expander<'_> {
             }
             _ => return Err(format!("{head} takes one quoted form, as (macroexpand '(when x y))")),
         };
-        while let Some(next) = self.step(&expansion)? {
+        while let Some(next) = self.once(&expansion, &Locals::default())? {
             expansion = next;
             if head == "macroexpand-1" {
                 break;
             }
         }
         Ok(vec![Form::Symbol("identity".into()), quote(expansion)])
-    }
-
-    /// One expansion step of `form`, by a macro defined in Clorus or a
-    /// built-in one.
-    fn step(&mut self, form: &Form) -> Result<Option<Form>, String> {
-        match self.once(form, &Locals::default())? {
-            Some(expanded) => Ok(Some(expanded)),
-            None => self.macros.expand_builtin(form),
-        }
     }
 
     /// A function form: `(fn name? [params] body...)` or with arities
@@ -277,45 +255,6 @@ impl Expander<'_> {
         Ok(out)
     }
 
-    /// `(for [x xs :let [y ...] :when test] body)`, and `doseq`.
-    fn comprehension(&mut self, items: &[Form], locals: &Locals) -> Result<Vec<Form>, String> {
-        let Some(Form::Vector(bindings)) = items.get(1).map(strip_meta) else {
-            return self.all(items, locals);
-        };
-        let mut scope = locals.clone();
-        let mut out_bindings = Vec::with_capacity(bindings.len());
-        for pair in bindings.chunks(2) {
-            match (&pair[0], pair.get(1)) {
-                (Form::Keyword(k), Some(Form::Vector(lets))) if k == "let" => {
-                    let mut out_lets = Vec::with_capacity(lets.len());
-                    for binding in lets.chunks(2) {
-                        out_lets.push(binding[0].clone());
-                        if let Some(init) = binding.get(1) {
-                            out_lets.push(self.form(init, &scope)?);
-                        }
-                        scope = scope.with(symbols_of(&binding[0]));
-                    }
-                    out_bindings.push(pair[0].clone());
-                    out_bindings.push(Form::Vector(out_lets));
-                }
-                (Form::Keyword(_), Some(test)) => {
-                    out_bindings.push(pair[0].clone());
-                    out_bindings.push(self.form(test, &scope)?);
-                }
-                (target, init) => {
-                    out_bindings.push(target.clone());
-                    if let Some(init) = init {
-                        out_bindings.push(self.form(init, &scope)?);
-                    }
-                    scope = scope.with(symbols_of(target));
-                }
-            }
-        }
-        let mut out = vec![items[0].clone(), Form::Vector(out_bindings)];
-        out.extend(self.all(&items[2..], &scope)?);
-        Ok(out)
-    }
-
     /// `(letfn [(f [params] body)...] body...)`: every function name is
     /// visible in every function and in the body.
     fn letfn(&mut self, items: &[Form], locals: &Locals) -> Result<Vec<Form>, String> {
@@ -343,24 +282,6 @@ impl Expander<'_> {
         }
         let mut out = vec![items[0].clone(), Form::Vector(out_fns)];
         out.extend(self.all(&items[2..], &scope)?);
-        Ok(out)
-    }
-
-    /// `(case expr test then ... default?)`: tests are constants.
-    fn case(&mut self, items: &[Form], locals: &Locals) -> Result<Vec<Form>, String> {
-        let mut out = vec![items[0].clone()];
-        if let Some(expr) = items.get(1) {
-            out.push(self.form(expr, locals)?);
-        }
-        let clauses = items.get(2..).unwrap_or(&[]);
-        for pair in clauses.chunks(2) {
-            if pair.len() == 2 {
-                out.push(pair[0].clone());
-                out.push(self.form(&pair[1], locals)?);
-            } else {
-                out.push(self.form(&pair[0], locals)?);
-            }
-        }
         Ok(out)
     }
 
@@ -439,24 +360,14 @@ mod tests {
                 _ => Form::List(vec![s("do"), args[0].clone(), args[0].clone()]),
             })
         }
-        /// `when` is built in: `(when c x)` is `(if c x nil)`.
-        fn expand_builtin(&mut self, form: &Form) -> Result<Option<Form>, String> {
-            Ok(match form {
-                Form::List(items) if items.first() == Some(&Form::Symbol("when".into())) && items.len() == 3 => {
-                    Some(Form::List(vec![Form::Symbol("if".into()), items[1].clone(), items[2].clone(), Form::Nil]))
-                }
-                _ => None,
-            })
-        }
     }
 
     #[test]
     fn macroexpand_expands_a_quoted_form_at_compile_time() {
-        // One step, of a macro defined in Clorus or a built-in one.
+        // One step.
         assert_eq!(expanded("(macroexpand-1 '(unless a (twice b)))"), "(identity (quote (if a nil (twice b))))");
-        assert_eq!(expanded("(macroexpand-1 '(when a b))"), "(identity (quote (if a b nil)))");
         // Until the form calls no macro; only the outer form, as Clojure's.
-        assert_eq!(expanded("(macroexpand '(twice (when a b)))"), "(identity (quote (do (when a b) (when a b))))");
+        assert_eq!(expanded("(macroexpand '(twice (unless a b)))"), "(identity (quote (do (unless a b) (unless a b))))");
         assert_eq!(expanded("(macroexpand '(f x))"), "(identity (quote (f x)))");
     }
 
@@ -474,7 +385,6 @@ mod tests {
     #[test]
     fn leaves_quoted_and_constant_positions() {
         assert_eq!(expanded("'(twice a)"), "(quote (twice a))");
-        assert_eq!(expanded("(case x (twice) 1 (twice y))"), "(case x (twice) 1 (do y y))");
     }
 
     #[test]
@@ -483,7 +393,6 @@ mod tests {
         assert_eq!(expanded("(fn [{:keys [twice]}] (twice 1))"), "(fn [{:keys [twice]}] (twice 1))");
         assert_eq!(expanded("(fn [x] (twice x))"), "(fn [x] (do x x))");
         assert_eq!(expanded("(letfn [(twice [x] x)] (twice 1))"), "(letfn [(twice [x] x)] (twice 1))");
-        assert_eq!(expanded("(for [x xs :let [twice f]] (twice x))"), "(for [x xs :let [twice f]] (twice x))");
         assert_eq!(expanded("(try (twice a) (catch E twice (twice 1)))"), "(try (do a a) (catch E twice (twice 1)))");
     }
 

@@ -1121,7 +1121,6 @@ pub fn pack_workspace(output_dir: Option<String>) -> Result<(), String> {
 mod tests {
     use super::{new, new_with_template, split_run_entry_override, NewTemplate};
     use clorus::parse_and_expand;
-    use clorus_syntax::Expr;
     use crate::test_support::with_cwd;
     use std::fs;
     use tempfile::tempdir;

@@ -1644,24 +1644,25 @@ impl Parser {
         merged
     }
 
+    /// `(if test then else?)`: as Clojure's, the else branch is optional
+    /// and nil when absent.
     fn parse_if(&mut self) -> Result<Expr, String> {
-        // Already saw 'if', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "if" {
-                self.advance();
-            }
+        self.advance(); // if
+        let mut forms = Vec::with_capacity(3);
+        while !matches!(self.current_token(), Token::RParen(_) | Token::Eof(_)) {
+            forms.push(self.parse_expr()?);
         }
-
-        // Parse condition
-        let condition = self.parse_expr()?;
-
-        // Parse then branch
-        let then_branch = self.parse_expr()?;
-
-        // Parse else branch
-        let else_branch = self.parse_expr()?;
-
         self.expect(Token::RParen(Span::dummy()))?;
+        if forms.len() < 2 {
+            return Err("Too few arguments to if".to_string());
+        }
+        if forms.len() > 3 {
+            return Err("Too many arguments to if".to_string());
+        }
+        let mut forms = forms.into_iter();
+        let condition = forms.next().expect("checked");
+        let then_branch = forms.next().expect("checked");
+        let else_branch = forms.next().unwrap_or(Expr::Nil);
 
         Ok(Expr::If {
             condition: Box::new(condition),

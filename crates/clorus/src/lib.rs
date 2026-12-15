@@ -17,7 +17,7 @@ pub mod program;
 pub mod toolchain;
 
 // Re-export syntax
-pub use clorus_syntax::{ast, lexer, parser, parse, parse_and_expand, expand_macros, Expander, Expr, Lexer, Parser, Token, RequireSpec, RustImport};
+pub use clorus_syntax::{ast, lexer, parser, parse, parse_and_expand, Expr, Lexer, Parser, Token, RequireSpec, RustImport};
 
 // Re-export codegen
 pub use clorus_codegen::{codegen, CodeGen};

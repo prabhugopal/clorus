@@ -91,9 +91,4 @@ impl<'ctx, V: Linkable<'ctx>> Symbols<V> {
     pub(super) fn insert(&mut self, name: String, value: V) {
         self.entries.insert(name, value);
     }
-
-    #[cfg(test)]
-    pub(super) fn keys(&self) -> impl Iterator<Item = &String> {
-        self.entries.keys()
-    }
 }

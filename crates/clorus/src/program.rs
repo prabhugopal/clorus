@@ -15,7 +15,7 @@ use clorus_codegen::CodeGen;
 use clorus_runtime::value::{clorus_release, Value};
 use clorus_syntax::lexer::{Lexer, Span, Token};
 use clorus_syntax::reader::{FileNamespace, Form, Reader, Resolve};
-use clorus_syntax::{Expander, Expr, Parser};
+use clorus_syntax::{Expr, Parser};
 
 use crate::forms;
 use crate::load::{Loader, Owned};
@@ -42,8 +42,6 @@ pub struct LoadedForm {
 pub struct Program<'ctx> {
     pub codegen: CodeGen<'ctx>,
     pub loader: Loader<'ctx>,
-    /// The macros the compiler expands itself (`when`, `->`, ...).
-    builtins: Expander,
     /// Macros defined so far, by qualified name (`ns/name`).
     macros: HashSet<String>,
     vars: Rc<RefCell<Vars>>,
@@ -90,7 +88,6 @@ impl<'ctx> Program<'ctx> {
         Ok(Program {
             codegen,
             loader,
-            builtins: Expander::new(),
             macros: HashSet::new(),
             vars: Rc::new(RefCell::new(vars)),
             loaded: HashSet::new(),
@@ -228,7 +225,6 @@ impl<'ctx> Program<'ctx> {
 
         let saved = self.codegen.get_namespace().clone();
         self.codegen.set_namespace(NamespaceContext::new(namespace.unwrap_or(CORE_NAMESPACE)));
-        self.builtins.enter_file();
         let file = Rc::new(FileNamespace::new(namespace.unwrap_or(CORE_NAMESPACE)));
         let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
         let mut reader = Reader::new(tokens, &resolver);
@@ -258,7 +254,6 @@ impl<'ctx> Program<'ctx> {
         let mut host = MacroHost {
             codegen: &mut self.codegen,
             loader: &mut self.loader,
-            builtins: &mut self.builtins,
             macros: &self.macros,
             file,
         };
@@ -269,7 +264,8 @@ impl<'ctx> Program<'ctx> {
         let mut tokens = Vec::new();
         expanded.to_tokens(&mut tokens);
         tokens.push(Token::Eof(Span::dummy()));
-        for mut expr in Parser::new(tokens).parse()? {
+        let exprs = Parser::new(tokens).parse().map_err(|e| format!("{e}, in its expansion {expanded}"))?;
+        for mut expr in exprs {
             for module in required_namespaces(&expr) {
                 self.require(&module)?;
             }
@@ -279,7 +275,7 @@ impl<'ctx> Program<'ctx> {
             if let Expr::Ns { name, .. } = &expr {
                 self.loaded.insert(name.clone());
             }
-            let expr = self.builtins.expand_form(&expr);
+            let expr = clorus_syntax::destructure::lower(expr);
             if let Some((name, private)) = defined_name(&expr) {
                 let namespace = self.codegen.get_namespace().current.clone();
                 let mut vars = self.vars.borrow_mut();
@@ -398,7 +394,6 @@ impl<'ctx> Program<'ctx> {
 struct MacroHost<'a, 'ctx> {
     codegen: &'a mut CodeGen<'ctx>,
     loader: &'a mut Loader<'ctx>,
-    builtins: &'a mut Expander,
     macros: &'a HashSet<String>,
     file: &'a FileNamespace,
 }
@@ -453,44 +448,6 @@ impl Macros for MacroHost<'_, '_> {
         clorus_release(result);
         expansion
     }
-
-    fn expand_builtin(&mut self, form: &Form) -> Result<Option<Form>, String> {
-        if !matches!(form, Form::List(items) if matches!(items.first(), Some(Form::Symbol(_)))) {
-            return Ok(None);
-        }
-        let mut tokens = Vec::new();
-        form.to_tokens(&mut tokens);
-        tokens.push(Token::Eof(Span::dummy()));
-        let mut exprs = Parser::new(tokens).parse()?;
-        let expr = match (exprs.pop(), exprs.is_empty()) {
-            (Some(expr), true) => expr,
-            _ => return Ok(None),
-        };
-        self.builtins.expand_once_data(&expr).map(|data| data_form(&data)).transpose()
-    }
-}
-
-/// A form from data the compiler built (the expansion of a built-in macro).
-fn data_form(expr: &Expr) -> Result<Form, String> {
-    let all = |items: &[Expr]| items.iter().map(data_form).collect::<Result<Vec<_>, _>>();
-    Ok(match expr {
-        Expr::Nil => Form::Nil,
-        Expr::Bool(b) => Form::Bool(*b),
-        Expr::Long(n) => Form::Long(*n),
-        Expr::Double(n) => Form::Double(*n),
-        Expr::String(s) => Form::String(s.clone()),
-        Expr::Char(c) => Form::Char(*c),
-        Expr::Symbol(s) => Form::Symbol(s.clone()),
-        Expr::Keyword(k) => Form::Keyword(k.clone()),
-        Expr::List(items) => Form::List(all(items)?),
-        Expr::Vector(items) => Form::Vector(all(items)?),
-        Expr::Set(items) => Form::Set(all(items)?),
-        Expr::Map(entries) => Form::Map(
-            entries.iter().map(|(k, v)| Ok((data_form(k)?, data_form(v)?))).collect::<Result<_, String>>()?,
-        ),
-        Expr::Quote { expr } => Form::List(vec![Form::Symbol("quote".into()), data_form(expr)?]),
-        other => return Err(format!("macroexpand: cannot show {other:?} as data")),
-    })
 }
 
 /// How syntax-quote qualifies a symbol: with the namespace it resolves to
