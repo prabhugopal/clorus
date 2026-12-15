@@ -26,7 +26,7 @@
              (caught (fn [] (let [f one] (f 1 2)))) "Wrong number of args (2) passed to function")
   (assert-eq "calling nil" (caught (fn [] (let [f nil] (f 1)))) "Cannot call nil as a function")
   (assert-eq "calling a number" (caught (fn [] (let [f 42] (f 1))))
-             "A long value cannot be called as a function")
+             "class Long cannot be cast to class clojure.lang.IFn")
   (assert-eq "eight fixed args through a value" (apply sum-eight (range 8)) 28)
   (assert-eq "eight fixed args through map"
              (first (map sum-eight [1] [1] [1] [1] [1] [1] [1] [1])) 8)

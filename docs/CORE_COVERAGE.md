@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 313 |
-| Missing, to implement | 288 |
+| Present in Clorus | 314 |
+| Missing, to implement | 287 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -49,9 +49,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `*ns*` `*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `all-ns` `alter-var-root` `bound-fn` `bound-fn*` `bound?` `create-ns` `definline` `eval` `find-keyword` `find-ns` `find-var` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-aliases` `ns-imports` `ns-interns` `ns-map` `ns-name` `ns-publics` `ns-refers` `ns-resolve` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `resolve` `special-symbol?` `test` `the-ns` `thread-bound?` `var-get` `var-set` `var?` `with-bindings` `with-bindings*` `with-local-vars` `with-redefs` `with-redefs-fn` `clojure-version`
 
-### Identity, types and keywords (21)
+### Identity, types and keywords (20)
 
-`ident?` `qualified-ident?` `qualified-keyword?` `qualified-symbol?` `simple-ident?` `simple-keyword?` `simple-symbol?` `ifn?` `uuid?` `parse-uuid` `random-uuid` `uri?` `inst?` `inst-ms` `inst-ms*` `Inst` `default-data-readers` `tagged-literal` `tagged-literal?` `reader-conditional` `reader-conditional?`
+`ident?` `qualified-ident?` `qualified-keyword?` `qualified-symbol?` `simple-ident?` `simple-keyword?` `simple-symbol?` `uuid?` `parse-uuid` `random-uuid` `uri?` `inst?` `inst-ms` `inst-ms*` `Inst` `default-data-readers` `tagged-literal` `tagged-literal?` `reader-conditional` `reader-conditional?`
 
 ### Reader and evaluation strings (5)
 
@@ -96,23 +96,20 @@ they are listed above, backed by native buffers.
 
 - `/` of two longs that do not divide evenly gives a double; Clojure gives
   a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet.
-- Maps print their entries sorted; Clojure prints maps of up to eight
-  entries in insertion order.
+- Maps of up to eight entries do not keep insertion order: Clojure
+  prints, and seqs, them in the order their keys were added.
 - The reader rejects symbols ending in `'` (`+'`, `inc'`, `dec'`, `*'`, `-'`).
 - Recursion deeper than the native stack aborts the process; Clojure
   throws a catchable `StackOverflowError`.
-- The JIT prints the final value in Rust debug form (`=> Keyword(:ok)`).
 - `defmulti :hierarchy` is rejected: there is one global hierarchy and no
   `make-hierarchy` yet.
 - `isa?` relates types only through `derive`: `(isa? Long Number)` is
   false, where Clojure follows the class hierarchy.
-- Macros are templates, not code. A `defmacro` body is a syntax-quoted
-  form whose `~x`, `~@xs` and `name#` are filled in; Clojure runs the body
-  as ordinary code at expansion time. Macros that compute their expansion
-  (`reduce`, `cons`, `let` in the body) fail, and so do templates that put
-  `~x` where the parser expects a binding (`` `(let [~name ...]) ``).
-  `defmacro` parameters cannot be destructured.
-- Syntax-quote does not qualify symbols: Clojure reads `` `(helper ~x) ``
-  in namespace `a` as `(a/helper x)`, so the expansion calls `a`'s
-  function wherever the macro is used. In Clorus the expansion only works
-  where `helper` is visible.
+- `class` gives a short name (`Long`, `PersistentVector`) where Clojure
+  gives the class (`java.lang.Long`); error messages that name a class
+  follow `class`.
+- Collection functions validate their arguments eagerly (`ensure-coll`,
+  `ensure-fn`): `(map inc 5)` throws when called, where Clojure's lazy
+  seq throws when realized. Each function's audit against Clojure makes
+  it lazy as Clojure's.
+- `pop` and `subvec` of a vector copy it (O(n)); Clojure's are O(1).

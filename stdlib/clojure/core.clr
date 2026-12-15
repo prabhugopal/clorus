@@ -249,14 +249,7 @@
 ;; the public contract belongs here instead. Nil, strings, and persistent
 ;; collections are countable; other values are an error.
 (defn empty? [coll]
-  (cond
-    (nil? coll) true
-    ;; `seq` is the one-element forcing boundary for native lazy sequences.
-    ;; Count remains deliberately non-forcing, so using it here would label
-    ;; every unresolved lazy sequence as empty.
-    (seq? coll) (nil? (seq coll))
-    (or (string? coll) (coll? coll)) (= (count coll) 0)
-    true (throw "empty? expects a countable collection")))
+  (not (seq coll)))
 
 ;; sequential? - True for ordered sequence values, not maps or sets.
 ;; Vectors are sequential even though `seq?` describes the canonical list and
@@ -959,25 +952,36 @@
 (defn contains? [coll key]
   (contains? coll key))
 
-;; Validation helpers used by stdlib collection/math functions.
+;; ifn? - Whether x can be called: a function, or a map, set, vector,
+;; keyword, symbol or var, as in Clojure.
+(defn ifn? [x]
+  (__clorus_ifn x))
+
+;; Validation helpers used by stdlib collection/math functions. Their errors
+;; are exceptions with Clojure's messages.
+
+;; Clojure's error for a value used as a type it is not.
+(defn- cast-error [x type-name]
+  (ex-info (str "class " (class x) " cannot be cast to class " type-name) {}))
+
 (defn ensure-number [fname n]
   (if (number? n)
     n
     (throw (ex-info (str fname " expects a number") {:value n}))))
 
 (defn ensure-fn [fname f]
-  (if (fn? f)
+  (if (ifn? f)
     f
-    (throw (str fname " expects function"))))
+    (throw (cast-error f "clojure.lang.IFn"))))
 
 (defn ensure-coll [fname coll]
   ;; LazySeq and SeqNode values are sequences, but intentionally are not
   ;; persistent collections. Public consumers that accept a collection must
   ;; therefore accept both categories or recursive algorithms such as sort
   ;; reject their own lazy partitions.
-  (if (or (coll? coll) (seq? coll))
+  (if (or (nil? coll) (coll? coll) (seq? coll) (string? coll))
     coll
-    (throw (str fname " expects collection"))))
+    (throw (ex-info (str "Don't know how to create ISeq from: " (class coll)) {}))))
 
 ;; Consume a sequence for effects without retaining its realized values.
 ;; Each iteration crosses the normal `seq` forcing boundary, so this works for
@@ -1029,16 +1033,14 @@
 ;; share the same lazy/sequence semantics.
 (defn take-nth-lazy [n coll]
   (lazy-seq
-    (if (empty? coll)
-      nil
-      (__clorus_seq_cons (first coll)
-                         (take-nth-lazy n (drop n coll))))))
+    (let [s (seq coll)]
+      (when s
+        (cons (first s) (take-nth-lazy n (drop n s)))))))
 
 (defn take-nth
   ([n]
    (let [n (ensure-number "take-nth" n)]
-     (if (<= n 0)
-       (throw "take-nth expects positive n")
+     (do
        (fn [rf]
          (let [remaining (atom 0)]
            (fn
@@ -1050,11 +1052,7 @@
                 (do (swap! remaining dec)
                     result)))))))))
   ([n coll]
-   (let [n (ensure-number "take-nth" n)
-         coll (if (nil? coll) nil (ensure-coll "take-nth" coll))]
-     (if (<= n 0)
-       (throw "take-nth expects positive n")
-       (take-nth-lazy n coll)))))
+   (take-nth-lazy (ensure-number "take-nth" n) coll)))
 
 ;; Collection replacement is deliberately lazy. It coexists with the native
 ;; three-argument string replacement overload; codegen dispatches this public
@@ -1070,16 +1068,11 @@
                            (replace-lazy smap (rest coll)))))))
 
 (defn replace [smap coll]
-  (let [smap (if (nil? smap)
-               {}
-               (if (map? smap)
-                 smap
-                 (throw "replace expects a map")))
-        coll (if (nil? coll)
-               nil
-               (if (or (coll? coll) (seq? coll))
-                 coll
-                 (throw "replace expects a collection")))]
+  (let [smap (cond
+               (nil? smap) {}
+               (or (map? smap) (vector? smap)) smap
+               :else (throw (ex-info (str "find not supported on type: " (class smap)) {})))
+        coll (ensure-coll "replace" coll)]
     (replace-lazy smap coll)))
 
 ;; compare - generic ordering helper
@@ -1097,7 +1090,7 @@
    (assoc coll key value))
   ([coll key value & kvs]
    (if (odd? (count kvs))
-     (throw "assoc requires a collection followed by key/value pairs")
+     (throw (ex-info "assoc expects even number of arguments after map/vector, found odd number" {}))
      (loop [result (assoc coll key value)
             remaining kvs]
        (if (empty? remaining)
@@ -1177,7 +1170,7 @@
 ;; hash-map - Construct a map from key/value argument pairs.
 (defn hash-map [& args]
   (if (odd? (count args))
-    (throw "hash-map requires an even number of key/value arguments")
+    (throw (ex-info (str "No value supplied for key: " (pr-str (last args))) {}))
     (loop [result {}
            remaining args]
       (if (empty? remaining)
@@ -1227,7 +1220,7 @@
   (lazy-seq
     (if (empty? coll)
       nil
-      (let [chunk (vec (take n coll))]
+      (let [chunk (doall (take n coll))]
         ;; `partition` omits an incomplete final chunk.
         (if (= (count chunk) n)
           (__clorus_seq_cons chunk
@@ -1238,7 +1231,7 @@
   (lazy-seq
     (if (empty? coll)
       nil
-      (let [chunk (vec (take n (concat coll pad)))]
+      (let [chunk (doall (take n (concat coll pad)))]
         (__clorus_seq_cons chunk
                            (partition-pad-lazy n step pad (drop step coll)))))))
 
@@ -1249,24 +1242,20 @@
    (let [n (ensure-number "partition" n)
          step (ensure-number "partition" step)
          coll (ensure-coll "partition" coll)]
-     (if (or (<= n 0) (<= step 0))
-       (throw "partition expects positive n and step")
-       (partition-step-lazy n step coll))))
+     (partition-step-lazy n step coll)))
   ([n step pad coll]
    (let [n (ensure-number "partition" n)
          step (ensure-number "partition" step)
          pad (if (nil? pad) [] (ensure-coll "partition" pad))
          coll (ensure-coll "partition" coll)]
-     (if (or (<= n 0) (<= step 0))
-       (throw "partition expects positive n and step")
-       (partition-pad-lazy n step pad coll)))))
+     (partition-pad-lazy n step pad coll))))
 
 ;; partition-all - Like partition but includes incomplete final chunks.
 (defn partition-all-step-lazy [n step coll]
   (lazy-seq
     (if (empty? coll)
       nil
-      (let [chunk (vec (take n coll))]
+      (let [chunk (doall (take n coll))]
         (__clorus_seq_cons chunk
                            (partition-all-step-lazy n step (drop step coll)))))))
 
@@ -1277,9 +1266,7 @@
    (let [n (ensure-number "partition-all" n)
          step (ensure-number "partition-all" step)
          coll (ensure-coll "partition-all" coll)]
-     (if (or (<= n 0) (<= step 0))
-       (throw "partition-all expects positive n and step")
-       (partition-all-step-lazy n step coll)))))
+     (partition-all-step-lazy n step coll))))
 
 ;; partition-by - Partition collection by consecutive runs of (f item)
 ;; Example: (partition-by odd? [1 3 2 4 5]) ; => [[1 3] [2 4] [5]]
@@ -1554,7 +1541,7 @@
       v
       (if (number? v)
         (< v 0)
-        (throw "sort comparator must return boolean or number")))))
+        (throw (cast-error v "java.lang.Number"))))))
 
 (defn merge-sorted-with [comp left right]
   (if (empty? left)
@@ -1617,7 +1604,7 @@
                             v
                             (if (number? v)
                               (< v 0)
-                              (throw "sort-by comparator must return boolean or number")))))]
+                              (throw (cast-error v "java.lang.Number"))))))]
         ;; Stable tie-break for equal keys.
           (if (before? lk rk)
             (concat [l] (merge-sorted-by-key-with keyfn comp (rest left) right))
@@ -1640,44 +1627,36 @@
              right (sort-by keyfn comp (drop mid coll))]
          (merge-sorted-by-key-with keyfn comp left right))))))
 
-;; range - Generate range of numbers
-;; (range 5) => [0 1 2 3 4]
-;; (range 2 5) => [2 3 4]
-;; (range 0 10 2) => [0 2 4 6 8]
+;; range - A lazy seq of numbers from start (0) by step (1) up to, not
+;; including, end (none: infinite). (range 0 10 2) is (0 2 4 6 8).
 (defn range-unbounded [current step]
   (lazy-seq
     (__clorus_seq_cons current
                        (range-unbounded (+ current step) step))))
 
-(defn range-helper [start end step acc]
-  (loop [current start
-         acc acc]
-    (if (> step 0)
-      (if (>= current end)
-        acc
-        (recur (+ current step) (__clorus_conj acc current)))
-      (if (<= current end)
-        acc
-        (recur (+ current step) (__clorus_conj acc current))))))
+(defn repeat-unbounded [x]
+  (lazy-seq
+    (__clorus_seq_cons x (repeat-unbounded x))))
+
+(defn range-bounded [current end step]
+  (lazy-seq
+    (when (if (pos? step) (< current end) (> current end))
+      (cons current (range-bounded (+ current step) end step)))))
 
 (defn range
   ([]
    (range-unbounded 0 1))
   ([end]
-   (range-helper 0 end 1 []))
+   (range-bounded 0 end 1))
   ([start end]
-   (range-helper start end 1 []))
+   (range-bounded start end 1))
   ([start end step]
    (if (= step 0)
-     (throw "range step cannot be 0")
-     (range-helper start end step []))))
+     (if (= start end) () (repeat-unbounded start))
+     (range-bounded start end step))))
 
 ;; Incremental producer helpers. Each creates one native sequence step and
 ;; leaves the remaining work inside a LazySeq tail.
-(defn repeat-unbounded [x]
-  (lazy-seq
-    (__clorus_seq_cons x (repeat-unbounded x))))
-
 (defn repeatedly-unbounded [f]
   (lazy-seq
     (__clorus_seq_cons (f) (repeatedly-unbounded f))))
@@ -1768,12 +1747,12 @@
 (defn ensure-map [fname m]
   (if (map? m)
     m
-    (throw (str fname " expects map"))))
+    (throw (cast-error m "clojure.lang.IPersistentMap"))))
 
 (defn ensure-map-or-nil [fname m]
   (if (or (nil? m) (map? m))
     m
-    (throw (str fname " expects map or nil"))))
+    (throw (cast-error m "clojure.lang.IPersistentMap"))))
 
 ;; reduce-kv - Reduce an associative collection with (f result key value).
 ;; Maps yield their entries while vectors yield their zero-based indexes.  The
@@ -1805,7 +1784,8 @@
     (cond
       (__clorus_is_map coll) (reduce-kv-map f init coll)
       (__clorus_is_vector coll) (reduce-kv-vector f init coll)
-      :else (throw "reduce-kv expects a map or vector"))))
+      (nil? coll) init
+      :else (throw (ex-info (str "Don't know how to create ISeq from: " (class coll)) {})))))
 
 ;; update-keys/update-vals transform a map without mutating it.  If a key
 ;; transform collides, the result follows normal assoc semantics (one value
@@ -2005,18 +1985,20 @@
 (defn peek [coll]
   (cond
     (nil? coll) nil
-    (empty? coll) nil
-    (vector? coll) (nth coll (dec (count coll)))
+    (vector? coll) (when (seq coll) (nth coll (dec (count coll))))
     (list? coll) (first coll)
-    :else (throw "peek requires a vector, list, or nil")))
+    :else (throw (cast-error coll "clojure.lang.IPersistentStack"))))
 
 (defn pop [coll]
   (cond
-    (nil? coll) (throw "pop requires a non-empty vector or list")
-    (empty? coll) (throw "pop requires a non-empty vector or list")
-    (vector? coll) (vec (take (dec (count coll)) coll))
-    (list? coll) (rest coll)
-    :else (throw "pop requires a non-empty vector or list")))
+    (nil? coll) nil
+    (vector? coll) (if (seq coll)
+                     (vec (take (dec (count coll)) coll))
+                     (throw (ex-info "Can't pop empty vector" {})))
+    (list? coll) (if (seq coll)
+                   (rest coll)
+                   (throw (ex-info "Can't pop empty list" {})))
+    :else (throw (cast-error coll "clojure.lang.IPersistentStack"))))
 
 ;; subvec - Return the half-open [start, end) slice of a vector. This is a
 ;; value-level implementation: it intentionally returns a fresh vector so the
@@ -2033,8 +2015,8 @@
                 (<= start end)
                 (<= end size))
          (vec (take (- end start) (drop start v)))
-         (throw "subvec indices must be within the vector bounds")))
-     (throw "subvec requires a vector"))))
+         (throw (ex-info (str "Index out of bounds: subvec " start " " end " of a vector of " size) {}))))
+     (throw (cast-error v "clojure.lang.IPersistentVector")))))
 
 ;; ============================================================================
 ;; Binding, threading and looping macros, as Clojure's.

@@ -230,7 +230,7 @@
   [port handler]
   (let [listener (tcp-listen port)]
     (if (nil? listener)
-      (throw (str "Failed to bind HTTP server on port " port))
+      (throw (ex-info (str "Failed to bind HTTP server on port " port) {:port port}))
       (do
         (go
           (loop []

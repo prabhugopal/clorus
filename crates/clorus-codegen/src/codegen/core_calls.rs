@@ -1993,9 +1993,20 @@ impl<'ctx> CodeGen<'ctx> {
         args: &[Expr],
         width: usize,
     ) -> Result<PointerValue<'ctx>, String> {
-        if args.is_empty() || (args.len() - 1) % width != 0 {
-            let items = if width == 2 { "key/value pairs" } else { "items" };
-            return Err(format!("{name} requires a collection followed by zero or more {items}"));
+        // Calls outside the chained shape behave as Clojure's: (conj) is [],
+        // and the others evaluate their arguments, then throw its error.
+        if args.is_empty() {
+            return match name {
+                "conj" => self.compile_expr(&Expr::Vector(Vec::new())),
+                _ => self.compile_expr(&raise(format!("Wrong number of args (0) passed to: clojure.core/{name}"))),
+            };
+        }
+        if (args.len() - 1) % width != 0 {
+            let mut exprs = args.to_vec();
+            exprs.push(raise(format!(
+                "{name} expects even number of arguments after map/vector, found odd number"
+            )));
+            return self.compile_expr(&Expr::Do { exprs });
         }
         let function = self.module.get_function(step).ok_or_else(|| format!("{step} not declared"))?;
         let start = self.compile_argument(&args[0])?;
@@ -2022,5 +2033,15 @@ impl<'ctx> CodeGen<'ctx> {
                 .into_pointer_value();
         }
         Ok(result)
+    }
+}
+
+/// `(throw (ex-info message {}))`: an error raised where it is evaluated.
+fn raise(message: String) -> Expr {
+    Expr::Throw {
+        expr: Box::new(Expr::Call {
+            func: "ex-info".to_string(),
+            args: vec![Expr::String(message), Expr::Map(Vec::new())],
+        }),
     }
 }

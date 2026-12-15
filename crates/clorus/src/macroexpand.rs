@@ -285,15 +285,19 @@ impl Expander<'_> {
         Ok(out)
     }
 
-    /// `(try body... (catch Type e body...) (finally body...))`.
+    /// `(try body... (catch Type e body...) (finally body...))`; a catch
+    /// may also leave out the type, `(catch e body...)`, as the parser
+    /// reads it: typed when two symbols lead and a body follows them.
     fn try_form(&mut self, items: &[Form], locals: &Locals) -> Result<Vec<Form>, String> {
         let mut out = vec![items[0].clone()];
         for item in &items[1..] {
             match item {
                 Form::List(parts) if matches!(parts.first(), Some(Form::Symbol(s)) if s == "catch") => {
-                    let binding = parts.get(2).map(symbols_of).unwrap_or_default();
-                    let mut catch = parts[..3.min(parts.len())].to_vec();
-                    catch.extend(self.all(parts.get(3..).unwrap_or(&[]), &locals.with(binding))?);
+                    let typed = parts.len() > 3 && matches!((&parts[1], &parts[2]), (Form::Symbol(_), Form::Symbol(_)));
+                    let body_at = if typed { 3 } else { 2 };
+                    let binding = parts.get(body_at - 1).map(symbols_of).unwrap_or_default();
+                    let mut catch = parts[..body_at.min(parts.len())].to_vec();
+                    catch.extend(self.all(parts.get(body_at..).unwrap_or(&[]), &locals.with(binding))?);
                     out.push(Form::List(catch));
                 }
                 other => out.push(self.form(other, locals)?),
@@ -394,6 +398,9 @@ mod tests {
         assert_eq!(expanded("(fn [x] (twice x))"), "(fn [x] (do x x))");
         assert_eq!(expanded("(letfn [(twice [x] x)] (twice 1))"), "(letfn [(twice [x] x)] (twice 1))");
         assert_eq!(expanded("(try (twice a) (catch E twice (twice 1)))"), "(try (do a a) (catch E twice (twice 1)))");
+        // The untyped catch binds its first symbol; its body is expanded.
+        assert_eq!(expanded("(try a (catch e (twice e)))"), "(try a (catch e (do e e)))");
+        assert_eq!(expanded("(try a (catch twice (twice 1)))"), "(try a (catch twice (twice 1)))");
     }
 
     #[test]

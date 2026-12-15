@@ -29,6 +29,28 @@ fn wrong_arg_count(arg_count: i32) -> *mut Value {
 /// `({:a 1} :a)`, `(#{1} 1)`, `([10 20] 1)`, `(:a m)`, `('a m)`, and the
 /// two-argument not-found forms for maps, keywords and symbols. Returns
 /// `None` for values that are not callable.
+/// Whether `value` can be called, as Clojure's `ifn?`: functions, vars,
+/// maps, sets, vectors, keywords and symbols, and instances of types that
+/// implement `invoke`. The calls `invoke_value` makes are exactly these.
+pub fn is_ifn(value: *mut Value) -> bool {
+    use crate::value::ValueTag;
+    if value.is_null() {
+        return false;
+    }
+    match unsafe { (*value).tag() } {
+        ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var => true,
+        ValueTag::HashMap => unsafe { crate::protocols::type_info(value) }.is_none_or(|info| !info.invoke.is_null()),
+        ValueTag::HashSet | ValueTag::Vector | ValueTag::Keyword | ValueTag::Symbol => true,
+        _ => false,
+    }
+}
+
+/// `(ifn? x)`. Borrows its argument.
+#[no_mangle]
+pub extern "C" fn clorus_ifn(value: *mut Value) -> *mut Value {
+    Value::boolean(is_ifn(value))
+}
+
 unsafe fn invoke_value(
     target: *mut Value,
     tag: crate::value::ValueTag,
@@ -410,7 +432,8 @@ pub extern "C" fn clorus_function_call(
             return call_error(if target_tag == crate::value::ValueTag::Nil {
                 "Cannot call nil as a function".to_string()
             } else {
-                format!("A {} value cannot be called as a function", crate::value::tag_name(target_tag))
+                // Clojure's error: the value is not an IFn.
+                format!("class {} cannot be cast to class clojure.lang.IFn", crate::protocols::type_chain(target)[0])
             });
         }
 
