@@ -38,13 +38,11 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_conj", 2); // Generic, dispatches by type
         self.declare_value_i64_fn("clorus_vector_nth");
         self.declare_value_to_i64_fn("clorus_vector_count");
-        self.declare_value_i64_fn("clorus_vector_rest");
 
         // ===== List Functions =====
         self.declare_no_arg_value_fn("clorus_list_empty");
         self.declare_value_fn("clorus_list_cons", 2);
         self.declare_value_fn("clorus_vector_to_list", 1);
-        self.declare_value_fn("clorus_list_to_vector", 1);
 
         // ===== Map Functions =====
         self.declare_no_arg_value_fn("clorus_map_empty");
@@ -168,7 +166,6 @@ impl<'ctx> CodeGen<'ctx> {
         // ===== Collection Access Functions =====
         self.declare_value_fn("clorus_get", 2);
         self.declare_value_fn("clorus_get_or", 3);
-        self.declare_value_i64_fn("clorus_nth");
         self.declare_value_fn("clorus_first", 1);
         self.declare_value_fn("clorus_seq", 1);
         self.declare_value_fn("clorus_lazy_seq_new", 1);
@@ -297,23 +294,12 @@ impl<'ctx> CodeGen<'ctx> {
 
         // ===== Map Operations =====
         self.declare_value_fn("clorus_map_dissoc", 2);
-        self.declare_value_fn("clorus_map_keys", 1);
-        self.declare_value_fn("clorus_map_vals", 1);
         self.declare_value_fn("clorus_map_get_in", 2);
         self.declare_value_fn("clorus_map_get_in_or", 3);
-        self.declare_value_fn("clorus_map_update", 3);
 
         // ===== Sequential Operations =====
-        self.declare_value_i64_fn("clorus_take");
-        self.declare_value_i64_fn("clorus_drop");
-        self.declare_value_i64_fn("clorus_destructure_rest");
-        self.declare_value_fn("clorus_concat", 1);
-        self.declare_value_fn("clorus_interleave", 1);
-        self.declare_value_fn("clorus_interpose", 2);
 
         // ===== Deduplication =====
-        self.declare_value_fn("clorus_distinct", 1);
-        self.declare_value_fn("clorus_dedupe", 1);
 
         // ===== Flattening =====
 

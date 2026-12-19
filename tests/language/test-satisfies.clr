@@ -10,8 +10,10 @@
 
 (deftype Impl [v]
   P
+  ;; A deftype's fields are locals in its methods; it has no keyword
+  ;; lookup, as in Clojure, where (:v this) is nil.
   (ping [this]
-    (:v this)))
+    v))
 
 (deftype Other [v])
 

@@ -78,9 +78,12 @@ pub extern "C" fn clorus_sorted_seq(coll: *mut Value, ascending: *mut Value, fro
             Err(e) => e,
             Ok(entries) if entries.is_empty() => Value::nil(),
             Ok(entries) => {
-                let items = crate::collections::entries_vector(&entries, as_map);
-                let seq = crate::list::clorus_vector_to_list(items);
-                crate::value::clorus_release(items);
+                let items: Vec<*mut Value> = entries
+                    .iter()
+                    .map(|&(k, v)| if as_map { crate::collections::map_entry(k, v) } else { crate::interfaces::retained(k) })
+                    .collect();
+                let seq = crate::interfaces::list_seq(&items);
+                items.into_iter().for_each(|item| crate::value::clorus_release(item));
                 seq
             }
         }

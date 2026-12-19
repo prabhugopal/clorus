@@ -36,8 +36,9 @@ pub mod namespace;  // Namespaces at run time: resolve, ns-publics, *ns*
 pub mod format;  // format, as Java's Formatter
 pub mod writer;  // *out* and *err*: where printing goes
 pub mod order;  // compare, as Clojure's
-pub mod tree;
-pub mod transient;  // the persistent search tree under sorted maps and sets
+pub mod tree;  // the persistent search tree under sorted maps and sets
+pub mod transient;  // transient vectors, maps and sets
+mod interfaces;  // Clojure's collection interfaces, as traits, and RT's operations on them
 pub mod deferred;  // delay, promise, future, volatile!
 pub(crate) mod once;  // Run-once cached thunks (lazy seqs, delays)
 pub(crate) mod lazy_seq;  // Native lazy sequence realization cell (not public surface yet)

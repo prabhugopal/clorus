@@ -682,3 +682,80 @@ mod format_double_tests {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{ContainsKey, Counted, ILookup, Indexed, Raises, Seqable, ValueType};
+
+/// A string: a seq of its characters, counted and indexed by them, as
+/// Clojure's `RT` treats a `String`.
+pub(crate) struct StringType;
+pub(crate) static STRING: StringType = StringType;
+
+/// The character at `index`, if there is one.
+unsafe fn char_at(this: *mut Value, index: i64) -> Option<*mut Value> {
+    usize::try_from(index).ok().and_then(|i| (*this).as_string().chars().nth(i)).map(Value::char)
+}
+
+/// A number key as a string index: its integer part, as Java's
+/// `Number.intValue` gives it; None for a key that is not a number.
+unsafe fn number_index(key: *mut Value) -> Option<i64> {
+    match if key.is_null() { ValueTag::Nil } else { (*key).tag() } {
+        ValueTag::Long => Some((*key).as_long()),
+        ValueTag::Double => Some((*key).as_double() as i64),
+        _ => None,
+    }
+}
+
+impl ValueType for StringType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn indexed(&self) -> Option<&dyn Indexed> {
+        Some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        Some(self)
+    }
+    fn contains(&self) -> Option<&dyn ContainsKey> {
+        Some(self)
+    }
+}
+
+impl Seqable for StringType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        let chars: Vec<*mut Value> = (*this).as_string().chars().map(Value::char).collect();
+        let seq = crate::interfaces::list_seq(&chars);
+        chars.into_iter().for_each(|c| crate::value::clorus_release(c));
+        Ok(seq)
+    }
+}
+
+impl Counted for StringType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok((*this).as_string().chars().count() as i64)
+    }
+}
+
+impl Indexed for StringType {
+    unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
+        Ok(char_at(this, index))
+    }
+}
+
+impl ILookup for StringType {
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+        Ok(number_index(key).and_then(|i| char_at(this, i)))
+    }
+}
+
+impl ContainsKey for StringType {
+    unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
+        Ok(number_index(key).is_some_and(|i| i >= 0 && i < (*this).as_string().chars().count() as i64))
+    }
+}

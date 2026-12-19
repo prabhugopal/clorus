@@ -64,3 +64,82 @@ pub extern "C" fn clorus_rest_seq(args: *mut Value) -> *mut Value {
         sequence
     }
 }
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{Counted, IPersistentCollection, ISeq, Indexed, Raises, Seqable, ValueType};
+
+/// A seq over a vector's items from an offset, Clojure's APersistentVector$Seq
+/// (which is also counted and, here, indexed).
+pub(crate) struct VectorSeqType;
+pub(crate) static VECTOR_SEQ: VectorSeqType = VectorSeqType;
+
+unsafe fn cursor<'a>(this: *mut Value) -> &'a VectorSeq {
+    &*(*this).as_vector_seq()
+}
+
+impl ValueType for VectorSeqType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn iseq(&self) -> Option<&dyn ISeq> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn indexed(&self) -> Option<&dyn Indexed> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+    fn sequential(&self) -> bool {
+        true
+    }
+}
+
+impl Seqable for VectorSeqType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(if cursor(this).count() == 0 { Value::nil() } else { crate::interfaces::retained(this) })
+    }
+}
+
+impl ISeq for VectorSeqType {
+    unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(cursor(this).nth(0))
+    }
+    unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
+        let c = cursor(this);
+        Ok(if c.count() <= 1 {
+            crate::list::clorus_list_empty()
+        } else {
+            Value::from_vector_seq(c.backing(), c.next_offset())
+        })
+    }
+}
+
+impl Counted for VectorSeqType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok(cursor(this).count() as i64)
+    }
+}
+
+impl Indexed for VectorSeqType {
+    unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
+        let c = cursor(this);
+        Ok((index < c.count() as i64).then(|| c.nth(index as u64)))
+    }
+}
+
+impl IPersistentCollection for VectorSeqType {
+    /// Onto a seq, conj adds at the front.
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        crate::seq_node::cons_result(item, this)
+    }
+    unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
+        Ok(crate::list::clorus_list_empty())
+    }
+}

@@ -94,6 +94,9 @@ pub fn defprotocol(name: &str, methods: &[ProtocolMethod]) -> Expr {
     Expr::Do { exprs: forms }
 }
 
+/// The runtime's field read: a record's or type's field, by keyword.
+const FIELD: &str = "__clorus_field";
+
 /// An implementation as a function value. With `fields`, the method is
 /// an inline method of a record or type: its fields are locals.
 fn method_fn(method: &ProtocolMethodImpl, fields: Option<&[String]>) -> Expr {
@@ -103,7 +106,7 @@ fn method_fn(method: &ProtocolMethodImpl, fields: Option<&[String]>) -> Expr {
     let shadowed: Vec<String> = method.params.iter().flat_map(pattern_names).collect();
     let mut bindings = vec![(receiver.clone(), Box::new(Expr::Symbol(RECEIVER.to_string())))];
     for field in fields.iter().filter(|f| !shadowed.contains(f)) {
-        let read = call("get", vec![Expr::Symbol(RECEIVER.to_string()), Expr::Keyword(field.clone())]);
+        let read = call(FIELD, vec![Expr::Symbol(RECEIVER.to_string()), Expr::Keyword(field.clone())]);
         bindings.push((Pattern::Symbol(field.clone()), Box::new(read)));
     }
     let mut params = vec![Pattern::Symbol(RECEIVER.to_string())];
@@ -433,7 +436,7 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
         "reify" => reify(&args),
         // (.-field x) reads a field.
         _ if func.starts_with(".-") && func.len() > 2 => match args.as_slice() {
-            [target] => Ok(call("get", vec![target.clone(), Expr::Keyword(func[2..].to_string())])),
+            [target] => Ok(call(FIELD, vec![target.clone(), Expr::Keyword(func[2..].to_string())])),
             _ => Err(format!("({func} x) takes exactly one argument")),
         },
         // (T. a b) constructs a T.

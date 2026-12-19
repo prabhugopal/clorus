@@ -498,6 +498,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_instance_of", "clorus_instance_of", 2),
         ("__clorus_define_type", "clorus_define_type", 5),
         ("__clorus_new_instance", "clorus_new_instance", 2),
+        ("__clorus_field", "clorus_field", 2),
         // Atoms
         ("__clorus_compare_and_set", "clorus_compare_and_set", 3),
         ("__clorus_identical", "clorus_identical", 2),

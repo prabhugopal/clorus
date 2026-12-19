@@ -311,39 +311,6 @@ pub extern "C" fn clorus_vector_to_list(coll_val: *mut Value) -> *mut Value {
     Value::from_ptr(ValueTag::List, new_ptr)
 }
 
-/// Materialize a list as a vector.
-///
-/// This is an implementation primitive for code-generation paths such as
-/// syntax-quote that need a vector accumulator. Public `concat` deliberately
-/// returns a List sequence, so keeping this conversion explicit prevents that
-/// internal requirement from changing the language-level result type.
-#[no_mangle]
-pub extern "C" fn clorus_list_to_vector(list_val: *mut Value) -> *mut Value {
-    if list_val.is_null() {
-        return crate::vector::clorus_vector_empty();
-    }
-
-    unsafe {
-        if (*list_val).header().tag() != ValueTag::List {
-            return crate::vector::clorus_vector_empty();
-        }
-
-        let list_ptr = (*list_val).as_ptr() as *mut PersistentList;
-        let mut current = (*list_ptr).clone();
-        let mut result = crate::vector::clorus_vector_empty();
-
-        while !current.is_empty() {
-            let elem = current.first();
-            let next = crate::vector::clorus_vector_conj(result, elem);
-            crate::value::clorus_release(result);
-            result = next;
-            current = current.rest();
-        }
-
-        result
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,5 +409,101 @@ mod tests {
         crate::value::clorus_release(empty);
         crate::value::clorus_release(list1);
         crate::value::clorus_release(first);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{Counted, IPersistentCollection, ISeq, ILookup, Raises, Seqable, ValueType};
+
+/// nil: the empty seq, with no items, keys or count.
+pub(crate) struct NilType;
+pub(crate) static NIL: NilType = NilType;
+
+impl ValueType for NilType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        Some(self)
+    }
+}
+
+impl Seqable for NilType {
+    unsafe fn seq(&self, _this: *mut Value) -> Raises<*mut Value> {
+        Ok(Value::nil())
+    }
+}
+
+impl Counted for NilType {
+    unsafe fn count(&self, _this: *mut Value) -> Raises<i64> {
+        Ok(0)
+    }
+}
+
+impl ILookup for NilType {
+    unsafe fn val_at(&self, _this: *mut Value, _key: *mut Value) -> Raises<Option<*mut Value>> {
+        Ok(None)
+    }
+}
+
+/// A list, Clojure's PersistentList: its own seq.
+pub(crate) struct ListType;
+pub(crate) static LIST: ListType = ListType;
+
+unsafe fn list_of<'a>(this: *mut Value) -> &'a PersistentList {
+    &*((*this).as_ptr() as *const PersistentList)
+}
+
+impl ValueType for ListType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn iseq(&self) -> Option<&dyn ISeq> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+    fn sequential(&self) -> bool {
+        true
+    }
+}
+
+impl Seqable for ListType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(if list_of(this).is_empty() { Value::nil() } else { crate::interfaces::retained(this) })
+    }
+}
+
+impl ISeq for ListType {
+    unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_list_first(this))
+    }
+    unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_list_rest(this))
+    }
+}
+
+impl Counted for ListType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok(list_of(this).count() as i64)
+    }
+}
+
+impl IPersistentCollection for ListType {
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_list_cons(this, item))
+    }
+    unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_list_empty())
     }
 }

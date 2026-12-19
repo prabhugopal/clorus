@@ -137,6 +137,13 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
     name.to_string()
 }
 
+/// The simple name of `val`'s class, as Java's `getSimpleName`: `Long`,
+/// `PersistentArrayMap`, `TransientVector`, a type's own name.
+pub(crate) unsafe fn simple_class_name(val: *mut Value) -> String {
+    let name = class_name(val);
+    name.rsplit(['.', '$']).next().unwrap_or(&name).to_string()
+}
+
 /// Clojure's error for `val` used as a `target` it is not (a class name:
 /// `java.lang.Number`, `clojure.lang.IFn`).
 pub(crate) fn cast_error(val: *mut Value, target: &str) -> *mut Value {
@@ -152,6 +159,33 @@ pub extern "C" fn clorus_cast_error(val: *mut Value, target: *mut Value) -> *mut
         if !target.is_null() && (*target).tag() == ValueTag::String { (*target).as_string().to_string() } else { "Object".into() }
     };
     cast_error(val, &target)
+}
+
+/// `(.-field x)`: the field of a record or type instance, by its keyword;
+/// what has no such field raises Clojure's error. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mut Value {
+    unsafe {
+        let name = if !field.is_null() && (*field).tag() == ValueTag::Keyword {
+            crate::string::value_to_print_string(field).trim_start_matches(':').to_string()
+        } else {
+            crate::string::value_to_print_string(field)
+        };
+        if let Some(info) = type_info(val) {
+            if info.fields.iter().any(|f| *f == name) {
+                let map = &*((*val).as_ptr() as *const ClorusHashMap);
+                return match map.lookup(field) {
+                    Ok(Some(found)) => crate::interfaces::retained(found),
+                    Ok(None) => Value::nil(),
+                    Err(exception) => exception,
+                };
+            }
+        }
+        crate::value::runtime_error(
+            &format!("No matching field found: {name} for class {}", class_name(val)),
+            Value::nil(),
+        )
+    }
 }
 
 /// `x`'s class name, a string. Borrows `x`.

@@ -1114,3 +1114,153 @@ mod tests {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{
+    Associative, ContainsKey, Counted, ILookup, IPersistentCollection, Raises, Seqable, ValueType,
+};
+
+/// Whether the map value `val` is a deftype or reify object: fields kept as
+/// a map, but not a map.
+pub(crate) unsafe fn is_object(val: *mut Value) -> bool {
+    (*((*val).as_ptr() as *const ClorusHashMap)).type_info().is_some_and(|t| t.kind != TypeKind::Record)
+}
+
+/// A map: hash, array, sorted, or a record (a map with a type).
+pub(crate) struct MapType;
+pub(crate) static MAP: MapType = MapType;
+
+unsafe fn map_of<'a>(this: *mut Value) -> &'a ClorusHashMap {
+    &*((*this).as_ptr() as *const ClorusHashMap)
+}
+
+/// `map` (a map value) with `key` mapped to `val`, owned.
+unsafe fn assoc_value(map: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
+    let assoced = ClorusHashMap::assoc(map_of(map), key, if val.is_null() { Value::nil() } else { val })?;
+    Ok(Value::from_ptr(crate::value::ValueTag::HashMap, assoced as *mut u8))
+}
+
+impl ValueType for MapType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        Some(self)
+    }
+    fn contains(&self) -> Option<&dyn ContainsKey> {
+        Some(self)
+    }
+    fn associative(&self) -> Option<&dyn Associative> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+}
+
+impl Seqable for MapType {
+    /// A seq of its entries, each a map entry `[k v]`.
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        let entries = map_of(this).entries_iter();
+        let items: Vec<*mut Value> = entries.iter().map(|&(k, v)| crate::collections::map_entry(k, v)).collect();
+        let seq = crate::interfaces::list_seq(&items);
+        items.into_iter().for_each(|item| crate::value::clorus_release(item));
+        Ok(seq)
+    }
+}
+
+impl Counted for MapType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok(map_of(this).count() as i64)
+    }
+}
+
+impl ILookup for MapType {
+    /// A sorted map raises for a key that does not order with its keys.
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+        Ok(map_of(this).lookup(key)?.map(|v| crate::interfaces::retained(v)))
+    }
+}
+
+impl ContainsKey for MapType {
+    unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
+        Ok(map_of(this).lookup(key)?.is_some())
+    }
+}
+
+impl Associative for MapType {
+    unsafe fn assoc(&self, this: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
+        assoc_value(this, key, val)
+    }
+}
+
+impl IPersistentCollection for MapType {
+    /// As Clojure's: a map entry or a pair vector is added; nil adds
+    /// nothing; anything else is a collection of map entries (a map, say),
+    /// each added.
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        if crate::interfaces::is_nil(item) {
+            return Ok(crate::interfaces::retained(this));
+        }
+        if (*item).tag() == crate::value::ValueTag::Vector {
+            if crate::vector::clorus_vector_count(item) != 2 {
+                return Err(crate::value::runtime_error("Vector arg to map conj must be a pair", Value::nil()));
+            }
+            let k = crate::vector::clorus_vector_nth(item, 0);
+            let v = crate::vector::clorus_vector_nth(item, 1);
+            let result = assoc_value(this, k, v);
+            crate::value::clorus_release(k);
+            crate::value::clorus_release(v);
+            return result;
+        }
+        let mut result = crate::interfaces::retained(this);
+        let mut s = crate::interfaces::seq(item).inspect_err(|_| crate::value::clorus_release(result))?;
+        while !crate::interfaces::is_nil(s) {
+            let entry = crate::interfaces::first(s);
+            let step = entry.and_then(|entry| {
+                let added = if !entry.is_null() && (*entry).header().is_map_entry() {
+                    let k = crate::vector::clorus_vector_nth(entry, 0);
+                    let v = crate::vector::clorus_vector_nth(entry, 1);
+                    let added = assoc_value(result, k, v);
+                    crate::value::clorus_release(k);
+                    crate::value::clorus_release(v);
+                    added
+                } else {
+                    Err(crate::protocols::cast_error(entry, "java.util.Map$Entry"))
+                };
+                crate::value::clorus_release(entry);
+                added
+            });
+            let next = step.and_then(|added| {
+                crate::value::clorus_release(result);
+                result = added;
+                crate::interfaces::next(s)
+            });
+            crate::value::clorus_release(s);
+            match next {
+                Ok(n) => s = n,
+                Err(e) => {
+                    crate::value::clorus_release(result);
+                    return Err(e);
+                }
+            }
+        }
+        crate::value::clorus_release(s);
+        Ok(result)
+    }
+    /// Sorted the same way, as Clojure's `empty` keeps a comparator. A
+    /// record has no empty one, as in Clojure.
+    unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
+        let map = map_of(this);
+        if let Some(info) = map.type_info() {
+            return Err(crate::value::runtime_error(&format!("Can't create empty: {}", info.name), Value::nil()));
+        }
+        Ok(Value::from_ptr(crate::value::ValueTag::HashMap, map.empty_like() as *mut u8))
+    }
+}

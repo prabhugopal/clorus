@@ -4,8 +4,7 @@
 //! structural sharing. A `SeqNode` is the separate public-sequence boundary
 //! for a head whose tail may be a `LazySeq`, another `SeqNode`, or a list.
 
-use crate::collections::clorus_seq;
-use crate::value::{clorus_is_exception, clorus_release, clorus_retain, Value, ValueTag};
+use crate::value::{clorus_is_exception, clorus_release, clorus_retain, Value};
 
 /// One immutable sequence step. Both fields are owned references.
 pub(crate) struct SeqNode {
@@ -58,19 +57,15 @@ impl Drop for SeqNode {
 #[no_mangle]
 pub extern "C" fn clorus_seq_cons(head: *mut Value, tail: *mut Value) -> *mut Value {
     unsafe {
-        let canonical_tail = if tail.is_null() || (*tail).tag() == ValueTag::Nil {
-            Value::nil()
+        // A seq (a lazy one too) is kept as it is, so a lazy tail stays
+        // unrealized; anything else seqable becomes its seq, as Clojure's
+        // `cons` does.
+        let canonical_tail = if crate::interfaces::type_of(tail).iseq().is_some() {
+            crate::interfaces::retained(tail)
         } else {
-            match (*tail).tag() {
-                // Already sequences: kept as-is, so lazy tails stay unforced.
-                ValueTag::List | ValueTag::SeqNode | ValueTag::LazySeq | ValueTag::VectorSeq => {
-                    clorus_retain(tail);
-                    tail
-                }
-                ValueTag::Vector | ValueTag::HashMap | ValueTag::HashSet | ValueTag::String => {
-                    clorus_seq(tail)
-                }
-                _ => return crate::collections::not_seqable(tail),
+            match crate::interfaces::seq(tail) {
+                Ok(seq) => seq,
+                Err(exception) => return exception,
             }
         };
 
@@ -124,5 +119,66 @@ mod tests {
             clorus_release(observed_tail);
             clorus_release(step);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{IPersistentCollection, ISeq, Raises, Seqable, ValueType};
+
+/// `(cons item tail)`, as a Result.
+pub(crate) unsafe fn cons_result(item: *mut Value, tail: *mut Value) -> Raises<*mut Value> {
+    let node = clorus_seq_cons(item, tail);
+    if clorus_is_exception(node) { Err(node) } else { Ok(node) }
+}
+
+/// A cons cell, Clojure's Cons: a head and a seq (possibly lazy) of the rest.
+pub(crate) struct SeqNodeType;
+pub(crate) static SEQ_NODE: SeqNodeType = SeqNodeType;
+
+impl ValueType for SeqNodeType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn iseq(&self) -> Option<&dyn ISeq> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+    fn sequential(&self) -> bool {
+        true
+    }
+}
+
+impl Seqable for SeqNodeType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(crate::interfaces::retained(this))
+    }
+}
+
+impl ISeq for SeqNodeType {
+    unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(seq_node_head(this))
+    }
+    unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
+        let tail = seq_node_tail(this);
+        if crate::interfaces::is_nil(tail) {
+            clorus_release(tail);
+            Ok(crate::list::clorus_list_empty())
+        } else {
+            Ok(tail)
+        }
+    }
+}
+
+impl IPersistentCollection for SeqNodeType {
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        cons_result(item, this)
+    }
+    unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
+        Ok(crate::list::clorus_list_empty())
     }
 }

@@ -1,11 +1,8 @@
-//! Internal ownership and realization state for native lazy sequences.
-//!
-//! This is intentionally not public language surface yet.  The `LazySeq`
-//! `ValueTag` wrapper is added only after this cell's lifecycle is tested.
+//! Lazy seqs, as `lazy-seq` makes them: a body run once, when the seq's
+//! items are first asked for.
 
-use crate::collections::clorus_seq;
 use crate::once::{Completion, OnceCell};
-use crate::value::{clorus_is_exception, clorus_release, Value, ValueTag};
+use crate::value::{clorus_is_exception, clorus_release, Value};
 
 /// A lazy sequence's cell: its thunk runs once, its result normalized to a
 /// seq. An exception is not cached: the next force runs the thunk again.
@@ -27,32 +24,16 @@ impl LazySeqCell {
             if clorus_is_exception(result) {
                 return Completion::Retry(result);
             }
-            // A lazy-seq thunk has the same contract as `seq`: it returns nil
-            // or something sequenceable. Normalize it here, once, so
-            // `(seq lazy-value)` always yields the canonical sequence.
-            let sequenceable = result.is_null()
-                || matches!(
-                    (*result).tag(),
-                    ValueTag::Nil
-                        | ValueTag::List
-                        | ValueTag::Vector
-                        | ValueTag::HashMap
-                        | ValueTag::HashSet
-                        | ValueTag::LazySeq
-                        | ValueTag::SeqNode
-                        | ValueTag::VectorSeq
-                );
-            if !sequenceable {
-                clorus_release(result);
-                return Completion::Retry(crate::value::runtime_error(
-                    "lazy-seq body must return a sequence or nil",
-                    Value::nil(),
-                ));
-            }
-            let sequence = clorus_seq(result);
-            if !result.is_null() {
-                clorus_release(result);
-            }
+            // A lazy-seq body returns what `seq` takes: its seq is the
+            // lazy seq's, as Clojure's (a string's characters, say).
+            let sequence = match crate::interfaces::seq(result) {
+                Ok(sequence) => sequence,
+                Err(exception) => {
+                    clorus_release(result);
+                    return Completion::Retry(exception);
+                }
+            };
+            clorus_release(result);
             Completion::Cache(sequence)
         })
     }
@@ -133,5 +114,57 @@ mod tests {
         clorus_release(first);
         clorus_release(rest);
         clorus_release(lazy);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{IPersistentCollection, Raises, Seqable, ValueType};
+
+/// A lazy seq, Clojure's LazySeq: a seq whose items are realized, once,
+/// when first asked for.
+pub(crate) struct LazySeqType;
+pub(crate) static LAZY_SEQ: LazySeqType = LazySeqType;
+
+impl ValueType for LazySeqType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn iseq(&self) -> Option<&dyn crate::interfaces::ISeq> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+    fn sequential(&self) -> bool {
+        true
+    }
+}
+
+impl Seqable for LazySeqType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        let realized = clorus_lazy_seq_force(this);
+        if clorus_is_exception(realized) { Err(realized) } else { Ok(realized) }
+    }
+}
+
+impl IPersistentCollection for LazySeqType {
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        crate::seq_node::cons_result(item, this)
+    }
+    unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
+        Ok(crate::list::clorus_list_empty())
+    }
+}
+
+impl crate::interfaces::ISeq for LazySeqType {
+    /// A lazy seq is a seq, as Clojure's: realized for its first item.
+    unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
+        crate::interfaces::first(this)
+    }
+    unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
+        crate::interfaces::rest(this)
     }
 }

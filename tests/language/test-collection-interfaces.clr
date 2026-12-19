@@ -1,0 +1,181 @@
+;; The collection operations on every kind of value (count, get,
+;; contains?, nth, first, rest, last, seq, empty, conj, assoc, cons, lazy
+;; seqs, transients), as Clojure 1.12's: one implementation over Clojure's
+;; interfaces. Every expected value below is what Clojure printed for the
+;; same expression (JVM module notes dropped from error messages).
+(ns tests.language.test-collection-interfaces)
+
+(defrecord R [a b])
+(deftype T [a b])
+(def cases
+  [["count nil" #(count nil)]
+   ["count str" #(count "héllo")]
+   ["count map" #(count {:a 1 :b 2})]
+   ["count lazy" #(count (map inc [1 2 3]))]
+   ["count cons" #(count (cons 0 [1 2]))]
+   ["count num" #(count 5)]
+   ["count kw" #(count :a)]
+   ["count deftype" #(count (->T 1 2))]
+   ["count record" #(count (->R 1 2))]
+   ["get vec 1.0" #(get [1 2 3] 1.0)]
+   ["get vec 1" #(get [1 2 3] 1)]
+   ["get str 1" #(get "abc" 1)]
+   ["get str 1.5" #(get "abc" 1.5)]
+   ["get num" #(get 5 1)]
+   ["get deftype" #(get (->T 1 2) :a)]
+   ["get set" #(get #{1 2} 2)]
+   ["get nf" #(get {:a nil} :a :nf)]
+   ["get nf2" #(get {:a nil} :b :nf)]
+   ["get sorted bad" #(get (sorted-map 1 2) :a)]
+   ["contains vec 1.0" #(contains? [1 2] 1.0)]
+   ["contains str 1" #(contains? "abc" 1)]
+   ["contains str 5" #(contains? "abc" 5)]
+   ["contains num" #(contains? 5 1)]
+   ["contains list" #(contains? '(1 2) 1)]
+   ["contains sorted bad" #(contains? (sorted-map 1 2) :a)]
+   ["contains nil" #(contains? nil 1)]
+   ["nth str" #(nth "abc" 1)]
+   ["nth vec 1.5" #(nth [1 2 3] 1.5)]
+   ["nth map" #(nth {:a 1} 0)]
+   ["nth set" #(nth #{1} 0)]
+   ["nth lazy" #(nth (map inc [1 2 3]) 2)]
+   ["nth list oob" #(nth '(1 2) 5)]
+   ["nth nf" #(nth '(1 2) 5 :nf)]
+   ["nth nil" #(nth nil 3)]
+   ["first map" #(first {:a 1})]
+   ["first str" #(first "abc")]
+   ["first num" #(first 5)]
+   ["rest str" #(rest "abc")]
+   ["rest nil" #(rest nil)]
+   ["rest num" #(rest 5)]
+   ["last str" #(last "abc")]
+   ["last set" #(last #{7})]
+   ["last num" #(last 5)]
+   ["last empty" #(last [])]
+   ["seq str" #(seq "ab")]
+   ["seq empty str" #(seq "")]
+   ["seq map" #(seq {:a 1 :b 2})]
+   ["seq num" #(seq 5)]
+   ["seq deftype" #(seq (->T 1 2))]
+   ["empty vec" #(empty [1 2])]
+   ["empty str" #(empty "abc")]
+   ["empty num" #(empty 5)]
+   ["empty record" #(empty (->R 1 2))]
+   ["empty lazy" #(empty (map inc [1]))]
+   ["empty sorted" #(assoc (empty (sorted-map-by > 1 1)) 2 2 3 3)]
+   ["conj nil" #(conj nil 1)]
+   ["conj map pair" #(conj {} [1 2])]
+   ["conj map triple" #(conj {} [1 2 3])]
+   ["conj map nil" #(conj {:a 1} nil)]
+   ["conj map map" #(conj {:a 1} {:b 2})]
+   ["conj map entries" #(conj {} (seq {:x 1}))]
+   ["conj map list of vecs" #(conj {} '([1 2]))]
+   ["conj lazy" #(conj (map inc [1]) 0)]
+   ["conj str" #(conj "ab" 1)]
+   ["conj num" #(conj 5 1)]
+   ["assoc nil" #(assoc nil :a 1)]
+   ["assoc str" #(assoc "ab" 0 1)]
+   ["assoc vec oob" #(assoc [1] 5 1)]
+   ["assoc vec 1.0" #(assoc [1] 0.0 9)]
+   ["lazy of str" #(seq (lazy-seq "ab"))]
+   ["cons onto str" #(cons 1 "ab")]
+   ["cons onto num" #(cons 1 5)]
+   ["transient count" #(count (conj! (transient [1]) 2))]
+   ["transient nth" #(nth (transient [1 2]) 1)]
+   ["transient get" #(get (transient {:a 1}) :a)]
+   ["transient contains" #(contains? (transient #{1}) 1)]
+   ["transient nth map" #(nth (transient {:a 1}) 0)]
+   ["transient call" #((transient [5 6]) 1)]
+   ["transient after" #(let [t (transient [1])] (persistent! t) (count t))]
+   ["transient seq" #(seq (transient [1]))]
+   ["vector call 1.0" #([1 2] 1.0)]])
+
+(def expected
+  {"count nil" "0"
+   "count str" "5"
+   "count map" "2"
+   "count lazy" "3"
+   "count cons" "3"
+   "count num" "ERR count not supported on this type: Long"
+   "count kw" "ERR count not supported on this type: Keyword"
+   "count deftype" "ERR count not supported on this type: T"
+   "count record" "2"
+   "get vec 1.0" "nil"
+   "get vec 1" "2"
+   "get str 1" "\\b"
+   "get str 1.5" "\\b"
+   "get num" "nil"
+   "get deftype" "nil"
+   "get set" "2"
+   "get nf" "nil"
+   "get nf2" ":nf"
+   "get sorted bad" "ERR class java.lang.Long cannot be cast to class clojure.lang.Keyword"
+   "contains vec 1.0" "false"
+   "contains str 1" "true"
+   "contains str 5" "false"
+   "contains num" "ERR contains? not supported on type: java.lang.Long"
+   "contains list" "ERR contains? not supported on type: clojure.lang.PersistentList"
+   "contains sorted bad" "ERR class java.lang.Long cannot be cast to class clojure.lang.Keyword"
+   "contains nil" "false"
+   "nth str" "\\b"
+   "nth vec 1.5" "2"
+   "nth map" "ERR nth not supported on this type: PersistentArrayMap"
+   "nth set" "ERR nth not supported on this type: PersistentHashSet"
+   "nth lazy" "4"
+   "nth list oob" "ERR "
+   "nth nf" ":nf"
+   "nth nil" "nil"
+   "first map" "[:a 1]"
+   "first str" "\\a"
+   "first num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "rest str" "(\\b \\c)"
+   "rest nil" "()"
+   "rest num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "last str" "\\c"
+   "last set" "7"
+   "last num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "last empty" "nil"
+   "seq str" "(\\a \\b)"
+   "seq empty str" "nil"
+   "seq map" "([:a 1] [:b 2])"
+   "seq num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "seq deftype" "ERR Don't know how to create ISeq from: tests.language.test_collection_interfaces.T"
+   "empty vec" "[]"
+   "empty str" "nil"
+   "empty num" "nil"
+   "empty record" "ERR Can't create empty: tests.language.test_collection_interfaces.R"
+   "empty lazy" "()"
+   "empty sorted" "{3 3, 2 2}"
+   "conj nil" "(1)"
+   "conj map pair" "{1 2}"
+   "conj map triple" "ERR Vector arg to map conj must be a pair"
+   "conj map nil" "{:a 1}"
+   "conj map map" "{:a 1, :b 2}"
+   "conj map entries" "{:x 1}"
+   "conj map list of vecs" "ERR class clojure.lang.PersistentVector cannot be cast to class java.util.Map$Entry"
+   "conj lazy" "(0 2)"
+   "conj str" "ERR class java.lang.String cannot be cast to class clojure.lang.IPersistentCollection"
+   "conj num" "ERR class java.lang.Long cannot be cast to class clojure.lang.IPersistentCollection"
+   "assoc nil" "{:a 1}"
+   "assoc str" "ERR class java.lang.String cannot be cast to class clojure.lang.Associative"
+   "assoc vec oob" "ERR "
+   "assoc vec 1.0" "ERR Key must be integer"
+   "lazy of str" "(\\a \\b)"
+   "cons onto str" "(1 \\a \\b)"
+   "cons onto num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "transient count" "2"
+   "transient nth" "2"
+   "transient get" "1"
+   "transient contains" "true"
+   "transient nth map" "ERR nth not supported on this type: TransientArrayMap"
+   "transient call" "6"
+   "transient after" "ERR Transient used after persistent! call"
+   "transient seq" "ERR Don't know how to create ISeq from: clojure.lang.PersistentVector$TransientVector"
+   "vector call 1.0" "ERR Key must be integer"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (try (pr-str (f)) (catch e (str "ERR " (ex-message e))))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

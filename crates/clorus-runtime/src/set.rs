@@ -279,3 +279,70 @@ mod tests {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{retained, ContainsKey, Counted, ILookup, IPersistentCollection, Raises, Seqable, ValueType};
+
+/// A set: hash, array or sorted.
+pub(crate) struct SetType;
+pub(crate) static SET: SetType = SetType;
+
+unsafe fn this_set<'a>(this: *mut Value) -> &'a ClorusHashSet {
+    &*((*this).as_ptr() as *const ClorusHashSet)
+}
+
+impl ValueType for SetType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        Some(self)
+    }
+    fn contains(&self) -> Option<&dyn ContainsKey> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+}
+
+impl Seqable for SetType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(crate::interfaces::list_seq(&this_set(this).values()))
+    }
+}
+
+impl Counted for SetType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok(this_set(this).count() as i64)
+    }
+}
+
+impl ILookup for SetType {
+    /// The item itself when the set has it.
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+        Ok(this_set(this).lookup(key)?.then(|| retained(key)))
+    }
+}
+
+impl ContainsKey for SetType {
+    unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
+        this_set(this).lookup(key)
+    }
+}
+
+impl IPersistentCollection for SetType {
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        let set = ClorusHashSet::conj(this_set(this), item)?;
+        Ok(Value::from_ptr(ValueTag::HashSet, set as *mut u8))
+    }
+    unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(Value::from_ptr(ValueTag::HashSet, this_set(this).as_map().empty_like() as *mut u8))
+    }
+}

@@ -1,0 +1,428 @@
+//! Clojure's collection interfaces, as Rust traits, and the operations of
+//! `clojure.core` written once on them, as Clojure's `RT` writes them.
+//!
+//! Each kind of value has one type object (`ValueType`) saying which
+//! interfaces it implements: a vector is `Seqable`, `Counted`, `Indexed`,
+//! `ILookup`, `Associative`, `ContainsKey` and an `IPersistentCollection`;
+//! a string is `Seqable`, `Counted`, `Indexed`, `ILookup` and
+//! `ContainsKey`; a number is none of them. `type_of` is the one place a
+//! value's tag is switched on. An operation asks for the interface it
+//! needs and raises Clojure's error when the value lacks it, so adding a
+//! kind of value, or changing how one behaves, is a change to its
+//! implementations alone.
+//!
+//! Every method borrows the values it is given (`this` is the value whose
+//! type implements it) and returns owned values; `Err` is the exception
+//! raised.
+
+use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
+
+/// An exception value, raised.
+pub(crate) type Raised = *mut Value;
+
+/// A result, or the exception raised computing it.
+pub(crate) type Raises<T> = std::result::Result<T, Raised>;
+
+/// Can make a seq of itself: `(seq x)`.
+pub(crate) trait Seqable {
+    /// A seq of `this`'s items, or nil when it has none.
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value>;
+}
+
+/// A seq: what `seq` returns for something with items.
+pub(crate) trait ISeq {
+    /// The first item.
+    unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value>;
+    /// The items after the first, a seq or the empty list; never nil.
+    unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value>;
+}
+
+/// Knows its count without walking its items.
+pub(crate) trait Counted {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64>;
+}
+
+/// Has items by index: `(nth x i)`.
+pub(crate) trait Indexed {
+    /// The item at `index`, or None when there is none.
+    unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>>;
+}
+
+/// Has values by key: `(get x k)`.
+pub(crate) trait ILookup {
+    /// The value at `key`, or None when there is none.
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>>;
+}
+
+/// Says whether it has a key: `(contains? x k)`.
+pub(crate) trait ContainsKey {
+    unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool>;
+}
+
+/// Makes a copy with a key's value replaced: `(assoc x k v)`.
+pub(crate) trait Associative {
+    unsafe fn assoc(&self, this: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value>;
+}
+
+/// A persistent collection: `(conj x item)` and `(empty x)`.
+pub(crate) trait IPersistentCollection {
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value>;
+    /// An empty collection of the same kind.
+    unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value>;
+}
+
+/// The interfaces a kind of value implements. Each method answers for
+/// one interface; the defaults say "not implemented".
+pub(crate) trait ValueType: Sync {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        None
+    }
+    fn iseq(&self) -> Option<&dyn ISeq> {
+        None
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        None
+    }
+    fn indexed(&self) -> Option<&dyn Indexed> {
+        None
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        None
+    }
+    fn contains(&self) -> Option<&dyn ContainsKey> {
+        None
+    }
+    fn associative(&self) -> Option<&dyn Associative> {
+        None
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        None
+    }
+    /// Clojure's `Sequential` marker: its items have an order that `nth`
+    /// can walk and `=` compares.
+    fn sequential(&self) -> bool {
+        false
+    }
+}
+
+/// A kind of value that implements none of the interfaces.
+struct Opaque;
+impl ValueType for Opaque {}
+
+/// The type object of `val`'s kind: the one switch on a value's tag.
+pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
+    if val.is_null() {
+        return &crate::list::NIL;
+    }
+    match (*val).tag() {
+        ValueTag::Nil => &crate::list::NIL,
+        ValueTag::List => &crate::list::LIST,
+        ValueTag::Vector => &crate::vector::VECTOR,
+        ValueTag::VectorSeq => &crate::vector_seq::VECTOR_SEQ,
+        // A deftype or reify object is a map inside, but not a collection.
+        ValueTag::HashMap if crate::map::is_object(val) => &Opaque,
+        ValueTag::HashMap => &crate::map::MAP,
+        ValueTag::HashSet => &crate::set::SET,
+        ValueTag::String => &crate::string::STRING,
+        ValueTag::LazySeq => &crate::lazy_seq::LAZY_SEQ,
+        ValueTag::SeqNode => &crate::seq_node::SEQ_NODE,
+        ValueTag::Transient => &crate::transient::TRANSIENT,
+        _ => &Opaque,
+    }
+}
+
+/// Whether `val` is nil (or the null that stands for it).
+pub(crate) unsafe fn is_nil(val: *mut Value) -> bool {
+    val.is_null() || (*val).tag() == ValueTag::Nil
+}
+
+
+fn error(message: String) -> Raised {
+    crate::value::runtime_error(&message, Value::nil())
+}
+
+/// Clojure's error for `nth` of `x`, which has no items by index.
+pub(crate) unsafe fn nth_not_supported(x: *mut Value) -> Raised {
+    error(format!("nth not supported on this type: {}", crate::protocols::simple_class_name(x)))
+}
+
+/// `(seq x)`: nil, or a seq of `x`'s items.
+pub(crate) unsafe fn seq(x: *mut Value) -> Raises<*mut Value> {
+    match type_of(x).seqable() {
+        Some(s) => s.seq(x),
+        None => Err(error(format!("Don't know how to create ISeq from: {}", crate::protocols::class_name(x)))),
+    }
+}
+
+/// The first item of the seq `s` (non-nil, as `seq` returns it).
+unsafe fn seq_first(s: *mut Value) -> Raises<*mut Value> {
+    type_of(s).iseq().expect("seq returns a seq").first(s)
+}
+
+/// The items after the first of the seq `s`; never nil.
+unsafe fn seq_more(s: *mut Value) -> Raises<*mut Value> {
+    type_of(s).iseq().expect("seq returns a seq").more(s)
+}
+
+/// The seq after the seq `s`, which it takes (releases): nil at the end.
+unsafe fn step(s: *mut Value) -> Raises<*mut Value> {
+    let more = seq_more(s);
+    clorus_release(s);
+    let more = more?;
+    let next = seq(more);
+    clorus_release(more);
+    next
+}
+
+/// `(first x)`.
+pub(crate) unsafe fn first(x: *mut Value) -> Raises<*mut Value> {
+    let s = seq(x)?;
+    if is_nil(s) {
+        return Ok(s);
+    }
+    let item = seq_first(s);
+    clorus_release(s);
+    item
+}
+
+/// `(rest x)`: the items after the first; the empty list when none.
+pub(crate) unsafe fn rest(x: *mut Value) -> Raises<*mut Value> {
+    let s = seq(x)?;
+    if is_nil(s) {
+        clorus_release(s);
+        return Ok(crate::list::clorus_list_empty());
+    }
+    let more = seq_more(s);
+    clorus_release(s);
+    more
+}
+
+/// `(next x)`: the items after the first, or nil when none.
+pub(crate) unsafe fn next(x: *mut Value) -> Raises<*mut Value> {
+    let more = rest(x)?;
+    let s = seq(more);
+    clorus_release(more);
+    s
+}
+
+/// `(count x)`: O(1) for counted collections; a seq is walked, counting
+/// the counted suffix it reaches at once.
+pub(crate) unsafe fn count(x: *mut Value) -> Raises<i64> {
+    if is_nil(x) {
+        return Ok(0);
+    }
+    if let Some(c) = type_of(x).counted() {
+        return c.count(x);
+    }
+    if type_of(x).seqable().is_none() {
+        return Err(error(format!("count not supported on this type: {}", crate::protocols::simple_class_name(x))));
+    }
+    let mut n = 0_i64;
+    let mut s = seq(x)?;
+    loop {
+        if is_nil(s) {
+            clorus_release(s);
+            return Ok(n);
+        }
+        if let Some(c) = type_of(s).counted() {
+            let rest = c.count(s);
+            clorus_release(s);
+            return Ok(n + rest?);
+        }
+        n += 1;
+        s = step(s)?;
+    }
+}
+
+/// `(nth x index)` without its not-found: the item, or None when there is
+/// none (past the end, a negative index, or nil). Raises for a value `nth`
+/// does not take.
+pub(crate) unsafe fn nth(x: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
+    if is_nil(x) {
+        return Ok(None);
+    }
+    if let Some(i) = type_of(x).indexed() {
+        return if index < 0 { Ok(None) } else { i.nth(x, index) };
+    }
+    if !type_of(x).sequential() {
+        return Err(nth_not_supported(x));
+    }
+    if index < 0 {
+        return Ok(None);
+    }
+    let mut s = seq(x)?;
+    let mut position = 0;
+    loop {
+        if is_nil(s) {
+            clorus_release(s);
+            return Ok(None);
+        }
+        if position == index {
+            let item = seq_first(s);
+            clorus_release(s);
+            return item.map(Some);
+        }
+        if let Some(i) = type_of(s).indexed() {
+            let item = i.nth(s, index - position);
+            clorus_release(s);
+            return item;
+        }
+        s = step(s)?;
+        position += 1;
+    }
+}
+
+/// `(get x key)`: the value at `key`, or None when there is none, also for
+/// values that have no keys.
+pub(crate) unsafe fn get(x: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+    match type_of(x).lookup() {
+        Some(l) if !is_nil(x) => l.val_at(x, key),
+        _ => Ok(None),
+    }
+}
+
+/// `(contains? x key)`.
+pub(crate) unsafe fn contains(x: *mut Value, key: *mut Value) -> Raises<bool> {
+    if is_nil(x) {
+        return Ok(false);
+    }
+    match type_of(x).contains() {
+        Some(c) => c.contains_key(x, key),
+        None => Err(error(format!("contains? not supported on type: {}", crate::protocols::class_name(x)))),
+    }
+}
+
+/// `(assoc x key val)`: nil is the empty map.
+pub(crate) unsafe fn assoc(x: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
+    if is_nil(x) {
+        let empty = crate::map::clorus_map_empty();
+        let result = assoc(empty, key, val);
+        clorus_release(empty);
+        return result;
+    }
+    match type_of(x).associative() {
+        Some(a) => a.assoc(x, key, val),
+        None => Err(crate::protocols::cast_error(x, "clojure.lang.Associative")),
+    }
+}
+
+/// `(conj x item)`: onto nil, the list `(item)`.
+pub(crate) unsafe fn conj(x: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+    if is_nil(x) {
+        return Ok(crate::list::clorus_list_cons(std::ptr::null_mut(), item));
+    }
+    match type_of(x).collection() {
+        Some(c) => c.conj(x, item),
+        None => Err(crate::protocols::cast_error(x, "clojure.lang.IPersistentCollection")),
+    }
+}
+
+/// `(empty x)`: an empty collection of `x`'s kind, or nil for what is not
+/// a collection.
+pub(crate) unsafe fn empty(x: *mut Value) -> Raises<*mut Value> {
+    match type_of(x).collection() {
+        Some(c) if !is_nil(x) => c.empty(x),
+        _ => Ok(Value::nil()),
+    }
+}
+
+/// `(last x)`: an indexed, counted collection answers at once; a seq is
+/// walked.
+pub(crate) unsafe fn last(x: *mut Value) -> Raises<*mut Value> {
+    let t = type_of(x);
+    if let (Some(c), Some(i)) = (t.counted(), t.indexed()) {
+        let n = c.count(x)?;
+        return Ok(if n == 0 { Value::nil() } else { i.nth(x, n - 1)?.unwrap_or_else(Value::nil) });
+    }
+    let mut last = Value::nil();
+    let mut s = seq(x)?;
+    while !is_nil(s) {
+        let next = match seq_first(s) {
+            Ok(item) => {
+                clorus_release(last);
+                last = item;
+                step(s)
+            }
+            Err(e) => {
+                clorus_release(s);
+                Err(e)
+            }
+        };
+        match next {
+            Ok(next) => s = next,
+            Err(e) => {
+                clorus_release(last);
+                return Err(e);
+            }
+        }
+    }
+    clorus_release(s);
+    Ok(last)
+}
+
+/// The items of `x`, owned, in order: every item realized.
+pub(crate) unsafe fn items(x: *mut Value) -> Raises<Vec<*mut Value>> {
+    let release_all = |items: Vec<*mut Value>| items.into_iter().for_each(|item| clorus_release(item));
+    let mut items = Vec::new();
+    if let (Some(c), Some(i)) = (type_of(x).counted(), type_of(x).indexed()) {
+        let n = c.count(x)?;
+        for index in 0..n {
+            match i.nth(x, index) {
+                Ok(item) => items.push(item.unwrap_or_else(Value::nil)),
+                Err(e) => {
+                    release_all(items);
+                    return Err(e);
+                }
+            }
+        }
+        return Ok(items);
+    }
+    let mut s = seq(x)?;
+    while !is_nil(s) {
+        let next = match seq_first(s) {
+            Ok(item) => {
+                items.push(item);
+                step(s)
+            }
+            Err(e) => {
+                clorus_release(s);
+                Err(e)
+            }
+        };
+        match next {
+            Ok(next) => s = next,
+            Err(e) => {
+                release_all(items);
+                return Err(e);
+            }
+        }
+    }
+    clorus_release(s);
+    Ok(items)
+}
+
+/// A seq of `items` (borrowed), as a list; nil when there are none.
+pub(crate) unsafe fn list_seq(items: &[*mut Value]) -> *mut Value {
+    if items.is_empty() {
+        return Value::nil();
+    }
+    let mut list = crate::list::clorus_list_empty();
+    for &item in items.iter().rev() {
+        let next = crate::list::clorus_list_cons(list, item);
+        clorus_release(list);
+        list = next;
+    }
+    list
+}
+
+/// An item of an `Indexed` that is a Clojure index: a long. Others are
+/// not indexes (as `Util.isInteger` decides for `get` and `contains?`).
+pub(crate) unsafe fn index_of(key: *mut Value) -> Option<i64> {
+    (!key.is_null() && (*key).tag() == ValueTag::Long).then(|| (*key).as_long())
+}
+
+/// `val` retained, for returning it.
+pub(crate) unsafe fn retained(val: *mut Value) -> *mut Value {
+    clorus_retain(val);
+    val
+}

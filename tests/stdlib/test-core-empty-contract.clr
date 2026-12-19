@@ -37,12 +37,12 @@
                    (empty? 42)
                    false)
                  (catch e (ex-message e)))
-               "Don't know how to create ISeq from: Long")
+               "Don't know how to create ISeq from: java.lang.Long")
     (assert-eq "not-empty unsupported error"
                (try
                  (do
                    (not-empty 42)
                    false)
                  (catch e (ex-message e)))
-               "Don't know how to create ISeq from: Long")
+               "Don't know how to create ISeq from: java.lang.Long")
     (println "core empty/not-empty contract passed")))

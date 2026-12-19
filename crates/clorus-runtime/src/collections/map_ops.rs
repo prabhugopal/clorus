@@ -33,52 +33,6 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
     }
 }
 
-/// Get all keys from a map as a vector
-#[no_mangle]
-pub extern "C" fn clorus_map_keys(map_val: *mut Value) -> *mut Value {
-    if map_val.is_null() {
-        return crate::vector::clorus_vector_empty();
-    }
-
-    unsafe {
-        if (*map_val).header().tag() != ValueTag::HashMap {
-            return crate::vector::clorus_vector_empty();
-        }
-
-        let map_ptr = (*map_val).as_ptr() as *mut ClorusHashMap;
-        let mut vec = PersistentVector::empty();
-
-        for (k, _) in (*map_ptr).entries_iter() {
-            vec = PersistentVector::conj(vec, k);
-        }
-
-        Value::from_ptr(ValueTag::Vector, vec as *mut u8)
-    }
-}
-
-/// Get all values from a map as a vector
-#[no_mangle]
-pub extern "C" fn clorus_map_vals(map_val: *mut Value) -> *mut Value {
-    if map_val.is_null() {
-        return crate::vector::clorus_vector_empty();
-    }
-
-    unsafe {
-        if (*map_val).header().tag() != ValueTag::HashMap {
-            return crate::vector::clorus_vector_empty();
-        }
-
-        let map_ptr = (*map_val).as_ptr() as *mut ClorusHashMap;
-        let mut vec = PersistentVector::empty();
-
-        for (_, v) in (*map_ptr).entries_iter() {
-            vec = PersistentVector::conj(vec, v);
-        }
-
-        Value::from_ptr(ValueTag::Vector, vec as *mut u8)
-    }
-}
-
 /// Get nested value from a map using a path of keys (get-in)
 #[no_mangle]
 pub extern "C" fn clorus_map_get_in(map_val: *mut Value, keys: *mut Value) -> *mut Value {
@@ -173,34 +127,3 @@ unsafe fn path_count(keys: *mut Value) -> Option<u64> {
     }
 }
 
-/// Update a value in a map by applying a function (update)
-/// Function should be a callable Value
-#[no_mangle]
-pub extern "C" fn clorus_map_update(
-    map_val: *mut Value,
-    key: *mut Value,
-    func: *mut Value
-) -> *mut Value {
-    if map_val.is_null() || func.is_null() {
-        unsafe {
-            if map_val.is_null() {
-                return crate::map::clorus_map_empty();
-            }
-            (*map_val).header().retain();
-            return map_val;
-        }
-    }
-
-    let _current_val = clorus_get(map_val, key);
-
-    // Call the function with the current value
-    // This will be implemented when we have function calling in runtime
-    // For now, just return the map unchanged
-    // TODO: Implement clorus_call_function in runtime
-    unsafe {
-        if !map_val.is_null() {
-            (*map_val).header().retain();
-        }
-    }
-    map_val
-}

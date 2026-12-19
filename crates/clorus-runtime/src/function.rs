@@ -75,10 +75,16 @@ unsafe fn invoke_value(
 ) -> Option<*mut Value> {
     use crate::collections::{clorus_get, clorus_get_or};
     use crate::value::ValueTag;
-    if let Some(inner) = crate::transient::contents(target) {
-        let result = clorus_function_call(inner, args, arg_count);
-        crate::value::clorus_release(inner);
-        return Some(result);
+    if tag == ValueTag::Transient {
+        // Called as the collection it currently is, as Clojure's.
+        return Some(match crate::transient::contents(target) {
+            Ok(inner) => {
+                let result = clorus_function_call(inner, args, arg_count);
+                crate::value::clorus_release(inner);
+                result
+            }
+            Err(exception) => exception,
+        });
     }
     let arg = |i: isize| *args.offset(i);
     let wrong = |what: &str| {
@@ -388,31 +394,7 @@ unsafe fn call_variadic_function(
 /// The items of the seqable `args`, each realized once, in order, owned;
 /// or the exception realizing them raised. Borrows `args`.
 pub(crate) fn realize_items(args: *mut Value) -> Result<Vec<*mut Value>, *mut Value> {
-    use crate::collections::{clorus_first, clorus_rest, clorus_seq};
-    use crate::value::{clorus_is_exception, clorus_release, ValueTag};
-
-    let mut items: Vec<*mut Value> = Vec::new();
-    let mut current = clorus_seq(args);
-    loop {
-        if clorus_is_exception(current) {
-            items.into_iter().for_each(|item| clorus_release(item));
-            return Err(current);
-        }
-        // SAFETY: seq returns a live value, nil at the end.
-        if current.is_null() || unsafe { (*current).header().tag() } == ValueTag::Nil {
-            clorus_release(current);
-            return Ok(items);
-        }
-        items.push(clorus_first(current));
-        let rest = clorus_rest(current);
-        clorus_release(current);
-        if clorus_is_exception(rest) {
-            items.into_iter().for_each(|item| clorus_release(item));
-            return Err(rest);
-        }
-        current = clorus_seq(rest);
-        clorus_release(rest);
-    }
+    unsafe { crate::interfaces::items(args) }
 }
 
 /// `(apply f args)`, as Clojure's `applyTo`: call `f` with the items of
