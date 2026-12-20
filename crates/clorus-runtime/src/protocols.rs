@@ -234,6 +234,19 @@ pub extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mut Value
     }
 }
 
+/// Is `val` an instance of the type whose empty instance is `prototype`?
+/// Constant time: instances share their type's `TypeInfo`. Borrows both.
+#[no_mangle]
+pub extern "C" fn clorus_same_type(val: *mut Value, prototype: *mut Value) -> *mut Value {
+    let same = unsafe {
+        match (type_info(val), type_info(prototype)) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            _ => false,
+        }
+    };
+    Value::boolean(same)
+}
+
 /// `x`'s class name, a string. Borrows `x`.
 #[no_mangle]
 pub extern "C" fn clorus_class_name(val: *mut Value) -> *mut Value {

@@ -33,7 +33,7 @@ python3 tests/parity/validate_core_api_manifest.py
 |---|---|---|
 | Value creation, persistent collections, arithmetic, basic predicates | Runtime + codegen declarations | These are the small native kernel. |
 | Core collection policy and higher-order operations | `stdlib/clojure/core.clr` | Includes `set`, collection transforms, ordering, map utilities, and predicates. |
-| Transducer completion utilities | `stdlib/clorus/transducers.clr` | Only `cat`, `completing`, `transduce`, and `into`; transforms remain in core. |
+| Transducers | `stdlib/clojure/core.clr` | `completing`, `transduce`, `into`, `cat`, `sequence`, `eduction`, `halt-when`; each transform's transducer arity is in its own definition. |
 | Set algebra | `stdlib/clojure/set.clr` | Required explicitly as `clojure.set`. |
 | String helpers | `stdlib/clojure/string.clr` | Required explicitly as `clojure.string`. |
 | Lazy sequence experiment | `stdlib/clorus/lazy.clr` | Not yet the integrated `clojure.core` lazy-seq model. |
@@ -48,9 +48,8 @@ coverage.
 Startup order is:
 
 1. Native runtime declarations
-2. `clorus.core`
-3. `clorus.transducers`
-4. User/project forms
+2. `clojure.core`
+3. User/project forms
 
 Within a source file, function bodies are compiled in source order. A source
 definition must therefore appear after public helpers it invokes. For example,

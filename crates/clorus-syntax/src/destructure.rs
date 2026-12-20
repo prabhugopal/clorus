@@ -266,8 +266,13 @@ fn expand_pattern(pattern: &Pattern, value: Expr, out: &mut Vec<(Pattern, Box<Ex
             }
         }
         Pattern::Map { bindings, defaults, as_binding } => {
+            // A seq (keyword arguments) destructures as the map of its
+            // pairs, as Clojure's `seq-to-map-for-destructuring`.
             let local = fresh("map");
-            out.push((Pattern::Symbol(local.clone()), Box::new(value)));
+            out.push((
+                Pattern::Symbol(local.clone()),
+                Box::new(Expr::Call { func: "__clorus_destructuring_map".to_string(), args: vec![value] }),
+            ));
             if let Some(name) = as_binding {
                 out.push((Pattern::Symbol(name.clone()), Box::new(Expr::Symbol(local.clone()))));
             }

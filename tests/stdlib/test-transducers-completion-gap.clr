@@ -4,7 +4,7 @@
 ;; stdlib/README.md: remove/drop/take-while/drop-while/cat/mapcat/dedupe/
 ;; partition-by, each as both a direct 2-arg eager-collection call and (where
 ;; applicable) a composed 1-arg transducer, matching the established
-;; map/filter/take dual-arity pattern in stdlib/clorus/transducers.clr.
+;; map/filter/take dual-arity pattern of clojure.core.
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)

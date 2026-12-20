@@ -10,7 +10,6 @@ A namespace's file is its name with `.` as `/`.
 | `clojure.string` | `stdlib/clojure/string.clr` |
 | `clojure.set` | `stdlib/clojure/set.clr` |
 | `clojure.walk` | `stdlib/clojure/walk.clr` |
-| `clorus.transducers` | `stdlib/clorus/transducers.clr` (loaded into `clojure.core`) |
 | `clorus.lazy` | `stdlib/clorus/lazy.clr` |
 | `clorus.http` | `stdlib/clorus/http.clr` |
 
@@ -24,11 +23,10 @@ Notes:
   `user`, as in Clojure.
 - `core.clr` defines the core macros (`when`, `cond`, `->`, `for`, ...) as
   Clojure does, as macros that run when the code using them compiles.
-- `clorus.transducers` supplements core with `cat`, `completing`, `transduce`,
-  and `into`; it must not redefine public core APIs. This keeps semantics
-  independent of stdlib load order.
-- REPL, `run`, and `build` load `core.clr` before `transducers.clr`, one form
-  at a time. A definition may only use definitions that occur earlier in that
-  order; use the normal public API rather than a compiler-only shortcut.
+- REPL, `run`, and `build` load `core.clr` one form at a time. A definition
+  may only use definitions that occur earlier in the file, and a macro whose
+  syntax-quote builds vectors, maps or sets comes after `vector`, `hash-map`
+  and `hash-set`; use the normal public API rather than a compiler-only
+  shortcut.
 - The public-surface inventory and the process for adding a core function are
   maintained in [`docs/design/STDLIB_SURFACE_AUDIT.md`](../docs/design/STDLIB_SURFACE_AUDIT.md).

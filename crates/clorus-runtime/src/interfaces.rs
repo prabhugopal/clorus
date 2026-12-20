@@ -320,6 +320,28 @@ pub(crate) unsafe fn contains(x: *mut Value, key: *mut Value) -> Raises<bool> {
     }
 }
 
+/// `(find x key)`: key's entry in an associative collection (a map, a
+/// vector, or their transients), or nil; nil finds nothing.
+pub(crate) unsafe fn find(x: *mut Value, key: *mut Value) -> Raises<*mut Value> {
+    if is_nil(x) {
+        return Ok(Value::nil());
+    }
+    let associative = match crate::transient::transient_of(x) {
+        Some(t) => t.associative(),
+        None => type_of(x).associative().is_some(),
+    };
+    if !associative {
+        return Err(error(format!("find not supported on type: {}", crate::protocols::class_name(x))));
+    }
+    if !contains(x, key)? {
+        return Ok(Value::nil());
+    }
+    let val = get_or(x, key, Value::nil())?;
+    let entry = crate::collections::map_entry(key, val);
+    clorus_release(val);
+    Ok(entry)
+}
+
 /// `(assoc x key val)`: nil is the empty map.
 pub(crate) unsafe fn assoc(x: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
     if is_nil(x) {
@@ -331,6 +353,58 @@ pub(crate) unsafe fn assoc(x: *mut Value, key: *mut Value, val: *mut Value) -> R
     match type_of(x).associative() {
         Some(a) => a.assoc(x, key, val),
         None => Err(crate::protocols::cast_error(x, "clojure.lang.Associative")),
+    }
+}
+
+/// A map pattern's value, as Clojure's destructuring takes it: a seq (the
+/// keyword arguments of `& {:keys [a]}`) is converted by `seq_to_map`;
+/// anything else is itself.
+pub(crate) unsafe fn destructuring_map(x: *mut Value) -> Raises<*mut Value> {
+    if is_nil(x) || type_of(x).iseq().is_none() {
+        Ok(retained(x))
+    } else {
+        seq_to_map(x)
+    }
+}
+
+/// `(seq-to-map-for-destructuring s)`: keyword arguments as a map, as
+/// `PersistentArrayMap.createAsIfByAssoc`. One item is itself (a map passed
+/// alone), none the empty map; otherwise the map of the key-value pairs,
+/// later keys winning, with an odd last item (a trailing map) conj'ed on.
+pub(crate) unsafe fn seq_to_map(s: *mut Value) -> Raises<*mut Value> {
+    let items = items(s)?;
+    let release_all = |items: &[*mut Value]| items.iter().for_each(|&i| clorus_release(i));
+    match items.len() {
+        0 => return Ok(crate::map::clorus_map_empty()),
+        1 => return Ok(items[0]),
+        _ => {}
+    }
+    let mut map = crate::map::clorus_map_empty();
+    let mut result = Ok(());
+    for pair in items.chunks(2) {
+        let next = match pair {
+            [k, v] => assoc(map, *k, *v),
+            [trailing] => conj(map, *trailing),
+            _ => unreachable!("chunks of two"),
+        };
+        match next {
+            Ok(next) => {
+                clorus_release(map);
+                map = next;
+            }
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        }
+    }
+    release_all(&items);
+    match result {
+        Ok(()) => Ok(map),
+        Err(e) => {
+            clorus_release(map);
+            Err(e)
+        }
     }
 }
 

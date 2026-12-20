@@ -383,7 +383,7 @@ pub struct Build {
     /// Multiple source directories (like deps.edn src = ["src" "resources"])
     #[serde(default)]
     pub src: Vec<String>,
-    /// Whether to auto-load stdlib (core.clr + transducers.clr) during compile
+    /// Whether to auto-load stdlib (core.clr) during compile
     #[serde(default = "default_true")]
     pub stdlib: bool,
 }

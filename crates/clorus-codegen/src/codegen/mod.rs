@@ -595,7 +595,14 @@ impl<'ctx> CodeGen<'ctx> {
         // Reduced values are kernel control markers consumed by reduce.
         // The public `reduced` wrapper delegates to this explicit
         // intrinsic, keeping one canonical runtime representation.
-        ("__clorus_reduced", "clorus_reduced", 1),
+        ("__clorus_same_type", "clorus_same_type", 2),
+        ("__clorus_destructuring_map", "clorus_destructuring_map", 1),
+        ("__clorus_seq_to_map", "clorus_seq_to_map", 1),
+        ("__clorus_find", "clorus_find", 2),
+        ("__clorus_hash_ordered_coll", "clorus_hash_ordered_coll", 1),
+        ("__clorus_hash_unordered_coll", "clorus_hash_unordered_coll", 1),
+        ("__clorus_mix_collection_hash", "clorus_mix_collection_hash", 2),
+        ("__clorus_hash_combine", "clorus_hash_combine", 2),
         ("first", "clorus_first", 1),
         ("rest", "clorus_rest", 1),
         ("seq", "clorus_seq", 1),
@@ -648,7 +655,6 @@ impl<'ctx> CodeGen<'ctx> {
         "cons",
         "disj",
         "contains?",
-        "concat",
         "assoc",
         "dissoc",
         "meta",
@@ -731,18 +737,10 @@ impl<'ctx> CodeGen<'ctx> {
         "__clorus_is_seq",
         "__clorus_is_coll",
         "__clorus_is_fn",
-        "__clorus_reduced",
         "lazy-seq",
         "seq",
         // Collection helpers
         "get-in",
-        "interleave",
-        "interpose",
-        // These public APIs are dispatched here only to rewrite them to
-        // their source-level lazy state machines in `compile_core_call`.
-        // They are not runtime builtins.
-        "distinct",
-        "dedupe",
         // I/O operations
         "print",
         "println",

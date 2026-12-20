@@ -103,7 +103,7 @@ pub fn project_target_dir() -> PathBuf {
 pub const STDLIB_ENV: &str = "CLORUS_STDLIB";
 
 /// Stdlib sources loaded before user code, in dependency order.
-pub const STARTUP_STDLIB: &[&str] = &["clojure/core.clr", "clorus/transducers.clr"];
+pub const STARTUP_STDLIB: &[&str] = &["clojure/core.clr"];
 
 /// The source tree this compiler was built from (`<workspace>/stdlib`).
 fn build_tree_stdlib() -> PathBuf {

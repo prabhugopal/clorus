@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 413 |
-| Missing, to implement | 188 |
+| Present in Clorus | 433 |
+| Missing, to implement | 166 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -18,7 +18,7 @@ present vars are listed at the end.
 
 ## Missing, to implement
 
-Implement in Clorus (`stdlib/clorus/`) unless the operation needs the
+Implement in Clorus (`stdlib/clojure/core.clr`) unless the operation needs the
 runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 ### Printing and output (15)
@@ -29,21 +29,18 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint`
 
-### Collections and sequences (27)
 
-`any?` `bounded-count` `distinct?` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `list*` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `sequence` `shuffle` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `seque` `to-array` `to-array-2d` `into-array` `object-array` `seq-to-map-for-destructuring` `destructure`
+### Typed arrays (the engine data path) (37)
 
-### Typed arrays (the engine data path) (32)
+`aclone` `aget` `alength` `amap` `areduce` `aset` `aset-boolean` `aset-byte` `aset-char` `aset-double` `aset-float` `aset-int` `aset-long` `aset-short` `boolean-array` `booleans` `byte-array` `bytes` `bytes?` `char-array` `chars` `double-array` `doubles` `float-array` `floats` `int-array` `ints` `long-array` `longs` `make-array` `short-array` `shorts` `vector-of` `to-array` `to-array-2d` `into-array` `object-array`
 
-`aclone` `aget` `alength` `amap` `areduce` `aset` `aset-boolean` `aset-byte` `aset-char` `aset-double` `aset-float` `aset-int` `aset-long` `aset-short` `boolean-array` `booleans` `byte-array` `bytes` `bytes?` `char-array` `chars` `double-array` `doubles` `float-array` `floats` `int-array` `ints` `long-array` `longs` `make-array` `short-array` `shorts`
+### State, concurrency and references (25)
 
-### State, concurrency and references (24)
+`add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*` `seque`
 
-`add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*`
+### Vars, namespaces and evaluation (47)
 
-### Vars, namespaces and evaluation (46)
-
-`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `eval` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version`
+`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `eval` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version` `destructure`
 
 ### Identity, types and keywords (20)
 

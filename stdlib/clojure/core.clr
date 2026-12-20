@@ -33,17 +33,31 @@
 ;; Reduced values are a small runtime control marker.  The public helpers
 ;; remain source-level APIs; only construction crosses the explicit private
 ;; intrinsic boundary so `reduce` sees one canonical representation.
-(defn reduced? [x]
-  (if (map? x) (= (:type x) :reduced) false))
+(deftype Reduced [val]
+  clojure.lang.IDeref
+  (deref [_] val))
 
-(defn reduced [x]
-  (if (reduced? x) x (__clorus_reduced x)))
+(defn reduced?
+  "Is x a value wrapped by reduced?"
+  [x]
+  (__clorus_same_type x __clorus_type_Reduced))
 
-(defn unreduced [x]
-  (if (reduced? x) (:value x) x))
+(defn reduced
+  "x, wrapped so that reduce (and a transduction) stops with it: deref
+  gives x."
+  [x]
+  (->Reduced x))
 
-(defn ensure-reduced [x]
+(defn unreduced
+  "x without its reduced wrapper, if it has one."
+  [x]
+  (if (reduced? x) (.-val x) x))
+
+(defn ensure-reduced
+  "x, wrapped by reduced unless it is already."
+  [x]
   (if (reduced? x) x (reduced x)))
+
 
 ;; reduce - Fold f over coll, from init or else from its first item, as
 ;; Clojure's: (reduce f coll) of no items is (f), of one item is that item;
@@ -91,11 +105,25 @@
             (concat-step (first remaining-seq) (rest remaining-seq))
             nil))))))
 
-;; Internal target for the compiler's public `concat` lowering. Keeping the
-;; state machine in Clorus makes its sequencing, errors, and lazy tails follow
-;; the same `seq`/`first`/`rest` protocol as every other core producer.
-(defn concat-lazy [colls]
+;; concat - The items of each collection in turn, lazily. Defined early:
+;; syntax-quote's `~@` expands to calls of it.
+(defn concat [& colls]
   (concat-step (first colls) (rest colls)))
+
+;; Volatiles: unsynchronized mutable cells, the state of transducers.
+(defn volatile!
+  "Creates and returns a Volatile with an initial value of val."
+  [val]
+  (__clorus_volatile_new val))
+
+(defn volatile? [x] (= (__clorus_deferred_kind x) :volatile))
+
+(defn vreset!
+  "Sets the value of volatile to newval without regard for the current
+  value. Returns newval."
+  [vol newval]
+  (__clorus_vreset vol newval))
+
 
 ;; partial - Partial function application
 ;; Takes a function and some arguments, returns a new function that takes
@@ -425,27 +453,6 @@
             (__clorus_seq_cons item
                                (dedupe-lazy-step true item tail))))))))
 
-(defn dedupe-lazy [coll]
-  (dedupe-lazy-step false nil coll))
-
-;; The zero-argument form of dedupe is a transducer. State belongs to the
-;; reducer instance (not the input collection), so separate transductions do
-;; not share their previous value. `started` distinguishes an actual nil item
-;; from the initial state.
-(defn dedupe-xf []
-  (fn [rf]
-    (let [started (atom false)
-          previous (atom nil)]
-      (fn
-        ([result] (rf result))
-        ([result input]
-         (if (and @started (= @previous input))
-           result
-           (do
-             (reset! started true)
-             (reset! previous input)
-             (rf result input))))))))
-
 ;; Unlike dedupe, distinct must remember every emitted value. The persistent
 ;; set is carried by the lazy tail, so only the reached prefix is examined and
 ;; retained. `contains?` distinguishes a stored nil or false from absence.
@@ -462,9 +469,6 @@
                                (distinct-lazy-step
                                 (__clorus_conj seen-values item)
                                 (rest remaining)))))))))
-
-(defn distinct-lazy [coll]
-  (distinct-lazy-step #{} coll))
 
 ;; Flatten only sequential values, matching Clojure: maps and sets are leaves
 ;; when nested, and a non-sequential root has no flattened elements.
@@ -523,9 +527,6 @@
         (__clorus_seq_cons (first coll)
                            (interpose-lazy-step separator (rest coll) true))))))
 
-(defn interpose-lazy [separator coll]
-  (interpose-lazy-step separator coll false))
-
 ;; Native lazy transform helpers. `map` emits one source item per realized
 ;; sequence step; `filter` may advance until it finds the next accepted item.
 (defn map-lazy [f coll]
@@ -581,8 +582,10 @@
   ([f]
    (fn [rf]
      (fn
+       ([] (rf))
        ([result] (rf result))
-       ([result input] (rf result (f input))))))
+       ([result input] (rf result (f input)))
+       ([result input & inputs] (rf result (apply f input inputs))))))
   ([f coll]
    (map-lazy f coll))
   ([f coll1 coll2]
@@ -1192,27 +1195,6 @@
   ([n coll]
    (take-nth-lazy (ensure-number "take-nth" n) coll)))
 
-;; Collection replacement is deliberately lazy. It coexists with the native
-;; three-argument string replacement overload; codegen dispatches this public
-;; two-argument form to the source-core function below.
-(defn replace-lazy [smap coll]
-  (lazy-seq
-    (if (empty? coll)
-      nil
-      (let [item (first coll)]
-        (__clorus_seq_cons (if (contains? smap item)
-                             (get smap item)
-                             item)
-                           (replace-lazy smap (rest coll)))))))
-
-(defn replace [smap coll]
-  (let [smap (cond
-               (nil? smap) {}
-               (or (map? smap) (vector? smap)) smap
-               :else (throw (ex-info (str "find not supported on type: " (class smap)) {})))
-        coll (ensure-coll "replace" coll)]
-    (replace-lazy smap coll)))
-
 (defn compare
   "Negative, zero or positive as x is before, equal to or after y, as
   Clojure orders values; throws for values that do not order."
@@ -1322,6 +1304,14 @@
 (defn hash-map [& keyvals]
   (assoc-pairs {} keyvals))
 
+;; vswap! is defined once the functions its syntax-quote builds forms
+;; with (vector, list, hash-map) exist.
+(defmacro vswap!
+  "Non-atomically swaps the value of the volatile as if:
+  (apply f current-value-of-vol args). Returns the value that was swapped in."
+  [vol f & args]
+  `(let [v# ~vol] (vreset! v# (~f @v# ~@args))))
+
 ;; array-map - A map of the key/value arguments, in the order given.
 (defn array-map [& args]
   (apply hash-map args))
@@ -1408,6 +1398,25 @@
                            (partition-all-step-lazy n step (drop step coll)))))))
 
 (defn partition-all
+  ([n]
+   (fn [rf]
+     (let [buffer (volatile! [])]
+       (fn
+         ([] (rf))
+         ([result]
+          (let [pending @buffer
+                result (if (empty? pending)
+                         result
+                         (do (vreset! buffer [])
+                             (unreduced (rf result pending))))]
+            (rf result)))
+         ([result input]
+          (vswap! buffer conj input)
+          (if (= n (count @buffer))
+            (let [full @buffer]
+              (vreset! buffer [])
+              (rf result full))
+            result))))))
   ([n coll]
    (partition-all n n coll))
   ([n step coll]
@@ -1815,10 +1824,9 @@
   (__clorus_map_entry_q x))
 
 (defn find
-  "The entry of key in map, or nil."
+  "The entry of key in map (a map, a vector, or their transients), or nil."
   [map key]
-  (when (contains? map key)
-    (__clorus_map_entry key (get map key))))
+  (__clorus_find map key))
 
 (defn key
   "The key of a map entry."
@@ -2722,19 +2730,64 @@
   ([ns name] (symbol ns name)))
 (defn name [x] (name x))
 (defn namespace [x] (namespace x))
-(defn concat [& colls] (concat-lazy (vec colls)))
 (defn interleave
+  "A lazy seq of the first item of each coll, then the second, and so on,
+  until one runs out."
   ([] ())
   ([c1] (lazy-seq (seq c1)))
-  ([c1 c2] (interleave c1 c2))
-  ([c1 c2 & colls]
-   (lazy-seq
-    (let [ss (map seq (cons c1 (cons c2 colls)))]
-      (when (every? identity ss)
-        (concat (map first ss) (apply interleave (map rest ss))))))))
-(defn interpose [sep coll] (interpose sep coll))
-(defn distinct [coll] (distinct coll))
-(defn dedupe [coll] (dedupe coll))
+  ([c1 c2] (interleave-lazy [c1 c2]))
+  ([c1 c2 & colls] (interleave-lazy (vec (cons c1 (cons c2 colls))))))
+
+(defn interpose
+  "A lazy seq of coll's items with sep between them; with no coll, a
+  transducer."
+  ([sep]
+   (fn [rf]
+     (let [started (volatile! false)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (if @started
+            (let [with-sep (rf result sep)]
+              (if (reduced? with-sep) with-sep (rf with-sep input)))
+            (do (vreset! started true)
+                (rf result input))))))))
+  ([sep coll] (interpose-lazy-step sep coll false)))
+
+(defn distinct
+  "A lazy seq of coll's items without repeats; with no coll, a transducer."
+  ([]
+   (fn [rf]
+     (let [seen (volatile! #{})]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (if (contains? @seen input)
+            result
+            (do (vswap! seen conj input)
+                (rf result input))))))))
+  ([coll] (distinct-lazy-step #{} coll)))
+
+(defn dedupe
+  "A lazy seq of coll's items without consecutive repeats; with no coll, a
+  transducer. A transducer's state belongs to its reducing function, so
+  separate transductions do not share it."
+  ([]
+   (fn [rf]
+     (let [started (volatile! false)
+           previous (volatile! nil)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (if (and @started (= @previous input))
+            result
+            (do (vreset! started true)
+                (vreset! previous input)
+                (rf result input))))))))
+  ([coll] (dedupe-lazy-step false nil coll)))
 (defn get-in
   ([m ks] (get-in m ks))
   ([m ks not-found] (get-in m ks not-found)))
@@ -2861,24 +2914,6 @@
 (defn future-cancelled? [f] (__clorus_future_cancelled f))
 (defn future-done? [f] (or (future-cancelled? f) (realized? f)))
 
-(defn volatile!
-  "Creates and returns a Volatile with an initial value of val."
-  [val]
-  (__clorus_volatile_new val))
-
-(defn volatile? [x] (= (__clorus_deferred_kind x) :volatile))
-
-(defn vreset!
-  "Sets the value of volatile to newval without regard for the current
-  value. Returns newval."
-  [vol newval]
-  (__clorus_vreset vol newval))
-
-(defmacro vswap!
-  "Non-atomically swaps the value of the volatile as if:
-  (apply f current-value-of-vol args). Returns the value that was swapped in."
-  [vol f & args]
-  `(let [v# ~vol] (vreset! v# (~f @v# ~@args))))
 
 ;; ============================================================================
 ;; Namespaces and vars, as Clojure's
@@ -3354,3 +3389,284 @@
   "Removes the last item from transient vector coll; returns it."
   [coll]
   (__clorus_pop_bang coll))
+
+;; ============================================================================
+;; Transducers: completing, transduce and into, cat, and the seqs and
+;; reducibles transducers make (sequence, eduction), and halt-when. The
+;; transforms (map, filter, take, partition-all, ...) take their transducer
+;; arity in their own definitions above.
+;; ============================================================================
+
+(defn cat
+  "A transducer emitting the items of each input collection."
+  [rf]
+  (fn
+    ([] (rf))
+    ([result] (rf result))
+    ([result input]
+     ;; A reduced result is wrapped again, so the inner reduce returns it
+     ;; still reduced and the whole transduction stops, as Clojure's
+     ;; preserving-reduced.
+     (reduce (fn [acc x]
+               (let [next (rf acc x)]
+                 (if (reduced? next) (reduced next) next)))
+             result
+             input))))
+
+(defn completing
+  ([f] (completing f (fn [result] result)))
+  ([f completion-fn]
+   (fn
+     ([result] (completion-fn result))
+     ([result input] (f result input)))))
+
+(defn transduce
+  ([xform f coll]
+   (transduce xform f (f) coll))
+  ([xform f init coll]
+   ;; As in Clojure, the result is completed with `(f result)`, so `f` must
+   ;; have a 1-arity; wrap a plain 2-arity function with `completing`.
+   (let [rf (xform f)]
+     (rf (reduce rf init coll)))))
+
+(defn into
+  "to with from's items conj'ed onto it, through xform when given."
+  ([] [])
+  ([to] to)
+  ([to from] (reduce conj to from))
+  ([to xform from] (transduce xform conj to from)))
+
+;; The items a transducer produces from a seq, lazily: each input is fed to
+;; the reducing function, which buffers the outputs, and the seq hands them
+;; out before feeding the next input; the end completes the transduction.
+;; `feed` calls the reducing function with an input (applying it to a tuple
+;; when there are several collections).
+(defn- transduced-seq [rf feed buffer s]
+  (lazy-seq
+    (loop [s s]
+      (let [out @buffer]
+        (if (seq out)
+          (do (vreset! buffer [])
+              (concat out (transduced-seq rf feed buffer s)))
+          (cond
+            (identical? s ::finished) nil
+            (nil? s) (do (rf nil) (recur ::finished))
+            :else (let [result (feed rf (first s))]
+                    (if (reduced? result)
+                      (do (rf nil) (recur ::finished))
+                      (recur (next s))))))))))
+
+(defn sequence
+  "coll as a seq (the empty list when it has no items); with xform, a lazy
+  seq of the items xform produces from coll's (or several colls' items in
+  step)."
+  ([coll]
+   (if (seq? coll) coll (or (seq coll) ())))
+  ([xform coll]
+   (let [buffer (volatile! [])
+         rf (xform (fn ([acc] acc) ([acc x] (vswap! buffer conj x) acc)))]
+     (or (seq (transduced-seq rf (fn [rf x] (rf nil x)) buffer (seq coll))) ())))
+  ([xform coll & colls]
+   (let [buffer (volatile! [])
+         rf (xform (fn ([acc] acc) ([acc x] (vswap! buffer conj x) acc)))]
+     (or (seq (transduced-seq rf (fn [rf tuple] (apply rf nil tuple)) buffer
+                              (seq (apply map vector coll colls))))
+         ()))))
+
+(defn eduction
+  "The items xforms (applied left to right) produce from coll, as a
+  seqable that runs them each time it is walked."
+  [& xforms]
+  (let [coll (last xforms)
+        xform (apply comp (butlast xforms))]
+    (reify clojure.lang.Seqable
+      (seq [_] (seq (sequence xform coll))))))
+
+(defn halt-when
+  "A transducer that ends the transduction at the first input satisfying
+  pred: its result is that input, or (retf result input) when retf is
+  given."
+  ([pred] (halt-when pred nil))
+  ([pred retf]
+   (fn [rf]
+     (fn
+       ([] (rf))
+       ([result]
+        (if (and (map? result) (contains? result ::halt))
+          (::halt result)
+          (rf result)))
+       ([result input]
+        (if (pred input)
+          (reduced {::halt (if retf (retf (rf result) input) input)})
+          (rf result input)))))))
+
+;; ============================================================================
+;; Sequences and collections, as Clojure 1.12's.
+
+(defn any?
+  "True for any argument."
+  [x]
+  true)
+
+(defn- spread
+  "The arguments of list* or apply: each but the last, then the last's items."
+  [arglist]
+  (cond
+    (nil? arglist) nil
+    (nil? (next arglist)) (seq (first arglist))
+    :else (cons (first arglist) (spread (next arglist)))))
+
+(defn list*
+  "A seq of the given items followed by the items of the last argument."
+  ([args] (seq args))
+  ([a args] (cons a args))
+  ([a b args] (cons a (cons b args)))
+  ([a b c args] (cons a (cons b (cons c args))))
+  ([a b c d & more] (cons a (cons b (cons c (cons d (spread more)))))))
+
+(defn distinct?
+  "Are no two of the arguments equal?"
+  ([x] true)
+  ([x y] (not (= x y)))
+  ([x y & more]
+   (if (not= x y)
+     (loop [seen #{x y}
+            xs (seq more)]
+       (if xs
+         (let [item (first xs)]
+           (if (contains? seen item)
+             false
+             (recur (conj seen item) (next xs))))
+         true))
+     false)))
+
+(defn bounded-count
+  "coll's count if it is counted, else the number of its items up to n."
+  [n coll]
+  (if (counted? coll)
+    (count coll)
+    (loop [i 0
+           s (seq coll)]
+      (if (and s (< i n))
+        (recur (inc i) (next s))
+        i))))
+
+(defn rand-nth
+  "A random item of coll."
+  [coll]
+  (nth coll (rand-int (count coll))))
+
+(defn shuffle
+  "A vector of coll's items in a random order."
+  [coll]
+  (when (nil? coll)
+    (throw (ex-info "Cannot shuffle nil" {})))
+  (let [v (vec coll)]
+    (loop [i (dec (count v))
+           t (transient v)]
+      (if (pos? i)
+        (let [j (rand-int (inc i))
+              at-i (nth t i)
+              at-j (nth t j)]
+          (recur (dec i) (assoc! (assoc! t i at-j) j at-i)))
+        (persistent! t)))))
+
+(defn random-sample
+  "coll's items, each kept with probability prob; with no coll, a
+  transducer."
+  ([prob] (filter (fn [_] (< (rand) prob))))
+  ([prob coll] (filter (fn [_] (< (rand) prob)) coll)))
+
+(defn replicate
+  "A lazy seq of n copies of x."
+  [n x]
+  (take n (repeat x)))
+
+(defn partitionv
+  "partition, with each partition a vector."
+  ([n coll] (partitionv n n coll))
+  ([n step coll]
+   (lazy-seq
+     (when-let [s (seq coll)]
+       (let [p (into [] (take n) s)]
+         (when (= n (count p))
+           (cons p (partitionv n step (nthrest s step))))))))
+  ([n step pad coll]
+   (lazy-seq
+     (when-let [s (seq coll)]
+       (let [p (into [] (take n) s)]
+         (if (= n (count p))
+           (cons p (partitionv n step pad (nthrest s step)))
+           (list (into [] (take n) (concat p pad)))))))))
+
+(defn partitionv-all
+  "partition-all, with each partition a vector; with no coll, a
+  transducer."
+  ([n] (partition-all n))
+  ([n coll] (partitionv-all n n coll))
+  ([n step coll]
+   (lazy-seq
+     (when-let [s (seq coll)]
+       (let [segment (into [] (take n) s)]
+         (cons segment (partitionv-all n step (drop step s))))))))
+
+(defn splitv-at
+  "A vector of the first n items of coll, as a vector, and the rest."
+  [n coll]
+  [(into [] (take n) coll) (drop n coll)])
+
+(defn iteration
+  "The values of successive calls of step, as a seqable: (step k) gives a
+  result; while (somef result) is true, (vf result) is a value, and
+  (kf result) the key of the next call, from initk. Ends when kf gives nil."
+  [step & {:keys [somef vf kf initk]
+           :or {vf identity kf identity somef some? initk nil}}]
+  (reify clojure.lang.Seqable
+    (seq [_]
+      ((fn values [result]
+         (when (somef result)
+           (cons (vf result)
+                 (when-some [k (kf result)]
+                   (lazy-seq (values (step k)))))))
+       (step initk)))))
+
+(defn seq-to-map-for-destructuring
+  "Keyword arguments s as a map: the map of its key-value pairs (an odd last
+  item, a trailing map, conj'ed on), its one item, or the empty map."
+  [s]
+  (__clorus_seq_to_map s))
+
+(defn replace
+  "coll with each item that is a key of smap replaced by its value: a vector
+  for a vector, else a lazy seq; with no coll, a transducer."
+  ([smap]
+   (map (fn [x] (if-let [e (find smap x)] (val e) x))))
+  ([smap coll]
+   (if (vector? coll)
+     (reduce (fn [v i]
+               (if-let [e (find smap (nth v i))]
+                 (assoc v i (val e))
+                 v))
+             coll
+             (range (count coll)))
+     (map (fn [x] (if-let [e (find smap x)] (val e) x)) coll))))
+
+(defn hash-ordered-coll
+  "The hash of coll's items in order, as a list's or vector's."
+  [coll]
+  (__clorus_hash_ordered_coll coll))
+
+(defn hash-unordered-coll
+  "The hash of coll's items in any order, as a set's."
+  [coll]
+  (__clorus_hash_unordered_coll coll))
+
+(defn mix-collection-hash
+  "The hash of a collection from its items' combined hash and count."
+  [hash-basis count]
+  (__clorus_mix_collection_hash hash-basis count))
+
+(defn hash-combine
+  "seed's hash combined with the host hash of x."
+  [seed x]
+  (__clorus_hash_combine seed x))

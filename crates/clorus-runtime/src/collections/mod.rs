@@ -44,6 +44,25 @@ pub extern "C" fn clorus_map_entry_q(x: *mut Value) -> *mut Value {
     Value::boolean(!x.is_null() && unsafe { (*x).header().is_map_entry() })
 }
 
+/// `(find coll key)`. Borrows both.
+#[no_mangle]
+pub extern "C" fn clorus_find(coll: *mut Value, key: *mut Value) -> *mut Value {
+    unsafe { crate::interfaces::find(coll, key).unwrap_or_else(|e| e) }
+}
+
+/// The map a map pattern destructures `x` as (see
+/// `interfaces::destructuring_map`). Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_destructuring_map(x: *mut Value) -> *mut Value {
+    unsafe { crate::interfaces::destructuring_map(x).unwrap_or_else(|e| e) }
+}
+
+/// `(seq-to-map-for-destructuring s)`. Borrows `s`.
+#[no_mangle]
+pub extern "C" fn clorus_seq_to_map(s: *mut Value) -> *mut Value {
+    unsafe { crate::interfaces::seq_to_map(s).unwrap_or_else(|e| e) }
+}
+
 /// `(assoc coll k v)`.
 #[no_mangle]
 pub extern "C" fn clorus_assoc(coll: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {

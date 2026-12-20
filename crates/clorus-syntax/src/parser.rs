@@ -1,5 +1,5 @@
 /// Parser for S-expressions
-use crate::ast::{Expr, ProtocolMethodImpl};
+use crate::ast::{Expr, Pattern, ProtocolMethodImpl};
 use crate::lexer::{Lexer, Span, Token};
 use std::cell::Cell;
 
@@ -29,6 +29,22 @@ pub fn canonical_symbol(symbol: &str) -> String {
             format!("{}/{name}", canonical_namespace(ns))
         }
         _ => symbol.to_string(),
+    }
+}
+
+/// The local a rest parameter written as a pattern is bound to.
+const REST_ARGS: &str = "__clorus_rest_args";
+
+/// `body` with the rest arguments destructured by `pattern`, when the rest
+/// parameter was one: `(fn [& {:keys [a]}] a)` is
+/// `(fn [& rest] (let [{:keys [a]} rest] a))`.
+fn with_rest_binding(body: Expr, pattern: Option<Pattern>) -> Expr {
+    match pattern {
+        None => body,
+        Some(pattern) => Expr::Let {
+            bindings: vec![(pattern, Box::new(Expr::Symbol(REST_ARGS.to_string())))],
+            body: Box::new(body),
+        },
     }
 }
 
@@ -574,45 +590,11 @@ impl Parser {
         self.advance(); // consume [
 
         // Parse parameters (now supports destructuring)
-        let mut params = Vec::new();
-        let mut rest_param = None;
-
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed parameter vector in defn".to_string());
-            }
-
-            // Check for & symbol (rest parameter marker)
-            if let Token::Symbol(s, _) = self.current_token() {
-                if s == "&" {
-                    self.advance(); // consume &
-
-                    // Next symbol should be the rest parameter name
-                    let rest_name = match self.current_token() {
-                        Token::Symbol(s, _) => s.clone(),
-                        _ => return Err("Rest parameter after & must be a symbol".to_string()),
-                    };
-                    self.advance();
-
-                    rest_param = Some(rest_name);
-
-                    // After rest parameter, there should be no more parameters
-                    if !matches!(self.current_token(), Token::RBracket(_)) {
-                        return Err("Rest parameter must be the last parameter".to_string());
-                    }
-                    break;
-                }
-            }
-
-            // Parse parameter pattern (symbol, vector, map, etc.)
-            let param = self.parse_pattern()?;
-            params.push(param);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+        let (params, rest_param, rest_binding) = self.parse_params("defn")?;
 
         // Body: any number of forms, evaluated as an implicit do.
         let body = self.parse_body("defn")?; // consumes )
+        let body = with_rest_binding(body, rest_binding);
 
         Ok(Expr::Defn {
             name,
@@ -642,43 +624,11 @@ impl Parser {
             }
             self.advance(); // consume [
 
-            let mut params = Vec::new();
-            let mut rest_param = None;
-
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err("Unclosed parameter vector in arity clause".to_string());
-                }
-
-                // Check for & symbol
-                if let Token::Symbol(s, _) = self.current_token() {
-                    if s == "&" {
-                        self.advance(); // consume &
-
-                        let rest_name = match self.current_token() {
-                            Token::Symbol(s, _) => s.clone(),
-                            _ => return Err("Rest parameter after & must be a symbol".to_string()),
-                        };
-                        self.advance();
-
-                        rest_param = Some(rest_name);
-
-                        if !matches!(self.current_token(), Token::RBracket(_)) {
-                            return Err("Rest parameter must be the last parameter".to_string());
-                        }
-                        break;
-                    }
-                }
-
-                // Parse parameter pattern (symbol, vector, map, etc.)
-                let param = self.parse_pattern()?;
-                params.push(param);
-            }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+            let (params, rest_param, rest_binding) = self.parse_params("arity clause")?;
 
             // Body: any number of forms, evaluated as an implicit do.
             let body = self.parse_body("defn arity")?; // consumes )
+            let body = with_rest_binding(body, rest_binding);
 
             arities.push(FunctionArity {
                 params,
@@ -1198,6 +1148,36 @@ impl Parser {
         }
     }
 
+    /// A parameter vector's contents, its `[` consumed, through its `]`: the
+    /// fixed parameters, and the parameter after `&`. A rest parameter that
+    /// is a pattern (`& {:keys [a]}`, `& [x y]`) is bound to a fresh symbol,
+    /// with the binding that destructures it before the body (see
+    /// `with_rest_binding`), as Clojure's `fn` does.
+    #[allow(clippy::type_complexity)]
+    fn parse_params(&mut self, context: &str) -> Result<(Vec<Pattern>, Option<String>, Option<Pattern>), String> {
+        let mut params = Vec::new();
+        while !matches!(self.current_token(), Token::RBracket(_)) {
+            if self.current_token() == &self.eof_token {
+                return Err(format!("Unclosed parameter vector in {context}"));
+            }
+            if matches!(self.current_token(), Token::Symbol(s, _) if s == "&") {
+                self.advance(); // consume &
+                let (rest_param, rest_binding) = match self.parse_pattern()? {
+                    Pattern::Symbol(name) => (name, None),
+                    pattern => (REST_ARGS.to_string(), Some(pattern)),
+                };
+                if !matches!(self.current_token(), Token::RBracket(_)) {
+                    return Err("Rest parameter must be the last parameter".to_string());
+                }
+                self.advance(); // consume ]
+                return Ok((params, Some(rest_param), rest_binding));
+            }
+            params.push(self.parse_pattern()?);
+        }
+        self.advance(); // consume ]
+        Ok((params, None, None))
+    }
+
     fn parse_single_arity_fn(&mut self) -> Result<Expr, String> {
         // Expect parameter vector: [x y z]
         if !matches!(self.current_token(), Token::LBracket(_)) {
@@ -1206,45 +1186,11 @@ impl Parser {
         self.advance(); // consume [
 
         // Parse parameters
-        let mut params = Vec::new();
-        let mut rest_param = None;
-
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed parameter vector in fn".to_string());
-            }
-
-            // Check for & symbol (rest parameter marker)
-            if let Token::Symbol(s, _) = self.current_token() {
-                if s == "&" {
-                    self.advance(); // consume &
-
-                    // Next symbol should be the rest parameter name
-                    let rest_name = match self.current_token() {
-                        Token::Symbol(s, _) => s.clone(),
-                        _ => return Err("Rest parameter after & must be a symbol".to_string()),
-                    };
-                    self.advance();
-
-                    rest_param = Some(rest_name);
-
-                    // After rest parameter, there should be no more parameters
-                    if !matches!(self.current_token(), Token::RBracket(_)) {
-                        return Err("Rest parameter must be the last parameter".to_string());
-                    }
-                    break;
-                }
-            }
-
-            // Parse parameter pattern (symbol, vector, map, etc.)
-            let param = self.parse_pattern()?;
-            params.push(param);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+        let (params, rest_param, rest_binding) = self.parse_params("fn")?;
 
         // Body: any number of forms, evaluated as an implicit do.
         let body = self.parse_body("fn")?; // consumes )
+        let body = with_rest_binding(body, rest_binding);
 
         Ok(Expr::Fn {
             params,
@@ -1268,43 +1214,11 @@ impl Parser {
             }
             self.advance(); // consume [
 
-            let mut params = Vec::new();
-            let mut rest_param = None;
-
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err("Unclosed parameter vector in arity clause".to_string());
-                }
-
-                // Check for & symbol
-                if let Token::Symbol(s, _) = self.current_token() {
-                    if s == "&" {
-                        self.advance(); // consume &
-
-                        let rest_name = match self.current_token() {
-                            Token::Symbol(s, _) => s.clone(),
-                            _ => return Err("Rest parameter after & must be a symbol".to_string()),
-                        };
-                        self.advance();
-
-                        rest_param = Some(rest_name);
-
-                        if !matches!(self.current_token(), Token::RBracket(_)) {
-                            return Err("Rest parameter must be the last parameter".to_string());
-                        }
-                        break;
-                    }
-                }
-
-                // Parse parameter pattern (symbol, vector, map, etc.)
-                let param = self.parse_pattern()?;
-                params.push(param);
-            }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+            let (params, rest_param, rest_binding) = self.parse_params("arity clause")?;
 
             // Body: any number of forms, evaluated as an implicit do.
             let body = self.parse_body("fn arity")?; // consumes )
+            let body = with_rest_binding(body, rest_binding);
 
             arities.push(FunctionArity {
                 params,

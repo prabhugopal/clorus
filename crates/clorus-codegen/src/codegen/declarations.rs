@@ -375,12 +375,8 @@ impl<'ctx> CodeGen<'ctx> {
         // ===== I/O Operations =====
         self.declare_value_fn("clorus_print_value", 1);
 
-        // ===== Transducer Support =====
-        self.declare_value_fn("clorus_reduced", 1); // Wrap value as reduced
-        self.declare_value_to_bool_fn("clorus_is_reduced"); // Check if value is reduced
+        // ===== Truthiness =====
         self.declare_value_to_bool_fn("clorus_value_as_bool"); // Extract bool from a Bool-tagged Value
-        self.declare_value_fn("clorus_deref_reduced", 1); // Extract value from reduced
-        self.declare_value_fn("clorus_ensure_reduced", 1); // Ensure value is reduced
     }
 
     /// Functions the `clojure.core` namespace needs. Safe to call more than

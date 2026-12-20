@@ -197,6 +197,131 @@ pub fn hasheq(val: *mut Value) -> i32 {
     }
 }
 
+/// `x`'s Java `hashCode`, as Clojure's `Util.hash` gives it (`hash-combine`
+/// combines with it): unlike `hasheq`, a long is `(int)(v ^ v >>> 32)`,
+/// sequences combine items as `31 * h + item`, maps sum `key ^ value`.
+/// Realizes a lazy seq, raising what realizing it raises.
+unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32> {
+    if val.is_null() {
+        return Ok(0);
+    }
+    let folded = |bits: u64| (bits ^ (bits >> 32)) as i32;
+    let symbol_code = |qualified: &str| {
+        let (ns, name) = match qualified.find('/') {
+            Some(i) if qualified != "/" => (Some(&qualified[..i]), &qualified[i + 1..]),
+            _ => (None, qualified),
+        };
+        hash_combine(java_string_hash(name), ns.map_or(0, java_string_hash))
+    };
+    Ok(match (*val).header().tag() {
+        ValueTag::Nil => 0,
+        ValueTag::Bool => {
+            if (*val).as_bool() {
+                1231
+            } else {
+                1237
+            }
+        }
+        ValueTag::Long => folded((*val).as_long() as u64),
+        ValueTag::Double => {
+            let d = (*val).as_double();
+            folded(if d.is_nan() { 0x7ff8_0000_0000_0000 } else { d.to_bits() })
+        }
+        ValueTag::String => java_string_hash((*val).as_string()),
+        ValueTag::Char => (*val).as_char() as i32,
+        ValueTag::Keyword => symbol_code((*val).as_keyword()).wrapping_add(GOLDEN),
+        ValueTag::Symbol => symbol_code((*val).as_symbol()),
+        ValueTag::Vector | ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
+            let items = crate::interfaces::items(val)?;
+            let mut hash = 1_i32;
+            let mut failed = None;
+            for &item in &items {
+                if failed.is_none() {
+                    match java_hash(item) {
+                        Ok(h) => hash = hash.wrapping_mul(31).wrapping_add(h),
+                        Err(e) => failed = Some(e),
+                    }
+                }
+                crate::value::clorus_release(item);
+            }
+            match failed {
+                Some(e) => return Err(e),
+                None => hash,
+            }
+        }
+        ValueTag::HashMap if !crate::map::is_object(val) => {
+            let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
+            let mut sum = 0_i32;
+            for (k, v) in (*map_ptr).entries_iter() {
+                sum = sum.wrapping_add(java_hash(k)? ^ java_hash(v)?);
+            }
+            sum
+        }
+        ValueTag::HashSet => {
+            let set_ptr = (*val).as_ptr() as *mut crate::set::ClorusHashSet;
+            let mut sum = 0_i32;
+            for &v in (*set_ptr).values().iter() {
+                sum = sum.wrapping_add(java_hash(v)?);
+            }
+            sum
+        }
+        // Everything else hashes as Java's Object: by identity.
+        _ => identity_hash((*val).as_ptr()),
+    })
+}
+
+/// A long argument as Java's `int`: its low 32 bits.
+unsafe fn int_of(val: *mut Value) -> crate::interfaces::Raises<i32> {
+    if !val.is_null() && (*val).tag() == ValueTag::Long {
+        Ok((*val).as_long() as i32)
+    } else {
+        Err(crate::protocols::cast_error(val, "java.lang.Number"))
+    }
+}
+
+fn long_or_raised(result: crate::interfaces::Raises<i32>) -> *mut Value {
+    result.map_or_else(|e| e, |h| Value::long(h as i64))
+}
+
+/// `(hash-ordered-coll coll)`: `Murmur3.hashOrdered` of coll's items.
+#[no_mangle]
+pub extern "C" fn clorus_hash_ordered_coll(coll: *mut Value) -> *mut Value {
+    long_or_raised(unsafe {
+        crate::interfaces::items(coll).map(|items| {
+            let mut hash = Ordered::new();
+            for &item in &items {
+                hash.add(item);
+                crate::value::clorus_release(item);
+            }
+            hash.finish()
+        })
+    })
+}
+
+/// `(hash-unordered-coll coll)`: `Murmur3.hashUnordered` of coll's items.
+#[no_mangle]
+pub extern "C" fn clorus_hash_unordered_coll(coll: *mut Value) -> *mut Value {
+    long_or_raised(unsafe {
+        crate::interfaces::items(coll).map(|items| {
+            let hash = unordered(items.iter().map(|&item| hasheq(item)));
+            items.into_iter().for_each(|item| crate::value::clorus_release(item));
+            hash
+        })
+    })
+}
+
+/// `(mix-collection-hash hash-basis count)`: `Murmur3.mixCollHash`.
+#[no_mangle]
+pub extern "C" fn clorus_mix_collection_hash(basis: *mut Value, count: *mut Value) -> *mut Value {
+    long_or_raised(unsafe { int_of(basis).and_then(|b| int_of(count).map(|n| mix_coll_hash(b, n))) })
+}
+
+/// `(hash-combine seed x)`: `Util.hashCombine(seed, Util.hash(x))`.
+#[no_mangle]
+pub extern "C" fn clorus_hash_combine(seed: *mut Value, x: *mut Value) -> *mut Value {
+    long_or_raised(unsafe { int_of(seed).and_then(|s| java_hash(x).map(|h| hash_combine(s, h))) })
+}
+
 /// `(hash x)`. Borrows its argument.
 #[no_mangle]
 pub extern "C" fn clorus_hash_value(val: *mut Value) -> *mut Value {

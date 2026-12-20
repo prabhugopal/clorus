@@ -55,6 +55,12 @@ impl Transient {
         }
     }
 
+    /// Is this an associative transient (`ITransientAssociative2`): a
+    /// vector's or a map's, not a set's?
+    pub(crate) fn associative(&self) -> bool {
+        self.kind != Kind::Set
+    }
+
     pub(crate) fn class_name(&self) -> &'static str {
         match self.kind {
             Kind::Vector => "clojure.lang.PersistentVector$TransientVector",

@@ -71,9 +71,9 @@ Then reload: `source ~/.zshrc`
 
 ### Standard Library
 
-- **stdlib/core.clr** - Core functions and macros
-- **stdlib/lazy.clr** - Lazy sequences
-- **stdlib/transducers.clr** - Transducers (if implemented)
+- **stdlib/clojure/core.clr** - `clojure.core`: core functions, macros and transducers
+- **stdlib/clojure/** - `clojure.string`, `clojure.set`, `clojure.walk`
+- **stdlib/clorus/** - Clorus' own libraries (`clorus.lazy`, `clorus.http`)
 
 ## Build Targets
 

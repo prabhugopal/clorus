@@ -21,7 +21,6 @@ pub mod channel;
 pub mod go_block;
 pub mod parking;
 pub mod function;
-pub mod transducer;
 pub mod io;
 mod rc_debug;  // Reference-count debugging, only with the `debug-rc` feature
 pub mod var;  // Var support for dynamic bindings
