@@ -41,13 +41,10 @@ fn wrong_arg_count(arg_count: i32) -> *mut Value {
     call_error(format!("Wrong number of args ({arg_count}) passed to function"))
 }
 
-/// Maps, sets, vectors, keywords and symbols are functions, as in Clojure:
-/// `({:a 1} :a)`, `(#{1} 1)`, `([10 20] 1)`, `(:a m)`, `('a m)`, and the
-/// two-argument not-found forms for maps, keywords and symbols. Returns
-/// `None` for values that are not callable.
 /// Whether `value` can be called, as Clojure's `ifn?`: functions, vars,
-/// maps, sets, vectors, keywords and symbols, and instances of types that
-/// implement `invoke`. The calls `invoke_value` makes are exactly these.
+/// maps, sets, vectors, keywords, symbols and transients, and instances of
+/// types that implement `invoke`. The calls `invoke_value` makes are
+/// exactly these.
 pub fn is_ifn(value: *mut Value) -> bool {
     use crate::value::ValueTag;
     if value.is_null() {
@@ -56,7 +53,7 @@ pub fn is_ifn(value: *mut Value) -> bool {
     match unsafe { (*value).tag() } {
         ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var => true,
         ValueTag::HashMap => unsafe { crate::protocols::type_info(value) }.is_none_or(|info| !info.invoke.is_null()),
-        ValueTag::HashSet | ValueTag::Vector | ValueTag::Keyword | ValueTag::Symbol => true,
+        ValueTag::HashSet | ValueTag::Vector | ValueTag::Keyword | ValueTag::Symbol | ValueTag::Transient => true,
         _ => false,
     }
 }
@@ -67,6 +64,27 @@ pub extern "C" fn clorus_ifn(value: *mut Value) -> *mut Value {
     Value::boolean(is_ifn(value))
 }
 
+/// Whether the function value `f` has an arity taking `n` arguments.
+unsafe fn accepts(f: *mut Value, n: i32) -> bool {
+    use crate::value::ValueTag;
+    // A fixed arity takes exactly its count; a variadic one, encoded as
+    // -(fixed + 1), takes at least its fixed count.
+    let fits = |arity: i32| if arity >= 0 { arity == n } else { n >= -arity - 1 };
+    match (*f).tag() {
+        ValueTag::Function => fits((*(*f).as_function()).arity),
+        ValueTag::MultiArityFunction => {
+            let data = (*f).as_multi_arity_function();
+            let variants = data.offset(1) as *const ArityVariant;
+            (0..(*data).arity_count as isize).any(|i| fits((*variants.offset(i)).arity))
+        }
+        _ => true,
+    }
+}
+
+/// Maps, sets, vectors, keywords and symbols are functions, as in Clojure:
+/// `({:a 1} :a)`, `(#{1} 1)`, `([10 20] 1)`, `(:a m)`, `('a m)`, and the
+/// two-argument not-found forms for maps, keywords and symbols. Returns
+/// `None` for values that are not callable.
 unsafe fn invoke_value(
     target: *mut Value,
     tag: crate::value::ValueTag,
@@ -92,10 +110,15 @@ unsafe fn invoke_value(
     };
     Some(match tag {
         ValueTag::HashMap if crate::protocols::type_info(target).is_some() => {
-            // An instance of a type: callable only through its `invoke`.
-            let invoke = crate::protocols::type_info(target)?.invoke;
+            // An instance of a type: callable only through its `invoke`,
+            // which takes the instance first.
+            let info = crate::protocols::type_info(target)?;
+            let invoke = info.invoke;
             if invoke.is_null() {
                 return None;
+            }
+            if !accepts(invoke, arg_count + 1) {
+                return Some(wrong(&info.name));
             }
             let mut with_self = Vec::with_capacity(arg_count as usize + 1);
             with_self.push(target);
@@ -400,8 +423,32 @@ pub(crate) fn realize_items(args: *mut Value) -> Result<Vec<*mut Value>, *mut Va
 /// `(apply f args)`, as Clojure's `applyTo`: call `f` with the items of
 /// the seqable `args`, each realized once, in order. Borrows both. An
 /// exception realizing `args` is the result, and `f` is not called.
+/// Call the function value `f` with `args` (borrowed): its result, or the
+/// exception it raised.
+pub(crate) unsafe fn call(f: *mut Value, args: &[*mut Value]) -> crate::interfaces::Raises<*mut Value> {
+    let result = clorus_function_call(f, args.as_ptr(), args.len() as i32);
+    if !result.is_null() && (*result).tag() == crate::value::ValueTag::Exception {
+        Err(result)
+    } else {
+        Ok(result)
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
+    // A type implementing IFn's applyTo takes the arguments as one seq.
+    if let Some(apply_to) = unsafe { crate::protocols::own_implementation(f, "clojure.lang.IFn/applyTo") } {
+        return unsafe {
+            match crate::interfaces::seq(args) {
+                Ok(seq) => {
+                    let result = clorus_function_call(apply_to, [f, seq].as_ptr(), 2);
+                    crate::value::clorus_release(seq);
+                    result
+                }
+                Err(exception) => exception,
+            }
+        };
+    }
     match realize_items(args) {
         Ok(items) => {
             let result = clorus_function_call(f, items.as_ptr(), items.len() as i32);

@@ -35,19 +35,41 @@ fn call(func: &str, args: Vec<Expr>) -> Expr {
 pub const NS_QUALIFIED: &str = "__clorus_ns_qualified";
 pub const NS_CLASS_PREFIX: &str = "__clorus_ns_class_prefix";
 
-/// The key implementations of `method` are registered under:
-/// `"<protocol's ns>/<protocol>/<method>"`, from the protocol value named
-/// by `protocol` as written (`Shape`, `geo/Shape`).
 /// Clojure's host interfaces a type can implement, which the runtime
-/// consults (deref calls IDeref's deref, realized? IPending's isRealized):
-/// their methods are keyed by the interface's class name, not a protocol var.
-const HOST_INTERFACES: &[&str] = &["IDeref", "IPending"];
+/// consults: deref calls IDeref's `deref`, realized? IPending's
+/// `isRealized`, get ILookup's `valAt`, count Counted's `count`, seq
+/// Seqable's `seq`, nth Indexed's `nth` and apply IFn's `applyTo`. Their
+/// methods are keyed by the interface's class name, not a protocol var.
+const HOST_INTERFACES: &[&str] = &["IDeref", "IPending", "ILookup", "Counted", "Seqable", "Indexed", "IFn"];
+
+/// Packages whose classes Clojure code names without the package, as
+/// `java.lang` is imported into every namespace: Clorus names these
+/// classes by their simple names (`String`, `Counted`).
+const HOST_PACKAGES: &[&str] = &["java.", "javax.", "clojure.lang."];
+
+/// The name a class written as a dotted symbol has at run time: a host
+/// class's simple name (`java.lang.String` -> `String`,
+/// `clojure.lang.Counted` -> `Counted`), a record's or type's qualified
+/// name as written (`my_ns.Point`). None for a symbol that is not a class
+/// name (no dot, or a namespace-qualified var).
+pub fn class_name(symbol: &str) -> Option<String> {
+    if symbol.contains('/') || !symbol.contains('.') || symbol.starts_with('.') || symbol.ends_with('.') {
+        return None;
+    }
+    if HOST_PACKAGES.iter().any(|package| symbol.starts_with(package)) {
+        return symbol.rsplit_once('.').map(|(_, simple)| simple.to_string());
+    }
+    Some(symbol.to_string())
+}
 
 fn host_interface(protocol: &str) -> Option<&str> {
-    let short = protocol.strip_prefix("clojure.lang.").unwrap_or(protocol);
+    let short = class_name(protocol).unwrap_or_else(|| protocol.to_string());
     HOST_INTERFACES.iter().copied().find(|name| *name == short)
 }
 
+/// The key implementations of `method` are registered under:
+/// `"<protocol's ns>/<protocol>/<method>"`, from the protocol value named
+/// by `protocol` as written (`Shape`, `geo/Shape`).
 fn method_key(protocol: &str, method: &str) -> Expr {
     if let Some(interface) = host_interface(protocol) {
         return Expr::String(format!("clojure.lang.{interface}/{method}"));
@@ -74,21 +96,38 @@ pub fn defprotocol(name: &str, methods: &[ProtocolMethod]) -> Expr {
         metadata: None,
     }];
     for method in methods {
-        // Fresh parameter names: the declared ones may repeat (`[_ _]`).
-        let params: Vec<String> = (0..method.params.len()).map(|i| format!("__clorus_arg{i}")).collect();
-        forms.push(Expr::Defn {
-            name: method.name.clone(),
-            params: params.iter().cloned().map(Pattern::Symbol).collect(),
-            rest_param: None,
-            body: Box::new(call(
-                "__clorus_protocol_invoke",
-                vec![
-                    // A constant: the method is defined in the protocol's namespace.
-                    call(NS_QUALIFIED, vec![Expr::String(format!("{name}/{}", method.name))]),
-                    Expr::Vector(params.into_iter().map(Expr::Symbol).collect()),
-                ],
-            )),
-            metadata: None,
+        // One arity per declared signature, each dispatching on its first
+        // argument. Fresh parameter names: the declared ones may repeat
+        // (`[_ _]`).
+        let key = call(NS_QUALIFIED, vec![Expr::String(format!("{name}/{}", method.name))]);
+        let mut arities: Vec<FunctionArity> = method
+            .arities
+            .iter()
+            .map(|&count| {
+                let params: Vec<String> = (0..count).map(|i| format!("__clorus_arg{i}")).collect();
+                FunctionArity {
+                    params: params.iter().cloned().map(Pattern::Symbol).collect(),
+                    rest_param: None,
+                    // The key is a constant: the method is defined in the
+                    // protocol's namespace.
+                    body: Box::new(call(
+                        "__clorus_protocol_invoke",
+                        vec![key.clone(), Expr::Vector(params.into_iter().map(Expr::Symbol).collect())],
+                    )),
+                }
+            })
+            .collect();
+        forms.push(if arities.len() == 1 {
+            let arity = arities.pop().expect("one arity");
+            Expr::Defn {
+                name: method.name.clone(),
+                params: arity.params,
+                rest_param: None,
+                body: arity.body,
+                metadata: None,
+            }
+        } else {
+            Expr::DefnMulti { name: method.name.clone(), arities, metadata: None }
         });
     }
     Expr::Do { exprs: forms }
@@ -180,31 +219,56 @@ pub fn munge(name: &str) -> String {
 
 /// The type name an implementation is registered under: the value of a
 /// type's symbol (`Point` -> `"user.Point"`, `String` -> `"String"`), or
-/// for a class written with its package the class name alone
-/// (`java.lang.String` -> `"String"`).
+/// for a class written with its package its run-time name (see
+/// `class_name`).
 fn type_name_expr(type_name: &str) -> Expr {
     if type_name == "nil" {
         Expr::String("nil".to_string())
-    } else if let Some((_, class)) = type_name.rsplit_once('.') {
-        Expr::String(class.to_string())
+    } else if let Some(class) = class_name(type_name) {
+        Expr::String(class)
     } else {
         call("name", vec![Expr::Symbol(type_name.to_string())])
     }
 }
 
+/// One function per method name, in the order the names first appear: the
+/// implementations of a name are its arities, written as separate forms
+/// (`(valAt [this k]) (valAt [this k nf])`) or one grouped form.
+fn method_fns(methods: &[ProtocolMethodImpl], fields: Option<&[String]>) -> Vec<(String, Expr)> {
+    let mut names: Vec<&str> = Vec::new();
+    for method in methods {
+        if !names.contains(&method.name.as_str()) {
+            names.push(&method.name);
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let mut arities: Vec<FunctionArity> = methods
+                .iter()
+                .filter(|m| m.name == name)
+                .filter_map(|m| match method_fn(m, fields) {
+                    Expr::Fn { params, rest_param, body } => Some(FunctionArity { params, rest_param, body }),
+                    _ => None,
+                })
+                .collect();
+            let function = if arities.len() == 1 {
+                let arity = arities.pop().expect("one arity");
+                Expr::Fn { params: arity.params, rest_param: arity.rest_param, body: arity.body }
+            } else {
+                Expr::FnMulti { arities }
+            };
+            (name.to_string(), function)
+        })
+        .collect()
+}
+
 /// Register `methods` of `protocol` for the type named `type_name`.
 pub fn extend(type_name: &str, protocol: &str, methods: &[ProtocolMethodImpl], fields: Option<&[String]>) -> Vec<Expr> {
-    methods
-        .iter()
-        .map(|method| {
-            call(
-                "__clorus_protocol_extend",
-                vec![
-                    method_key(protocol, &method.name),
-                    type_name_expr(type_name),
-                    method_fn(method, fields),
-                ],
-            )
+    method_fns(methods, fields)
+        .into_iter()
+        .map(|(name, function)| {
+            call("__clorus_protocol_extend", vec![method_key(protocol, &name), type_name_expr(type_name), function])
         })
         .collect()
 }
@@ -212,36 +276,31 @@ pub fn extend(type_name: &str, protocol: &str, methods: &[ProtocolMethodImpl], f
 /// Implementations of `IFn` make instances callable: they are not
 /// protocol methods but the type's `invoke` function.
 fn is_ifn(protocol: &str) -> bool {
-    matches!(protocol, "IFn" | "clojure.lang.IFn")
+    class_name(protocol).unwrap_or_else(|| protocol.to_string()) == "IFn"
 }
 
 /// The `invoke` function of a type from its `IFn` methods (one per arity),
-/// or nil when it implements none; the other protocols' implementations.
-fn split_invoke<'a>(
-    protocols: &'a [(String, Vec<ProtocolMethodImpl>)],
+/// or nil when it implements none; the other implementations, IFn's
+/// `applyTo` among them.
+fn split_invoke(
+    protocols: &[(String, Vec<ProtocolMethodImpl>)],
     fields: Option<&[String]>,
-) -> (Expr, Vec<&'a (String, Vec<ProtocolMethodImpl>)>) {
-    let mut arities = Vec::new();
+) -> (Expr, Vec<(String, Vec<ProtocolMethodImpl>)>) {
+    let mut invoke = Expr::Nil;
     let mut others = Vec::new();
-    for entry in protocols {
-        if is_ifn(&entry.0) {
-            for method in entry.1.iter().filter(|m| m.name == "invoke") {
-                if let Expr::Fn { params, rest_param, body } = method_fn(method, fields) {
-                    arities.push(FunctionArity { params, rest_param, body });
-                }
-            }
-        } else {
-            others.push(entry);
+    for (protocol, methods) in protocols {
+        if !is_ifn(protocol) {
+            others.push((protocol.clone(), methods.clone()));
+            continue;
+        }
+        let (invokes, rest): (Vec<_>, Vec<_>) = methods.iter().cloned().partition(|m| m.name == "invoke");
+        if let Some((_, function)) = method_fns(&invokes, fields).pop() {
+            invoke = function;
+        }
+        if !rest.is_empty() {
+            others.push((protocol.clone(), rest));
         }
     }
-    let invoke = match arities.len() {
-        0 => Expr::Nil,
-        1 => {
-            let arity = arities.pop().expect("one arity");
-            Expr::Fn { params: arity.params, rest_param: arity.rest_param, body: arity.body }
-        }
-        _ => Expr::FnMulti { arities },
-    };
     (invoke, others)
 }
 
@@ -307,7 +366,7 @@ pub fn define_type(
             metadata: None,
         });
     }
-    for (protocol, methods) in protocols {
+    for (protocol, methods) in &protocols {
         forms.extend(extend(name, protocol, methods, Some(fields)));
     }
     // The form's value, as `defrecord`'s is the class: the type.
@@ -345,9 +404,10 @@ pub fn defmethod(name: &str, dispatch_value: Expr, method: Expr) -> Expr {
     call("__clorus_multi_add_method", vec![Expr::Symbol(name.to_string()), dispatch_value, method])
 }
 
-/// `(m [this x] body...)` or `(m ([this] ...) ([this x] ...))` inside
-/// `extend-protocol` or `reify`; only the single-arity form is supported.
-fn method_impl(form: &Expr) -> Result<ProtocolMethodImpl, String> {
+/// `(m [this x] body...)`, or `(m ([this] ...) ([this x] ...))` with one
+/// list per arity, inside `extend-protocol` or `reify`: one implementation
+/// per arity.
+pub(crate) fn method_impls(form: &Expr) -> Result<Vec<ProtocolMethodImpl>, String> {
     let (name, rest): (String, Vec<Expr>) = match form {
         Expr::Call { func, args } => (func.clone(), args.clone()),
         Expr::List(items) => match items.split_first() {
@@ -356,15 +416,33 @@ fn method_impl(form: &Expr) -> Result<ProtocolMethodImpl, String> {
         },
         _ => return Err(format!("expected a method implementation, got {form:?}")),
     };
-    let Some((Expr::Vector(params), body)) = rest.split_first() else {
-        return Err(format!("method {name} needs a parameter vector"));
+    let arity = |params: &[Expr], body: &[Expr]| -> Result<ProtocolMethodImpl, String> {
+        let params = params.iter().map(pattern_from_form).collect::<Result<Vec<_>, _>>()?;
+        let body = match body {
+            [single] => single.clone(),
+            many => Expr::Do { exprs: many.to_vec() },
+        };
+        Ok(ProtocolMethodImpl { name: name.clone(), params, body: Box::new(body) })
     };
-    let params = params.iter().map(pattern_from_form).collect::<Result<Vec<_>, _>>()?;
-    let body = match body {
-        [single] => single.clone(),
-        many => Expr::Do { exprs: many.to_vec() },
-    };
-    Ok(ProtocolMethodImpl { name, params, body: Box::new(body) })
+    if let Some((Expr::Vector(params), body)) = rest.split_first() {
+        return Ok(vec![arity(params, body)?]);
+    }
+    rest.iter()
+        .map(|form| match form {
+            Expr::List(items) => match items.split_first() {
+                Some((Expr::Vector(params), body)) => arity(params, body),
+                _ => Err(format!("method {name} needs a parameter vector")),
+            },
+            _ => Err(format!("method {name} needs a parameter vector")),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|arities| {
+            if arities.is_empty() {
+                Err(format!("method {name} needs a parameter vector"))
+            } else {
+                Ok(arities)
+            }
+        })
 }
 
 /// Split `[Head impl impl Head impl ...]` into groups, a new group starting
@@ -376,7 +454,7 @@ fn groups(args: &[Expr], is_head: impl Fn(&Expr) -> bool) -> Result<Vec<(Expr, V
             out.push((arg.clone(), Vec::new()));
         } else {
             let group = out.last_mut().ok_or("method implementation before any type or protocol")?;
-            group.1.push(method_impl(arg)?);
+            group.1.extend(method_impls(arg)?);
         }
     }
     Ok(out)
@@ -411,9 +489,9 @@ fn reify(args: &[Expr]) -> Result<Expr, String> {
     }
     let (invoke, protocols) = split_invoke(&protocols, None);
     let mut entries = Vec::new();
-    for (protocol, methods) in protocols {
-        for method in methods {
-            entries.push((method_key(protocol, &method.name), method_fn(method, None)));
+    for (protocol, methods) in &protocols {
+        for (name, function) in method_fns(methods, None) {
+            entries.push((method_key(protocol, &name), function));
         }
     }
     let prototype = call(

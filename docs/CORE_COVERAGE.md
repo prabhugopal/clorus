@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 408 |
-| Missing, to implement | 193 |
+| Present in Clorus | 413 |
+| Missing, to implement | 188 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -29,9 +29,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint`
 
-### Collections and sequences (32)
+### Collections and sequences (27)
 
-`any?` `associative?` `bounded-count` `counted?` `distinct?` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `indexed?` `list*` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `reversible?` `seqable?` `sequence` `shuffle` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `seque` `to-array` `to-array-2d` `into-array` `object-array` `seq-to-map-for-destructuring` `destructure`
+`any?` `bounded-count` `distinct?` `hash-combine` `hash-ordered-coll` `hash-unordered-coll` `mix-collection-hash` `list*` `partitionv` `partitionv-all` `random-sample` `rand-nth` `replicate` `sequence` `shuffle` `splitv-at` `vector-of` `eduction` `halt-when` `iteration` `seque` `to-array` `to-array-2d` `into-array` `object-array` `seq-to-map-for-destructuring` `destructure`
 
 ### Typed arrays (the engine data path) (32)
 
@@ -105,6 +105,9 @@ they are listed above, backed by native buffers.
   `ensure-fn`): `(map inc 5)` throws when called, where Clojure's lazy
   seq throws when realized. Each function's audit against Clojure makes
   it lazy as Clojure's.
+- `range` is a lazy seq: `(counted? (range 3))` is false, and `count` and
+  `reduce` walk it, where Clojure's range is a counted type that reduces
+  without building a seq.
 - `subvec` of a vector copies it (O(n)); Clojure's is O(1). (`pop` is
   O(log n), as Clojure's.)
 - Transients edit by replacing their collection with the persistent

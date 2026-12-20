@@ -522,7 +522,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_compare", "clorus_compare", 2),
         ("__clorus_sorted_map", "clorus_sorted_map", 1),
         ("__clorus_sorted_set", "clorus_sorted_set", 1),
-        ("__clorus_sorted_q", "clorus_sorted_q", 1),
+        ("__clorus_seqable", "clorus_seqable", 1),
         ("__clorus_sorted_seq", "clorus_sorted_seq", 3),
         ("__clorus_sorted_compare", "clorus_sorted_compare", 3),
         ("__clorus_var_root", "clorus_var_root", 1),
@@ -1400,6 +1400,11 @@ impl<'ctx> CodeGen<'ctx> {
                             .left()
                             .unwrap()
                             .into_pointer_value())
+                    } else if let Some(class) = clorus_syntax::protocols::class_name(name) {
+                        // A dotted symbol naming no var is a class, as in
+                        // Clojure: its value is the class's name, as
+                        // `String` is `'String`.
+                        self.quoted_symbol(&class)
                     } else {
                         Err(unresolved_symbol(name))
                     }

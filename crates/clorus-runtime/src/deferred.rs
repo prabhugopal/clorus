@@ -80,6 +80,15 @@ unsafe impl Sync for Deferred {}
 
 impl Deferred {
     /// Its class, as Clojure names it.
+    /// The interfaces this value implements, as Clojure's: all are derefed,
+    /// and all but a volatile can be asked whether they are realized.
+    pub(crate) fn interfaces(&self) -> &'static [&'static str] {
+        match self {
+            Deferred::Volatile(_) => &["IDeref"],
+            _ => &["IDeref", "IPending"],
+        }
+    }
+
     pub fn class_name(&self) -> &'static str {
         match self {
             Deferred::Delay(_) => "clojure.lang.Delay",

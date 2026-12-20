@@ -1303,17 +1303,11 @@ pub extern "C" fn clorus_is_seq(val: *mut Value) -> bool {
     }
 }
 
-/// Check if value is a collection (vector, list, map, or set)
+/// `(coll? x)`: is `x` a persistent collection (Clojure's
+/// `IPersistentCollection`): a list, vector, map, set or seq.
 #[no_mangle]
 pub extern "C" fn clorus_is_coll(val: *mut Value) -> bool {
-    if val.is_null() {
-        return false;
-    }
-    unsafe {
-        let tag = (*val).header().tag();
-        tag == ValueTag::Vector || tag == ValueTag::List || tag == ValueTag::SeqNode || tag == ValueTag::VectorSeq ||
-        tag == ValueTag::HashMap || tag == ValueTag::HashSet
-    }
+    unsafe { crate::interfaces::type_of(val).collection().is_some() }
 }
 
 /// Check if value is an atom

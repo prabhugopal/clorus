@@ -147,7 +147,10 @@ run_test_mode() {
                 echo "  File: $test_file (mode=$mode, reason=unknown-engine)" > "${result_file}.details"
             else
                 echo "FAIL" > "$result_file"
-                echo "  File: $test_file (mode=$mode)" > "${result_file}.details"
+                # 124 is the timeout's exit code: a slow test, not a wrong one.
+                local reason="exit=$code"
+                [ "$code" -eq 124 ] && reason="timed out after ${CLORUS_TEST_TIMEOUT_SECONDS}s"
+                echo "  File: $test_file (mode=$mode, $reason)" > "${result_file}.details"
             fi
         fi
     fi

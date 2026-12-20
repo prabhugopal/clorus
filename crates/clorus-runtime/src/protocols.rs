@@ -28,6 +28,7 @@ fn registry() -> &'static RwLock<Registry> {
     REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+use crate::interfaces::{Counted, ILookup, Indexed, Raises, Seqable, ValueType};
 use crate::map::{ClorusHashMap, TypeInfo, TypeKind};
 use std::sync::Arc;
 
@@ -50,17 +51,24 @@ pub(crate) unsafe fn type_info(val: *mut Value) -> Option<&'static TypeInfo> {
 }
 
 /// The types `val` is an instance of, most specific first, as the classes
-/// and interfaces Clojure dispatches on.
+/// and interfaces Clojure dispatches on and `instance?` answers for: its
+/// class's simple name (a record's or type's qualified name), then the
+/// interfaces it implements.
 pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
     if val.is_null() {
         return vec!["nil"];
     }
     if let Some(t) = type_info(val) {
-        let name = t.name.as_str();
-        return match t.kind {
-            TypeKind::Record => vec![name, "IRecord", "IPersistentMap", "Associative", "Map", "Object"],
-            TypeKind::Type | TypeKind::Reify => vec![name, "Object"],
-        };
+        let mut chain = vec![t.name.as_str()];
+        match t.kind {
+            TypeKind::Record => chain.extend([
+                "IRecord", "IPersistentMap", "Associative", "Counted", "ILookup", "Map", "IPersistentCollection",
+                "Seqable",
+            ]),
+            TypeKind::Type | TypeKind::Reify => chain.extend(t.interfaces()),
+        }
+        chain.push("Object");
+        return chain;
     }
     let builtin: &[&'static str] = match (*val).tag() {
         ValueTag::Nil => return vec!["nil"],
@@ -72,14 +80,46 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Keyword => &["Keyword", "Named", "IFn", "Comparable", "Object"],
         ValueTag::Symbol => &["Symbol", "Named", "IFn", "Comparable", "Object"],
         ValueTag::Vector => &[
-            "PersistentVector", "IPersistentVector", "Sequential", "Associative", "IFn",
+            "PersistentVector", "IPersistentVector", "Sequential", "Associative", "Indexed", "Reversible", "Counted",
+            "ILookup", "IFn", "IPersistentCollection", "Seqable", "Collection", "Object",
+        ],
+        ValueTag::List => &[
+            "PersistentList", "IPersistentList", "ISeq", "Sequential", "Counted", "IPersistentCollection", "Seqable",
             "Collection", "Object",
         ],
-        ValueTag::List => &["PersistentList", "IPersistentList", "ISeq", "Sequential", "Collection", "Object"],
-        ValueTag::LazySeq => &["LazySeq", "ISeq", "Sequential", "Collection", "Object"],
-        ValueTag::SeqNode | ValueTag::VectorSeq => &["ISeq", "Sequential", "Collection", "Object"],
-        ValueTag::HashMap => &["PersistentHashMap", "IPersistentMap", "Associative", "Map", "IFn", "Object"],
-        ValueTag::HashSet => &["PersistentHashSet", "IPersistentSet", "Set", "IFn", "Collection", "Object"],
+        ValueTag::LazySeq => {
+            &["LazySeq", "ISeq", "Sequential", "IPersistentCollection", "Seqable", "Collection", "Object"]
+        }
+        ValueTag::SeqNode => &["Cons", "ISeq", "Sequential", "IPersistentCollection", "Seqable", "Collection", "Object"],
+        ValueTag::VectorSeq => &[
+            "PersistentVector$ChunkedSeq", "ISeq", "Sequential", "Counted", "IPersistentCollection", "Seqable",
+            "Collection", "Object",
+        ],
+        ValueTag::HashMap => {
+            let map = &*((*val).as_ptr() as *const ClorusHashMap);
+            let class = if map.is_sorted() {
+                "PersistentTreeMap"
+            } else if map.is_array_map() {
+                "PersistentArrayMap"
+            } else {
+                "PersistentHashMap"
+            };
+            let mut chain = vec![class, "IPersistentMap", "Associative", "Counted", "ILookup"];
+            if map.is_sorted() {
+                chain.extend(["Reversible", "Sorted"]);
+            }
+            chain.extend(["Map", "IFn", "IPersistentCollection", "Seqable", "Object"]);
+            return chain;
+        }
+        ValueTag::HashSet => {
+            let sorted = (*((*val).as_ptr() as *const ClorusHashMap)).is_sorted();
+            let mut chain = vec![if sorted { "PersistentTreeSet" } else { "PersistentHashSet" }, "IPersistentSet", "Counted"];
+            if sorted {
+                chain.extend(["Reversible", "Sorted"]);
+            }
+            chain.extend(["Set", "IFn", "IPersistentCollection", "Seqable", "Collection", "Object"]);
+            return chain;
+        }
         ValueTag::Function | ValueTag::MultiArityFunction => &["Fn", "IFn", "Object"],
         ValueTag::Atom => &["Atom", "IDeref", "Object"],
         ValueTag::Ref => &["Ref", "IDeref", "Object"],
@@ -94,14 +134,25 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Writer => &["Writer", "Object"],
         ValueTag::Transient => {
             let t = crate::transient::transient_of(val).expect("a transient");
-            return vec![t.class_name(), "Object"];
+            let mut chain = vec![simple_name(t.class_name())];
+            chain.extend(t.interfaces());
+            chain.push("Object");
+            return chain;
         }
         ValueTag::Deferred => {
             let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
-            return vec![d.class_name(), "clojure.lang.IDeref", "Object"];
+            let mut chain = vec![simple_name(d.class_name())];
+            chain.extend(d.interfaces());
+            chain.push("Object");
+            return chain;
         }
     };
     builtin.to_vec()
+}
+
+/// A class's name without its package: `clojure.lang.Delay` -> `Delay`.
+fn simple_name(class: &'static str) -> &'static str {
+    class.rsplit('.').next().unwrap_or(class)
 }
 
 /// The class Clojure gives `val`, as its errors name it: `java.lang.Long`,
@@ -121,17 +172,12 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::String => "java.lang.String",
         ValueTag::Char => "java.lang.Character",
         ValueTag::Regex => "java.util.regex.Pattern",
-        ValueTag::HashMap if (*((*val).as_ptr() as *mut ClorusHashMap)).is_array_map() => "clojure.lang.PersistentArrayMap",
-        ValueTag::HashMap if (*((*val).as_ptr() as *mut ClorusHashMap)).is_sorted() => "clojure.lang.PersistentTreeMap",
-        ValueTag::HashSet if (*((*val).as_ptr() as *mut ClorusHashMap)).is_sorted() => "clojure.lang.PersistentTreeSet",
-        ValueTag::SeqNode => "clojure.lang.Cons",
-        ValueTag::VectorSeq => "clojure.lang.PersistentVector$ChunkedSeq",
         ValueTag::Function | ValueTag::MultiArityFunction => "clojure.lang.AFunction",
         ValueTag::Channel => "clojure.core.async.impl.channels.ManyToManyChannel",
         ValueTag::OpaquePointer | ValueTag::Socket => return format!("clorus.lang.{}", type_chain(val)[0]),
-        ValueTag::Deferred => return type_chain(val)[0].to_string(),
+        ValueTag::Deferred => (*((*val).as_ptr() as *const crate::deferred::Deferred)).class_name(),
         ValueTag::Writer => return crate::writer::writer_of(val).map_or("java.io.Writer", |w| w.class_name()).to_string(),
-        ValueTag::Transient => return type_chain(val)[0].to_string(),
+        ValueTag::Transient => crate::transient::transient_of(val).expect("a transient").class_name(),
         _ => return format!("clojure.lang.{}", type_chain(val)[0]),
     };
     name.to_string()
@@ -194,29 +240,161 @@ pub extern "C" fn clorus_class_name(val: *mut Value) -> *mut Value {
     Value::string(&unsafe { class_name(val) })
 }
 
-/// The implementation of `key` for `val`, borrowed: the value's own
-/// (reify) methods first, then the registry along the type chain.
 /// A reify instance's own methods map, if `val` is one.
 unsafe fn own_methods(val: *mut Value) -> Option<*mut ClorusHashMap> {
-    let methods = type_info(val)?.methods;
+    methods_of(type_info(val)?)
+}
+
+/// A reify type's own methods map, if `info` is one.
+unsafe fn methods_of(info: &TypeInfo) -> Option<*mut ClorusHashMap> {
+    let methods = info.methods;
     if methods.is_null() || (*methods).tag() != ValueTag::HashMap {
         return None;
     }
     Some((*methods).as_ptr() as *mut ClorusHashMap)
 }
 
+/// The implementation of `key` by `val`'s own type (a `deftype`'s or
+/// `reify`'s method), borrowed; None for other values.
+pub(crate) unsafe fn own_implementation(val: *mut Value, key: &str) -> Option<*mut Value> {
+    type_info(val)?.implementation(key)
+}
+
+/// The implementation of `key` registered for the type named `type_name`.
+fn registered(key: &str, type_name: &str) -> Option<*mut Value> {
+    let registry = registry().read().unwrap_or_else(|e| e.into_inner());
+    registry.get(key)?.get(type_name).map(|f| f.0)
+}
+
+/// The implementation of `key` for `val`, borrowed: the value's own
+/// (reify) methods first, then the registry along the type chain, its own
+/// type's name first.
 unsafe fn find_impl(key: &str, val: *mut Value) -> Option<*mut Value> {
-    if let Some(methods) = own_methods(val) {
-        let name = Value::string(key);
-        let found = (*methods).get_entry(name);
-        clorus_release(name);
-        if found.is_some() {
-            return found;
+    if let Some(info) = type_info(val) {
+        if let Some(found) = info.implementation(key) {
+            return Some(found);
         }
     }
+    // The chain before the lock: an object's chain reads the registry.
+    let chain = type_chain(val);
     let registry = registry().read().unwrap_or_else(|e| e.into_inner());
     let by_type = registry.get(key)?;
-    type_chain(val).into_iter().find_map(|t| by_type.get(t).map(|f| f.0))
+    chain.into_iter().find_map(|t| by_type.get(t).map(|f| f.0))
+}
+
+/// The host interfaces a `deftype` or `reify` can implement, each with the
+/// method the runtime calls on it (see `interfaces`).
+const HOST_METHODS: &[(&str, &str)] = &[
+    ("IDeref", "clojure.lang.IDeref/deref"),
+    ("IPending", "clojure.lang.IPending/isRealized"),
+    ("ILookup", LOOKUP),
+    ("Counted", COUNT),
+    ("Seqable", SEQ),
+    ("Indexed", NTH),
+];
+const LOOKUP: &str = "clojure.lang.ILookup/valAt";
+const COUNT: &str = "clojure.lang.Counted/count";
+const SEQ: &str = "clojure.lang.Seqable/seq";
+const NTH: &str = "clojure.lang.Indexed/nth";
+
+impl TypeInfo {
+    /// This type's own implementation of `key`: its reify method, else the
+    /// one registered for its name. Borrowed.
+    unsafe fn implementation(&self, key: &str) -> Option<*mut Value> {
+        if let Some(methods) = methods_of(self) {
+            let name = Value::string(key);
+            let found = (*methods).get_entry(name);
+            clorus_release(name);
+            if found.is_some() {
+                return found;
+            }
+        }
+        registered(key, &self.name)
+    }
+
+    fn implements(&self, key: &str) -> bool {
+        unsafe { self.implementation(key).is_some() }
+    }
+
+    /// The host interfaces this object type implements: those it has
+    /// methods for, `Counted` with `Indexed` (which extends it), and `IFn`
+    /// when instances are callable.
+    unsafe fn interfaces(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> =
+            HOST_METHODS.iter().filter(|(_, key)| self.implements(key)).map(|(name, _)| *name).collect();
+        if out.contains(&"Indexed") && !out.contains(&"Counted") {
+            out.push("Counted");
+        }
+        if !self.invoke.is_null() {
+            out.push("IFn");
+        }
+        out
+    }
+
+    /// Call this type's implementation of the host method `key` with `args`
+    /// (the instance first).
+    unsafe fn call(&self, key: &str, args: &[*mut Value]) -> Raises<*mut Value> {
+        let method = self.implementation(key).ok_or_else(|| {
+            runtime_error(&format!("{} does not implement {key}", self.name), Value::nil())
+        })?;
+        crate::function::call(method, args)
+    }
+}
+
+/// An object's type implements the interfaces it has methods for, by
+/// calling them: `(get obj k)` is its `valAt`, `(count obj)` its `count`.
+impl ValueType for TypeInfo {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        self.implements(SEQ).then_some(self as &dyn Seqable)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        self.implements(COUNT).then_some(self as &dyn Counted)
+    }
+    fn indexed(&self) -> Option<&dyn Indexed> {
+        self.implements(NTH).then_some(self as &dyn Indexed)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        self.implements(LOOKUP).then_some(self as &dyn ILookup)
+    }
+}
+
+impl Seqable for TypeInfo {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        self.call(SEQ, &[this])
+    }
+}
+
+impl Counted for TypeInfo {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        let n = self.call(COUNT, &[this])?;
+        let count = if (*n).tag() == ValueTag::Long { Ok((*n).as_long()) } else { Err(cast_error(n, "java.lang.Number")) };
+        clorus_release(n);
+        count
+    }
+}
+
+impl Indexed for TypeInfo {
+    unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
+        let i = Value::long(index);
+        let item = self.call(NTH, &[this, i]);
+        clorus_release(i);
+        item.map(Some)
+    }
+    unsafe fn nth_or(&self, this: *mut Value, index: i64, not_found: *mut Value) -> Raises<*mut Value> {
+        let i = Value::long(index);
+        let item = self.call(NTH, &[this, i, not_found]);
+        clorus_release(i);
+        item
+    }
+}
+
+impl ILookup for TypeInfo {
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+        self.call(LOOKUP, &[this, key]).map(Some)
+    }
+    unsafe fn val_at_or(&self, this: *mut Value, key: *mut Value, not_found: *mut Value) -> Raises<*mut Value> {
+        self.call(LOOKUP, &[this, key, not_found])
+    }
 }
 
 /// Call `target`'s implementation of a host interface method (`key` such as

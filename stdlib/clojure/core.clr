@@ -359,8 +359,10 @@
 ;; sequential? - True for ordered sequence values, not maps or sets.
 ;; Vectors are sequential even though `seq?` describes the canonical list and
 ;; lazy sequence representations produced during traversal.
-(defn sequential? [x]
-  (or (vector? x) (list? x) (seq? x)))
+(defn sequential?
+  "Do x's items have an order, as a vector's, list's or seq's?"
+  [x]
+  (__clorus_instance_of "Sequential" x))
 
 (defn take-lazy [n coll]
   (lazy-seq
@@ -863,6 +865,31 @@
   "Is x a record?"
   [x]
   (__clorus_instance_of "IRecord" x))
+
+(defn counted?
+  "Does coll know its count without walking its items?"
+  [coll]
+  (__clorus_instance_of "Counted" coll))
+
+(defn indexed?
+  "Does coll have items by index (nth in constant time)?"
+  [coll]
+  (__clorus_instance_of "Indexed" coll))
+
+(defn associative?
+  "Does coll have values by key (assoc), as maps and vectors do?"
+  [coll]
+  (__clorus_instance_of "Associative" coll))
+
+(defn reversible?
+  "Can rseq walk coll backwards?"
+  [coll]
+  (__clorus_instance_of "Reversible" coll))
+
+(defn seqable?
+  "Can seq be called on x?"
+  [x]
+  (__clorus_seqable x))
 
 (defn satisfies?
   "Does x's type, or x itself, implement protocol?"
@@ -3168,7 +3195,7 @@
 (defn sorted?
   "Whether coll is a sorted map or set."
   [coll]
-  (__clorus_sorted_q coll))
+  (__clorus_instance_of "Sorted" coll))
 
 (defn rseq
   "The items of a vector or sorted collection in reverse, or nil."

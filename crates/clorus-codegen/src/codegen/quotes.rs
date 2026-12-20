@@ -81,7 +81,7 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// The symbol `name`, interned. Owned.
-    fn quoted_symbol(&mut self, name: &str) -> Result<PointerValue<'ctx>, String> {
+    pub(super) fn quoted_symbol(&mut self, name: &str) -> Result<PointerValue<'ctx>, String> {
         let text = self.builder.build_global_string_ptr(name, "quoted_symbol").unwrap();
         let symbol_fn = self.module.get_function("clorus_symbol").ok_or("clorus_symbol not declared")?;
         Ok(self

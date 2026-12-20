@@ -846,40 +846,7 @@ impl Parser {
             };
             self.advance();
 
-            // Parse method implementations for this protocol
-            let mut methods = Vec::new();
-            while matches!(self.current_token(), Token::LParen(_)) {
-                self.advance(); // consume (
-
-                // Method name
-                let method_name = match self.current_token() {
-                    Token::Symbol(s, _) => s.clone(),
-                    _ => return Err("Expected method name".to_string()),
-                };
-                self.advance();
-
-                // Parameters
-                if !matches!(self.current_token(), Token::LBracket(_)) {
-                    return Err("Method requires parameter vector".to_string());
-                }
-                self.advance(); // consume [
-
-                let mut params = Vec::new();
-                while !matches!(self.current_token(), Token::RBracket(_)) {
-                    params.push(self.parse_pattern()?);
-                }
-                self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-                // Body: any number of forms, evaluated as an implicit do.
-                let body = Box::new(self.parse_body("defrecord method")?); // consumes )
-
-                methods.push(ProtocolMethodImpl {
-                    name: method_name,
-                    params,
-                    body,
-                });
-            }
-
+            let methods = self.parse_method_impls()?;
             protocols.push((protocol_name, methods));
         }
 
@@ -953,40 +920,7 @@ impl Parser {
             };
             self.advance();
 
-            // Parse method implementations for this protocol
-            let mut methods = Vec::new();
-            while matches!(self.current_token(), Token::LParen(_)) {
-                self.advance(); // consume (
-
-                // Method name
-                let method_name = match self.current_token() {
-                    Token::Symbol(s, _) => s.clone(),
-                    _ => return Err("Expected method name".to_string()),
-                };
-                self.advance();
-
-                // Parameters
-                if !matches!(self.current_token(), Token::LBracket(_)) {
-                    return Err("Method requires parameter vector".to_string());
-                }
-                self.advance(); // consume [
-
-                let mut params = Vec::new();
-                while !matches!(self.current_token(), Token::RBracket(_)) {
-                    params.push(self.parse_pattern()?);
-                }
-                self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-                // Body: any number of forms, evaluated as an implicit do.
-                let body = Box::new(self.parse_body("deftype method")?); // consumes )
-
-                methods.push(ProtocolMethodImpl {
-                    name: method_name,
-                    params,
-                    body,
-                });
-            }
-
+            let methods = self.parse_method_impls()?;
             protocols.push((protocol_name, methods));
         }
 
@@ -1036,27 +970,20 @@ impl Parser {
             };
             self.advance();
 
-            // Parse parameter vector
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err("Protocol method requires a parameter vector [...]".to_string());
-            }
-            self.advance(); // consume [
-
-            let mut params = Vec::new();
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err("Unclosed parameter vector in protocol method".to_string());
-                }
-
-                let param = match self.current_token() {
-                    Token::Symbol(s, _) => s.clone(),
-                    _ => return Err("Protocol method parameter must be a symbol".to_string()),
+            // One parameter vector per arity, then an optional docstring:
+            // (m [this] [this x] "doc"). A signature's parameters may be any
+            // forms (destructuring patterns document them); only their count
+            // matters.
+            let mut arities = Vec::new();
+            while let Token::LBracket(_) = self.current_token() {
+                let Expr::Vector(params) = self.parse_expr()? else {
+                    return Err(format!("protocol method {method_name}: expected a parameter vector"));
                 };
-                self.advance();
-                params.push(param);
+                arities.push(params.len());
             }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+            if arities.is_empty() {
+                return Err(format!("protocol method {method_name} requires a parameter vector [...]"));
+            }
 
             // Optional docstring
             let docstring = if let Token::String(s, _) = self.current_token() {
@@ -1067,11 +994,14 @@ impl Parser {
                 None
             };
 
-            self.expect(Token::RParen(Span::dummy()))?; // consume ) for method
+            if !matches!(self.current_token(), Token::RParen(_)) {
+                return Err(format!("protocol method {method_name}: expected parameter vectors and a docstring"));
+            }
+            self.advance(); // consume ) for method
 
             methods.push(crate::ast::ProtocolMethod {
                 name: method_name,
-                params,
+                arities,
                 docstring,
             });
         }
@@ -1079,6 +1009,19 @@ impl Parser {
         self.expect(Token::RParen(Span::dummy()))?; // consume ) for defprotocol
 
         Ok(Expr::Defprotocol { name, methods })
+    }
+
+    /// The method implementations of one protocol or interface in a
+    /// `deftype`, `defrecord` or `extend-type`: each `(m [params] body...)`
+    /// or `(m ([params] body...) ...)`, read as a form and taken apart as
+    /// `extend-protocol` and `reify` take theirs.
+    fn parse_method_impls(&mut self) -> Result<Vec<ProtocolMethodImpl>, String> {
+        let mut methods = Vec::new();
+        while matches!(self.current_token(), Token::LParen(_)) {
+            let form = self.parse_expr()?;
+            methods.extend(crate::protocols::method_impls(&form)?);
+        }
+        Ok(methods)
     }
 
     fn parse_extend_type(&mut self) -> Result<Expr, String> {
@@ -1097,71 +1040,25 @@ impl Parser {
         };
         self.advance();
 
-        // Get protocol name
-        let protocol_name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("extend-type requires a protocol name".to_string()),
-        };
-        self.advance();
-
-        // Parse method implementations: (method-name [params] body...)
-        let mut methods = Vec::new();
-
+        // Each protocol, then its methods: (extend-type T P1 (m ...) P2 (n ...)).
+        let mut extensions = Vec::new();
         while !matches!(self.current_token(), Token::RParen(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed extend-type".to_string());
-            }
-
-            // Each method is a list: (method-name [params] body)
-            if !matches!(self.current_token(), Token::LParen(_)) {
-                return Err(
-                    "extend-type method must be a list (method-name [params] body)".to_string(),
-                );
-            }
-            self.advance(); // consume (
-
-            // Get method name
-            let method_name = match self.current_token() {
+            let protocol_name = match self.current_token() {
                 Token::Symbol(s, _) => s.clone(),
-                _ => return Err("Method name must be a symbol".to_string()),
+                _ if extensions.is_empty() => return Err("extend-type requires a protocol name".to_string()),
+                _ => return Err("extend-type method must be a list (method-name [params] body)".to_string()),
             };
             self.advance();
-
-            // Parse parameter vector with destructuring support
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err("Method requires a parameter vector [...]".to_string());
-            }
-            self.advance(); // consume [
-
-            let mut params = Vec::new();
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err("Unclosed parameter vector in method".to_string());
-                }
-
-                // Use parse_pattern to support destructuring
-                params.push(self.parse_pattern()?);
-            }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-            // Body: any number of forms, evaluated as an implicit do.
-            let body = self.parse_body("extend-type method")?; // consumes )
-
-            methods.push(crate::ast::ProtocolMethodImpl {
-                name: method_name,
-                params,
-                body: Box::new(body),
-            });
+            let methods = self.parse_method_impls()?;
+            extensions.push(Expr::ExtendType { type_name: type_name.clone(), protocol_name, methods });
+        }
+        if extensions.is_empty() {
+            return Err("extend-type requires a protocol name".to_string());
         }
 
         self.expect(Token::RParen(Span::dummy()))?; // consume ) for extend-type
 
-        Ok(Expr::ExtendType {
-            type_name,
-            protocol_name,
-            methods,
-        })
+        Ok(if extensions.len() == 1 { extensions.pop().expect("one extension") } else { Expr::Do { exprs: extensions } })
     }
 
     fn parse_defmulti(&mut self) -> Result<Expr, String> {

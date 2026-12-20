@@ -48,12 +48,6 @@ pub extern "C" fn clorus_sorted_compare(coll: *mut Value, a: *mut Value, b: *mut
     }
 }
 
-/// `(sorted? coll)`.
-#[no_mangle]
-pub extern "C" fn clorus_sorted_q(coll: *mut Value) -> *mut Value {
-    Value::boolean(unsafe { sorted_map_of(coll) }.is_some())
-}
-
 /// The seq of a sorted collection's entries (map entries, or a set's
 /// elements) in key order or reverse, from `from` on when it is given (as
 /// a one-element vector, so that nil can be a key); nil when there are

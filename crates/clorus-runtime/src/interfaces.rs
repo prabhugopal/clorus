@@ -44,14 +44,23 @@ pub(crate) trait Counted {
 
 /// Has items by index: `(nth x i)`.
 pub(crate) trait Indexed {
-    /// The item at `index`, or None when there is none.
+    /// The item at `index` (any index, negative too), or None when there is
+    /// none.
     unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>>;
+    /// `(nth this index not-found)`, owned.
+    unsafe fn nth_or(&self, this: *mut Value, index: i64, not_found: *mut Value) -> Raises<*mut Value> {
+        Ok(self.nth(this, index)?.unwrap_or_else(|| retained(not_found)))
+    }
 }
 
 /// Has values by key: `(get x k)`.
 pub(crate) trait ILookup {
     /// The value at `key`, or None when there is none.
     unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>>;
+    /// `(get this key not-found)`, owned.
+    unsafe fn val_at_or(&self, this: *mut Value, key: *mut Value, not_found: *mut Value) -> Raises<*mut Value> {
+        Ok(self.val_at(this, key)?.unwrap_or_else(|| retained(not_found)))
+    }
 }
 
 /// Says whether it has a key: `(contains? x k)`.
@@ -119,8 +128,9 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::List => &crate::list::LIST,
         ValueTag::Vector => &crate::vector::VECTOR,
         ValueTag::VectorSeq => &crate::vector_seq::VECTOR_SEQ,
-        // A deftype or reify object is a map inside, but not a collection.
-        ValueTag::HashMap if crate::map::is_object(val) => &Opaque,
+        // A deftype or reify object is a map inside, but not a collection:
+        // its type implements the interfaces it has methods for.
+        ValueTag::HashMap if crate::map::is_object(val) => crate::protocols::type_info(val).expect("an object's type"),
         ValueTag::HashMap => &crate::map::MAP,
         ValueTag::HashSet => &crate::set::SET,
         ValueTag::String => &crate::string::STRING,
@@ -242,7 +252,7 @@ pub(crate) unsafe fn nth(x: *mut Value, index: i64) -> Raises<Option<*mut Value>
         return Ok(None);
     }
     if let Some(i) = type_of(x).indexed() {
-        return if index < 0 { Ok(None) } else { i.nth(x, index) };
+        return i.nth(x, index);
     }
     if !type_of(x).sequential() {
         return Err(nth_not_supported(x));
@@ -269,6 +279,24 @@ pub(crate) unsafe fn nth(x: *mut Value, index: i64) -> Raises<Option<*mut Value>
         }
         s = step(s)?;
         position += 1;
+    }
+}
+
+/// `(nth x index not-found)`, owned: the item, or `not-found` when there
+/// is none.
+pub(crate) unsafe fn nth_or(x: *mut Value, index: i64, not_found: *mut Value) -> Raises<*mut Value> {
+    match type_of(x).indexed() {
+        Some(i) if !is_nil(x) => i.nth_or(x, index, not_found),
+        _ => Ok(nth(x, index)?.unwrap_or_else(|| retained(not_found))),
+    }
+}
+
+/// `(get x key not-found)`, owned: the value at `key`, or `not-found` when
+/// there is none, also for values that have no keys.
+pub(crate) unsafe fn get_or(x: *mut Value, key: *mut Value, not_found: *mut Value) -> Raises<*mut Value> {
+    match type_of(x).lookup() {
+        Some(l) if !is_nil(x) => l.val_at_or(x, key, not_found),
+        _ => Ok(retained(not_found)),
     }
 }
 

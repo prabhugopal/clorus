@@ -57,6 +57,10 @@ impl Drop for SeqNode {
 #[no_mangle]
 pub extern "C" fn clorus_seq_cons(head: *mut Value, tail: *mut Value) -> *mut Value {
     unsafe {
+        // Onto nil, a one-item list, as Clojure's `cons`.
+        if crate::interfaces::is_nil(tail) {
+            return crate::interfaces::list_seq(&[head]);
+        }
         // A seq (a lazy one too) is kept as it is, so a lazy tail stays
         // unrealized; anything else seqable becomes its seq, as Clojure's
         // `cons` does.

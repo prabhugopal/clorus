@@ -1,0 +1,232 @@
+;; deftype and reify implementing Clojure's interfaces: ILookup (get and
+;; keyword lookup), Counted, Seqable, Indexed and IFn (with applyTo), as
+;; Clojure 1.12's; the predicates that ask for those interfaces (counted?,
+;; seqable?, indexed?, associative?, sequential?, coll?, ifn?, reversible?);
+;; classes named with their package (java.lang.String, clojure.lang.Counted);
+;; and methods of several arities in defprotocol, deftype, reify and
+;; extend-type. Every expected value is what Clojure printed for the same
+;; expression; this file runs unchanged on Clojure.
+(ns tests.language.test-deftype-interfaces)
+
+(defrecord R [a])
+(deftype Bag [m]
+  clojure.lang.ILookup
+  (valAt [this k] (get m k))
+  (valAt [this k nf] (get m k nf))
+  clojure.lang.Counted
+  (count [this] (count m))
+  clojure.lang.Seqable
+  (seq [this] (seq (keys m))))
+(deftype Row [v]
+  clojure.lang.Indexed
+  (nth [this i] (nth v i))
+  (nth [this i nf] (nth v i nf))
+  clojure.lang.Counted
+  (count [this] (count v)))
+(deftype F [n]
+  clojure.lang.IFn
+  (invoke [this x] (+ n x))
+  (invoke [this x y] (+ n x y))
+  (applyTo [this args] (apply + n args)))
+(deftype Plain [x])
+
+(defprotocol Arity (m [this] [this x]))
+(defprotocol Named2 (nm [this]))
+(deftype Two [] Arity (m [this] :one) (m [this x] [:two x]))
+(extend-type java.lang.String Arity (m ([this] :s1) ([this x] [:s2 x])))
+(extend-type tests.language.test_deftype_interfaces.Plain Arity (m ([this] [:plain (.-x this)]) ([this y] [:plain y])))
+;; One extend-type, several protocols.
+(extend-type Long
+  Arity (m ([this] :l1) ([this x] [:l2 x]))
+  Named2 (nm [this] :long))
+
+(def b (Bag. {:a 1 :b 2}))
+(def r (Row. [10 20 30]))
+(def rf (reify clojure.lang.ILookup (valAt [_ k] [:got k]) (valAt [_ k nf] nf)))
+(def two-reify (reify Arity (m [this] :r1) (m [this x] [:r2 x])))
+
+(def predicates [counted? seqable? indexed? associative? sequential? coll? ifn? reversible?])
+
+;; (counted? (range 3)) is true in Clojure, whose range is a counted type;
+;; Clorus' range is a lazy seq (docs/CORE_COVERAGE.md).
+(def cases
+  (concat
+   [["kw" #(:a b)]
+    ["kw nf" #(:z b :nf)]
+    ["get" #(get b :b)]
+    ["get nf" #(get b :z 9)]
+    ["count" #(count b)]
+    ["seq" #(sort (seq b))]
+    ["first" #(first (sort (seq b)))]
+    ["map" #(sort (map name b))]
+    ["into" #(sort (into [] b))]
+    ["empty?" #(empty? b)]
+    ["nth" #(nth r 1)]
+    ["nth nf" #(nth r 9 :nf)]
+    ["nth oob" #(nth r 9)]
+    ["count row" #(count r)]
+    ["get row" #(get r 1)]
+    ["seq row" #(seq r)]
+    ["contains? bag" #(contains? b :a)]
+    ["reify kw" #(:x rf)]
+    ["reify get nf" #(get rf :x 5)]
+    ["fn 1" #((F. 1) 2)]
+    ["fn 2" #((F. 1) 2 3)]
+    ["apply" #(apply (F. 1) [2 3 4])]
+    ["map fn" #(map (F. 10) [1 2])]
+    ["ifn?" #(ifn? (F. 1))]
+    ["fn?" #(fn? (F. 1))]
+    ["counted?" #(counted? b)]
+    ["seqable?" #(seqable? b)]
+    ["coll?" #(coll? b)]
+    ["sequential?" #(sequential? r)]]
+   [["pred nil" #(mapv (fn [p] (p nil)) predicates)]
+    ["pred str" #(mapv (fn [p] (p "ab")) predicates)]
+    ["pred long" #(mapv (fn [p] (p 1)) predicates)]
+    ["pred vec" #(mapv (fn [p] (p [1])) predicates)]
+    ["pred list" #(mapv (fn [p] (p '(1))) predicates)]
+    ["pred empty-list" #(mapv (fn [p] (p ())) predicates)]
+    ["pred map" #(mapv (fn [p] (p {:a 1})) predicates)]
+    ["pred set" #(mapv (fn [p] (p #{1})) predicates)]
+    ["pred lazy" #(mapv (fn [p] (p (map inc [1]))) predicates)]
+    ["pred cons" #(mapv (fn [p] (p (cons 1 nil))) predicates)]
+    ["pred vecseq" #(mapv (fn [p] (p (seq [1 2]))) predicates)]
+    ["pred sorted-map" #(mapv (fn [p] (p (sorted-map 1 2))) predicates)]
+    ["pred sorted-set" #(mapv (fn [p] (p (sorted-set 1))) predicates)]
+    ["pred transient" #(mapv (fn [p] (p (transient []))) predicates)]
+    ["pred record" #(mapv (fn [p] (p (->R 1))) predicates)]
+    ["pred bag" #(mapv (fn [p] (p (Bag. {}))) predicates)]
+    ["pred row" #(mapv (fn [p] (p (Row. []))) predicates)]
+    ["pred plain" #(mapv (fn [p] (p (Plain. 1))) predicates)]
+    ["pred fn" #(mapv (fn [p] (p (fn []))) predicates)]
+    ["pred kw" #(mapv (fn [p] (p :k)) predicates)]
+    ["pred entry" #(mapv (fn [p] (p (first {:a 1}))) predicates)]
+    ["pred subvec" #(mapv (fn [p] (p (subvec [1 2] 1))) predicates)]
+    ["pred atom" #(mapv (fn [p] (p (atom 1))) predicates)]]
+   [["deftype arity 1" #(m (Two.))]
+    ["deftype arity 2" #(m (Two.) 5)]
+    ["string arity 1" #(m "a")]
+    ["string arity 2" #(m "a" 5)]
+    ["dotted type 1" #(m (Plain. 7))]
+    ["dotted type 2" #(m (Plain. 7) 8)]
+    ["reify arity 1" #(m two-reify)]
+    ["reify arity 2" #(m two-reify 5)]
+    ["instance? java.lang.String" #(instance? java.lang.String "a")]
+    ["instance? Counted" #(instance? clojure.lang.Counted [1])]
+    ["instance? Counted list" #(instance? clojure.lang.Counted '(1))]
+    ["instance? IDeref delay" #(instance? clojure.lang.IDeref (delay 1))]
+    ["instance? IPending delay" #(instance? clojure.lang.IPending (delay 1))]
+    ["instance? IPending volatile" #(instance? clojure.lang.IPending (volatile! 1))]
+    ["instance? Sorted" #(instance? clojure.lang.Sorted (sorted-map))]
+    ["String equals" #(= String java.lang.String)]
+    ["instance? user type" #(instance? tests.language.test_deftype_interfaces.Plain (Plain. 1))]
+    ["coll? lazy" #(coll? (map inc [1]))]
+    ["coll? nil" #(coll? nil)]
+    ["coll? str" #(coll? "a")]
+    ["coll? record" #(coll? (->Plain 1))]
+    ["ifn? transient" #(ifn? (transient {}))]
+    ["ifn? record" #(ifn? (Plain. 1))]
+    ["cons nil" #(counted? (cons 1 nil))]
+    ["cons nil val" #(cons 1 nil)]
+    ["cons vec" #(counted? (cons 1 [2]))]
+    ["sequential? vec" #(sequential? [1])]
+    ["sequential? map" #(sequential? {})]
+    ["sequential? lazy" #(sequential? (map inc []))]
+    ["sorted? set" #(sorted? (sorted-set))]
+    ["sorted? map" #(sorted? {})]
+    ["extend-type several 1" #(m 5)]
+    ["extend-type several 2" #(nm 5)]]))
+
+(def expected
+  {"kw" "1"
+   "kw nf" ":nf"
+   "get" "2"
+   "get nf" "9"
+   "count" "2"
+   "seq" "(:a :b)"
+   "first" ":a"
+   "map" "(\"a\" \"b\")"
+   "into" "(:a :b)"
+   "empty?" "false"
+   "nth" "20"
+   "nth nf" ":nf"
+   "nth oob" "ERR "
+   "count row" "3"
+   "get row" "nil"
+   "seq row" "ERR Don't know how to create ISeq from: tests.language.test_deftype_interfaces.Row"
+   "contains? bag" "ERR contains? not supported on type: tests.language.test_deftype_interfaces.Bag"
+   "reify kw" "[:got :x]"
+   "reify get nf" "5"
+   "fn 1" "3"
+   "fn 2" "6"
+   "apply" "10"
+   "map fn" "(11 12)"
+   "ifn?" "true"
+   "fn?" "false"
+   "counted?" "true"
+   "seqable?" "true"
+   "coll?" "false"
+   "sequential?" "false"
+   "pred nil" "[false true false false false false false false]"
+   "pred str" "[false true false false false false false false]"
+   "pred long" "[false false false false false false false false]"
+   "pred vec" "[true true true true true true true true]"
+   "pred list" "[true true false false true true false false]"
+   "pred empty-list" "[true true false false true true false false]"
+   "pred map" "[true true false true false true true false]"
+   "pred set" "[true true false false false true true false]"
+   "pred lazy" "[false true false false true true false false]"
+   "pred cons" "[true true false false true true false false]"
+   "pred vecseq" "[true true false false true true false false]"
+   "pred sorted-map" "[true true false true false true true true]"
+   "pred sorted-set" "[true true false false false true true true]"
+   "pred transient" "[true false true false false false true false]"
+   "pred record" "[true true false true false true false false]"
+   "pred bag" "[true true false false false false false false]"
+   "pred row" "[true false true false false false false false]"
+   "pred plain" "[false false false false false false false false]"
+   "pred fn" "[false false false false false false true false]"
+   "pred kw" "[false false false false false false true false]"
+   "pred entry" "[true true true true true true true true]"
+   "pred subvec" "[true true true true true true true true]"
+   "pred atom" "[false false false false false false false false]"
+   "deftype arity 1" ":one"
+   "deftype arity 2" "[:two 5]"
+   "string arity 1" ":s1"
+   "string arity 2" "[:s2 5]"
+   "dotted type 1" "[:plain 7]"
+   "dotted type 2" "[:plain 8]"
+   "reify arity 1" ":r1"
+   "reify arity 2" "[:r2 5]"
+   "instance? java.lang.String" "true"
+   "instance? Counted" "true"
+   "instance? Counted list" "true"
+   "instance? IDeref delay" "true"
+   "instance? IPending delay" "true"
+   "instance? IPending volatile" "false"
+   "instance? Sorted" "true"
+   "String equals" "true"
+   "instance? user type" "true"
+   "coll? lazy" "true"
+   "coll? nil" "false"
+   "coll? str" "false"
+   "coll? record" "false"
+   "ifn? transient" "true"
+   "ifn? record" "false"
+   "cons nil" "true"
+   "cons nil val" "(1)"
+   "cons vec" "false"
+   "sequential? vec" "true"
+   "sequential? map" "false"
+   "sequential? lazy" "true"
+   "sorted? set" "true"
+   "sorted? map" "false"
+   "extend-type several 1" ":l1"
+   "extend-type several 2" ":long"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (ex-message e))))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

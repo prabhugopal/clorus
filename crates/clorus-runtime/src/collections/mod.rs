@@ -61,11 +61,8 @@ pub extern "C" fn clorus_get(coll: *mut Value, key: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_get_or(coll: *mut Value, key: *mut Value, not_found: *mut Value) -> *mut Value {
     unsafe {
-        match interfaces::get(coll, key) {
-            Ok(Some(val)) => val,
-            Ok(None) => interfaces::retained(if not_found.is_null() { Value::nil() } else { not_found }),
-            Err(exception) => exception,
-        }
+        let not_found = if not_found.is_null() { Value::nil() } else { not_found };
+        raised(interfaces::get_or(coll, key, not_found))
     }
 }
 
@@ -103,11 +100,7 @@ pub extern "C" fn clorus_nth_value(coll: *mut Value, index: *mut Value) -> *mut 
 #[no_mangle]
 pub extern "C" fn clorus_nth_or(coll: *mut Value, index: *mut Value, not_found: *mut Value) -> *mut Value {
     unsafe {
-        match nth_index(index).and_then(|i| interfaces::nth(coll, i)) {
-            Ok(Some(item)) => item,
-            Ok(None) => interfaces::retained(not_found),
-            Err(exception) => exception,
-        }
+        raised(nth_index(index).and_then(|i| interfaces::nth_or(coll, i, not_found)))
     }
 }
 
@@ -115,6 +108,12 @@ pub extern "C" fn clorus_nth_or(coll: *mut Value, index: *mut Value, not_found: 
 /// vector, say), or nil past its end.
 pub(crate) fn clorus_nth(coll: *mut Value, index: i64) -> *mut Value {
     unsafe { found(interfaces::nth(coll, index)) }
+}
+
+/// `(seqable? x)`: can `seq` be called on `x`?
+#[no_mangle]
+pub extern "C" fn clorus_seqable(x: *mut Value) -> *mut Value {
+    Value::boolean(unsafe { interfaces::type_of(x).seqable().is_some() })
 }
 
 /// `(seq coll)`.

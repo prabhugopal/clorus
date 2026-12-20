@@ -141,15 +141,7 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<i64, *mut V
 /// boolean means "a before b", and when false, `(f b a)` decides between
 /// after and equal. Borrows all three.
 pub(crate) unsafe fn compare_with(f: *mut Value, a: *mut Value, b: *mut Value) -> Result<i64, *mut Value> {
-    let call = |x: *mut Value, y: *mut Value| -> Result<*mut Value, *mut Value> {
-        let args = [x, y];
-        let result = crate::function::clorus_function_call(f, args.as_ptr(), 2);
-        if tag_of(result) == ValueTag::Exception {
-            Err(result)
-        } else {
-            Ok(result)
-        }
-    };
+    let call = |x: *mut Value, y: *mut Value| crate::function::call(f, &[x, y]);
     let result = call(a, b)?;
     let order = match tag_of(result) {
         ValueTag::Long => Ok((*result).as_long()),

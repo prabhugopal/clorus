@@ -44,6 +44,17 @@ impl Drop for Transient {
 
 impl Transient {
     /// Java's class of the transient, as Clojure names it.
+    /// The interfaces this transient implements, as Clojure's: every
+    /// transient is counted and callable; a vector's has items by index, a
+    /// map's values by key.
+    pub(crate) fn interfaces(&self) -> &'static [&'static str] {
+        match self.kind {
+            Kind::Vector => &["Counted", "Indexed", "IFn"],
+            Kind::Map => &["Counted", "ILookup", "IFn"],
+            Kind::Set => &["Counted", "IFn"],
+        }
+    }
+
     pub(crate) fn class_name(&self) -> &'static str {
         match self.kind {
             Kind::Vector => "clojure.lang.PersistentVector$TransientVector",

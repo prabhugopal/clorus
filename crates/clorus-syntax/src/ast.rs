@@ -349,7 +349,9 @@ pub struct CatchClause {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProtocolMethod {
     pub name: String,              // Method name, e.g., "draw"
-    pub params: Vec<String>,       // Parameter names (first is always 'this')
+    /// The parameter count of each arity declared, `this` included:
+    /// `(m [this] [this x])` is `[1, 2]`.
+    pub arities: Vec<usize>,
     pub docstring: Option<String>, // Optional documentation
 }
 

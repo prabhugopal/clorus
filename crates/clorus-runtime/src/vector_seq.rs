@@ -130,7 +130,7 @@ impl Counted for VectorSeqType {
 impl Indexed for VectorSeqType {
     unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
         let c = cursor(this);
-        Ok((index < c.count() as i64).then(|| c.nth(index as u64)))
+        Ok((0..c.count() as i64).contains(&index).then(|| c.nth(index as u64)))
     }
 }
 
