@@ -14,6 +14,10 @@ pub enum Expr {
     /// A regex literal, `#"pattern"`: a pattern, compiled where it is read
     /// as Clojure's reader does, and itself as quoted data.
     Regex(String),
+    /// A literal of a default data reader, `#uuid "…"` or `#inst "…"`: its
+    /// text, checked when read, is read into the value where it is
+    /// evaluated, and the literal is itself as quoted data.
+    Tagged { tag: String, text: String },
 
     /// Characters: \a, \newline, \u03bb
     Char(char),
@@ -289,6 +293,8 @@ pub enum Expr {
     /// Methods are abstract - only signatures, no implementations
     Defprotocol {
         name: String,                      // Protocol name, e.g., "Drawable"
+        /// The protocol's docstring, its var's `:doc`.
+        doc: Option<String>,
         methods: Vec<ProtocolMethod>,      // Method signatures
     },
 
@@ -481,6 +487,7 @@ impl Expr {
                 | Expr::Double(_)
                 | Expr::String(_)
                 | Expr::Regex(_)
+                | Expr::Tagged { .. }
                 | Expr::Char(_)
                 | Expr::Symbol(_)
                 | Expr::Keyword(_)
@@ -503,6 +510,7 @@ impl Expr {
             | Expr::Double(_)
             | Expr::String(_)
             | Expr::Regex(_)
+            | Expr::Tagged { .. }
             | Expr::Char(_)
             | Expr::Symbol(_)
             | Expr::Keyword(_)

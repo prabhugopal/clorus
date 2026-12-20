@@ -127,15 +127,16 @@ fn method_key(protocol: &str, method: &str) -> Expr {
 
 /// `(defprotocol P (m [this x]) ...)`: `P` is a value naming the protocol
 /// by its namespace (`{:__protocol__ "geo/P"}`), so protocols of the same
-/// name in different namespaces stay distinct.
-pub fn defprotocol(name: &str, methods: &[ProtocolMethod]) -> Expr {
+/// name in different namespaces stay distinct; its docstring is the var's
+/// `:doc`.
+pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod]) -> Expr {
     let mut forms = vec![Expr::Def {
         name: name.to_string(),
         value: Box::new(Expr::Map(vec![(
             Expr::Keyword(PROTOCOL_KEY.to_string()),
             call(NS_QUALIFIED, vec![Expr::String(name.to_string())]),
         )])),
-        metadata: None,
+        metadata: doc.map(|doc| vec![(Expr::Keyword("doc".to_string()), Expr::String(doc.to_string()))]),
     }];
     for method in methods {
         // One arity per declared signature, each dispatching on its first

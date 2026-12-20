@@ -153,6 +153,7 @@ fn pattern_or_data(form: &Expr) -> Option<String> {
         Expr::Double(d) => d.to_string(),
         Expr::String(s) => format!("{s:?}"),
         Expr::Regex(s) => format!("#\"{s}\""),
+        Expr::Tagged { tag, text } => format!("#{tag} {text:?}"),
         Expr::Keyword(k) => format!(":{k}"),
         Expr::Symbol(s) => s.clone(),
         Expr::Nil => "nil".to_string(),
@@ -359,6 +360,7 @@ pub fn lower(expr: Expr) -> Expr {
         | Expr::Double(_)
         | Expr::String(_)
         | Expr::Regex(_)
+        | Expr::Tagged { .. }
         | Expr::Char(_)
         | Expr::Symbol(_)
         | Expr::Keyword(_)
@@ -454,7 +456,7 @@ pub fn lower(expr: Expr) -> Expr {
             Expr::FnMulti { arities: arities.into_iter().map(lower_arity).collect() }
         }
         // Protocols become plain definitions and runtime calls.
-        Expr::Defprotocol { name, methods } => lower(protocols::defprotocol(&name, &methods)),
+        Expr::Defprotocol { name, doc, methods } => lower(protocols::defprotocol(&name, doc.as_deref(), &methods)),
         Expr::Defrecord { name, fields, field_hints, protocols: impls } => Expr::Do {
             exprs: lower_all(protocols::define_type(protocols::TypeKind::Record, &name, &fields, &field_hints, &impls)),
         },

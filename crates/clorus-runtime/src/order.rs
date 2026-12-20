@@ -108,6 +108,10 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<i64, *mut V
         ValueTag::Char => cast("java.lang.Character"),
         ValueTag::Bool if bt == ValueTag::Bool => Ok(sign((*a).as_bool().partial_cmp(&(*b).as_bool()))),
         ValueTag::Bool => cast("java.lang.Boolean"),
+        ValueTag::Uuid if bt == ValueTag::Uuid => Ok(crate::instant::compare_uuids((*a).as_uuid(), (*b).as_uuid())),
+        ValueTag::Uuid => cast("java.util.UUID"),
+        ValueTag::Inst if bt == ValueTag::Inst => Ok(sign((*a).as_inst().partial_cmp(&(*b).as_inst()))),
+        ValueTag::Inst => cast("java.util.Date"),
         ValueTag::Vector if crate::protocols::type_info(a).is_none() => {
             if bt != ValueTag::Vector {
                 return cast("clojure.lang.IPersistentVector");

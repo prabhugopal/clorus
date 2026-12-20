@@ -832,7 +832,7 @@ impl<'ctx> CodeGen<'ctx> {
         match value.as_ref() {
             Expr::Bool(on) => Some(*on),
             Expr::Nil => Some(false),
-            Expr::Keyword(_) | Expr::Long(_) | Expr::Double(_) | Expr::String(_) | Expr::Regex(_) => Some(true),
+            Expr::Keyword(_) | Expr::Long(_) | Expr::Double(_) | Expr::String(_) | Expr::Regex(_) | Expr::Tagged { .. } => Some(true),
             _ => None,
         }
     }

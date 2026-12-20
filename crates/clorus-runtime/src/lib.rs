@@ -35,6 +35,7 @@ pub mod namespace;  // Namespaces at run time: resolve, ns-publics, *ns*
 pub mod format;  // format, as Java's Formatter
 pub mod error;  // errors' kinds and messages, and what a catch catches
 pub mod forms;  // reader forms as values and back: macros, read-string
+pub mod instant; // UUIDs and instants: #uuid, #inst, random-uuid, inst-ms
 pub mod read;   // read-string and clojure.edn
 pub mod eval;   // eval and load-string: the compiler, when the program has it
 pub mod diagnostic;  // errors as shown: message, place, source, notes, help

@@ -9,6 +9,7 @@
 //! for syntax highlighting, linting, or other tooling.
 
 pub mod ast;
+pub mod data_readers;
 pub mod lexer;
 pub mod parser;
 pub mod pos;

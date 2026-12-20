@@ -67,6 +67,8 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Writer => "writer",
         ValueTag::Transient => "transient",
         ValueTag::Array => "array",
+        ValueTag::Uuid => "uuid",
+        ValueTag::Inst => "inst",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
         ValueTag::VectorSeq => "seq",
@@ -181,6 +183,11 @@ pub enum ValueTag {
     Transient = 29,
     /// A Java-style array: primitive elements unboxed (see crate::array).
     Array = 30,
+    /// A UUID, its 128 bits (see crate::instant).
+    Uuid = 31,
+    /// An instant, milliseconds since the epoch, as `#inst` reads it (see
+    /// crate::instant).
+    Inst = 32,
 }
 
 /// Header for all heap-allocated values
@@ -512,6 +519,28 @@ impl Value {
     }
 
     /// Create a value wrapping a heap pointer
+    /// An instant: `millis` since the epoch, held inline.
+    pub fn inst(millis: i64) -> *mut Self {
+        let out = Box::into_raw(Box::new(Value { header: Header::new(ValueTag::Inst), data: ValueData { long: millis } }));
+        crate::rc_debug::on_alloc(out, ValueTag::Inst);
+        out
+    }
+
+    /// The milliseconds of an instant (caller ensures the tag is Inst).
+    pub unsafe fn as_inst(&self) -> i64 {
+        self.data.long
+    }
+
+    /// A UUID of `bits`.
+    pub fn uuid(bits: u128) -> *mut Self {
+        Self::from_ptr(ValueTag::Uuid, Box::into_raw(Box::new(bits)) as *mut u8)
+    }
+
+    /// The bits of a UUID (caller ensures the tag is Uuid).
+    pub unsafe fn as_uuid(&self) -> u128 {
+        *(self.data.ptr as *const u128)
+    }
+
     pub fn from_ptr(tag: ValueTag, ptr: *mut u8) -> *mut Self {
         let val = Box::new(Value {
             header: Header::new(tag),
@@ -1038,7 +1067,7 @@ unsafe fn deallocate_value(val: *mut Value) {
     crate::trace::forget(val);
 
     match (*val).header.tag() {
-        ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Nil | ValueTag::Char => {
+        ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Nil | ValueTag::Char | ValueTag::Inst => {
             // Just free the Value itself
             drop(Box::from_raw(val));
         }
@@ -1213,6 +1242,10 @@ unsafe fn deallocate_value(val: *mut Value) {
         }
         ValueTag::Regex => {
             crate::regex::release_pattern((*val).as_ptr() as *mut crate::regex::Pattern);
+            drop(Box::from_raw(val));
+        }
+        ValueTag::Uuid => {
+            drop(Box::from_raw((*val).as_ptr() as *mut u128));
             drop(Box::from_raw(val));
         }
         ValueTag::Deferred => {
@@ -1648,6 +1681,10 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex
             | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
             | ValueTag::Array => (*left).as_ptr() == (*right).as_ptr(),
+
+            // As Java's UUID and Date: by value.
+            ValueTag::Uuid => (*left).as_uuid() == (*right).as_uuid(),
+            ValueTag::Inst => (*left).as_inst() == (*right).as_inst(),
         }
     }
 }

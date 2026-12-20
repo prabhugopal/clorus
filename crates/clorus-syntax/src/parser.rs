@@ -781,6 +781,18 @@ impl Parser {
         };
         self.advance();
 
+        // (defprotocol name docstring? & opts+sigs), as Clojure's.
+        let doc = if let Token::String(s, _) = self.current_token() {
+            let doc = s.clone();
+            self.advance();
+            Some(doc)
+        } else {
+            None
+        };
+        if let Token::Keyword(option, _) = self.current_token() {
+            return Err(format!("defprotocol {name}: the option :{option} is not supported"));
+        }
+
         // Parse method signatures: (method-name [params] "optional docstring")
         let mut methods = Vec::new();
 
@@ -840,7 +852,7 @@ impl Parser {
 
         self.expect(Token::RParen(Span::dummy()))?; // consume ) for defprotocol
 
-        Ok(Expr::Defprotocol { name, methods })
+        Ok(Expr::Defprotocol { name, doc, methods })
     }
 
     /// The method implementations of one protocol or interface in a
@@ -2398,6 +2410,7 @@ impl Parser {
             | Expr::Double(_)
             | Expr::String(_)
             | Expr::Regex(_)
+            | Expr::Tagged { .. }
             | Expr::Char(_)
             | Expr::Keyword(_)
             | Expr::Bool(_)
@@ -2642,8 +2655,21 @@ impl Parser {
     }
 
     /// A tagged literal `#tag form`, as Clojure's default data readers.
+    /// `#tag form` in code: a default data reader's literal (`#uuid
+    /// "…"`, `#inst "…"`), its text checked now; any other tag has no
+    /// reader function.
     fn tagged_literal(tag: &str, form: Expr) -> Result<Expr, String> {
-        Err(format!("No reader function for tag {tag} ({form:?})"))
+        if !crate::data_readers::DEFAULT_TAGS.contains(&tag) {
+            return Err(format!("No reader function for tag {tag}"));
+        }
+        let Expr::String(text) = form else {
+            return Err(format!("{tag} literal expects a string as its representation."));
+        };
+        match tag {
+            "uuid" => crate::data_readers::uuid(&text).map(drop)?,
+            _ => crate::data_readers::instant(&text).map(drop)?,
+        }
+        Ok(Expr::Tagged { tag: tag.to_string(), text })
     }
 }
 

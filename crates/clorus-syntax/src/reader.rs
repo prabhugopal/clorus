@@ -531,7 +531,7 @@ impl<'r> Reader<'r> {
                 let form = self.read()?;
                 if self.unselected > 0 {
                     Form::Nil
-                } else if self.options.tagged_literals {
+                } else if self.options.tagged_literals || crate::data_readers::DEFAULT_TAGS.contains(&tag.as_str()) {
                     Form::Tagged { tag, form: Box::new(form) }
                 } else {
                     return Err(format!("No reader function for tag {tag}"));

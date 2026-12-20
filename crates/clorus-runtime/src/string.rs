@@ -120,6 +120,9 @@ pub(crate) unsafe fn value_to_rust_string(val: *mut Value) -> String {
         ValueTag::Nil => String::new(),
         ValueTag::String => (*val).as_string().to_string(),
         ValueTag::Char => (*val).as_char().to_string(),
+        // Java's toString: a UUID's text, a Date in the local time zone.
+        ValueTag::Uuid => crate::instant::literal(val).expect("a UUID").1,
+        ValueTag::Inst => crate::instant::instant_string((*val).as_inst()),
         // A bare double is written as Java's toString ("Infinity", "NaN").
         ValueTag::Double => format_double((*val).as_double()),
         // A namespace's toString is its name.
@@ -600,6 +603,10 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
         ValueTag::Regex => {
             let pattern = (*val).as_ptr() as *const crate::regex::Pattern;
             format!("#\"{}\"", (*pattern).source)
+        }
+        ValueTag::Uuid | ValueTag::Inst => {
+            let (tag, text) = crate::instant::literal(val).expect("a UUID or an instant");
+            format!("#{tag} \"{text}\"")
         }
         ValueTag::Socket => {
             let handle = (*val).as_ptr() as *const crate::net::SocketHandle;

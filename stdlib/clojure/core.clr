@@ -2060,6 +2060,117 @@
 (defn symbol? [x]
   (__clorus_is_symbol x))
 
+;; Identity: keywords and symbols, plain or qualified by a namespace.
+
+(defn ident?
+  "Is x a keyword or a symbol?"
+  [x]
+  (or (keyword? x) (symbol? x)))
+
+(defn simple-ident?
+  "Is x a keyword or a symbol without a namespace?"
+  [x]
+  (and (ident? x) (nil? (namespace x))))
+
+(defn qualified-ident?
+  "Is x a keyword or a symbol with a namespace?"
+  [x]
+  (boolean (and (ident? x) (namespace x) true)))
+
+(defn simple-symbol?
+  "Is x a symbol without a namespace?"
+  [x]
+  (and (symbol? x) (nil? (namespace x))))
+
+(defn qualified-symbol?
+  "Is x a symbol with a namespace?"
+  [x]
+  (boolean (and (symbol? x) (namespace x) true)))
+
+(defn simple-keyword?
+  "Is x a keyword without a namespace?"
+  [x]
+  (and (keyword? x) (nil? (namespace x))))
+
+(defn qualified-keyword?
+  "Is x a keyword with a namespace?"
+  [x]
+  (boolean (and (keyword? x) (namespace x) true)))
+
+;; UUIDs and instants, the values of the default data readers #uuid and #inst.
+
+(defn uuid?
+  "Is x a UUID?"
+  [x]
+  (__clorus_uuid_p x))
+
+(defn uri?
+  "Is x a URI? (Clorus has no URI type yet, so nothing is.)"
+  [x]
+  (instance? java.net.URI x))
+
+(defn random-uuid
+  "A random (version 4) UUID."
+  []
+  (__clorus_random_uuid))
+
+(defn parse-uuid
+  "The UUID the string s names, read as #uuid reads it; nil when it names
+  none."
+  [s]
+  (try (__clorus_read_uuid s) (catch IllegalArgumentException _ nil)))
+
+(defprotocol Inst
+  "A point in time, as milliseconds since 1970-01-01T00:00Z."
+  (inst-ms* [inst]))
+
+(extend-protocol Inst
+  java.util.Date
+  (inst-ms* [inst] (__clorus_inst_millis inst)))
+
+(defn inst?
+  "Is x an instant: does it satisfy Inst?"
+  [x]
+  (satisfies? Inst x))
+
+(defn inst-ms
+  "The milliseconds since 1970-01-01T00:00Z of the instant inst."
+  [inst]
+  (inst-ms* inst))
+
+(def default-data-readers
+  "The tag readers every reader has: #uuid reads a UUID, #inst an instant
+  from an RFC 3339 timestamp."
+  {'uuid (fn read-uuid [s] (__clorus_read_uuid s))
+   'inst (fn read-instant [s] (__clorus_read_inst s))})
+
+;; Tagged literals and reader conditionals as data: what a reader gives for
+;; #tag form with no reader function, and for #?(…) it is told to keep.
+
+(defrecord TaggedLiteral [tag form])
+
+(defn tagged-literal
+  "The tagged literal #tag form, as data."
+  [tag form]
+  (->TaggedLiteral tag form))
+
+(defn tagged-literal?
+  "Is x a tagged literal?"
+  [x]
+  (instance? TaggedLiteral x))
+
+(defrecord ReaderConditional [form splicing?])
+
+(defn reader-conditional
+  "The reader conditional #?form (#?@form when splicing?), as data."
+  [form splicing?]
+  (->ReaderConditional form splicing?))
+
+(defn reader-conditional?
+  "Is x a reader conditional?"
+  [x]
+  (instance? ReaderConditional x))
+
 ;; vector? - Check if value is a vector
 (defn vector? [x]
   (__clorus_is_vector x))

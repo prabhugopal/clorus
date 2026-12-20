@@ -19,10 +19,7 @@
   (assert-eq "beyond a long" (first (error-of #(read-string "99999999999999999999"))) :read)
   (assert-eq "BigDecimal" (first (error-of #(read-string "1.5M"))) :read)
   (assert-eq "edn ratio" (first (error-of #(clojure.edn/read-string "1/3"))) :read)
-  ;; No date or UUID type yet: #inst and #uuid have no reader.
-  (assert-eq "inst" (error-of #(read-string "#inst \"2020-01-01\"")) [:read "No reader function for tag inst"])
-  (assert-eq "uuid" (first (error-of #(clojure.edn/read-string "#uuid \"00000000-0000-0000-0000-000000000000\""))) :read)
-  ;; No reader-conditional values: :preserve is not supported.
+    ;; No reader-conditional values: :preserve is not supported.
   (assert-eq "preserve" (first (error-of #(read-string {:read-cond :preserve} "#?(:clj 1)"))) :unsupported)
   ;; #= runs code while reading; Clorus does not (read, then eval).
   (assert-eq "read-eval" (first (error-of #(read-string "#=(+ 1 2)"))) :read)

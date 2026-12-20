@@ -745,10 +745,9 @@ pub extern "C" fn clorus_unchecked_multiply(a: *mut Value, b: *mut Value) -> *mu
     unsafe { binary(a, b, |x, y| Ok(Num::Long(x.wrapping_mul(y))), |x, y| Ok(Num::Double(x * y))) }
 }
 
-/// `(rand)`: a double in [0, 1), from a per-thread xorshift generator
-/// seeded from the clock and the thread.
-#[no_mangle]
-pub extern "C" fn clorus_rand() -> *mut Value {
+/// 64 random bits, from a per-thread xorshift generator seeded from the
+/// clock and the thread: `rand`'s and `random-uuid`'s source.
+pub(crate) fn random_u64() -> u64 {
     use std::cell::Cell;
     thread_local! {
         static STATE: Cell<u64> = Cell::new({
@@ -759,7 +758,7 @@ pub extern "C" fn clorus_rand() -> *mut Value {
             (clock ^ thread.rotate_left(32)) | 1
         });
     }
-    let bits = STATE.with(|state| {
+    STATE.with(|state| {
         // xorshift64*
         let mut x = state.get();
         x ^= x >> 12;
@@ -767,9 +766,14 @@ pub extern "C" fn clorus_rand() -> *mut Value {
         x ^= x >> 27;
         state.set(x);
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    });
-    // The top 53 bits, as a fraction of 2^53.
-    Value::double((bits >> 11) as f64 / (1u64 << 53) as f64)
+    })
+}
+
+/// `(rand)`: a double in [0, 1), the top 53 random bits as a fraction of
+/// 2^53.
+#[no_mangle]
+pub extern "C" fn clorus_rand() -> *mut Value {
+    Value::double((random_u64() >> 11) as f64 / (1u64 << 53) as f64)
 }
 
 // ============================================================================

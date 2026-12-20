@@ -125,9 +125,10 @@ fn reader_options(mode: Mode, opts: *mut Value) -> Result<ReadOptions, *mut Valu
     Ok(options)
 }
 
-/// The value of the tagged literal `#tag value` (`value` owned): the
-/// reader function `readers` maps the tag's symbol to, else `default`
-/// called with the symbol and the value, else an error.
+/// The value of the tagged literal `#tag value` (`value` owned), as
+/// Clojure's reader finds it: the reader function `readers` maps the tag's
+/// symbol to, else the default data reader for the tag (`#uuid`, `#inst`),
+/// else `default` called with the symbol and the value, else an error.
 fn tagged(tag: &str, value: *mut Value, readers: Option<*mut Value>, default: Option<*mut Value>) -> *mut Value {
     let symbol = Value::symbol(tag);
     let reader = readers.map(|readers| crate::map::clorus_map_get(readers, symbol)).filter(|f| !is_nil(*f));
@@ -137,8 +138,11 @@ fn tagged(tag: &str, value: *mut Value, readers: Option<*mut Value>, default: Op
             clorus_release(reader);
             result
         }
-        (None, Some(default)) => call(default, &[symbol, value]),
-        (None, None) => error::raise(Kind::Read, &format!("No reader function for tag {tag}")),
+        (None, default) => match (crate::instant::default_reader(tag, value), default) {
+            (Some(read), _) => read,
+            (None, Some(default)) => call(default, &[symbol, value]),
+            (None, None) => error::raise(Kind::Read, &format!("No reader function for tag {tag}")),
+        },
     };
     clorus_release(symbol);
     clorus_release(value);

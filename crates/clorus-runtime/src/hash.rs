@@ -193,6 +193,9 @@ pub fn hasheq(val: *mut Value) -> i32 {
                 identity_hash((*val).as_ptr())
             }
             ValueTag::Exception => hash_combine(0xEC7E_0001_u32 as i32, hasheq((*val).as_exception_payload())),
+            // Java's hashCode, as Clojure's hash gives for them.
+            ValueTag::Uuid => crate::instant::uuid_hash((*val).as_uuid()),
+            ValueTag::Inst => crate::instant::inst_hash((*val).as_inst()),
         }
     }
 }

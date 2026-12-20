@@ -10,12 +10,14 @@ use clorus_syntax::reader::Form;
 
 /// The runtime value of code `form`, as quoting it would give, each list
 /// with its place as `:line` and `:column` metadata. The caller owns the
-/// returned reference. (Code has no tagged literals: the reader rejects an
-/// unknown tag in code.)
+/// returned reference. Code's only tagged literals are the default data
+/// readers' (`#uuid`, `#inst`): the reader rejects any other tag in code.
+/// An exception value when one of them does not read.
 pub fn to_value(form: &Form) -> *mut Value {
     Values { positions: true, tagged: &mut |tag: &str, value| {
+        let result = crate::instant::default_reader(tag, value);
         crate::value::clorus_release(value);
-        unreachable!("the reader rejects the tag #{tag} in code")
+        result.unwrap_or_else(|| unreachable!("the reader rejects the tag #{tag} in code"))
     } }
     .of(form)
 }
@@ -187,6 +189,11 @@ pub fn from_value(value: *mut Value) -> Result<Form, String> {
             // Lists and every other seq (concat, map, a lazy seq) are lists of code.
             ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
                 Form::List(elements(value)?, Pos::NONE)
+            }
+            // A UUID or an instant is code as its literal is.
+            ValueTag::Uuid | ValueTag::Inst => {
+                let (tag, text) = crate::instant::literal(value).expect("a UUID or an instant");
+                Form::Tagged { tag: tag.to_string(), form: Box::new(Form::String(text)) }
             }
             other => {
                 return Err(format!(

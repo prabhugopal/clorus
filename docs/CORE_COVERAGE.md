@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 519 |
-| Missing, to implement | 83 |
+| Present in Clorus | 539 |
+| Missing, to implement | 63 |
 | Missing, JVM-only (excluded) | 77 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -37,10 +37,6 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 ### State, concurrency and references (25)
 
 `add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*` `seque`
-
-### Identity, types and keywords (20)
-
-`ident?` `qualified-ident?` `qualified-keyword?` `qualified-symbol?` `simple-ident?` `simple-keyword?` `simple-symbol?` `uuid?` `parse-uuid` `random-uuid` `uri?` `inst?` `inst-ms` `inst-ms*` `Inst` `default-data-readers` `tagged-literal` `tagged-literal?` `reader-conditional` `reader-conditional?`
 
 ### Reader and evaluation strings (4)
 
@@ -100,9 +96,16 @@ they are listed above, backed by native buffers.
   a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet; the reader
   rejects a ratio literal that is not a whole number (`1/2`), and a BigInt
   (`1N`, or beyond a long) or BigDecimal (`1.5M`) literal.
-- `read-string` has no `#inst` or `#uuid` reader (no date or UUID type
-  yet), no `{:read-cond :preserve}` (no reader-conditional values), and
-  no `#=`; its platform feature is `:clorus`, not `:clj`.
+- `read-string` has no `{:read-cond :preserve}` yet (it comes with `read`
+  and `read+string`), and no `#=`; its platform feature is `:clorus`, not
+  `:clj`.
+- A tagged literal and a reader conditional print as the records they
+  are (`#clojure.core.TaggedLiteral{:tag foo, :form 1}`), not as `#foo 1`
+  and `#?(:clj 1)`, until `print-method` (the printing group, next).
+- `uri?` is false for every value: Clorus has no URI type.
+- `#inst` reads an instant with millisecond precision, as Clojure's
+  default reader (a `java.util.Date`) keeps it; `str` of one is Java's
+  `Date.toString`, in the local time zone.
 - A function value does not know its name, as a Clojure fn does: a call
   of one with the wrong number of arguments through a var names the var
   (`Wrong number of args (1) passed to: clojure.core/update`), but through

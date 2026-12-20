@@ -130,6 +130,8 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::OpaquePointer => &["OpaquePointer", "Object"],
         ValueTag::Socket => &["Socket", "Object"],
         ValueTag::Regex => &["Pattern", "Object"],
+        ValueTag::Uuid => &["UUID", "Comparable", "Object"],
+        ValueTag::Inst => &["Date", "Comparable", "Object"],
         ValueTag::Namespace => &["Namespace", "Object"],
         ValueTag::Writer => &["Writer", "Object"],
         ValueTag::Array => {
@@ -192,6 +194,8 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::String => "java.lang.String",
         ValueTag::Char => "java.lang.Character",
         ValueTag::Regex => "java.util.regex.Pattern",
+        ValueTag::Uuid => "java.util.UUID",
+        ValueTag::Inst => "java.util.Date",
         ValueTag::Function | ValueTag::MultiArityFunction => "clojure.lang.AFunction",
         ValueTag::Channel => "clojure.core.async.impl.channels.ManyToManyChannel",
         ValueTag::OpaquePointer | ValueTag::Socket => return format!("clorus.lang.{}", type_chain(val)[0]),

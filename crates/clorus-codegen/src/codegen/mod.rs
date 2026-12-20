@@ -597,6 +597,11 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_unchecked_subtract", "clorus_unchecked_subtract", 2),
         ("__clorus_unchecked_multiply", "clorus_unchecked_multiply", 2),
         ("__clorus_rand", "clorus_rand", 0),
+        ("__clorus_read_uuid", "clorus_read_uuid", 1),
+        ("__clorus_read_inst", "clorus_read_inst", 1),
+        ("__clorus_random_uuid", "clorus_random_uuid", 0),
+        ("__clorus_uuid_p", "clorus_uuid_p", 1),
+        ("__clorus_inst_millis", "clorus_inst_millis", 1),
         ("__clorus_compare", "clorus_compare", 2),
         ("__clorus_sorted_map", "clorus_sorted_map", 1),
         ("__clorus_sorted_set", "clorus_sorted_set", 1),
@@ -2116,6 +2121,13 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Regex(pattern) => self.compile_expr(&Expr::Call {
                 func: "re-pattern".to_string(),
                 args: vec![Expr::String(pattern.clone())],
+                pos: Pos::NONE,
+            }),
+
+            // A default data reader's literal: its text, read into the value.
+            Expr::Tagged { tag, text } => self.compile_expr(&Expr::Call {
+                func: format!("__clorus_read_{tag}"),
+                args: vec![Expr::String(text.clone())],
                 pos: Pos::NONE,
             }),
 
