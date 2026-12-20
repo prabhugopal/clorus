@@ -556,6 +556,13 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
 
     codegen.verify()?;
 
+    // An ahead-of-time build is made once and run many times, so it gets
+    // LLVM's full optimizations (the JIT keeps to the cheap ones).
+    codegen
+        .get_module()
+        .run_passes("default<O2>", &target_machine, inkwell::passes::PassBuilderOptions::create())
+        .map_err(|e| format!("Failed to optimize: {}", e))?;
+
     // Write object file
     let obj_path = target_dir.join(format!("{}.o", manifest.package.name));
     target_machine
