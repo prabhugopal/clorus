@@ -24,10 +24,11 @@ vocabulary of sequence functions.
 
 ## Guardrails: keeping Clojure's simplicity
 
-1. **No second vocabulary.** Tensors are reducible and seqable; `map`,
-   `reduce`, `transduce`, `into` and `fold` work on them. A tensor
-   library adds only what has no sequence equivalent: shape, reshape,
-   slicing, broadcasting, matmul.
+1. **One vocabulary.** Tensors are reducible and seqable; `reduce`,
+   `transduce`, `into` and `fold` work on them. A `tensor/` function
+   means what the Clojure function of the same name means and returns a
+   tensor (as `mapv` beside `map`); the rest (shape, reshape, slicing,
+   broadcasting, matmul) has no sequence equivalent.
 2. **Values first.** A tensor is immutable. Editing in place happens in a
    scope that cannot leak, as `transient`/`persistent!` do for
    collections.
@@ -225,3 +226,157 @@ stored as `bf16` may be summed in `f32`.
 Executable kernel types `i32`, `u32`, `f32`, optionally `f16`; `bf16` exists
 as a storage type before every backend computes in it. First test device: a
 Radeon Pro 560X through Metal, which has no `bf16`.
+
+## Proposed API (samples, not yet implemented)
+
+Effects, device functions and kernels:
+
+```clojure
+(defn square {:effects #{:pure}} [^f32 x] (* x x))
+
+(defn read-config {:effects #{:host-io :gc-allocation}} [path] (slurp path))
+
+;; A device function: callable from kernels, checked where it is defined.
+;; A pure defn whose inferred effects allow it (square) is callable too.
+(defdevice calculate {:effects #{:pure}} [^f32 x] (+ (square x) 10.0))
+
+;; Invalid: not every invocation of the workgroup reaches the barrier.
+(when (zero? (gpu/local-id :x))
+  (gpu/workgroup-barrier))
+
+(defkernel block-reduce
+  {:workgroup-size [256 1 1]}
+  [^{:type (buffer f32) :access :read} input
+   ^{:type (buffer f32) :access :write} output
+   ^u32 n]
+  (let [scratch (gpu/workgroup-array :f32 256)
+        lid     (gpu/local-id :x)
+        gid     (gpu/global-id :x)]
+    (native/store! scratch lid (if (< gid n) (native/load input gid) 0.0))
+    (gpu/workgroup-barrier)
+    (loop [stride 128]
+      (when (> stride 0)
+        (when (< lid stride)
+          (native/store! scratch lid (+ (native/load scratch lid)
+                                        (native/load scratch (+ lid stride)))))
+        (gpu/workgroup-barrier)
+        ;; integer halving: quot, not / (which makes a ratio in Clojure)
+        (recur (quot stride 2))))
+    (when (zero? lid)
+      (native/store! output (gpu/workgroup-id :x) (native/load scratch 0)))))
+```
+
+Precision and capabilities:
+
+```clojure
+(def result
+  (tensor/matmul a b {:input-dtype :bf16 :accumulate-dtype :f32 :output-dtype :bf16}))
+
+(gpu/capabilities device)
+;; {:backend :metal, :device-kind :discrete, :features #{:f32 :f16 :atomic-i32},
+;;  :memory-model :separate, :max-workgroup-size 256, :max-workgroup-memory 32768,
+;;  :native-bf16 false, :native-f64 false}
+
+(defcompute attention
+  {:precision {:preferred :bf16, :fallback [:f16 :f32], :on-unsupported :fallback}}
+  [q k v]
+  ...)
+;; strict: {:preferred :bf16, :on-unsupported :error}
+```
+
+Memory placement and explicit transfers:
+
+```clojure
+(def a (native/buffer :f32 1000000 {:memory :host}))
+(def b (native/buffer :f32 1000000 {:memory :pinned}))
+(def c (native/buffer :f32 1000000 {:memory :device, :device gpu0}))
+(def d (native/buffer :f32 1000000 {:memory :shared, :device gpu0}))
+
+(def device (gpu/device :auto))
+(def queue  (gpu/queue device))
+(def host-data (tensor/random [1024 1024] {:dtype :f32, :device :cpu}))
+(def upload (gpu/upload queue host-data))
+(def result
+  (gpu/dispatch queue square-kernel
+    {:elements 1048576, :depends-on [(:event upload)]}
+    (:buffer upload)))
+(def download (gpu/download queue (:buffer result) {:depends-on [(:event result)]}))
+(def output @download)   ; as (gpu/await download): wait only when the CPU needs it
+```
+
+High-level, device-resident by default:
+
+```clojure
+(def result
+  (compute/with-device :gpu
+    (let [a (tensor/ones [4096 4096] :bf16)
+          b (tensor/random [4096 4096] :bf16)]
+      (tensor/softmax (tensor/relu (tensor/matmul a b))))))
+
+(tensor/device result)               ; still on the GPU
+(tensor/to-device result :cpu)       ; explicit transfer
+(tensor/inspect result {:limit 10})  ; explicit, visible synchronization
+```
+
+Values first:
+
+```clojure
+(def a (tensor/f32 [1 2 3 4]))
+(def b (tensor/map #(* % 2) a))      ; a is unchanged
+
+(defcompute transform [xs]
+  (->> xs
+       (tensor/map #(* % %))
+       (tensor/filter #(> % 100))
+       (tensor/reduce + 0)))
+
+;; In-place work in a scope that cannot leak, as transient/persistent!
+(-> (tensor/transient input)
+    (tensor/scale! 2.0)
+    (tensor/add! 10.0)
+    (tensor/persistent!))
+```
+
+`tensor/map`, `tensor/filter` and `tensor/reduce` mean what `map`,
+`filter` and `reduce` mean, but keep a tensor's shape and element type and
+return a tensor, as `mapv` returns a vector beside `map`. `reduce` and
+`transduce` also work on tensors directly.
+
+Rust foundation:
+
+```rust
+pub enum DType {
+    Bool,
+    I8, I16, I32, I64, I128,
+    U8, U16, U32, U64, U128,
+    F16, BF16, F32, F64,
+    F8E4M3, F8E5M2,
+    Complex64, Complex128,
+}
+
+pub enum MemoryKind { Host, HostPinned, Device, Shared, Managed }
+pub enum AddressSpace { Storage, Uniform, Workgroup, Private }
+
+pub struct TensorDesc {
+    pub dtype: DType,
+    pub shape: Vec<usize>,
+    pub strides: Vec<usize>,
+    pub offset_bytes: usize,
+    pub device: DeviceId,
+    pub memory: MemoryKind,
+}
+
+pub struct Tensor {
+    pub desc: TensorDesc,
+    pub storage: Arc<BufferStorage>,
+}
+
+pub trait ComputeBackend: Send + Sync {
+    fn capabilities(&self) -> DeviceCapabilities;
+    fn allocate(&self, desc: &BufferDesc) -> Result<BufferHandle, ComputeError>;
+    fn upload(&self, dst: &BufferHandle, src: Arc<[u8]>, dependencies: &[Event]) -> Result<Event, ComputeError>;
+    fn dispatch(&self, kernel: &CompiledKernel, config: &DispatchConfig, args: &[KernelArg], dependencies: &[Event]) -> Result<Event, ComputeError>;
+    fn download(&self, src: &BufferHandle, dependencies: &[Event]) -> Result<Readback, ComputeError>;
+    fn wait(&self, event: &Event) -> Result<(), ComputeError>;
+}
+```
