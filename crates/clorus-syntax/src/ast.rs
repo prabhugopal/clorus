@@ -406,4 +406,76 @@ impl Expr {
                 | Expr::Nil
         )
     }
+
+    /// The expressions directly inside this one that are evaluated as code,
+    /// in source order. Quoted data has none.
+    pub fn children(&self) -> Vec<&Expr> {
+        fn arity_bodies(arities: &[FunctionArity]) -> impl Iterator<Item = &Expr> {
+            arities.iter().map(|arity| arity.body.as_ref())
+        }
+        fn method_bodies(methods: &[ProtocolMethodImpl]) -> impl Iterator<Item = &Expr> {
+            methods.iter().map(|method| method.body.as_ref())
+        }
+        match self {
+            Expr::Long(_)
+            | Expr::Double(_)
+            | Expr::String(_)
+            | Expr::Char(_)
+            | Expr::Symbol(_)
+            | Expr::Keyword(_)
+            | Expr::Bool(_)
+            | Expr::Nil
+            | Expr::Quote { .. }
+            | Expr::Var { .. }
+            | Expr::Declare { .. }
+            | Expr::Use { .. }
+            | Expr::Ns { .. }
+            | Expr::Require { .. }
+            | Expr::Defprotocol { .. } => Vec::new(),
+            Expr::List(items) | Expr::Vector(items) | Expr::Set(items) => items.iter().collect(),
+            Expr::Map(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+            Expr::Let { bindings, body } | Expr::Loop { bindings, body } => {
+                bindings.iter().map(|(_, init)| init.as_ref()).chain([body.as_ref()]).collect()
+            }
+            Expr::Letfn { bindings, body } => bindings
+                .iter()
+                .flat_map(|(_, arities)| arity_bodies(arities))
+                .chain([body.as_ref()])
+                .collect(),
+            Expr::Def { value, .. } => vec![value],
+            Expr::Defn { body, .. } | Expr::Fn { body, .. } | Expr::Defmacro { body, .. } => vec![body],
+            Expr::DefnMulti { arities, .. } | Expr::FnMulti { arities } => arity_bodies(arities).collect(),
+            Expr::Call { args, .. } | Expr::Recur { args } => args.iter().collect(),
+            Expr::If { condition, then_branch, else_branch } => vec![condition, then_branch, else_branch],
+            Expr::Do { exprs } | Expr::Dosync { exprs } => exprs.iter().collect(),
+            Expr::SyntaxQuote { expr }
+            | Expr::Unquote { expr }
+            | Expr::UnquoteSplicing { expr }
+            | Expr::Deref { expr }
+            | Expr::Throw { expr } => vec![expr],
+            Expr::Binding { bindings, body } => {
+                bindings.iter().map(|(_, value)| value.as_ref()).chain([body.as_ref()]).collect()
+            }
+            Expr::SetBang { value, .. } => vec![value],
+            Expr::Defrecord { protocols, .. } | Expr::Deftype { protocols, .. } => {
+                protocols.iter().flat_map(|(_, methods)| method_bodies(methods)).collect()
+            }
+            Expr::ExtendType { methods, .. } => method_bodies(methods).collect(),
+            Expr::Defmulti { dispatch_fn, options, .. } => {
+                [dispatch_fn.as_ref()].into_iter().chain(options.iter().map(|(_, value)| value)).collect()
+            }
+            Expr::Defmethod { dispatch_value, method, .. } => vec![dispatch_value, method],
+            Expr::Try { body, catch_clauses, finally_block } => [body.as_ref()]
+                .into_iter()
+                .chain(catch_clauses.iter().map(|clause| clause.handler.as_ref()))
+                .chain(finally_block.as_deref())
+                .collect(),
+        }
+    }
+
+    /// Whether this expression, or one inside it, assigns `name` with `set!`.
+    pub fn assigns(&self, name: &str) -> bool {
+        matches!(self, Expr::SetBang { target, .. } if target == name)
+            || self.children().into_iter().any(|child| child.assigns(name))
+    }
 }

@@ -19,15 +19,15 @@ use std::rc::Rc;
 use clorus_syntax::ast::FunctionArity;
 use clorus_syntax::{Expr, Pattern};
 use inkwell::basic_block::BasicBlock;
-use inkwell::values::{FunctionValue, PhiValue, PointerValue};
+use inkwell::values::{BasicValueEnum, FunctionValue, PhiValue, PointerValue};
 use inkwell::AddressSpace;
 
-use super::{CodeGen, LoopContext};
+use super::{CodeGen, Local, LoopContext, Prim};
 
 /// The compiler state that belongs to the function being compiled. Entering
 /// a nested function saves it and starts afresh; leaving restores it.
 pub(super) struct FunctionScope<'ctx> {
-    variables: HashMap<String, PointerValue<'ctx>>,
+    variables: HashMap<String, Local<'ctx>>,
     loop_context: Option<LoopContext<'ctx>>,
     owned_locals: Vec<PointerValue<'ctx>>,
     recur_barriers: usize,
@@ -155,9 +155,11 @@ impl<'ctx> CodeGen<'ctx> {
 
         let unwind = self.push_exception_handler("fn_unwind");
         let recurred = Rc::new(Cell::new(false));
+        let prims = vec![None; phi_nodes.len()];
         self.loop_context = Some(LoopContext {
             loop_start,
             phi_nodes,
+            prims,
             owned_depth: 0,
             barrier_depth: 0,
             temporaries: 0,
@@ -207,13 +209,15 @@ impl<'ctx> CodeGen<'ctx> {
             let value = self.builder.build_load(ptr, element, &format!("load_{name}")).unwrap();
             let slot = self.create_entry_block_alloca(name);
             self.builder.build_store(slot, value).unwrap();
-            self.variables.insert(name.clone(), slot);
+            self.variables.insert(name.clone(), Local::object(slot));
         }
     }
 
     /// The closure environment of the locals `names`, in that order: an
     /// array of their current values, which the function value constructors
-    /// copy and retain. Null when there are none.
+    /// copy and retain. Null when there are none. Primitive locals are boxed
+    /// into values pending as temporaries: release them once the function
+    /// value is made.
     pub(super) fn capture_environment(&mut self, names: &[String]) -> Result<PointerValue<'ctx>, String> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         if names.is_empty() {
@@ -223,11 +227,21 @@ impl<'ctx> CodeGen<'ctx> {
         let array = self.entry_alloca(array_type, "env_array");
         let i32_type = self.context.i32_type();
         for (i, name) in names.iter().enumerate() {
-            let slot = *self
+            let local = *self
                 .variables
                 .get(name)
                 .ok_or_else(|| format!("Captured variable not found: {name}"))?;
-            let value = self.builder.build_load(ptr, slot, name).unwrap();
+            // A closure captures a primitive local boxed; the box is pending
+            // until the function value has copied it.
+            let value: inkwell::values::BasicValueEnum<'ctx> = match local.prim {
+                Some(prim) => {
+                    let raw = self.compile_prim(&Expr::Symbol(name.clone()), prim)?;
+                    let boxed = self.box_prim(raw, prim)?;
+                    self.hold_temporary(boxed);
+                    boxed.into()
+                }
+                None => self.builder.build_load(ptr, local.slot, name).unwrap(),
+            };
             let indices = [i32_type.const_zero(), i32_type.const_int(i as u64, false)];
             let element = unsafe { self.builder.build_gep(array_type, array, &indices, &format!("env_{name}")) }.unwrap();
             self.builder.build_store(element, value).unwrap();
@@ -279,8 +293,11 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(Vec::new())
             })?;
         }
+        let mark = self.temporaries.len();
         let env = self.capture_environment(&captured)?;
-        self.make_function_value(&compiled, env, captured.len(), "fn")
+        let function = self.make_function_value(&compiled, env, captured.len(), "fn")?;
+        self.release_arguments(mark)?;
+        Ok(function)
     }
 
     /// A function value of the compiled `arities` over the closure
@@ -369,10 +386,12 @@ impl<'ctx> CodeGen<'ctx> {
 
         // The letfn's own scope owns the members it makes.
         let saved_variables = self.variables.clone();
+        let mark = self.temporaries.len();
         let env = self.capture_environment(&captured)?;
         let values = self.bind_letfn_members(&members, env, captured.len())?;
+        self.release_arguments(mark)?;
         let owned_depth = self.owned_locals.len();
-        self.owned_locals.extend(members.iter().map(|member| self.variables[&member.name]));
+        self.owned_locals.extend(members.iter().map(|member| self.variables[&member.name].slot));
         let unwind = self.push_exception_handler("letfn_unwind");
         let compiled = self.compile_expr(body);
         self.exception_handlers.pop();
@@ -421,7 +440,7 @@ impl<'ctx> CodeGen<'ctx> {
             let value = self.make_function_value(&member.arities, env, env_size, &member.name)?;
             let slot = self.create_entry_block_alloca(&member.name);
             self.builder.build_store(slot, value).unwrap();
-            self.variables.insert(member.name.clone(), slot);
+            self.variables.insert(member.name.clone(), Local::object(slot));
             values.push(value);
         }
         Ok(values)
@@ -439,14 +458,28 @@ impl<'ctx> CodeGen<'ctx> {
             .ok_or("loop outside a function")?;
         let saved_variables = self.variables.clone();
 
+        // As Clojure decides it, a local whose initial value is a number holds
+        // it unboxed, unless a `recur` passes it something else.
+        let prims = if self.prims_enabled() {
+            self.loop_prims(bindings, body, &mut Vec::new())
+        } else {
+            vec![None; bindings.len()]
+        };
+
         // Each initial value gets an unwind handler once it is computed: a
         // raise in a later one releases the values computed so far.
-        let mut inits = Vec::with_capacity(bindings.len());
+        let mut inits: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(bindings.len());
         let mut init_unwinds = Vec::with_capacity(bindings.len());
-        for (pattern, init) in bindings {
-            let value = self.compile_expr(init)?;
-            self.retain_if_bare_symbol_alias(init, value)?;
-            self.destructure_pattern(pattern, value)?;
+        for ((pattern, init), prim) in bindings.iter().zip(&prims) {
+            let value = match prim {
+                Some(prim) => self.compile_for_local(init, *prim)?,
+                None => {
+                    let value = self.compile_expr(init)?;
+                    self.retain_if_bare_symbol_alias(init, value)?;
+                    value.into()
+                }
+            };
+            self.bind_loop_local(pattern, value, *prim)?;
             inits.push(value);
             init_unwinds.push(self.push_exception_handler("loop_init_unwind"));
         }
@@ -460,21 +493,26 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.build_unconditional_branch(loop_start).unwrap();
         self.builder.position_at_end(loop_start);
         let mut phi_nodes = Vec::with_capacity(bindings.len());
-        for (i, init) in inits.iter().enumerate() {
-            let phi = self.builder.build_phi(ptr, &format!("loop_binding_{i}")).unwrap();
+        for (i, (init, prim)) in inits.iter().zip(&prims).enumerate() {
+            let phi_type: inkwell::types::BasicTypeEnum<'ctx> = match prim {
+                Some(prim) => self.prim_type(*prim),
+                None => ptr.into(),
+            };
+            let phi = self.builder.build_phi(phi_type, &format!("loop_binding_{i}")).unwrap();
             phi.add_incoming(&[(init, before_loop)]);
             phi_nodes.push(phi);
         }
-        let current = Self::phi_values(&phi_nodes);
+        let current = Self::object_values(&phi_nodes, &prims);
         self.variables = saved_variables.clone();
-        for ((pattern, _), value) in bindings.iter().zip(&current) {
-            self.destructure_pattern(pattern, *value)?;
+        for (((pattern, _), phi), prim) in bindings.iter().zip(&phi_nodes).zip(&prims) {
+            self.bind_loop_local(pattern, phi.as_basic_value(), *prim)?;
         }
 
         let unwind = self.push_exception_handler("loop_unwind");
         let saved_loop = self.loop_context.replace(LoopContext {
             loop_start,
             phi_nodes,
+            prims: prims.clone(),
             owned_depth: self.owned_locals.len(),
             barrier_depth: self.recur_barriers,
             temporaries: self.temporaries.len(),
@@ -502,7 +540,12 @@ impl<'ctx> CodeGen<'ctx> {
             this.release_all(&current).expect("clorus_release is declared");
         });
         for (count, init_unwind) in init_unwinds.into_iter().enumerate().rev() {
-            let computed = inits[..=count].to_vec();
+            let computed: Vec<PointerValue<'ctx>> = inits[..=count]
+                .iter()
+                .zip(&prims)
+                .filter(|(_, prim)| prim.is_none())
+                .map(|(value, _)| value.into_pointer_value())
+                .collect();
             self.emit_unwind(init_unwind, loop_end, &mut incoming, |this| {
                 this.release_all(&computed).expect("clorus_release is declared");
             });
@@ -542,10 +585,16 @@ impl<'ctx> CodeGen<'ctx> {
         }
 
         // Every new value is computed before any binding changes.
-        let mut values = Vec::with_capacity(args.len());
-        for arg in args {
-            let value = self.compile_expr(arg)?;
-            self.retain_if_bare_symbol_alias(arg, value)?;
+        let mut values: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(args.len());
+        for (arg, prim) in args.iter().zip(&target.prims) {
+            let value = match prim {
+                Some(prim) => self.compile_for_local(arg, *prim)?,
+                None => {
+                    let value = self.compile_expr(arg)?;
+                    self.retain_if_bare_symbol_alias(arg, value)?;
+                    value.into()
+                }
+            };
             values.push(value);
         }
 
@@ -557,7 +606,7 @@ impl<'ctx> CodeGen<'ctx> {
             .map(|slot| self.builder.build_load(ptr, *slot, "recur_local").unwrap().into_pointer_value())
             .collect();
         self.release_all(&left)?;
-        self.release_all(&Self::phi_values(&target.phi_nodes))?;
+        self.release_all(&Self::object_values(&target.phi_nodes, &target.prims))?;
 
         let block = self.builder.get_insert_block().unwrap();
         for (phi, value) in target.phi_nodes.iter().zip(&values) {
@@ -665,6 +714,32 @@ impl<'ctx> CodeGen<'ctx> {
 
     fn phi_values(phi_nodes: &[PhiValue<'ctx>]) -> Vec<PointerValue<'ctx>> {
         phi_nodes.iter().map(|phi| phi.as_basic_value().into_pointer_value()).collect()
+    }
+
+    /// The values of the bindings carried by `phi_nodes` that are objects
+    /// (`prims` None): the ones a scope owns and releases.
+    fn object_values(phi_nodes: &[PhiValue<'ctx>], prims: &[Option<Prim>]) -> Vec<PointerValue<'ctx>> {
+        phi_nodes
+            .iter()
+            .zip(prims)
+            .filter(|(_, prim)| prim.is_none())
+            .map(|(phi, _)| phi.as_basic_value().into_pointer_value())
+            .collect()
+    }
+
+    /// Bind the loop local `pattern` to `value`: unboxed when `prim`.
+    fn bind_loop_local(&mut self, pattern: &Pattern, value: BasicValueEnum<'ctx>, prim: Option<Prim>) -> Result<(), String> {
+        match (prim, pattern) {
+            (Some(prim), Pattern::Symbol(name)) => {
+                let slot = self.prim_slot(prim, name);
+                self.builder.build_store(slot, value).unwrap();
+                self.variables.insert(name.clone(), Local { slot, prim: Some(prim) });
+            }
+            _ => {
+                self.destructure_pattern(pattern, value.into_pointer_value())?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn release_all(&self, values: &[PointerValue<'ctx>]) -> Result<(), String> {

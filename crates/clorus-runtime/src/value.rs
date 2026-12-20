@@ -293,6 +293,10 @@ impl Header {
 pub const VALUE_TAG_OFFSET: usize =
     std::mem::offset_of!(Value, header) + std::mem::offset_of!(Header, tag);
 
+/// Byte offset of a value's payload: a Long's i64, a Double's f64. Compiled
+/// code reads a number from it without a call.
+pub const VALUE_DATA_OFFSET: usize = std::mem::offset_of!(Value, data);
+
 /// Value representation
 ///
 /// Small values (numbers, bools, nil) are stored inline.
@@ -1482,15 +1486,9 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
 
             ValueTag::Long => (*left).as_long() == (*right).as_long(),
 
-            ValueTag::Double => {
-                let left_val = (*left).as_double();
-                let right_val = (*right).as_double();
-                // Handle NaN comparison
-                if left_val.is_nan() && right_val.is_nan() {
-                    return true; // NaN == NaN for our purposes
-                }
-                left_val == right_val
-            }
+            // As Clojure: numerically, so NaN equals nothing (a NaN is equal
+            // to itself only as the same value, above) and 0.0 equals -0.0.
+            ValueTag::Double => (*left).as_double() == (*right).as_double(),
 
             ValueTag::Keyword => {
                 // Keywords are interned, so we can use pointer equality

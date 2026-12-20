@@ -1521,7 +1521,7 @@ impl<'ctx> CodeGen<'ctx> {
         let args_slot = self.create_entry_block_alloca(ARGS);
         let args = function.get_nth_param(0).unwrap().into_pointer_value();
         self.builder.build_store(args_slot, args).unwrap();
-        self.variables.insert(ARGS.to_string(), args_slot);
+        self.variables.insert(ARGS.to_string(), Local::object(args_slot));
 
         let call = Expr::Call {
             func: Self::APPLY_PRIMITIVE.to_string(),

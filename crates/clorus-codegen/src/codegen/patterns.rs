@@ -15,7 +15,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // Simple binding - store value to variable
                 let alloca = self.create_entry_block_alloca(name);
                 self.builder.build_store(alloca, value).unwrap();
-                self.variables.insert(name.clone(), alloca);
+                self.variables.insert(name.clone(), Local::object(alloca));
                 bindings.push((name.clone(), alloca));
             }
 

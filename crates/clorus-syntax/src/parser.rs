@@ -470,19 +470,12 @@ impl Parser {
 
         self.expect(Token::RParen(Span::dummy()))?;
 
-        // If first element is a symbol, it might be a function call
-        if !elements.is_empty() {
-            if let Expr::Symbol(func_name) = &elements[0] {
-                // Known operators stay as List
-                let operators = ["+", "-", "*", "/", "<", ">", "="];
-                if !operators.contains(&func_name.as_str()) {
-                    // It's a function call
-                    return Ok(Expr::Call {
-                        func: func_name.clone(),
-                        args: elements[1..].to_vec(),
-                    });
-                }
-            }
+        // A list headed by a symbol is a call, operators included.
+        if let Some(Expr::Symbol(func_name)) = elements.first() {
+            return Ok(Expr::Call {
+                func: func_name.clone(),
+                args: elements[1..].to_vec(),
+            });
         }
 
         Ok(Expr::List(elements))
@@ -2764,17 +2757,15 @@ mod tests {
 
     #[test]
     fn test_parse_list() {
+        // An operator form is a call, as any symbol-headed list.
         let exprs = parse_str("(+ 1 2)").unwrap();
         assert_eq!(exprs.len(), 1);
-
-        if let Expr::List(list) = &exprs[0] {
-            assert_eq!(list.len(), 3);
-            assert_eq!(list[0], Expr::Symbol("+".to_string()));
-            assert_eq!(list[1], Expr::Long(1));
-            assert_eq!(list[2], Expr::Long(2));
-        } else {
-            panic!("Expected list");
-        }
+        assert_eq!(
+            exprs[0],
+            Expr::Call { func: "+".to_string(), args: vec![Expr::Long(1), Expr::Long(2)] }
+        );
+        // A list headed by something else stays a list.
+        assert!(matches!(parse_str("(1 2)").unwrap()[0], Expr::List(_)));
     }
 
     #[test]
@@ -3067,7 +3058,7 @@ mod tests {
         if let Expr::Do { exprs } = &exprs[0] {
             assert_eq!(exprs.len(), 3);
             assert!(matches!(exprs[0], Expr::Def { .. }));
-            assert!(matches!(exprs[1], Expr::List(_)));
+            assert!(matches!(exprs[1], Expr::Call { .. }));
             assert!(matches!(exprs[2], Expr::Symbol(_)));
         } else {
             panic!("Expected Do expression");
@@ -3316,8 +3307,8 @@ mod tests {
 
         if let Expr::Recur { args } = &exprs[0] {
             assert_eq!(args.len(), 2);
-            // First arg should be a list (+ x 1)
-            assert!(matches!(args[0], Expr::List(_)));
+            // First arg is the call (+ x 1)
+            assert!(matches!(args[0], Expr::Call { .. }));
             // Second arg should be symbol y
             assert_eq!(args[1], Expr::Symbol("y".to_string()));
         } else {

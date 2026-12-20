@@ -1,0 +1,127 @@
+;; Primitive locals and arithmetic, as Clojure 1.12 compiles them: let and
+;; loop locals bound to numbers, arithmetic and comparisons over them, long
+;; overflow, the unchecked operators, long and double conversions, loop
+;; locals boxed when a recur passes another type, and primitive locals used
+;; as objects (captured by closures, called, printed). The values are the
+;; same as boxed arithmetic's; every expected value is what Clojure printed
+;; for the same expression, and this file runs unchanged on Clojure.
+(ns tests.language.test-primitive-locals
+  (:require [clojure.string :as str]))
+
+(defn- message
+  "An exception's message, without the note the JVM adds to a cast error
+  naming the classes' modules."
+  [e]
+  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+
+(def cases
+  [["loop long sum" #(loop [i 0 acc 0] (if (< i 10) (recur (inc i) (+ acc i)) acc))]
+   ["loop double sum" #(loop [i 0 acc 0.0] (if (< i 10) (recur (inc i) (+ acc i)) acc))]
+   ["loop big sum" #(loop [i 0 acc 0] (if (< i 1000000) (recur (inc i) (+ acc i)) acc))]
+   ["loop result" #(loop [i 0] (if (< i 5) (recur (inc i)) i))]
+   ["loop conj" #(loop [i 0 v []] (if (< i 3) (recur (inc i) (conj v i)) v))]
+   ["recur object demotes" #(loop [acc 0 n 3] (if (zero? n) acc (recur (conj [] acc) (dec n))))]
+   ["recur double demotes long" #(loop [x 0 n 2] (if (zero? n) x (recur (+ x 0.5) (dec n))))]
+   ["let mixed" #(let [x 1 y 2.5] (+ x y))]
+   ["let chain" #(let [a 2 b (* a a) c (- b a)] [a b c])]
+   ["let in arithmetic" #(let [x 1] (+ (let [y 2] (* x y)) 3))]
+   ["do in arithmetic" #(let [x 1] (+ (do (str "a") x) 1))]
+   ["if numbers" #(let [x 3] (if (pos? x) (* x 2) (- x)))]
+   ["if mixed branches" #(let [x 3] (if (pos? x) x 1.5))]
+   ["overflow add" #(let [x 9223372036854775807] (+ x 1))]
+   ["overflow mul" #(let [x 4611686018427387904] (* x 2))]
+   ["overflow inc" #(let [x 9223372036854775807] (inc x))]
+   ["overflow negate" #(let [m -9223372036854775808] (- m))]
+   ["overflow in loop" #(loop [i 1 n 0] (if (< n 70) (recur (* i 2) (inc n)) i))]
+   ["unchecked inc" #(let [m 9223372036854775807] (unchecked-inc m))]
+   ["unchecked add" #(let [m 9223372036854775807] (unchecked-add m 2))]
+   ["unchecked negate" #(let [m -9223372036854775808] (unchecked-negate m))]
+   ["long of double" #(let [d 3.7 e -3.7] [(long d) (long e)])]
+   ["long out of range" #(let [d 1e19] (long d))]
+   ["long of NaN" #(let [d ##NaN] (long d))]
+   ["long of string" #(let [s "x"] (long s))]
+   ["double of long" #(let [n 3] (double n))]
+   ["compare mixed" #(let [a 1 b 1.5] [(< a b) (> a b) (<= a 1) (>= b 1.5) (== a 1.0) (= a 1)])]
+   ["equal kinds differ" #(let [a 1 b 1.0] (= a b))]
+   ["zero of negative zero" #(let [z -0.0] [(zero? z) (pos? z) (neg? z)])]
+   ["NaN compares" #(let [n ##NaN] [(< n 1) (== n n) (= n n) (zero? n)])]
+   ["double divide by zero" #(let [a 1.0] [(/ a 0) (/ (- a) 0.0)])]
+   ["double divide" #(let [a 7.0 b 2] (/ a b))]
+   ["reciprocal" #(let [a 4.0] (/ a))]
+   ["closure captures" #(let [x 5] ((fn [] (+ x 1))))]
+   ["closure in map" #(let [x 2.5] (doall (map (fn [y] (* x y)) [1 2])))]
+   ["call a number" #(let [x 1] (x))]
+   ["str of local" #(let [x 1 d 2.5] (str x "a" d))]
+   ["locals in vector" #(let [x 1] [x (inc x) (count [x x])])]
+   ["loop try" #(loop [i 0] (if (< i 3) (recur (inc i)) (try (quot 1 0) (catch Exception e i))))]
+   ["nested loops" #(loop [i 0 acc 0] (if (< i 3) (recur (inc i) (+ acc (loop [j 0 s 0] (if (< j i) (recur (inc j) (+ s j)) s)))) acc))]
+   ["shadow operator" #(let [inc (fn [x] (str x "!"))] (inc 1))]
+   ["fib loop" #(loop [a 0 b 1 n 50] (if (zero? n) a (recur b (+ a b) (dec n))))]
+   ["NaN literals" #(= ##NaN ##NaN)]
+   ["NaN in collections" #(= [##NaN] [##NaN])]
+   ["same NaN value" #(let [x (identity ##NaN)] [(= x x) (= [x] [x])])]
+   ["mixed compare" #(let [i 1] [(< i (identity 2)) (< (identity 2.5) i) (== i (identity 1.0)) (>= i (identity 1)) (<= (identity 0.5) i)])]
+   ["mixed zero" #(mapv (fn [x] [(zero? x) (pos? x) (neg? x)]) [0 0.0 -0.0 3 -2.5])]
+   ["mixed compare string" #(let [i 1] (< i (identity "a")))]
+   ["zero of string" #(zero? (identity "a"))]
+   ["loop to param" #((fn [n] (loop [i 0 acc 0] (if (< i n) (recur (inc i) (+ acc i)) acc))) 100)]])
+
+(def expected
+  {
+"loop long sum" "45"
+   "loop double sum" "45.0"
+   "loop big sum" "499999500000"
+   "loop result" "5"
+   "loop conj" "[0 1 2]"
+   "recur object demotes" "[[[0]]]"
+   "recur double demotes long" "1.0"
+   "let mixed" "3.5"
+   "let chain" "[2 4 2]"
+   "let in arithmetic" "5"
+   "do in arithmetic" "2"
+   "if numbers" "6"
+   "if mixed branches" "3"
+   "overflow add" "ERR long overflow"
+   "overflow mul" "ERR long overflow"
+   "overflow inc" "ERR long overflow"
+   "overflow negate" "ERR long overflow"
+   "overflow in loop" "ERR long overflow"
+   "unchecked inc" "-9223372036854775808"
+   "unchecked add" "-9223372036854775807"
+   "unchecked negate" "-9223372036854775808"
+   "long of double" "[3 -3]"
+   "long out of range" "ERR Value out of range for long: 1.0E19"
+   "long of NaN" "0"
+   "long of string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "double of long" "3.0"
+   "compare mixed" "[true false true true true true]"
+   "equal kinds differ" "false"
+   "zero of negative zero" "[true false false]"
+   "NaN compares" "[false false false false]"
+   "double divide by zero" "[##Inf ##-Inf]"
+   "double divide" "3.5"
+   "reciprocal" "0.25"
+   "closure captures" "6"
+   "closure in map" "(2.5 5.0)"
+   "call a number" "ERR class java.lang.Long cannot be cast to class clojure.lang.IFn"
+   "str of local" "\"1a2.5\""
+   "locals in vector" "[1 2 2]"
+   "loop try" "3"
+   "nested loops" "1"
+   "shadow operator" "\"1!\""
+   "fib loop" "12586269025"
+   "NaN literals" "false"
+   "NaN in collections" "false"
+   "same NaN value" "[true true]"
+   "mixed compare" "[true false true true true]"
+   "mixed zero" "[[true false false] [true false false] [true false false] [false true false] [false false true]]"
+   "mixed compare string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "zero of string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "loop to param" "4950"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

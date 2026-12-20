@@ -13,6 +13,7 @@ mod functions;
 mod go_plan;
 mod go_machine;
 mod patterns;
+mod primitives;
 mod quotes;
 mod rust_library;
 mod rust_methods;
@@ -21,6 +22,7 @@ mod symbols;
 mod tests;
 
 use clorus_syntax::{Expr, Pattern};
+use primitives::{Local, Prim, Ty};
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
@@ -66,6 +68,8 @@ struct LoopContext<'ctx> {
     /// One phi per binding, carrying its current value: the loop's
     /// bindings, or the function's parameters (its rest seq last).
     phi_nodes: Vec<PhiValue<'ctx>>,
+    /// The native type of each binding unboxed, None for an object.
+    prims: Vec<Option<Prim>>,
     /// How many `owned_locals` were bound outside the target: `recur`
     /// releases the ones after them.
     owned_depth: usize,
@@ -92,8 +96,9 @@ pub struct CodeGen<'ctx> {
     context: &'ctx Context,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
-    /// Symbol table mapping variable names to their alloca pointers (local variables)
-    variables: HashMap<String, PointerValue<'ctx>>,
+    /// The locals in scope, by name: each one's slot and, when unboxed, its
+    /// native type (see `primitives`).
+    variables: HashMap<String, Local<'ctx>>,
     /// Global variables defined with (def ...)
     globals: Symbols<GlobalValue<'ctx>>,
     /// Function table mapping function names to their LLVM functions
@@ -954,7 +959,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// scope where `expr` is evaluated.
     pub(super) fn borrows(&self, expr: &Expr) -> bool {
         match expr {
-            Expr::Symbol(name) => self.variables.contains_key(name),
+            Expr::Symbol(name) => self.variables.get(name).is_some_and(|local| local.prim.is_none()),
             Expr::SetBang { .. } => true,
             Expr::If { then_branch, else_branch, .. } => self.borrows(then_branch) && self.borrows(else_branch),
             Expr::Do { exprs } => exprs.last().is_some_and(|last| self.borrows(last)),
@@ -1004,6 +1009,14 @@ impl<'ctx> CodeGen<'ctx> {
         // As in Clojure, `recur` may not jump out of a form that must run
         // code on the way out (see `compile_recur`).
         let barrier = usize::from(matches!(expr, Expr::Try { .. } | Expr::Binding { .. } | Expr::Dosync { .. }));
+        // An operator over primitives, or a primitive local, as an object:
+        // computed unboxed, boxed once.
+        if matches!(expr, Expr::Symbol(_) | Expr::Call { .. }) && self.prims_enabled() {
+            if let Ty::Prim(prim) = self.ty(expr) {
+                let raw = self.compile_prim(expr, prim)?;
+                return self.box_prim(raw, prim);
+            }
+        }
         self.recur_barriers += barrier;
         let value = self.compile_expr_inner(expr);
         self.recur_barriers -= barrier;
@@ -1054,11 +1067,23 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.build_conditional_branch(is_exception, raise, cont).unwrap();
 
         self.builder.position_at_end(raise);
-        self.release_pending(target.temporaries, self.temporaries.len());
-        self.builder.build_store(target.slot, value).unwrap();
-        self.builder.build_unconditional_branch(target.block).unwrap();
+        self.raise_to(target, value);
 
         self.builder.position_at_end(cont);
+    }
+
+    /// Raise `exception` here: branch to the innermost exception target,
+    /// releasing the arguments pending for calls it abandons.
+    pub(super) fn raise(&mut self, exception: PointerValue<'ctx>) -> Result<(), String> {
+        let target = self.current_exception_target().ok_or("a raise needs an exception target")?;
+        self.raise_to(target, exception);
+        Ok(())
+    }
+
+    fn raise_to(&mut self, target: ExceptionTarget<'ctx>, exception: PointerValue<'ctx>) {
+        self.release_pending(target.temporaries, self.temporaries.len());
+        self.builder.build_store(target.slot, exception).unwrap();
+        self.builder.build_unconditional_branch(target.block).unwrap();
     }
 
     fn release_locals(
@@ -1166,6 +1191,138 @@ impl<'ctx> CodeGen<'ctx> {
         target
     }
 
+    /// The branches of an `if`, `cond_bool` its test compiled. `raised` is
+    /// a condition's exception and its block, where a raise has no target.
+    fn compile_if_branches(
+        &mut self,
+        cond_bool: inkwell::values::IntValue<'ctx>,
+        then_branch: &Expr,
+        else_branch: &Expr,
+        raised: Option<(PointerValue<'ctx>, BasicBlock<'ctx>)>,
+    ) -> Result<PointerValue<'ctx>, String> {
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|block| block.get_parent())
+            .expect("No parent function");
+        // Create basic blocks
+        let then_bb = self.context.append_basic_block(function, "then");
+        let else_bb = self.context.append_basic_block(function, "else");
+        let merge_bb = self.context.append_basic_block(function, "ifcont");
+
+        // Build conditional branch
+        self.builder
+            .build_conditional_branch(cond_bool, then_bb, else_bb)
+            .unwrap();
+
+        // A branch that borrows, beside one that owns, is retained:
+        // the `if` then owns its result on both paths (see `borrows`).
+        let retain_then = self.borrows(then_branch) && !self.borrows(else_branch);
+        let retain_else = self.borrows(else_branch) && !self.borrows(then_branch);
+
+        // Build then block
+        self.builder.position_at_end(then_bb);
+        let then_val = self.compile_expr(then_branch)?;
+        if retain_then {
+            self.retain_all(&[then_val])?;
+        }
+
+        // Only branch to merge if block doesn't already have a terminator (from recur/return/throw)
+        let then_bb_after = self.builder.get_insert_block().unwrap();
+        let then_has_terminator = then_bb_after.get_terminator().is_some();
+        if !then_has_terminator {
+            self.builder.build_unconditional_branch(merge_bb).unwrap();
+        }
+        let then_bb = self.builder.get_insert_block().unwrap();
+
+        // Build else block
+        self.builder.position_at_end(else_bb);
+        let else_val = self.compile_expr(else_branch)?;
+        if retain_else {
+            self.retain_all(&[else_val])?;
+        }
+
+        // Only branch to merge if block doesn't already have a terminator
+        let else_bb_after = self.builder.get_insert_block().unwrap();
+        let else_has_terminator = else_bb_after.get_terminator().is_some();
+        if !else_has_terminator {
+            self.builder.build_unconditional_branch(merge_bb).unwrap();
+        }
+        let else_bb = self.builder.get_insert_block().unwrap();
+
+        // A condition that raised, where there is no exception
+        // target, reaches merge_bb as the value.
+        if let Some((_, block)) = raised {
+            self.builder.position_at_end(block);
+            self.builder.build_unconditional_branch(merge_bb).unwrap();
+        }
+
+        // Build merge block with phi node (phi node type is now Value*)
+        self.builder.position_at_end(merge_bb);
+        if raised.is_none() && then_has_terminator && else_has_terminator {
+            // Both branches leave (recur, throw): nothing reaches here.
+            self.builder.build_unreachable().unwrap();
+            let after = self.context.append_basic_block(function, "after_if");
+            self.builder.position_at_end(after);
+            return self.nil_value();
+        }
+
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
+        let phi = self.builder.build_phi(value_ptr_type, "iftmp").unwrap();
+        if let Some((exception, block)) = raised {
+            phi.add_incoming(&[(&exception, block)]);
+        }
+        if !then_has_terminator {
+            phi.add_incoming(&[(&then_val, then_bb)]);
+        }
+        if !else_has_terminator {
+            phi.add_incoming(&[(&else_val, else_bb)]);
+        }
+
+        Ok(phi.as_basic_value().into_pointer_value())
+    }
+
+    /// A call of the local `func`: dynamic dispatch on its value. A local
+    /// shadows every function of the same name, core's included.
+    fn compile_local_call(&mut self, func: &String, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let func_var = self.variables.get(func).copied();
+        if func_var.is_some_and(|local| local.prim.is_some()) {
+            // A number called: the runtime raises Clojure's error.
+            let callee = self.compile_expr(&Expr::Symbol(func.clone()))?;
+            let mark = self.temporaries.len();
+            self.hold_temporary(callee);
+            return self.compile_function_value_call(mark, callee, args, "dynamic_call");
+        }
+
+        if let Some(var_ptr) = func_var.map(|local| local.slot) {
+            // It's a variable - use dynamic dispatch via clorus_function_call
+            let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
+            let raw_func_val = self
+                .builder
+                .build_load(i8_ptr_type, var_ptr, "load_func_var")
+                .unwrap()
+                .into_pointer_value();
+            let deref_fn = self
+                .module
+                .get_function("clorus_deref_var_value")
+                .ok_or("clorus_deref_var_value not declared")?;
+            let func_val = self
+                .builder
+                .build_call(deref_fn, &[raw_func_val.into()], "deref_func_var")
+                .unwrap()
+                .try_as_basic_value()
+                .left()
+                .unwrap()
+                .into_pointer_value();
+
+            // The deref retains the callee.
+            let mark = self.temporaries.len();
+            self.hold_temporary(func_val);
+            return self.compile_function_value_call(mark, func_val, args, "dynamic_call");
+        }
+        Err(format!("{func} is not a local"))
+    }
+
     fn compile_expr_inner(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
         // Check for compilation timeout
         self.check_timeout()?;
@@ -1217,10 +1374,13 @@ impl<'ctx> CodeGen<'ctx> {
 
                 // BUGFIX: Check LOCALS first to allow shadowing of globals
                 // Locals are never namespace-mangled (always use simple name)
-                if let Some(ptr) = self.variables.get(name) {
-                    // Load Value* from local variable
+                if let Some(local) = self.variables.get(name).copied() {
+                    if let Some(prim) = local.prim {
+                        let raw = self.compile_prim(expr, prim)?;
+                        return self.box_prim(raw, prim);
+                    }
                     let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                    let val = self.builder.build_load(value_ptr_type, *ptr, name).unwrap();
+                    let val = self.builder.build_load(value_ptr_type, local.slot, name).unwrap();
                     let val_ptr = val.into_pointer_value();
                     Ok(val_ptr)
                 } else if let Some(global) = self.globals.get(&resolved_name, &self.module) {
@@ -1436,7 +1596,9 @@ impl<'ctx> CodeGen<'ctx> {
                     .ok_or("clorus_release not declared")?;
 
                 // Local assignment path (including binding-expanded locals).
-                if let Some(slot) = self.variables.get(target).copied() {
+                if let Some(local) = self.variables.get(target).copied() {
+                    // A local `set!` assigns is never unboxed (see `let_local_prim`).
+                    let slot = local.slot;
                     let old = self
                         .builder
                         .build_load(self.context.ptr_type(AddressSpace::default()), slot, "set_old_local")
@@ -1766,11 +1928,24 @@ impl<'ctx> CodeGen<'ctx> {
                 let mut local_vars = Vec::new();
                 let mut unwinds = Vec::new();
                 for (pattern, value_expr) in bindings {
-                    let value = self.compile_expr(value_expr)?;
-                    self.retain_if_bare_symbol_alias(value_expr, value)?;
-                    let pattern_bindings = self.destructure_pattern(pattern, value)?;
-                    self.owned_locals.extend(pattern_bindings.iter().map(|(_, slot)| *slot));
-                    local_vars.extend(pattern_bindings);
+                    // A local bound to a number holds it unboxed.
+                    let prim = if self.prims_enabled() {
+                        self.let_local_prim(pattern, value_expr, bindings, body, &mut Vec::new())
+                    } else {
+                        None
+                    };
+                    if let (Some(prim), Pattern::Symbol(name)) = (prim, pattern) {
+                        let raw = self.compile_for_local(value_expr, prim)?;
+                        let slot = self.prim_slot(prim, name);
+                        self.builder.build_store(slot, raw).unwrap();
+                        self.variables.insert(name.clone(), Local { slot, prim: Some(prim) });
+                    } else {
+                        let value = self.compile_expr(value_expr)?;
+                        self.retain_if_bare_symbol_alias(value_expr, value)?;
+                        let pattern_bindings = self.destructure_pattern(pattern, value)?;
+                        self.owned_locals.extend(pattern_bindings.iter().map(|(_, slot)| *slot));
+                        local_vars.extend(pattern_bindings);
+                    }
                     let unwind = self.push_exception_handler("let_unwind");
                     unwinds.push((unwind, local_vars.len()));
                 }
@@ -2289,7 +2464,7 @@ impl<'ctx> CodeGen<'ctx> {
                         let catch_alloca = self.create_entry_block_alloca(&catch_clause.binding);
                         self.builder.build_store(catch_alloca, payload).unwrap();
                         self.variables
-                            .insert(catch_clause.binding.clone(), catch_alloca);
+                            .insert(catch_clause.binding.clone(), Local::object(catch_alloca));
 
                         let handler_value = self.compile_expr(&catch_clause.handler)?;
                         if self.builder.get_insert_block().is_some_and(|b| b.get_terminator().is_none()) {
@@ -2412,6 +2587,9 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Call { func, args } => {
                 // `lazy-seq` delays its body, so it has to be handled before
                 // the ordinary call path would compile every argument.
+                if self.variables.contains_key(func.as_str()) {
+                    return self.compile_local_call(func, args);
+                }
                 if func == "lazy-seq" {
                     return self.compile_core_call(func, args);
                 }
@@ -2585,34 +2763,6 @@ impl<'ctx> CodeGen<'ctx> {
 
                 // Check if function name is a local variable (first-class functions)
                 // This allows: (fn [f] (f 42))
-                let func_var_ptr = self.variables.get(func).cloned();
-
-                if let Some(var_ptr) = func_var_ptr {
-                    // It's a variable - use dynamic dispatch via clorus_function_call
-                    let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
-                    let raw_func_val = self
-                        .builder
-                        .build_load(i8_ptr_type, var_ptr, "load_func_var")
-                        .unwrap()
-                        .into_pointer_value();
-                    let deref_fn = self
-                        .module
-                        .get_function("clorus_deref_var_value")
-                        .ok_or("clorus_deref_var_value not declared")?;
-                    let func_val = self
-                        .builder
-                        .build_call(deref_fn, &[raw_func_val.into()], "deref_func_var")
-                        .unwrap()
-                        .try_as_basic_value()
-                        .left()
-                        .unwrap()
-                        .into_pointer_value();
-
-                    // The deref retains the callee.
-                    let mark = self.temporaries.len();
-                    self.hold_temporary(func_val);
-                    return self.compile_function_value_call(mark, func_val, args, "dynamic_call");
-                }
 
                 // A local defn in the current namespace must shadow a
                 // :refer/:rename import of the same name (matching Clojure:
@@ -2749,6 +2899,10 @@ impl<'ctx> CodeGen<'ctx> {
                 then_branch,
                 else_branch,
             } => {
+                if self.prims_enabled() && self.ty(condition) == Ty::Prim(Prim::Boolean) {
+                    let test = self.compile_condition(condition)?;
+                    return self.compile_if_branches(test, then_branch, else_branch, None);
+                }
                 // Compile condition (returns Value*)
                 let cond_val_ptr = self.compile_expr(condition)?;
 
@@ -2823,72 +2977,7 @@ impl<'ctx> CodeGen<'ctx> {
                     )
                     .unwrap();
 
-                // Create basic blocks
-                let then_bb = self.context.append_basic_block(function, "then");
-                let else_bb = self.context.append_basic_block(function, "else");
-                let merge_bb = self.context.append_basic_block(function, "ifcont");
-
-                // Build conditional branch
-                self.builder
-                    .build_conditional_branch(cond_bool, then_bb, else_bb)
-                    .unwrap();
-
-                // A branch that borrows, beside one that owns, is retained:
-                // the `if` then owns its result on both paths (see `borrows`).
-                let retain_then = self.borrows(then_branch) && !self.borrows(else_branch);
-                let retain_else = self.borrows(else_branch) && !self.borrows(then_branch);
-
-                // Build then block
-                self.builder.position_at_end(then_bb);
-                let then_val = self.compile_expr(then_branch)?;
-                if retain_then {
-                    self.retain_all(&[then_val])?;
-                }
-
-                // Only branch to merge if block doesn't already have a terminator (from recur/return/throw)
-                let then_bb_after = self.builder.get_insert_block().unwrap();
-                let then_has_terminator = then_bb_after.get_terminator().is_some();
-                if !then_has_terminator {
-                    self.builder.build_unconditional_branch(merge_bb).unwrap();
-                }
-                let then_bb = self.builder.get_insert_block().unwrap();
-
-                // Build else block
-                self.builder.position_at_end(else_bb);
-                let else_val = self.compile_expr(else_branch)?;
-                if retain_else {
-                    self.retain_all(&[else_val])?;
-                }
-
-                // Only branch to merge if block doesn't already have a terminator
-                let else_bb_after = self.builder.get_insert_block().unwrap();
-                let else_has_terminator = else_bb_after.get_terminator().is_some();
-                if !else_has_terminator {
-                    self.builder.build_unconditional_branch(merge_bb).unwrap();
-                }
-                let else_bb = self.builder.get_insert_block().unwrap();
-
-                // The condition-is-exception path always reaches merge_bb
-                // unconditionally (it never touches then/else at all), so
-                // merge_bb is always reachable now regardless of whether
-                // the then/else branches themselves terminate abnormally.
-                self.builder.position_at_end(cond_exception_bb);
-                self.builder.build_unconditional_branch(merge_bb).unwrap();
-
-                // Build merge block with phi node (phi node type is now Value*)
-                self.builder.position_at_end(merge_bb);
-
-                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-                let phi = self.builder.build_phi(value_ptr_type, "iftmp").unwrap();
-                phi.add_incoming(&[(&cond_val_ptr, cond_exception_bb)]);
-                if !then_has_terminator {
-                    phi.add_incoming(&[(&then_val, then_bb)]);
-                }
-                if !else_has_terminator {
-                    phi.add_incoming(&[(&else_val, else_bb)]);
-                }
-
-                Ok(phi.as_basic_value().into_pointer_value())
+                self.compile_if_branches(cond_bool, then_branch, else_branch, Some((cond_val_ptr, cond_exception_bb)))
             }
 
             Expr::Ns {
@@ -2985,13 +3074,9 @@ impl<'ctx> CodeGen<'ctx> {
                     }
                 }
 
-                // Handle (op arg1 arg2 ...)
-                if let Expr::Symbol(op) = &list[0] {
-                    match Self::numeric_op(op) {
-                        Some((binary, variadic)) => self.compile_numeric_op(binary, variadic, &list[1..]),
-                        None if op == "mod" => self.compile_mod(&list[1..]),
-                        None => Err(format!("Unknown operator: {}", op)),
-                    }
+                // A symbol at the head is a call (the reader makes it one).
+                if let Expr::Symbol(func) = &list[0] {
+                    self.compile_expr(&Expr::Call { func: func.clone(), args: list[1..].to_vec() })
                 } else {
                     let mark = self.temporaries.len();
                     let function_value = self.compile_argument(&list[0])?;

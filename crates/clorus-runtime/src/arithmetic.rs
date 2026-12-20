@@ -58,6 +58,13 @@ fn overflow() -> *mut Value {
     runtime_error("long overflow", Value::nil())
 }
 
+/// The exception primitive long arithmetic in compiled code raises when it
+/// overflows, as boxed arithmetic does.
+#[no_mangle]
+pub extern "C" fn clorus_long_overflow() -> *mut Value {
+    overflow()
+}
+
 /// Apply a binary operation: `on_longs` when both are longs (None means
 /// overflow), `on_doubles` otherwise.
 unsafe fn binary(

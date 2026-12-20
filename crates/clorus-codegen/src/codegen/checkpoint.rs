@@ -3,17 +3,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use inkwell::values::{FunctionValue, GlobalValue, PointerValue};
+use inkwell::values::{FunctionValue, GlobalValue};
 
 use super::symbols::Symbols;
-use super::{CodeGen, ExceptionTarget};
+use super::{CodeGen, ExceptionTarget, Local};
 use crate::namespace_context::NamespaceContext;
 
 /// What the compiler knew before a top-level form; see `CodeGen::checkpoint`.
 pub struct Checkpoint<'ctx> {
     /// The functions the current module declared.
     declared: HashSet<String>,
-    variables: HashMap<String, PointerValue<'ctx>>,
+    variables: HashMap<String, Local<'ctx>>,
     globals: Symbols<GlobalValue<'ctx>>,
     functions: Symbols<FunctionValue<'ctx>>,
     function_signatures: HashMap<String, (usize, bool)>,

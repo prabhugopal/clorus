@@ -119,6 +119,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_f64_to_value_fn("clorus_value_bool");
         self.declare_value_to_i32_fn("clorus_is_truthy");
         self.declare_bool_to_value_fn("clorus_value_boolean");
+        self.declare_no_arg_value_fn("clorus_long_overflow");
 
         // Opaque pointer boxing/unboxing (for FFI pointers like window handles)
         self.declare_ptr_to_value_fn("clorus_value_opaque_pointer");

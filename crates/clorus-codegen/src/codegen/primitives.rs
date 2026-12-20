@@ -1,0 +1,860 @@
+//! Primitive locals and arithmetic, as Clojure compiles them.
+//!
+//! An expression whose type is statically a long, a double or a boolean is
+//! compiled to a raw machine value (`i64`, `f64`, `i1`) and boxed only where
+//! an object is needed. Locals bound to such values -- by `let`, or by
+//! `loop` when every `recur` passes the same type -- hold the raw value.
+//! The rules are Clojure's: the operators it inlines (`+`, `-`, `*`, `/`,
+//! `inc`, `dec`, the comparisons, `zero?`, `pos?`, `neg?`, `long`,
+//! `double`, the `unchecked-` operators) take primitive arguments, long
+//! arithmetic throws "long overflow", and a loop local a `recur` passes
+//! another type is boxed instead. Results are the same as boxed
+//! arithmetic; only the allocations go.
+//!
+//! The native types grow, with the compute layer (docs/design/COMPUTE.md),
+//! into the full list of numeric element types.
+
+use super::*;
+use inkwell::intrinsics::Intrinsic;
+use inkwell::types::BasicTypeEnum;
+use inkwell::values::{BasicValueEnum, FloatValue, IntValue};
+use inkwell::FloatPredicate;
+
+/// A native type a value can have unboxed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Prim {
+    Long,
+    Double,
+    Boolean,
+}
+
+/// What an expression's value statically is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ty {
+    /// A boxed value of any type.
+    Object,
+    Prim(Prim),
+    /// No value: control leaves (`recur`, `throw`).
+    Never,
+}
+
+impl Ty {
+    /// The type of a value that is either `self` or `other`.
+    fn join(self, other: Ty) -> Ty {
+        match (self, other) {
+            (Ty::Never, ty) | (ty, Ty::Never) => ty,
+            (a, b) if a == b => a,
+            _ => Ty::Object,
+        }
+    }
+
+    /// The numeric primitive, if this is one.
+    fn number(self) -> Option<Prim> {
+        match self {
+            Ty::Prim(p @ (Prim::Long | Prim::Double)) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+/// A local: the slot that holds it and, when it is unboxed, its native
+/// type (the slot then holds the raw value).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Local<'ctx> {
+    pub slot: PointerValue<'ctx>,
+    pub prim: Option<Prim>,
+}
+
+impl<'ctx> Local<'ctx> {
+    pub(super) fn object(slot: PointerValue<'ctx>) -> Self {
+        Local { slot, prim: None }
+    }
+}
+
+/// Locals bound inside the expression being analyzed, innermost last, in
+/// front of the locals the compiler has bound.
+pub(super) type Scope = Vec<(String, Option<Prim>)>;
+
+impl<'ctx> CodeGen<'ctx> {
+    /// Whether code being compiled here may use primitive values: a raise
+    /// needs an exception target, which functions returning a value have.
+    pub(super) fn prims_enabled(&self) -> bool {
+        self.builder
+            .get_insert_block()
+            .and_then(|block| block.get_parent())
+            .is_some_and(|function| {
+                matches!(function.get_type().get_return_type(), Some(BasicTypeEnum::PointerType(_)))
+            })
+    }
+
+    /// The static type of `expr` where it is being compiled.
+    pub(super) fn ty(&self, expr: &Expr) -> Ty {
+        self.infer(expr, &mut Scope::new())
+    }
+
+    /// Whether `name` is a local, and its native type if unboxed.
+    fn local_prim(&self, name: &str, scope: &Scope) -> Option<Option<Prim>> {
+        scope
+            .iter()
+            .rev()
+            .find(|(local, _)| local == name)
+            .map(|(_, prim)| *prim)
+            .or_else(|| self.variables.get(name).map(|local| local.prim))
+    }
+
+    /// The `clojure.core` function a call of `func` is, when it is one the
+    /// compiler inlines: not shadowed by a local or by a var of the current
+    /// namespace.
+    fn inlined<'f>(&self, func: &'f str, scope: &Scope) -> Option<&'f str> {
+        if let Some(name) = func.strip_prefix("clojure.core/") {
+            return Some(name);
+        }
+        if Self::is_qualified_name(func) || self.local_prim(func, scope).is_some() {
+            return None;
+        }
+        let own = Self::mangle_symbol(&self.namespace.current, func);
+        let defined_here = own != func && (self.globals.contains_key(&own) || self.functions.contains_key(&own));
+        let referred = self
+            .namespace
+            .imports
+            .get(func)
+            .is_some_and(|binding| binding.namespace != Self::CORE_NAMESPACE);
+        (!defined_here && !referred).then_some(func)
+    }
+
+    /// The type of `expr`, with `scope` bound in front of the compiler's
+    /// locals.
+    pub(super) fn infer(&self, expr: &Expr, scope: &mut Scope) -> Ty {
+        match expr {
+            Expr::Long(_) => Ty::Prim(Prim::Long),
+            Expr::Double(_) => Ty::Prim(Prim::Double),
+            Expr::Symbol(name) => match self.local_prim(name, scope) {
+                Some(Some(prim)) => Ty::Prim(prim),
+                _ => Ty::Object,
+            },
+            Expr::Call { func, args } => match self.inlined(func, scope) {
+                Some(op) => self.infer_call(op, args, scope),
+                None => Ty::Object,
+            },
+            Expr::If { then_branch, else_branch, .. } => {
+                self.infer(then_branch, scope).join(self.infer(else_branch, scope))
+            }
+            Expr::Do { exprs } => exprs.last().map_or(Ty::Object, |last| self.infer(last, scope)),
+            Expr::Let { bindings, body } => {
+                let depth = scope.len();
+                for (pattern, init) in bindings {
+                    let prim = self.let_local_prim(pattern, init, bindings, body, scope);
+                    if let Some(name) = Self::pattern_symbol(pattern) {
+                        scope.push((name.to_string(), prim));
+                    }
+                }
+                let ty = self.infer(body, scope);
+                scope.truncate(depth);
+                ty
+            }
+            Expr::Loop { bindings, body } => {
+                let prims = self.loop_prims(bindings, body, scope);
+                let depth = scope.len();
+                for ((pattern, _), prim) in bindings.iter().zip(prims) {
+                    if let Some(name) = Self::pattern_symbol(pattern) {
+                        scope.push((name.to_string(), prim));
+                    }
+                }
+                let ty = self.infer(body, scope);
+                scope.truncate(depth);
+                // A loop whose every path recurs never completes.
+                ty
+            }
+            Expr::Recur { .. } | Expr::Throw { .. } => Ty::Never,
+            _ => Ty::Object,
+        }
+    }
+
+    fn pattern_symbol(pattern: &Pattern) -> Option<&str> {
+        match pattern {
+            Pattern::Symbol(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    fn infer_call(&self, op: &str, args: &[Expr], scope: &mut Scope) -> Ty {
+        let numbers: Option<Vec<Prim>> = args.iter().map(|arg| self.infer(arg, scope).number()).collect();
+        let widest = |prims: &[Prim]| {
+            if prims.contains(&Prim::Double) {
+                Prim::Double
+            } else {
+                Prim::Long
+            }
+        };
+        match (op, numbers) {
+            ("+" | "-" | "*" | "unchecked-add" | "unchecked-subtract" | "unchecked-multiply", Some(prims))
+                if !prims.is_empty() && (op.len() == 1 || prims.len() == 2) =>
+            {
+                Ty::Prim(widest(&prims))
+            }
+            ("/", Some(prims)) if !prims.is_empty() && prims.contains(&Prim::Double) => Ty::Prim(Prim::Double),
+            ("inc" | "dec" | "unchecked-inc" | "unchecked-dec" | "unchecked-negate", Some(prims)) if prims.len() == 1 => {
+                Ty::Prim(prims[0])
+            }
+            ("<" | ">" | "<=" | ">=" | "==", Some(prims)) if prims.len() == 2 => Ty::Prim(Prim::Boolean),
+            // A number against an object compares without boxing, as
+            // Clojure's Numbers.lt(long, Object) does: the object's number
+            // is read where it is one.
+            ("<" | ">" | "<=" | ">=" | "==", None) if self.number_and_object(args, scope) => Ty::Prim(Prim::Boolean),
+            ("zero?" | "pos?" | "neg?", None) if args.len() == 1 => Ty::Prim(Prim::Boolean),
+            ("=", Some(prims)) if prims.len() == 2 && prims[0] == prims[1] => Ty::Prim(Prim::Boolean),
+            ("zero?" | "pos?" | "neg?", Some(prims)) if prims.len() == 1 => Ty::Prim(Prim::Boolean),
+            ("long", _) if args.len() == 1 => Ty::Prim(Prim::Long),
+            ("double", _) if args.len() == 1 => Ty::Prim(Prim::Double),
+            _ => Ty::Object,
+        }
+    }
+
+    /// Whether `args` are two operands, one a primitive number and the
+    /// other an object.
+    fn number_and_object(&self, args: &[Expr], scope: &mut Scope) -> bool {
+        if args.len() != 2 {
+            return false;
+        }
+        let tys = [self.infer(&args[0], scope), self.infer(&args[1], scope)];
+        tys.iter().any(|ty| ty.number().is_some()) && tys.contains(&Ty::Object)
+    }
+
+    /// The native type of the `let` local `pattern` bound to `init`, if it
+    /// is unboxed: a symbol bound to a number, which `body` does not assign.
+    pub(super) fn let_local_prim(
+        &self,
+        pattern: &Pattern,
+        init: &Expr,
+        bindings: &[(Pattern, Box<Expr>)],
+        body: &Expr,
+        scope: &mut Scope,
+    ) -> Option<Prim> {
+        let name = Self::pattern_symbol(pattern)?;
+        if Self::assigned(name, bindings, body) {
+            return None;
+        }
+        self.infer(init, scope).number()
+    }
+
+    /// Whether a binding form's initial values or body assign `name` with
+    /// `set!`: such a local stays an object.
+    fn assigned(name: &str, bindings: &[(Pattern, Box<Expr>)], body: &Expr) -> bool {
+        body.assigns(name) || bindings.iter().any(|(_, init)| init.assigns(name))
+    }
+
+    /// The native type of each of a loop's locals, as Clojure decides it: a
+    /// local whose initial value is a number is unboxed unless a `recur`
+    /// passes it a value of another type, in which case it is boxed (and the
+    /// others decided again, as their types may depend on it).
+    pub(super) fn loop_prims(&self, bindings: &[(Pattern, Box<Expr>)], body: &Expr, scope: &mut Scope) -> Vec<Option<Prim>> {
+        let mut prims = Vec::with_capacity(bindings.len());
+        let depth = scope.len();
+        for (pattern, init) in bindings {
+            let prim = match Self::pattern_symbol(pattern) {
+                Some(name) if !Self::assigned(name, bindings, body) => self.infer(init, scope).number(),
+                _ => None,
+            };
+            prims.push(prim);
+            if let Some(name) = Self::pattern_symbol(pattern) {
+                scope.push((name.to_string(), prim));
+            }
+        }
+        scope.truncate(depth);
+
+        loop {
+            for ((pattern, _), prim) in bindings.iter().zip(&prims) {
+                if let Some(name) = Self::pattern_symbol(pattern) {
+                    scope.push((name.to_string(), *prim));
+                }
+            }
+            let mut recurs = Vec::new();
+            self.recur_types(body, scope, &mut recurs);
+            scope.truncate(depth);
+
+            let mut changed = false;
+            let count = prims.len();
+            for args in recurs.iter().filter(|args| args.len() == count) {
+                for (prim, arg) in prims.iter_mut().zip(args) {
+                    if let Some(p) = *prim {
+                        if !matches!(arg, Ty::Never) && *arg != Ty::Prim(p) {
+                            *prim = None;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                return prims;
+            }
+        }
+    }
+
+    /// The types of the arguments of each `recur` in tail position of
+    /// `expr` that targets the enclosing loop.
+    fn recur_types(&self, expr: &Expr, scope: &mut Scope, out: &mut Vec<Vec<Ty>>) {
+        match expr {
+            Expr::Recur { args } => out.push(args.iter().map(|arg| self.infer(arg, scope)).collect()),
+            Expr::If { then_branch, else_branch, .. } => {
+                self.recur_types(then_branch, scope, out);
+                self.recur_types(else_branch, scope, out);
+            }
+            Expr::Do { exprs } => {
+                if let Some(last) = exprs.last() {
+                    self.recur_types(last, scope, out);
+                }
+            }
+            Expr::Let { bindings, body } => {
+                let depth = scope.len();
+                for (pattern, init) in bindings {
+                    let prim = self.let_local_prim(pattern, init, bindings, body, scope);
+                    if let Some(name) = Self::pattern_symbol(pattern) {
+                        scope.push((name.to_string(), prim));
+                    }
+                }
+                self.recur_types(body, scope, out);
+                scope.truncate(depth);
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Compiling primitive values ----
+
+    pub(super) fn prim_type(&self, prim: Prim) -> BasicTypeEnum<'ctx> {
+        match prim {
+            Prim::Long => self.context.i64_type().into(),
+            Prim::Double => self.context.f64_type().into(),
+            Prim::Boolean => self.context.bool_type().into(),
+        }
+    }
+
+    /// A local slot for a value of type `prim`, in the entry block.
+    pub(super) fn prim_slot(&self, prim: Prim, name: &str) -> PointerValue<'ctx> {
+        self.entry_alloca(self.prim_type(prim), name)
+    }
+
+    /// Compile `expr`, whose type is `prim`, to its raw value.
+    pub(super) fn compile_prim(&mut self, expr: &Expr, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        match expr {
+            Expr::Long(n) => Ok(self.context.i64_type().const_int(*n as u64, true).into()),
+            Expr::Double(x) => Ok(self.context.f64_type().const_float(*x).into()),
+            Expr::Symbol(name) => {
+                let local = *self.variables.get(name).ok_or_else(|| format!("primitive local not found: {name}"))?;
+                Ok(self.builder.build_load(self.prim_type(prim), local.slot, name).unwrap())
+            }
+            Expr::Call { func, args } => {
+                let op = self.inlined(func, &Scope::new()).ok_or("not an inlined operator")?.to_string();
+                self.compile_prim_call(&op, args, prim)
+            }
+            Expr::If { condition, then_branch, else_branch } => {
+                let test = self.compile_condition(condition)?;
+                self.compile_prim_if(test, then_branch, else_branch, prim)
+            }
+            Expr::Do { exprs } => {
+                let (last, rest) = exprs.split_last().ok_or("empty do has no primitive value")?;
+                for expr in rest {
+                    let value = self.compile_expr(expr)?;
+                    if !self.borrows(expr) {
+                        self.release_value(value)?;
+                    }
+                }
+                self.compile_prim(last, prim)
+            }
+            // Bindings are compiled once, as objects; the value they produce
+            // is unboxed.
+            _ => {
+                let value = self.compile_expr(expr)?;
+                if self.terminated() {
+                    return Ok(self.prim_type(prim).const_zero());
+                }
+                let raw = self.unbox(value, prim);
+                self.release_value(value)?;
+                Ok(raw)
+            }
+        }
+    }
+
+    /// Compile `expr`, a number, as a value of the numeric type `target`.
+    fn compile_number(&mut self, expr: &Expr, target: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        let own = self.ty(expr).number().ok_or("not a primitive number")?;
+        let value = self.compile_prim(expr, own)?;
+        Ok(match (own, target) {
+            (Prim::Long, Prim::Double) => self
+                .builder
+                .build_signed_int_to_float(value.into_int_value(), self.context.f64_type(), "to_double")
+                .unwrap()
+                .into(),
+            _ => value,
+        })
+    }
+
+    fn terminated(&self) -> bool {
+        self.builder.get_insert_block().is_some_and(|block| block.get_terminator().is_some())
+    }
+
+    /// `(if test then else)` of type `prim`, `test` already compiled.
+    fn compile_prim_if(&mut self, test: IntValue<'ctx>, then_branch: &Expr, else_branch: &Expr, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("if outside a function")?;
+        let then_block = self.context.append_basic_block(function, "prim_then");
+        let else_block = self.context.append_basic_block(function, "prim_else");
+        let merge = self.context.append_basic_block(function, "prim_if");
+        self.builder.build_conditional_branch(test, then_block, else_block).unwrap();
+        let mut incoming = Vec::new();
+        for (block, branch) in [(then_block, then_branch), (else_block, else_branch)] {
+            self.builder.position_at_end(block);
+            let value = match self.ty(branch) {
+                Ty::Never => {
+                    self.compile_expr(branch)?;
+                    None
+                }
+                _ if prim == Prim::Boolean => Some(self.compile_prim(branch, prim)?),
+                _ => Some(self.compile_number(branch, prim)?),
+            };
+            if let Some(value) = value.filter(|_| !self.terminated()) {
+                incoming.push((value, self.builder.get_insert_block().unwrap()));
+                self.builder.build_unconditional_branch(merge).unwrap();
+            }
+        }
+        self.builder.position_at_end(merge);
+        if incoming.is_empty() {
+            self.builder.build_unreachable().unwrap();
+            let after = self.context.append_basic_block(function, "after_prim_if");
+            self.builder.position_at_end(after);
+            return Ok(self.prim_type(prim).const_zero());
+        }
+        let phi = self.builder.build_phi(self.prim_type(prim), "prim_if_value").unwrap();
+        for (value, block) in &incoming {
+            phi.add_incoming(&[(value, *block)]);
+        }
+        Ok(phi.as_basic_value())
+    }
+
+    /// The truth of `condition` as an `i1`: compiled as a primitive
+    /// boolean when it is one, else tested with Clojure's truthiness.
+    pub(super) fn compile_condition(&mut self, condition: &Expr) -> Result<IntValue<'ctx>, String> {
+        if self.prims_enabled() && self.ty(condition) == Ty::Prim(Prim::Boolean) {
+            return Ok(self.compile_prim(condition, Prim::Boolean)?.into_int_value());
+        }
+        let value = self.compile_expr(condition)?;
+        let truthy = self.truthy(value)?;
+        if !self.borrows(condition) {
+            self.release_value(value)?;
+        }
+        Ok(truthy)
+    }
+
+    fn truthy(&self, value: PointerValue<'ctx>) -> Result<IntValue<'ctx>, String> {
+        let is_truthy = self.module.get_function("clorus_is_truthy").ok_or("clorus_is_truthy not declared")?;
+        let truthy = self
+            .builder
+            .build_call(is_truthy, &[value.into()], "is_truthy")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or("clorus_is_truthy returns no value")?
+            .into_int_value();
+        Ok(self
+            .builder
+            .build_int_compare(IntPredicate::NE, truthy, self.context.i32_type().const_zero(), "truth")
+            .unwrap())
+    }
+
+    fn compile_prim_call(&mut self, op: &str, args: &[Expr], prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        match op {
+            "+" | "*" | "-" | "/" | "unchecked-add" | "unchecked-subtract" | "unchecked-multiply" => {
+                let checked = !op.starts_with("unchecked");
+                let operator = match op {
+                    "+" | "unchecked-add" => '+',
+                    "-" | "unchecked-subtract" => '-',
+                    "*" | "unchecked-multiply" => '*',
+                    _ => '/',
+                };
+                let first = self.compile_number(&args[0], prim)?;
+                if args.len() == 1 {
+                    return match operator {
+                        '-' => self.negate(first, prim, checked),
+                        '/' => {
+                            let one = self.context.f64_type().const_float(1.0);
+                            Ok(self.builder.build_float_div(one, first.into_float_value(), "recip").unwrap().into())
+                        }
+                        _ => Ok(first),
+                    };
+                }
+                let mut acc = first;
+                for arg in &args[1..] {
+                    let next = self.compile_number(arg, prim)?;
+                    acc = self.arithmetic(operator, acc, next, prim, checked)?;
+                }
+                Ok(acc)
+            }
+            "inc" | "dec" | "unchecked-inc" | "unchecked-dec" => {
+                let checked = !op.starts_with("unchecked");
+                let operator = if op.ends_with("inc") { '+' } else { '-' };
+                let value = self.compile_number(&args[0], prim)?;
+                let one = self.prim_one(prim);
+                self.arithmetic(operator, value, one, prim, checked)
+            }
+            "unchecked-negate" => {
+                let value = self.compile_number(&args[0], prim)?;
+                self.negate(value, prim, false)
+            }
+            "<" | ">" | "<=" | ">=" | "==" | "=" => {
+                let kinds = [self.ty(&args[0]).number(), self.ty(&args[1]).number()];
+                if kinds.contains(&None) {
+                    return Ok(self.compile_mixed_compare(op, &args[0], &args[1])?.into());
+                }
+                let common = if kinds.contains(&Some(Prim::Double)) { Prim::Double } else { Prim::Long };
+                let a = self.compile_number(&args[0], common)?;
+                let b = self.compile_number(&args[1], common)?;
+                Ok(self.compare(op, a, b, common).into())
+            }
+            "zero?" | "pos?" | "neg?" => {
+                let op = match op {
+                    "zero?" => "==",
+                    "pos?" => ">",
+                    _ => "<",
+                };
+                let Some(kind) = self.ty(&args[0]).number() else {
+                    return Ok(self.compile_mixed_compare(op, &args[0], &Expr::Long(0))?.into());
+                };
+                let value = self.compile_number(&args[0], kind)?;
+                let zero = self.prim_type(kind).const_zero();
+                Ok(self.compare(op, value, zero, kind).into())
+            }
+            "long" => self.compile_to_long(&args[0]),
+            "double" => self.compile_to_double(&args[0]),
+            _ => Err(format!("{op} has no primitive form")),
+        }
+    }
+
+    /// `(op a b)`, a comparison of a primitive number and an object (in
+    /// either order): the object's long or double is read inline; anything
+    /// else goes to the runtime comparison, which compares it or raises
+    /// Clojure's error.
+    fn compile_mixed_compare(&mut self, op: &str, a: &Expr, b: &Expr) -> Result<IntValue<'ctx>, String> {
+        let runtime = match op {
+            "<" => "clorus_lt",
+            ">" => "clorus_gt",
+            "<=" => "clorus_lte",
+            ">=" => "clorus_gte",
+            _ => "clorus_num_eq",
+        };
+        // Operands are evaluated in order; the object stays pending until
+        // the comparison is done.
+        let mark = self.temporaries.len();
+        let mut operands = Vec::with_capacity(2);
+        for expr in [a, b] {
+            operands.push(match self.ty(expr).number() {
+                Some(kind) => (Some(kind), self.compile_prim(expr, kind)?),
+                None => (None, self.compile_argument(expr)?.into()),
+            });
+        }
+        let (object, (number_kind, number), object_is_left) = match (operands[0], operands[1]) {
+            ((None, object), number @ (Some(_), _)) => (object.into_pointer_value(), number, true),
+            (number @ (Some(_), _), (None, object)) => (object.into_pointer_value(), number, false),
+            _ => return Err("a mixed comparison needs one number and one object".to_string()),
+        };
+        let number_kind = number_kind.expect("matched as a number");
+
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("comparison outside a function")?;
+        let check_tag = self.context.append_basic_block(function, "cmp_check_tag");
+        let on_long = self.context.append_basic_block(function, "cmp_long");
+        let not_long = self.context.append_basic_block(function, "cmp_not_long");
+        let on_double = self.context.append_basic_block(function, "cmp_double");
+        let slow = self.context.append_basic_block(function, "cmp_runtime");
+        let merge = self.context.append_basic_block(function, "cmp_done");
+
+        let null = self.context.ptr_type(AddressSpace::default()).const_null();
+        let is_null = self.builder.build_int_compare(IntPredicate::EQ, object, null, "is_nil").unwrap();
+        self.builder.build_conditional_branch(is_null, slow, check_tag).unwrap();
+
+        self.builder.position_at_end(check_tag);
+        let tag = self.value_tag(object);
+        let long_tag = self.context.i8_type().const_int(clorus_runtime::value::ValueTag::Long as u64, false);
+        let double_tag = self.context.i8_type().const_int(clorus_runtime::value::ValueTag::Double as u64, false);
+        let is_long = self.builder.build_int_compare(IntPredicate::EQ, tag, long_tag, "is_long").unwrap();
+        self.builder.build_conditional_branch(is_long, on_long, not_long).unwrap();
+        self.builder.position_at_end(not_long);
+        let is_double = self.builder.build_int_compare(IntPredicate::EQ, tag, double_tag, "is_double").unwrap();
+        self.builder.build_conditional_branch(is_double, on_double, slow).unwrap();
+
+        let mut incoming = Vec::new();
+        for (block, kind) in [(on_long, Prim::Long), (on_double, Prim::Double)] {
+            self.builder.position_at_end(block);
+            let read = self.unbox(object, kind);
+            let common = if kind == Prim::Double || number_kind == Prim::Double { Prim::Double } else { Prim::Long };
+            let read = self.widen(read, kind, common);
+            let fixed = self.widen(number, number_kind, common);
+            let (left, right) = if object_is_left { (read, fixed) } else { (fixed, read) };
+            let result = self.compare(op, left, right, common);
+            incoming.push((result, self.builder.get_insert_block().unwrap()));
+            self.builder.build_unconditional_branch(merge).unwrap();
+        }
+
+        self.builder.position_at_end(slow);
+        let boxed = self.box_prim(number, number_kind)?;
+        let (left, right) = if object_is_left { (object, boxed) } else { (boxed, object) };
+        let compare = self.module.get_function(runtime).ok_or_else(|| format!("{runtime} not declared"))?;
+        let result = self
+            .builder
+            .build_call(compare, &[left.into(), right.into()], "compared")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{runtime} returns no value"))?
+            .into_pointer_value();
+        self.release_value(boxed)?;
+        self.raise_if_exception(result);
+        let truth = self.truthy(result)?;
+        self.release_value(result)?;
+        incoming.push((truth, self.builder.get_insert_block().unwrap()));
+        self.builder.build_unconditional_branch(merge).unwrap();
+
+        self.builder.position_at_end(merge);
+        let phi = self.builder.build_phi(self.context.bool_type(), "compared").unwrap();
+        for (value, block) in &incoming {
+            phi.add_incoming(&[(value, *block)]);
+        }
+        self.release_arguments(mark)?;
+        Ok(phi.as_basic_value().into_int_value())
+    }
+
+    /// The type tag of the (non-nil) value `value`.
+    fn value_tag(&self, value: PointerValue<'ctx>) -> IntValue<'ctx> {
+        let offset = self.context.i64_type().const_int(clorus_runtime::value::VALUE_TAG_OFFSET as u64, false);
+        let tag = unsafe { self.builder.build_gep(self.context.i8_type(), value, &[offset], "tag_ptr") }.unwrap();
+        self.builder.build_load(self.context.i8_type(), tag, "tag").unwrap().into_int_value()
+    }
+
+    /// `value`, of numeric type `from`, as type `to` (a long widened).
+    fn widen(&self, value: BasicValueEnum<'ctx>, from: Prim, to: Prim) -> BasicValueEnum<'ctx> {
+        match (from, to) {
+            (Prim::Long, Prim::Double) => self
+                .builder
+                .build_signed_int_to_float(value.into_int_value(), self.context.f64_type(), "widened")
+                .unwrap()
+                .into(),
+            _ => value,
+        }
+    }
+
+    fn prim_one(&self, prim: Prim) -> BasicValueEnum<'ctx> {
+        match prim {
+            Prim::Double => self.context.f64_type().const_float(1.0).into(),
+            _ => self.context.i64_type().const_int(1, false).into(),
+        }
+    }
+
+    /// `a op b`. Long `+ - *` throw "long overflow" when `checked`.
+    fn arithmetic(&mut self, op: char, a: BasicValueEnum<'ctx>, b: BasicValueEnum<'ctx>, prim: Prim, checked: bool) -> Result<BasicValueEnum<'ctx>, String> {
+        if prim == Prim::Double {
+            let (a, b): (FloatValue, FloatValue) = (a.into_float_value(), b.into_float_value());
+            let value = match op {
+                '+' => self.builder.build_float_add(a, b, "fadd"),
+                '-' => self.builder.build_float_sub(a, b, "fsub"),
+                '*' => self.builder.build_float_mul(a, b, "fmul"),
+                _ => self.builder.build_float_div(a, b, "fdiv"),
+            };
+            return Ok(value.unwrap().into());
+        }
+        let (a, b) = (a.into_int_value(), b.into_int_value());
+        if !checked {
+            let value = match op {
+                '+' => self.builder.build_int_add(a, b, "add"),
+                '-' => self.builder.build_int_sub(a, b, "sub"),
+                _ => self.builder.build_int_mul(a, b, "mul"),
+            };
+            return Ok(value.unwrap().into());
+        }
+        let intrinsic = match op {
+            '+' => "llvm.sadd.with.overflow",
+            '-' => "llvm.ssub.with.overflow",
+            _ => "llvm.smul.with.overflow",
+        };
+        let declaration = Intrinsic::find(intrinsic)
+            .and_then(|i| i.get_declaration(&self.module, &[self.context.i64_type().into()]))
+            .ok_or_else(|| format!("{intrinsic} is unavailable"))?;
+        let pair = self
+            .builder
+            .build_call(declaration, &[a.into(), b.into()], "checked")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or("checked arithmetic returns no value")?
+            .into_struct_value();
+        let value = self.builder.build_extract_value(pair, 0, "result").unwrap();
+        let overflowed = self.builder.build_extract_value(pair, 1, "overflowed").unwrap().into_int_value();
+        self.raise_when(overflowed, "clorus_long_overflow")?;
+        Ok(value)
+    }
+
+    fn negate(&mut self, value: BasicValueEnum<'ctx>, prim: Prim, checked: bool) -> Result<BasicValueEnum<'ctx>, String> {
+        if prim == Prim::Double {
+            return Ok(self.builder.build_float_neg(value.into_float_value(), "fneg").unwrap().into());
+        }
+        let zero = self.context.i64_type().const_zero().into();
+        self.arithmetic('-', zero, value, prim, checked)
+    }
+
+    fn compare(&self, op: &str, a: BasicValueEnum<'ctx>, b: BasicValueEnum<'ctx>, kind: Prim) -> IntValue<'ctx> {
+        if kind == Prim::Double {
+            let predicate = match op {
+                "<" => FloatPredicate::OLT,
+                ">" => FloatPredicate::OGT,
+                "<=" => FloatPredicate::OLE,
+                ">=" => FloatPredicate::OGE,
+                _ => FloatPredicate::OEQ,
+            };
+            return self.builder.build_float_compare(predicate, a.into_float_value(), b.into_float_value(), "fcmp").unwrap();
+        }
+        let predicate = match op {
+            "<" => IntPredicate::SLT,
+            ">" => IntPredicate::SGT,
+            "<=" => IntPredicate::SLE,
+            ">=" => IntPredicate::SGE,
+            _ => IntPredicate::EQ,
+        };
+        self.builder.build_int_compare(predicate, a.into_int_value(), b.into_int_value(), "icmp").unwrap()
+    }
+
+    /// When `condition` holds, raise the exception the runtime function
+    /// `error` returns.
+    fn raise_when(&mut self, condition: IntValue<'ctx>, error: &str) -> Result<(), String> {
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("raise outside a function")?;
+        let raise = self.context.append_basic_block(function, "prim_raise");
+        let cont = self.context.append_basic_block(function, "prim_ok");
+        self.builder.build_conditional_branch(condition, raise, cont).unwrap();
+        self.builder.position_at_end(raise);
+        let make = self.module.get_function(error).ok_or_else(|| format!("{error} not declared"))?;
+        let exception = self
+            .builder
+            .build_call(make, &[], "exception")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{error} returns no value"))?
+            .into_pointer_value();
+        self.raise(exception)?;
+        self.builder.position_at_end(cont);
+        Ok(())
+    }
+
+    /// `(long x)`: a long as is; a double in long's range truncated (Java's
+    /// cast); anything else, or a double out of range, through the runtime,
+    /// which converts it or raises Clojure's error.
+    fn compile_to_long(&mut self, arg: &Expr) -> Result<BasicValueEnum<'ctx>, String> {
+        match self.ty(arg).number() {
+            Some(Prim::Long) => self.compile_prim(arg, Prim::Long),
+            Some(Prim::Double) => {
+                let x = self.compile_prim(arg, Prim::Double)?.into_float_value();
+                let f64_type = self.context.f64_type();
+                let low = self.builder.build_float_compare(FloatPredicate::OLT, x, f64_type.const_float(-9.223372036854775808e18), "below").unwrap();
+                let high = self.builder.build_float_compare(FloatPredicate::OGT, x, f64_type.const_float(9.223372036854775808e18), "above").unwrap();
+                let out_of_range = self.builder.build_or(low, high, "out_of_range").unwrap();
+                let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("long outside a function")?;
+                let slow = self.context.append_basic_block(function, "to_long_slow");
+                let fast = self.context.append_basic_block(function, "to_long_fast");
+                self.builder.build_conditional_branch(out_of_range, slow, fast).unwrap();
+                self.builder.position_at_end(slow);
+                let boxed = self.box_prim(x.into(), Prim::Double)?;
+                let converted = self.convert_boxed("clorus_to_long", boxed, Prim::Long)?;
+                self.release_value(boxed)?;
+                let slow_end = self.builder.get_insert_block().unwrap();
+                let merge = self.context.append_basic_block(function, "to_long");
+                self.builder.build_unconditional_branch(merge).unwrap();
+                self.builder.position_at_end(fast);
+                let saturating = Intrinsic::find("llvm.fptosi.sat")
+                    .and_then(|i| i.get_declaration(&self.module, &[self.context.i64_type().into(), f64_type.into()]))
+                    .ok_or("llvm.fptosi.sat is unavailable")?;
+                let truncated = self
+                    .builder
+                    .build_call(saturating, &[x.into()], "truncated")
+                    .unwrap()
+                    .try_as_basic_value()
+                    .left()
+                    .ok_or("llvm.fptosi.sat returns no value")?;
+                self.builder.build_unconditional_branch(merge).unwrap();
+                self.builder.position_at_end(merge);
+                let phi = self.builder.build_phi(self.context.i64_type(), "long").unwrap();
+                phi.add_incoming(&[(&converted, slow_end), (&truncated, fast)]);
+                Ok(phi.as_basic_value())
+            }
+            _ => self.compile_object_conversion("clorus_to_long", arg, Prim::Long),
+        }
+    }
+
+    /// `(double x)`: a number widened; anything else through the runtime.
+    fn compile_to_double(&mut self, arg: &Expr) -> Result<BasicValueEnum<'ctx>, String> {
+        match self.ty(arg).number() {
+            Some(_) => self.compile_number(arg, Prim::Double),
+            None => self.compile_object_conversion("clorus_to_double", arg, Prim::Double),
+        }
+    }
+
+    /// `arg`, an object, converted by the runtime function `convert`.
+    fn compile_object_conversion(&mut self, convert: &str, arg: &Expr, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        let mark = self.temporaries.len();
+        let value = self.compile_argument(arg)?;
+        let raw = self.convert_boxed(convert, value, prim)?;
+        self.release_arguments(mark)?;
+        Ok(raw)
+    }
+
+    /// The runtime conversion `convert` of the boxed `value`, unboxed;
+    /// raises what it raises.
+    fn convert_boxed(&mut self, convert: &str, value: PointerValue<'ctx>, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        let function = self.module.get_function(convert).ok_or_else(|| format!("{convert} not declared"))?;
+        let converted = self
+            .builder
+            .build_call(function, &[value.into()], "converted")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{convert} returns no value"))?
+            .into_pointer_value();
+        self.raise_if_exception(converted);
+        let raw = self.unbox(converted, prim);
+        self.release_value(converted)?;
+        Ok(raw)
+    }
+
+    /// The raw value of `value`, a boxed value of type `prim`.
+    pub(super) fn unbox(&self, value: PointerValue<'ctx>, prim: Prim) -> BasicValueEnum<'ctx> {
+        if prim == Prim::Boolean {
+            return self.truthy(value).expect("clorus_is_truthy is declared").into();
+        }
+        let offset = self.context.i64_type().const_int(clorus_runtime::value::VALUE_DATA_OFFSET as u64, false);
+        let payload = unsafe { self.builder.build_gep(self.context.i8_type(), value, &[offset], "payload") }.unwrap();
+        self.builder.build_load(self.prim_type(prim), payload, "unboxed").unwrap()
+    }
+
+    /// A new boxed value holding `value`, of type `prim`.
+    pub(super) fn box_prim(&self, value: BasicValueEnum<'ctx>, prim: Prim) -> Result<PointerValue<'ctx>, String> {
+        let constructor = match prim {
+            Prim::Long => "clorus_value_long",
+            Prim::Double => "clorus_value_double",
+            Prim::Boolean => "clorus_value_boolean",
+        };
+        let function = self.module.get_function(constructor).ok_or_else(|| format!("{constructor} not declared"))?;
+        Ok(self
+            .builder
+            .build_call(function, &[value.into()], "boxed")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{constructor} returns no value"))?
+            .into_pointer_value())
+    }
+
+    /// `expr`, which may be primitive, as a value of type `prim` for a
+    /// primitive local or loop binding of that type.
+    pub(super) fn compile_for_local(&mut self, expr: &Expr, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        if self.ty(expr) == Ty::Never {
+            // Control leaves (a `throw`): there is no value to bind.
+            self.compile_expr(expr)?;
+            return Ok(self.prim_type(prim).const_zero());
+        }
+        self.compile_number(expr, prim)
+    }
+}

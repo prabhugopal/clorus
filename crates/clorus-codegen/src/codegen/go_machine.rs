@@ -55,7 +55,7 @@ impl<'ctx> CodeGen<'ctx> {
     fn go_scope(&mut self, scope: &Scope, slots: &[PointerValue<'ctx>]) {
         self.variables = scope
             .iter()
-            .map(|(name, index)| (name.clone(), slots[*index]))
+            .map(|(name, index)| (name.clone(), Local::object(slots[*index])))
             .collect();
     }
 
@@ -360,16 +360,29 @@ impl<'ctx> CodeGen<'ctx> {
 
         let nil = self.go_value_call("clorus_value_nil", &[])?;
         let mut initial = Vec::new();
+        // A captured primitive local is boxed for the block, which copies it.
+        let mut boxed = Vec::new();
         for name in &plan.captures {
-            let alloca = self
+            let local = *self
                 .variables
                 .get(name)
                 .ok_or_else(|| format!("go capture not found: {name}"))?;
-            initial.push(self.go_load(*alloca));
+            match local.prim {
+                Some(prim) => {
+                    let raw = self.compile_prim(&Expr::Symbol(name.clone()), prim)?;
+                    let value = self.box_prim(raw, prim)?;
+                    boxed.push(value);
+                    initial.push(value);
+                }
+                None => initial.push(self.go_load(local.slot)),
+            }
         }
         initial.resize(plan.slots, nil);
         let snapshot = self.go_snapshot(plan.entry, &initial)?;
         self.go_rc("clorus_release", nil);
+        for value in boxed {
+            self.go_rc("clorus_release", value);
+        }
         let result = self.go_value_call(
             "clorus_go_start",
             &[
