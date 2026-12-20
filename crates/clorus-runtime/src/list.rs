@@ -456,11 +456,25 @@ impl ILookup for NilType {
 pub(crate) struct ListType;
 pub(crate) static LIST: ListType = ListType;
 
+impl crate::interfaces::IObj for ListType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let list = &*((*this).as_ptr() as *const PersistentList);
+        if !list.head.is_null() {
+            (*list.head).refcount.fetch_add(1, Ordering::Relaxed);
+        }
+        let shared = Box::into_raw(Box::new(PersistentList { head: list.head }));
+        Ok(Value::from_ptr(ValueTag::List, shared as *mut u8))
+    }
+}
+
 unsafe fn list_of<'a>(this: *mut Value) -> &'a PersistentList {
     &*((*this).as_ptr() as *const PersistentList)
 }
 
 impl ValueType for ListType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
     fn seqable(&self) -> Option<&dyn Seqable> {
         Some(self)
     }

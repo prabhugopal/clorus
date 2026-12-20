@@ -128,7 +128,28 @@ use crate::interfaces::{IPersistentCollection, Raises, Seqable, ValueType};
 pub(crate) struct LazySeqType;
 pub(crate) static LAZY_SEQ: LazySeqType = LazySeqType;
 
+/// A lazy seq takes metadata as Clojure's does: realized, its seq is the
+/// value that carries it (an empty list when it has no items).
+impl crate::interfaces::IObj for LazySeqType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let sequence = crate::interfaces::seq(this)?;
+        if crate::interfaces::is_nil(sequence) {
+            clorus_release(sequence);
+            return Ok(crate::list::clorus_list_empty());
+        }
+        let shared = match crate::interfaces::type_of(sequence).iobj() {
+            Some(iobj) => iobj.share(sequence),
+            None => Err(crate::protocols::cast_error(sequence, "clojure.lang.IObj")),
+        };
+        clorus_release(sequence);
+        shared
+    }
+}
+
 impl ValueType for LazySeqType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
     fn seqable(&self) -> Option<&dyn Seqable> {
         Some(self)
     }

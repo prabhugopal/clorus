@@ -15,11 +15,12 @@
       (assert-eq "reader leftmost tag wins" (:tag (meta v)) "A")
       (assert-eq "reader doc preserved" (:doc (meta v)) "d1"))
 
-    ;; Reader metadata wrapped around explicit with-meta should apply last.
+    ;; Reader metadata on a call is for the compiler, as Clojure's: the
+    ;; value is the call's, with-meta's metadata unchanged.
     (let [v ^{:doc "outer" :private true}
              (with-meta [1] {:doc "inner" :private false})]
-      (assert-eq "outer doc overrides inner" (:doc (meta v)) "outer")
-      (assert-eq "outer private overrides inner" (:private (meta v)) true))
+      (assert-eq "outer doc on a call is the compiler's" (:doc (meta v)) "inner")
+      (assert-eq "outer private on a call is the compiler's" (:private (meta v)) false))
 
     (println "metadata merge order passed")
     0))

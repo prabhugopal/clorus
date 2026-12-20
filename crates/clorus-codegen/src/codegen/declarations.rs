@@ -120,6 +120,14 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_i32_fn("clorus_is_truthy");
         self.declare_bool_to_value_fn("clorus_value_boolean");
         self.declare_no_arg_value_fn("clorus_long_overflow");
+        // The errors compiled array access raises (see primitives).
+        {
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let i64_type = self.context.i64_type();
+            self.module.add_function("clorus_array_cast_error", ptr.fn_type(&[ptr.into(), i64_type.into()], false), None);
+            self.module.add_function("clorus_array_index_error", ptr.fn_type(&[i64_type.into(), i64_type.into()], false), None);
+            self.declare_no_arg_value_fn("clorus_array_store_error");
+        }
 
         // Opaque pointer boxing/unboxing (for FFI pointers like window handles)
         self.declare_ptr_to_value_fn("clorus_value_opaque_pointer");

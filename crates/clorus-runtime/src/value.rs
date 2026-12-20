@@ -944,16 +944,27 @@ pub extern "C" fn clorus_value_meta(val: *mut Value) -> *mut Value {
     value_meta_get(val)
 }
 
-/// Attach metadata to a value and return the value.
+/// `(with-meta val meta)`: a new value equal to `val` whose metadata is `meta`.
 #[no_mangle]
 pub extern "C" fn clorus_value_with_meta(val: *mut Value, meta: *mut Value) -> *mut Value {
     if val.is_null() {
         return std::ptr::null_mut();
     }
 
-    value_meta_set(val, meta);
-    clorus_retain(val);
-    val
+    // As Clojure's: a new value carries the metadata; `val` keeps its own.
+    unsafe {
+        let shared = match crate::interfaces::type_of(val).iobj() {
+            Some(iobj) => iobj.share(val),
+            None => Err(crate::protocols::cast_error(val, "clojure.lang.IObj")),
+        };
+        match shared {
+            Ok(copy) => {
+                value_meta_set(copy, meta);
+                copy
+            }
+            Err(exception) => exception,
+        }
+    }
 }
 
 /// Deallocate a value and its contents
@@ -1044,8 +1055,13 @@ unsafe fn deallocate_value(val: *mut Value) {
             // Avoid freeing interned pointers referenced by global tables.
         }
         ValueTag::Symbol => {
-            // Interned value: intentionally leaked for process lifetime.
-            // Avoid freeing interned pointers referenced by global tables.
+            // An interned symbol is never freed: the intern table holds a
+            // reference of its own. Any other (one with metadata, say) is.
+            let name = (*val).as_ptr() as *mut String;
+            if !name.is_null() {
+                drop(Box::from_raw(name));
+            }
+            drop(Box::from_raw(val));
         }
         ValueTag::Function => {
             // Release function data

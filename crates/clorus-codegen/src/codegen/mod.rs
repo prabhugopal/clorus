@@ -1011,6 +1011,7 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn borrows(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Symbol(name) => self.variables.get(name).is_some_and(|local| local.prim.is_none()),
+            Expr::Hinted { expr, .. } => self.borrows(expr),
             Expr::SetBang { .. } => true,
             Expr::If { then_branch, else_branch, .. } => self.borrows(then_branch) && self.borrows(else_branch),
             Expr::Do { exprs } => exprs.last().is_some_and(|last| self.borrows(last)),
@@ -1042,6 +1043,13 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Run `expr` for its effects: its value, unused, is released.
     pub(super) fn compile_discarded(&mut self, expr: &Expr) -> Result<(), String> {
+        // A primitive value nothing uses is not boxed.
+        if matches!(expr, Expr::Call { .. }) && self.prims_enabled() {
+            if let Ty::Prim(prim) = self.ty(expr) {
+                self.compile_prim(expr, prim)?;
+                return Ok(());
+            }
+        }
         let value = self.compile_expr(expr)?;
         let reachable = self.builder.get_insert_block().and_then(|b| b.get_terminator()).is_none();
         if reachable && !self.borrows(expr) {
@@ -1998,13 +2006,21 @@ impl<'ctx> CodeGen<'ctx> {
                         let raw = self.compile_for_local(value_expr, prim)?;
                         let slot = self.prim_slot(prim, name);
                         self.builder.build_store(slot, raw).unwrap();
-                        self.variables.insert(name.clone(), Local { slot, prim: Some(prim) });
+                        self.variables.insert(name.clone(), Local::unboxed(slot, prim));
                     } else {
+                        let array = if self.prims_enabled() { self.array_type(value_expr, &Vec::new()) } else { None };
                         let value = self.compile_expr(value_expr)?;
                         self.retain_if_bare_symbol_alias(value_expr, value)?;
                         let pattern_bindings = self.destructure_pattern(pattern, value)?;
                         self.owned_locals.extend(pattern_bindings.iter().map(|(_, slot)| *slot));
                         local_vars.extend(pattern_bindings);
+                        // A local bound to an array of longs or doubles is
+                        // known to be one (see `Local`).
+                        if let (Some(element), Pattern::Symbol(name)) = (array, pattern) {
+                            if let Some(local) = self.variables.get_mut(name) {
+                                local.array = Some(element);
+                            }
+                        }
                     }
                     let unwind = self.push_exception_handler("let_unwind");
                     unwinds.push((unwind, local_vars.len()));
@@ -2623,6 +2639,9 @@ impl<'ctx> CodeGen<'ctx> {
                 self.release_arguments(mark)?;
                 Ok(wrapped)
             }
+
+            // A hint is for the compiler; the value is its expression's.
+            Expr::Hinted { expr, .. } => self.compile_expr(expr),
 
             Expr::Deref { expr } => {
                 // Deref: @my-atom => (deref my-atom)

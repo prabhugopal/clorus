@@ -226,6 +226,8 @@ impl GoPlan {
         tail: bool,
     ) -> Result<State, String> {
         match expression {
+            // A hint changes no control flow: its expression is lowered.
+            Expr::Hinted { expr, .. } => self.lower(expr, scope, result, next, target, tail),
             Expr::Do { exprs } => self.sequence(exprs, scope, result, next, target, tail),
             Expr::Let { bindings, body } => {
                 self.lower_bindings(bindings, body, scope, result, next, target, tail, false)
@@ -508,7 +510,7 @@ fn needs_lowering(expr: &Expr) -> bool {
         Expr::Map(pairs) => pairs
             .iter()
             .any(|(k, v)| needs_lowering(k) || needs_lowering(v)),
-        Expr::Deref { expr } | Expr::Throw { expr } => needs_lowering(expr),
+        Expr::Deref { expr } | Expr::Hinted { expr, .. } | Expr::Throw { expr } => needs_lowering(expr),
         _ => contains_parking(expr),
     }
 }
@@ -558,6 +560,7 @@ pub(super) fn contains_parking(expr: &Expr) -> bool {
         }
         Expr::Recur { args } => args.iter().any(contains_parking),
         Expr::Deref { expr }
+        | Expr::Hinted { expr, .. }
         | Expr::Throw { expr }
         | Expr::Unquote { expr }
         | Expr::UnquoteSplicing { expr }

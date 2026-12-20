@@ -30,6 +30,24 @@ pub fn intern_symbol(name: &str) -> *mut Value {
     symbol
 }
 
+/// A symbol: it takes metadata, and nothing else of the interfaces.
+pub(crate) struct SymbolType;
+pub(crate) static SYMBOL: SymbolType = SymbolType;
+
+impl crate::interfaces::ValueType for SymbolType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
+}
+
+/// A symbol with metadata is a symbol of its own, equal to the interned
+/// one (symbols are equal by name), as Clojure's.
+impl crate::interfaces::IObj for SymbolType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        Ok(Value::symbol((*this).as_symbol()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

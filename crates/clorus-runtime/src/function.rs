@@ -638,6 +638,33 @@ pub extern "C" fn clorus_multi_arity_function_new_call_frame(
     )
 }
 
+/// A function: it takes metadata, and is called through `invoke`.
+pub(crate) struct FunctionType;
+pub(crate) static FUNCTION: FunctionType = FunctionType;
+
+impl crate::interfaces::ValueType for FunctionType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
+}
+
+/// A function with metadata is a new function value running the same code
+/// over the same captured values.
+impl crate::interfaces::IObj for FunctionType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        if (*this).tag() == crate::value::ValueTag::Function {
+            let data = &*(*this).as_function();
+            let env = (data as *const FunctionData).offset(1) as *const *mut Value;
+            Ok(function_new_with_convention(data.func_ptr, data.arity, env, data.env_size, data.call_convention))
+        } else {
+            let data = &*(*this).as_multi_arity_function();
+            let variants = (data as *const MultiArityFunctionData).offset(1) as *const ArityVariant;
+            let env = variants.offset(data.arity_count as isize) as *const *mut Value;
+            Ok(multi_arity_function_new_with_convention(variants, data.arity_count, env, data.env_size, data.call_convention))
+        }
+    }
+}
+
 fn multi_arity_function_new_with_convention(
     arities: *const ArityVariant,
     arity_count: u32,

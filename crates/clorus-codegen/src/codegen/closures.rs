@@ -173,6 +173,7 @@ impl<'ctx> CodeGen<'ctx> {
                 self.collect_free_vars(value, free_vars, seen, bound);
             }
             Expr::Deref { expr }
+            | Expr::Hinted { expr, .. }
             | Expr::Throw { expr } => {
                 self.collect_free_vars(expr, free_vars, seen, bound);
             }

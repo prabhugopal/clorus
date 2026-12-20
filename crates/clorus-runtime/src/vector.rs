@@ -913,6 +913,14 @@ use crate::interfaces::{
 pub(crate) struct VectorType;
 pub(crate) static VECTOR: VectorType = VectorType;
 
+impl crate::interfaces::IObj for VectorType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let vector = (*this).as_ptr() as *mut PersistentVector;
+        (*vector).refcount.fetch_add(1, Ordering::Relaxed);
+        Ok(Value::from_ptr(ValueTag::Vector, vector as *mut u8))
+    }
+}
+
 unsafe fn vector_of(this: *mut Value) -> *mut PersistentVector {
     (*this).as_ptr() as *mut PersistentVector
 }
@@ -924,6 +932,9 @@ unsafe fn item_at(this: *mut Value, index: i64) -> Option<*mut Value> {
 }
 
 impl ValueType for VectorType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
     fn seqable(&self) -> Option<&dyn Seqable> {
         Some(self)
     }

@@ -142,7 +142,17 @@ pub(crate) unsafe fn cons_result(item: *mut Value, tail: *mut Value) -> Raises<*
 pub(crate) struct SeqNodeType;
 pub(crate) static SEQ_NODE: SeqNodeType = SeqNodeType;
 
+impl crate::interfaces::IObj for SeqNodeType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let node = &*(*this).as_seq_node();
+        Ok(Value::from_seq_node(Box::into_raw(Box::new(SeqNode::new(node.head, node.tail)))))
+    }
+}
+
 impl ValueType for SeqNodeType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
     fn seqable(&self) -> Option<&dyn Seqable> {
         Some(self)
     }

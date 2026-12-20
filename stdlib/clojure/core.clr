@@ -3824,45 +3824,52 @@
   [array]
   (__clorus_aclone array))
 
+(defn- __clorus-array-cast
+  "xs cast to the array type whose elements __clorus_array_kind names kind
+  (class is its class name, [D): xs itself when it is one, or nil, as
+  Clojure casts; Clojure's cast error otherwise."
+  [xs kind class]
+  (if (or (nil? xs) (= (__clorus_array_kind xs) kind)) xs (throw (cast-error xs class))))
+
 (defn booleans
-  "xs, which must be an array of booleans."
+  "xs, which must be an array of booleans, or nil."
   [xs]
-  (if (= (__clorus_array_kind xs) "boolean") xs (throw (cast-error xs "[Z"))))
+  (__clorus-array-cast xs "boolean" "[Z"))
 
 (defn bytes
-  "xs, which must be an array of bytes."
+  "xs, which must be an array of bytes, or nil."
   [xs]
-  (if (= (__clorus_array_kind xs) "byte") xs (throw (cast-error xs "[B"))))
+  (__clorus-array-cast xs "byte" "[B"))
 
 (defn chars
-  "xs, which must be an array of chars."
+  "xs, which must be an array of chars, or nil."
   [xs]
-  (if (= (__clorus_array_kind xs) "char") xs (throw (cast-error xs "[C"))))
+  (__clorus-array-cast xs "char" "[C"))
 
 (defn shorts
-  "xs, which must be an array of shorts."
+  "xs, which must be an array of shorts, or nil."
   [xs]
-  (if (= (__clorus_array_kind xs) "short") xs (throw (cast-error xs "[S"))))
+  (__clorus-array-cast xs "short" "[S"))
 
 (defn ints
-  "xs, which must be an array of ints."
+  "xs, which must be an array of ints, or nil."
   [xs]
-  (if (= (__clorus_array_kind xs) "int") xs (throw (cast-error xs "[I"))))
+  (__clorus-array-cast xs "int" "[I"))
 
 (defn longs
-  "xs, which must be an array of longs."
+  "xs, which must be an array of longs, or nil."
   [xs]
-  (if (= (__clorus_array_kind xs) "long") xs (throw (cast-error xs "[J"))))
+  (__clorus-array-cast xs "long" "[J"))
 
 (defn floats
-  "xs, which must be an array of floats."
+  "xs, which must be an array of floats, or nil."
   [xs]
-  (if (= (__clorus_array_kind xs) "float") xs (throw (cast-error xs "[F"))))
+  (__clorus-array-cast xs "float" "[F"))
 
 (defn doubles
-  "xs, which must be an array of doubles."
+  "xs, which must be an array of doubles, or nil."
   [xs]
-  (if (= (__clorus_array_kind xs) "double") xs (throw (cast-error xs "[D"))))
+  (__clorus-array-cast xs "double" "[D"))
 
 (defn bytes?
   "Is x an array of bytes?"

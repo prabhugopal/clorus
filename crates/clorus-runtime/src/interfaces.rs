@@ -82,6 +82,14 @@ pub(crate) trait IPersistentCollection {
 
 /// The interfaces a kind of value implements. Each method answers for
 /// one interface; the defaults say "not implemented".
+/// Clojure's `IObj`: a value that takes metadata. `with-meta` gives a new
+/// value, equal to `this` and sharing its contents, its own metadata;
+/// `this` keeps its own.
+pub(crate) trait IObj {
+    /// A new value equal to `this`, sharing its contents, with no metadata.
+    unsafe fn share(&self, this: *mut Value) -> Raises<*mut Value>;
+}
+
 pub(crate) trait ValueType: Sync {
     fn seqable(&self) -> Option<&dyn Seqable> {
         None
@@ -105,6 +113,9 @@ pub(crate) trait ValueType: Sync {
         None
     }
     fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        None
+    }
+    fn iobj(&self) -> Option<&dyn IObj> {
         None
     }
     /// Clojure's `Sequential` marker: its items have an order that `nth`
@@ -138,6 +149,8 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::SeqNode => &crate::seq_node::SEQ_NODE,
         ValueTag::Transient => &crate::transient::TRANSIENT,
         ValueTag::Array => &crate::array::ARRAY,
+        ValueTag::Symbol => &crate::symbol::SYMBOL,
+        ValueTag::Function | ValueTag::MultiArityFunction => &crate::function::FUNCTION,
         _ => &Opaque,
     }
 }

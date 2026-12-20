@@ -250,6 +250,15 @@ impl<'ctx> CodeGen<'ctx> {
         for ((pattern, phi), prim) in patterns.iter().zip(&phi_nodes).zip(&prims) {
             self.bind_loop_local(pattern, phi.as_basic_value(), *prim)?;
         }
+        // A parameter hinted `^longs` or `^doubles` is known to be such an
+        // array: what it is, checked where it is used, as Clojure casts it.
+        for (i, pattern) in patterns.iter().enumerate() {
+            if let (Pattern::Symbol(name), Some(element)) = (pattern, Self::array_hint(arity.hints.param(i))) {
+                if let Some(local) = self.variables.get_mut(name) {
+                    local.array = Some(element);
+                }
+            }
+        }
         let current = Self::object_values(&phi_nodes, &prims);
 
         // As Clojure: a return hint converts an object body; a primitive
@@ -908,7 +917,7 @@ impl<'ctx> CodeGen<'ctx> {
             (Some(prim), Pattern::Symbol(name)) => {
                 let slot = self.prim_slot(prim, name);
                 self.builder.build_store(slot, value).unwrap();
-                self.variables.insert(name.clone(), Local { slot, prim: Some(prim) });
+                self.variables.insert(name.clone(), Local::unboxed(slot, prim));
             }
             _ => {
                 self.destructure_pattern(pattern, value.into_pointer_value())?;

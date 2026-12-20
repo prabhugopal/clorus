@@ -163,6 +163,15 @@ pub enum Expr {
         expr: Box<Expr>,
     },
 
+    /// `^doubles (f)`, `(let [^longs a ...])`: an expression with a type
+    /// hint the compiler uses (an array of longs or doubles, see
+    /// `array_hint`). Its value is `expr`'s; the hint tells the compiler
+    /// what it is, as Clojure's `:tag` metadata on a form does.
+    Hinted {
+        tag: String,
+        expr: Box<Expr>,
+    },
+
     /// Var reference: (var x) or #'x
     /// Returns the Var object itself (not its value)
     /// Example: #'*out* => #<Var *out*>, not the value
@@ -365,6 +374,16 @@ pub fn primitive_hint(tag: &str) -> Option<&'static str> {
     }
 }
 
+/// The element type of the array a type hint names, when the compiler
+/// reads and writes its elements in place: `longs` or `doubles`.
+pub fn array_hint(tag: &str) -> Option<&'static str> {
+    match tag {
+        "longs" => Some("long"),
+        "doubles" => Some("double"),
+        _ => None,
+    }
+}
+
 impl Hints {
     /// The tag of fixed parameter `index`.
     pub fn param(&self, index: usize) -> Option<&str> {
@@ -487,6 +506,7 @@ impl Expr {
             | Expr::Unquote { expr }
             | Expr::UnquoteSplicing { expr }
             | Expr::Deref { expr }
+            | Expr::Hinted { expr, .. }
             | Expr::Throw { expr } => vec![expr],
             Expr::Binding { bindings, body } => {
                 bindings.iter().map(|(_, value)| value.as_ref()).chain([body.as_ref()]).collect()

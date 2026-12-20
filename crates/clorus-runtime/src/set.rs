@@ -290,11 +290,22 @@ use crate::interfaces::{retained, ContainsKey, Counted, ILookup, IPersistentColl
 pub(crate) struct SetType;
 pub(crate) static SET: SetType = SetType;
 
+impl crate::interfaces::IObj for SetType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let set = (*this).as_ptr() as *mut ClorusHashSet;
+        (*set).0.retain();
+        Ok(Value::from_ptr(ValueTag::HashSet, set as *mut u8))
+    }
+}
+
 unsafe fn this_set<'a>(this: *mut Value) -> &'a ClorusHashSet {
     &*((*this).as_ptr() as *const ClorusHashSet)
 }
 
 impl ValueType for SetType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
     fn seqable(&self) -> Option<&dyn Seqable> {
         Some(self)
     }

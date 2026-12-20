@@ -478,6 +478,7 @@ pub fn lower(expr: Expr) -> Expr {
         Expr::Dosync { exprs } => Expr::Dosync { exprs: lower_all(exprs) },
         Expr::Recur { args } => Expr::Recur { args: lower_all(args) },
         Expr::Deref { expr } => Expr::Deref { expr: lower_box(expr) },
+        Expr::Hinted { tag, expr } => Expr::Hinted { tag, expr: lower_box(expr) },
         Expr::Throw { expr } => Expr::Throw { expr: lower_box(expr) },
         Expr::SetBang { target, value } => Expr::SetBang { target, value: lower_box(value) },
         Expr::Binding { bindings, body } => Expr::Binding {

@@ -105,6 +105,10 @@ they are listed above, backed by native buffers.
 - `range` is a lazy seq: `(counted? (range 3))` is false, and `count` and
   `reduce` walk it, where Clojure's range is a counted type that reduces
   without building a seq.
+- Metadata inside quoted data is lost: `(meta '^:foo [1])` is nil where
+  Clojure's is `{:foo true}`, and Clojure's reader adds `:line` and
+  `:column` to quoted lists. Syntax-quote keeps it; quote should build its
+  data from the reader's forms as syntax-quote does.
 - `subvec` of a vector copies it (O(n)); Clojure's is O(1). (`pop` is
   O(log n), as Clojure's.)
 - Transients edit by replacing their collection with the persistent

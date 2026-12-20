@@ -12,9 +12,11 @@ use crate::interfaces::{Counted, ILookup, Indexed, Raises, Seqable, ValueType};
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::cell::UnsafeCell;
 
-/// An array's element type, as Java's primitive types and `Object`.
+/// An array's element type, as Java's primitive types and `Object`. The
+/// discriminants are part of the array header compiled code reads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Kind {
+#[repr(u8)]
+pub enum Kind {
     Boolean,
     Byte,
     Char,
@@ -58,7 +60,7 @@ impl Kind {
     }
 
     /// The JVM descriptor letter of a primitive kind (`[J` is `long[]`).
-    fn descriptor(self) -> char {
+    pub(crate) fn descriptor(self) -> char {
         match self {
             Kind::Boolean => 'Z',
             Kind::Byte => 'B',
@@ -107,11 +109,28 @@ enum Elements {
     Object(Box<[*mut Value]>),
 }
 
+/// An array. Its header comes first and is laid out as C lays it out, so
+/// compiled code reads it directly: `aget` and `aset` on an array known to
+/// hold longs or doubles check the kind and the bounds and load or store
+/// the element in place (see the compiler's primitives).
+#[repr(C)]
 pub(crate) struct Array {
+    /// The first element. An array's size is fixed, so its elements never
+    /// move.
+    data: *mut u8,
+    /// The number of elements.
+    len: usize,
+    /// The element kind, as `Kind`'s discriminant (`Kind::Long as u8`).
+    kind: u8,
     elements: UnsafeCell<Elements>,
     /// For an object array, the class of its elements (`java.lang.String`).
     element_class: Option<String>,
 }
+
+/// Byte offsets in an array's header, which compiled code reads.
+pub const ARRAY_DATA_OFFSET: usize = std::mem::offset_of!(Array, data);
+pub const ARRAY_LEN_OFFSET: usize = std::mem::offset_of!(Array, len);
+pub const ARRAY_KIND_OFFSET: usize = std::mem::offset_of!(Array, kind);
 
 // Elements are read and written unsynchronized, as Java's arrays are;
 // object elements are thread-safe values.
@@ -199,7 +218,23 @@ impl Array {
             Kind::Object => Elements::Object((0..len).map(|_| Value::nil()).collect()),
         };
         let element_class = (kind == Kind::Object).then(|| element_class.unwrap_or_else(|| "java.lang.Object".into()));
-        Array { elements: UnsafeCell::new(elements), element_class }
+        Array::with(elements, element_class)
+    }
+
+    /// An array of `elements`, with its header.
+    fn with(mut elements: Elements, element_class: Option<String>) -> Array {
+        let (data, len, kind) = match &mut elements {
+            Elements::Boolean(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Boolean),
+            Elements::Byte(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Byte),
+            Elements::Char(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Char),
+            Elements::Short(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Short),
+            Elements::Int(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Int),
+            Elements::Long(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Long),
+            Elements::Float(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Float),
+            Elements::Double(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Double),
+            Elements::Object(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Object),
+        };
+        Array { data, len, kind: kind as u8, elements: UnsafeCell::new(elements), element_class }
     }
 
     /// Java's class name: `[J` for `long[]`, `[Ljava.lang.String;`, and
@@ -637,6 +672,33 @@ pub extern "C" fn clorus_aget(array: *mut Value, index: *mut Value) -> *mut Valu
     }
 }
 
+/// The error compiled code raises when a value it knows to be an array of
+/// `kind` (a `Kind` discriminant, from a hint or the array's constructor)
+/// is not one: Clojure's cast error, naming the array class (`[D`).
+/// Borrows `val`.
+#[no_mangle]
+pub extern "C" fn clorus_array_cast_error(val: *mut Value, kind: i64) -> *mut Value {
+    let class = [Kind::Long, Kind::Double, Kind::Boolean, Kind::Byte, Kind::Char, Kind::Short, Kind::Int, Kind::Float]
+        .into_iter()
+        .find(|k| *k as i64 == kind)
+        .map_or_else(|| "[Ljava.lang.Object;".to_string(), |k| format!("[{}", k.descriptor()));
+    crate::protocols::cast_error(if val.is_null() { Value::nil() } else { val }, &class)
+}
+
+/// The error for `index` outside an array of `len` elements, as compiled
+/// code raises it.
+#[no_mangle]
+pub extern "C" fn clorus_array_index_error(index: i64, len: i64) -> *mut Value {
+    out_of_bounds(index, len as usize)
+}
+
+/// The error for a value an array cannot hold (a double stored into a long
+/// array), as compiled code raises it: Java's `Array.set` error.
+#[no_mangle]
+pub extern "C" fn clorus_array_store_error() -> *mut Value {
+    type_mismatch()
+}
+
 /// `(aset array index val)`: stores val, converted as `stored` does, and
 /// returns it. Borrows its arguments.
 #[no_mangle]
@@ -695,7 +757,7 @@ pub extern "C" fn clorus_aclone(array: *mut Value) -> *mut Value {
                     Elements::Object(e.clone())
                 }
             };
-            new_value(Array { elements: UnsafeCell::new(elements), element_class: a.element_class.clone() })
+            new_value(Array::with(elements, a.element_class.clone()))
         });
         result.unwrap_or_else(|e| e)
     }

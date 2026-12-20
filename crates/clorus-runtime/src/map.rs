@@ -1174,6 +1174,14 @@ pub(crate) unsafe fn is_object(val: *mut Value) -> bool {
 pub(crate) struct MapType;
 pub(crate) static MAP: MapType = MapType;
 
+impl crate::interfaces::IObj for MapType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let map = (*this).as_ptr() as *mut ClorusHashMap;
+        (*map).retain();
+        Ok(Value::from_ptr(crate::value::ValueTag::HashMap, map as *mut u8))
+    }
+}
+
 unsafe fn map_of<'a>(this: *mut Value) -> &'a ClorusHashMap {
     &*((*this).as_ptr() as *const ClorusHashMap)
 }
@@ -1185,6 +1193,9 @@ unsafe fn assoc_value(map: *mut Value, key: *mut Value, val: *mut Value) -> Rais
 }
 
 impl ValueType for MapType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
     fn seqable(&self) -> Option<&dyn Seqable> {
         Some(self)
     }

@@ -20,8 +20,9 @@
         (assert-eq "generic invalid ex data op" (:op (ex-data ex)) "with-meta")
         (assert-eq "generic invalid ex data actual" (:actual (ex-data ex)) "long"))
       (assert-eq "generic invalid leaves metadata intact" (:k (meta v)) 1)
-      (with-meta v nil)
-      (assert-eq "generic nil clears metadata" (meta v) nil))
+      ;; As Clojure's: with-meta gives a new value; v keeps its own.
+      (assert-eq "generic nil clears metadata" (meta (with-meta v nil)) nil)
+      (assert-eq "generic with-meta leaves the original" (:k (meta v)) 1))
 
     ;; Var metadata: invalid metadata should raise typed exception payload.
     (with-meta #'*mv* {:doc "d1" :tag "long"})

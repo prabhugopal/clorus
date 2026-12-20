@@ -76,11 +76,21 @@ use crate::interfaces::{Counted, IPersistentCollection, ISeq, Indexed, Raises, S
 pub(crate) struct VectorSeqType;
 pub(crate) static VECTOR_SEQ: VectorSeqType = VectorSeqType;
 
+impl crate::interfaces::IObj for VectorSeqType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let sequence = &*(*this).as_vector_seq();
+        Ok(Value::from_vector_seq(sequence.vector, sequence.offset))
+    }
+}
+
 unsafe fn cursor<'a>(this: *mut Value) -> &'a VectorSeq {
     &*(*this).as_vector_seq()
 }
 
 impl ValueType for VectorSeqType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
     fn seqable(&self) -> Option<&dyn Seqable> {
         Some(self)
     }

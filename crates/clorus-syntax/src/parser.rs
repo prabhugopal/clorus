@@ -358,33 +358,14 @@ impl Parser {
                             metadata: Some(merged),
                         })
                     }
-                    // If target is already a with-meta form with a literal metadata map,
-                    // merge reader metadata into that map so chained prefixes and explicit
-                    // with-meta forms preserve existing entries.
-                    Expr::Call { func, mut args } if func == "with-meta" && args.len() == 2 => {
-                        if let Expr::Map(existing_entries) = args.pop().unwrap() {
-                            let mut merged_entries = existing_entries;
-                            merged_entries.extend(metadata);
-                            let target_expr = args.pop().unwrap();
-                            Ok(Expr::Call {
-                                func: "with-meta".to_string(),
-                                args: vec![target_expr, Expr::Map(merged_entries)],
-                            })
-                        } else {
-                            // Non-literal metadata argument; keep explicit form and apply
-                            // outer reader metadata as another with-meta layer.
-                            let target_expr = Expr::Call { func, args };
-                            Ok(Expr::Call {
-                                func: "with-meta".to_string(),
-                                args: vec![target_expr, Expr::Map(metadata)],
-                            })
-                        }
+                    // A collection literal or a fn keeps its metadata: the
+                    // value it makes carries it, as Clojure's.
+                    Expr::Vector(_) | Expr::Map(_) | Expr::Set(_) | Expr::Fn { .. } | Expr::FnMulti { .. } => {
+                        Ok(Expr::Call { func: "with-meta".to_string(), args: vec![target, Expr::Map(metadata)] })
                     }
-                    // For non-def forms, lower metadata prefix to (with-meta target {:k v ...}).
-                    _ => Ok(Expr::Call {
-                        func: "with-meta".to_string(),
-                        args: vec![target, Expr::Map(metadata)],
-                    }),
+                    // On other code (a call, a symbol), metadata is for the
+                    // compiler: a type hint it uses, the value unchanged.
+                    _ => Ok(Self::hinted(Self::metadata_tag(&metadata), target)),
                 }
             }
 
@@ -1132,6 +1113,23 @@ impl Parser {
         Ok(tag)
     }
 
+    /// The `:tag` among reader metadata entries.
+    fn metadata_tag(metadata: &[(Expr, Expr)]) -> Option<String> {
+        metadata
+            .iter()
+            .find(|(key, _)| *key == Expr::Keyword("tag".to_string()))
+            .and_then(|(_, value)| Self::tag_name(value))
+    }
+
+    /// `expr` with type hint `tag`, when the compiler uses that hint (see
+    /// `ast::array_hint`); `expr` itself otherwise.
+    fn hinted(tag: Option<String>, expr: Expr) -> Expr {
+        match tag {
+            Some(tag) if crate::ast::array_hint(&tag).is_some() => Expr::Hinted { tag, expr: Box::new(expr) },
+            _ => expr,
+        }
+    }
+
     fn tag_name(value: &Expr) -> Option<String> {
         match value {
             Expr::Quote { expr } => Self::tag_name(expr),
@@ -1160,14 +1158,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed binding vector in let".to_string());
             }
-
-            // Parse pattern (symbol, vector, or map destructuring)
-            let pattern = self.parse_pattern()?;
-
-            // Get binding value
-            let value = self.parse_expr()?;
-
-            bindings.push((pattern, Box::new(value)));
+            bindings.push(self.parse_local_binding()?);
         }
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
@@ -1261,6 +1252,19 @@ impl Parser {
         };
 
         Ok(Expr::Letfn { bindings, body })
+    }
+
+    /// A `let` or `loop` binding: a pattern and its initial value. A local's
+    /// type hint (`^doubles a`) is its value's, as Clojure's.
+    fn parse_local_binding(&mut self) -> Result<(crate::ast::Pattern, Box<Expr>), String> {
+        let hint = self.parse_tag()?;
+        let pattern = self.parse_pattern()?;
+        let value = self.parse_expr()?;
+        let value = match pattern {
+            crate::ast::Pattern::Symbol(_) => Self::hinted(hint, value),
+            _ => value,
+        };
+        Ok((pattern, Box::new(value)))
     }
 
     /// Parse a destructuring pattern
@@ -1569,14 +1573,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed binding vector in loop".to_string());
             }
-
-            // Parse pattern (symbol, vector, or map destructuring)
-            let pattern = self.parse_pattern()?;
-
-            // Get binding value
-            let value = self.parse_expr()?;
-
-            bindings.push((pattern, Box::new(value)));
+            bindings.push(self.parse_local_binding()?);
         }
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
@@ -2325,6 +2322,7 @@ impl Parser {
             Expr::SyntaxQuote { expr }
             | Expr::Unquote { expr }
             | Expr::UnquoteSplicing { expr }
+            | Expr::Hinted { expr, .. }
             | Expr::Deref { expr } => {
                 // Recurse into syntax-quoted/unquoted/deref expressions
                 params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
@@ -3501,28 +3499,16 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_metadata_prefix_merges_with_explicit_with_meta_map() {
+    fn test_parse_metadata_prefix_on_a_call_is_for_the_compiler() {
+        // As Clojure's: reader metadata on a call does not change its value.
         let exprs = parse_str("^:private (with-meta [1] {:doc \"d\"})").unwrap();
         assert_eq!(exprs.len(), 1);
-
         match &exprs[0] {
             Expr::Call { func, args } => {
                 assert_eq!(func, "with-meta");
-                assert_eq!(args.len(), 2);
-                match &args[1] {
-                    Expr::Map(entries) => {
-                        assert!(entries.iter().any(|(k, v)| {
-                            *k == Expr::Keyword("doc".to_string())
-                                && *v == Expr::String("d".to_string())
-                        }));
-                        assert!(entries.iter().any(|(k, v)| {
-                            *k == Expr::Keyword("private".to_string()) && *v == Expr::Bool(true)
-                        }));
-                    }
-                    _ => panic!("Expected merged metadata map"),
-                }
+                assert_eq!(args[1], Expr::Map(vec![(Expr::Keyword("doc".to_string()), Expr::String("d".to_string()))]));
             }
-            _ => panic!("Expected with-meta call"),
+            other => panic!("Expected the with-meta call unchanged, got {other:?}"),
         }
     }
 

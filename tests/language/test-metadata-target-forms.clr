@@ -20,8 +20,9 @@
       (assert-eq "map doc metadata" (:doc (meta m)) "docstr")
       (assert-eq "map value intact" (:a m) 1))
 
+    ;; ^:quoted is on the (quote ...) form, for the compiler, as Clojure's.
     (let [q ^:quoted '(1 2 3)]
-      (assert-eq "quoted list metadata" (:quoted (meta q)) true)
+      (assert-eq "quote form metadata is the compiler's" (:quoted (meta q)) nil)
       (assert-eq "quoted list intact" (first q) 1))
 
     (println "metadata target forms passed")
