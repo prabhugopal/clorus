@@ -35,8 +35,8 @@ vocabulary of sequence functions.
    dynamically; type hints and typed arrays make it fast; the same code
    then compiles for SIMD or the GPU when it stays in the pure, typed
    subset. The compiler says why when code cannot be compiled that way.
-4. **No new syntax** beyond type hints and, for kernels, one marking form
-   that declares a function stays in the compilable subset.
+4. **No new syntax** beyond type hints and metadata, and the two forms
+   that mark the restricted contexts, `defcompute` and `defkernel`.
 
 ## Layers
 
@@ -73,10 +73,155 @@ lowering it, not separate compilers.
 7. **GPU**: kernels from the pure, typed subset; wgpu first (one backend
    for every platform), then Metal and CUDA for peak speed.
 
-## Open questions
+## Three execution contexts
 
-- How a kernel's restrictions (no allocation, no dynamic dispatch) are
-  declared and reported: a marking form, or inferred with an explanation.
-- Tensor element types beyond `f32`/`f64`/`i32`/`i64` (`f16`, `bf16`)
-  for machine learning.
-- Memory transfer between CPU and GPU: explicit, or managed by the tensor.
+| Capability | `defn` | `defcompute` | `defkernel` |
+|---|---|---|---|
+| Dynamic Clojure values | Yes | Restricted | No |
+| Persistent maps and sets | Yes | At compile time | No |
+| Managed allocation | Yes | Runtime-managed outputs | No |
+| Rust crate calls | Yes | Registered operations | Device-compatible only |
+| File and network I/O | Yes | No | No |
+| Recursion | Yes | Restricted | Initially no |
+| Typed numeric operations | Yes | Yes | Yes |
+| Mutable native buffers | Yes | Controlled | Explicit |
+| GPU thread ids, workgroup memory, barriers | No | Compiler-managed | Yes |
+| Macros | Yes | Yes | Yes, expanded before checking |
+
+`defcompute` is functional compute (the Futhark model): the compiler fuses,
+parallelizes and places it. `defkernel` is a native kernel (the Mojo model):
+the program controls threads, memory and synchronization.
+
+Restrictions are checked after macro expansion, over every function a
+kernel or compute function can reach. A macro may produce kernel code; it
+cannot get around the checks.
+
+### Declarations are metadata
+
+Kernel constraints, parameter types and memory access are Clojure metadata,
+which the compiler reads as part of the program's meaning:
+
+```clojure
+(defkernel vector-add
+  {:target :gpu, :workgroup-size [256 1 1], :requires #{:shader-f16},
+   :bounds-check :checked, :math-mode :strict}
+  [^{:type (buffer f16) :access :read} a
+   ^{:type (buffer f16) :access :read} b
+   ^{:type (buffer f16) :access :write} out
+   ^u32 n]
+  (let [i (gpu/global-id :x)]
+    (when (< i n)
+      (native/store! out i (+ (native/load a i) (native/load b i))))))
+```
+
+| Key | Meaning |
+|---|---|
+| `:target` | `:cpu`, `:gpu` or portable |
+| `:workgroup-size` | GPU workgroup dimensions |
+| `:requires` | hardware capabilities the kernel needs |
+| `:access` | `:read`, `:write` or `:read-write` per buffer |
+| `:bounds-check` | memory access safety policy |
+| `:math-mode` | floating-point optimization policy |
+| `:address-space` | storage, uniform, workgroup or private |
+| `:specialize` | compile-time specialization parameters |
+
+### Checking pipeline
+
+kernel source → macro expansion → type and effect checking → memory safety
+(access, bounds, aliasing) → parallel safety (barriers, uniformity, races)
+→ device capability validation → validated kernel IR → target lowering.
+
+Diagnostics name the rule and the cause, for example:
+
+```
+error[E-KERNEL-001]: prohibited host effect
+println requires host I/O, which is unavailable in device execution.
+```
+
+## Effects
+
+Effects are inferred, and declared effects are checked, never trusted. Only
+the leaves (runtime primitives and Rust imports) carry effects, in one
+table; every other function's effects are inferred from what it calls. There
+is no list of forbidden functions.
+
+| Effect | Meaning | In a GPU kernel |
+|---|---|---|
+| `:pure` | no observable side effects | allowed |
+| `:buffer-read`, `:buffer-write` | native memory access | allowed |
+| `:atomic` | atomic memory operations | where supported |
+| `:barrier` | workgroup synchronization | restricted |
+| `:device-local` | device-local temporaries | allowed |
+| `:host-io` | files, network, console | prohibited |
+| `:gc-allocation` | managed object allocation | prohibited |
+| `:dynamic-dispatch` | runtime polymorphism | initially prohibited |
+| `:host-ffi` | arbitrary native host calls | prohibited |
+| `:throw` | host exceptions | prohibited |
+
+Effects help CPU code too: a `:pure` function can be folded in parallel,
+memoized and reordered safely.
+
+Barriers follow WGSL's uniformity rules: every invocation of a workgroup
+must reach the same barrier. Data races are prevented conservatively at
+first: a kernel writes only the element its own thread id indexes; any other
+write needs atomics or an explicit `unsafe` form.
+
+## Native numeric types
+
+A native type system beside Clojure's numbers, which are unchanged:
+
+| Types | Use |
+|---|---|
+| `bool` | conditions and masks |
+| `i8` `u8` `i16` `u16` | quantization, images, compact data |
+| `i32` `u32` | GPU indexing and arithmetic |
+| `i64` `u64` `i128` `u128` | systems and large integers (128-bit on the CPU) |
+| `f16` `bf16` | graphics, ML inference and training |
+| `f32` `f64` | general GPU and scientific computing |
+| `fp8-e4m3` `fp8-e5m2` | specialized ML workloads |
+| `complex64` `complex128` | FFT, signal processing |
+
+Clojure's hint names stay valid and map onto these: `^long` is `i64`,
+`^double` `f64`, `^float` `f32`, `^int` `i32`; `^longs`, `^doubles`,
+`^floats` are buffers of them. Packed `int4` and other quantized formats are
+storage formats with explicit packing and dequantization.
+
+Storage, arithmetic, accumulation and output types are separate: a tensor
+stored as `bf16` may be summed in `f32`.
+
+## Devices and memory
+
+- **Capability registry.** Each backend reports what it supports (element
+  types, workgroup limits, features), queried from the actual device. A
+  fallback that changes precision is explicit and reported, and a strict
+  kernel fails instead.
+- **Device-resident by default.** Intermediate tensors stay on the device;
+  data moves only when the program asks. Printing a device tensor shows
+  its descriptor and never downloads it silently.
+- **Waiting is `deref`.** A dispatch returns a pending result, as a
+  `future` does; `@` waits for it. Synchronization is visible in the code.
+- **Lifetimes.** Submitted work holds a reference to every buffer it uses
+  until it completes, so dropping a Clojure reference never frees memory a
+  kernel is still using. The runtime tracks CPU and GPU access, in-flight
+  submissions, completion, views sharing an allocation, and pooling.
+- **Address spaces:** storage, uniform, workgroup and private, declared in
+  kernel metadata.
+
+## Implementation foundation
+
+- `half` (`f16`, `bf16`), `bytemuck` (plain-data buffers), `wgpu`, `naga`.
+  GPU code is produced as a `naga` module from the typed IR, which `naga`
+  turns into WGSL, MSL or SPIR-V; the IR stays the single source.
+- Evaluate CubeCL before writing a complete GPU kernel compiler.
+- Tensor descriptor: a typed allocation plus shape, strides and offset;
+  views share the allocation.
+- A backend interface, so new targets do not change the tensor API.
+- The compiler's primitive types are built from the start to grow into the
+  full native type list; the first step enables Clojure's `long` and
+  `double`.
+
+## First GPU milestone
+
+Executable kernel types `i32`, `u32`, `f32`, optionally `f16`; `bf16` exists
+as a storage type before every backend computes in it. First test device: a
+Radeon Pro 560X through Metal, which has no `bf16`.
