@@ -45,6 +45,13 @@ if [ ! -f "$CLORUS_BIN" ]; then
     echo "Please run: cargo build --release"
     exit 1
 fi
+CLORUS_BIN_ABS="$(cd "$(dirname "$CLORUS_BIN")" && pwd)/$(basename "$CLORUS_BIN")"
+
+# --bless-errors: write each error snapshot's output as its expected output.
+BLESS_ERRORS=0
+for arg in "$@"; do
+    [ "$arg" = "--bless-errors" ] && BLESS_ERRORS=1
+done
 
 # Detect timeout command (timeout on Linux, gtimeout on macOS with coreutils)
 TIMEOUT_CMD=""
@@ -265,8 +272,54 @@ run_repl_regressions() {
     done
 }
 
+run_error_snapshots() {
+    echo -e "\n${BLUE}6. ERROR SNAPSHOT TESTS${NC}"
+
+    # Each tests/errors/NAME.clr fails on purpose; what it writes to stderr,
+    # on each engine, must be NAME.stderr exactly. With --bless-errors the
+    # output is written there instead (see tests/errors/README.md).
+    local errors_dir="$TEST_DIR/errors"
+    local input name expected actual mode
+    for input in "$errors_dir"/*.clr; do
+        name=$(basename "$input" .clr)
+        expected="${input%.clr}.stderr"
+        for mode in jit legacy; do
+            actual=$(mktemp "/tmp/clorus-error-$name.XXXXXX")
+            printf "%-50s" "Testing errors/$name ($mode)..."
+            (cd "$TEST_DIR" && invoke_clorus_stderr "$mode" "errors/$name.clr" "$actual")
+            if [ "$BLESS_ERRORS" = "1" ] && [ "$mode" = "jit" ]; then
+                cp "$actual" "$expected"
+            fi
+            if [ -f "$expected" ] && diff -u "$expected" "$actual" > /dev/null; then
+                echo -e "${GREEN}✓ PASS${NC}"
+                ((PASSED+=1))
+            else
+                echo -e "${RED}✗ FAIL${NC}"
+                ((FAILED+=1))
+                {
+                    echo "  File: errors/$name ($mode)"
+                    [ -f "$expected" ] && diff -u "$expected" "$actual" | head -40
+                } >> test_failures.log
+            fi
+            rm -f "$actual"
+        done
+    done
+}
+
+# Like invoke_clorus, but only stderr goes to $3: build progress, on
+# stdout, is not part of an error.
+invoke_clorus_stderr() {
+    local run_flag=""
+    [ "$1" = "legacy" ] && run_flag="--legacy-run"
+    local target_dir
+    target_dir=$(mktemp -d "/tmp/clorus-test-target.XXXXXX")
+    CLORUS_ENTRY_FILE="$2" CLORUS_TARGET_DIR="$target_dir" \
+        $TIMEOUT_CMD "$CLORUS_BIN_ABS" run $run_flag > /dev/null 2> "$3"
+    rm -rf "$target_dir"
+}
+
 run_runtime_noise_regressions() {
-    echo -e "\n${BLUE}6. RUNTIME NOISE REGRESSION TESTS${NC}"
+    echo -e "\n${BLUE}7. RUNTIME NOISE REGRESSION TESTS${NC}"
 
     local mode
     local output_file
@@ -319,6 +372,7 @@ echo -e "\n${BLUE}4. INTEGRATION TESTS${NC}"
 run_category "integration"
 
 run_repl_regressions
+run_error_snapshots
 run_runtime_noise_regressions
 
 # Summary

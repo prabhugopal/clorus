@@ -321,7 +321,7 @@ impl GoPlan {
                 )?;
                 self.lower_operands(args, operands, scope, end, target)
             }
-            Expr::List(items) if !items.is_empty() && items.iter().any(needs_lowering) => {
+            Expr::List(items, pos) if !items.is_empty() && items.iter().any(needs_lowering) => {
                 // The reader retains primitive operator applications as
                 // List nodes. Normalize them through the same operand graph.
                 if let Expr::Symbol(func) = &items[0] {
@@ -329,7 +329,7 @@ impl GoPlan {
                         &Expr::Call {
                             func: func.clone(),
                             args: items[1..].to_vec(),
-                            pos: Pos::NONE,
+                            pos: *pos,
                         },
                         scope,
                         result,
@@ -341,7 +341,7 @@ impl GoPlan {
                 if matches!(items[0], Expr::Keyword(_)) {
                     let (mut lowered, extended, operands) = self.operands(&items[1..], scope, None);
                     lowered.insert(0, items[0].clone());
-                    let end = self.eval(Expr::List(lowered), extended, result, next)?;
+                    let end = self.eval(Expr::List(lowered, *pos), extended, result, next)?;
                     return self.lower_operands(&items[1..], operands, scope, end, target);
                 }
                 let (mut lowered, extended, operands) = self.operands(items, scope, None);
@@ -389,14 +389,13 @@ impl GoPlan {
                 let end = self.eval(rebuilt, extended, result, next)?;
                 self.lower_operands(&items, operands, scope, end, target)
             }
-            Expr::Deref { expr } | Expr::Throw { expr } if needs_lowering(expr) => {
+            Expr::Deref { expr } | Expr::Throw { expr, .. } if needs_lowering(expr) => {
                 let items = std::slice::from_ref(expr.as_ref());
                 let (mut lowered, extended, operands) = self.operands(items, scope, None);
                 let expr = Box::new(lowered.remove(0));
-                let rebuilt = if matches!(expression, Expr::Deref { .. }) {
-                    Expr::Deref { expr }
-                } else {
-                    Expr::Throw { expr }
+                let rebuilt = match expression {
+                    Expr::Throw { pos, .. } => Expr::Throw { expr, pos: *pos },
+                    _ => Expr::Deref { expr },
                 };
                 let end = self.eval(rebuilt, extended, result, next)?;
                 self.lower_operands(items, operands, scope, end, target)
@@ -508,13 +507,13 @@ fn needs_lowering(expr: &Expr) -> bool {
                 && func != "lazy-seq"
                 && (ParkingOperation::named(func).is_some() || args.iter().any(needs_lowering))
         }
-        Expr::Vector(items) | Expr::Set(items) | Expr::List(items) => {
+        Expr::Vector(items) | Expr::Set(items) | Expr::List(items, ..) => {
             items.iter().any(needs_lowering)
         }
         Expr::Map(pairs) => pairs
             .iter()
             .any(|(k, v)| needs_lowering(k) || needs_lowering(v)),
-        Expr::Deref { expr } | Expr::Hinted { expr, .. } | Expr::Throw { expr } => needs_lowering(expr),
+        Expr::Deref { expr } | Expr::Hinted { expr, .. } | Expr::Throw { expr, .. } => needs_lowering(expr),
         _ => contains_parking(expr),
     }
 }
@@ -545,7 +544,7 @@ pub(super) fn contains_parking(expr: &Expr) -> bool {
         Expr::Do { exprs }
         | Expr::Dosync { exprs }
         | Expr::Vector(exprs)
-        | Expr::List(exprs)
+        | Expr::List(exprs, ..)
         | Expr::Set(exprs) => exprs.iter().any(contains_parking),
         Expr::Map(pairs) => pairs
             .iter()
@@ -565,7 +564,7 @@ pub(super) fn contains_parking(expr: &Expr) -> bool {
         Expr::Recur { args } => args.iter().any(contains_parking),
         Expr::Deref { expr }
         | Expr::Hinted { expr, .. }
-        | Expr::Throw { expr }
+        | Expr::Throw { expr, .. }
         | Expr::Unquote { expr }
         | Expr::UnquoteSplicing { expr }
         | Expr::SyntaxQuote { expr } => contains_parking(expr),

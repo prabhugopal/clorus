@@ -150,7 +150,7 @@
    "empty?" "false"
    "nth" "20"
    "nth nf" ":nf"
-   "nth oob" "ERR "
+   "nth oob" "ERR index 9 is out of bounds: the collection has 3 items"
    "count row" "3"
    "get row" "nil"
    "seq row" "ERR Don't know how to create ISeq from: tests.language.test_deftype_interfaces.Row"

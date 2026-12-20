@@ -1,0 +1,7 @@
+error: class nil cannot be cast to class java.lang.Number
+ --> errors/nil-arithmetic.clr:5:3
+  |
+5 |   (inc (get {:a 1} s)))
+  |   ^^^^^^^^^^^^^^^^^^^^
+  |
+  = in user/parse ← user/run (errors/nil-arithmetic.clr:6:14) ← top level of user (errors/nil-arithmetic.clr:7:10)

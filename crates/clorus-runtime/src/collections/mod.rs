@@ -104,12 +104,17 @@ unsafe fn nth_index(index: *mut Value) -> Raises<i64> {
 #[no_mangle]
 pub extern "C" fn clorus_nth_value(coll: *mut Value, index: *mut Value) -> *mut Value {
     unsafe {
-        let item = nth_index(index).and_then(|i| interfaces::nth(coll, i));
-        match item {
+        let index = match nth_index(index) {
+            Ok(index) => index,
+            Err(exception) => return exception,
+        };
+        match interfaces::nth(coll, index) {
             Ok(Some(item)) => item,
             Ok(None) if interfaces::is_nil(coll) => Value::nil(),
-            // Java's IndexOutOfBoundsException, which has no message.
-            Ok(None) => crate::value::runtime_error("", Value::nil()),
+            Ok(None) => match interfaces::count(coll) {
+                Ok(count) => crate::value::index_error(index as i64, count),
+                Err(exception) => exception,
+            },
             Err(exception) => exception,
         }
     }

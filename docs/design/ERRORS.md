@@ -88,12 +88,36 @@ error[E0302]: inc expects a number, got nil
 
 ## Error kinds
 
-Each error has a kind, in `ex-data` as `:clorus/kind`, that code can test:
+Each error the runtime raises has a kind, which `(ex-kind e)` returns:
 `:cast`, `:arity`, `:index`, `:arithmetic` (overflow, divide by zero),
-`:unresolved`, `:illegal-argument`, `:illegal-state`, `:unsupported`. A
-`catch` of the Java class Clojure throws for it (`ClassCastException`,
-`ArithmeticException`, `IndexOutOfBoundsException`, ...) catches the kind,
-so portable Clojure code keeps working; only the printed text differs.
+`:illegal-argument`, `:illegal-state`, `:unsupported`, `:nil` (calling or
+using nil where a value is needed), `:io`, `:assertion`. An `ex-info` has no
+kind; `ex-data` stays as Clojure has it (nil for every error but an
+`ex-info`), so `(if (ex-data e) ...)` keeps telling them apart.
+
+A `catch` names the Java class Clojure throws, and catches the kinds that
+class stands for, with Java's hierarchy:
+
+| `catch` | catches |
+|---|---|
+| `Throwable` | everything |
+| `Exception` | everything but `:assertion` |
+| `RuntimeException` | everything but `:assertion` and `:io` |
+| `ExceptionInfo`, `IExceptionInfo` | `ex-info` |
+| `ClassCastException` | `:cast` |
+| `ArithmeticException` | `:arithmetic` |
+| `IndexOutOfBoundsException` (and its array and string kinds) | `:index` |
+| `IllegalArgumentException` | `:illegal-argument`, `:arity` |
+| `ArityException` | `:arity` |
+| `IllegalStateException` | `:illegal-state` |
+| `UnsupportedOperationException` | `:unsupported` |
+| `NullPointerException` | `:nil` |
+| `IOException`, `FileNotFoundException` | `:io` |
+| `Error`, `AssertionError` | `:assertion` |
+
+A class with no meaning here is a compile error, as an unknown class is in
+Clojure. So portable Clojure code keeps working; only the printed text
+differs.
 
 ## Error codes and explanations
 
@@ -131,7 +155,7 @@ what an error *is* still is.
   something throws, when, and the error's kind: on Clojure the exception's
   class maps to a kind (`ClassCastException` to `:cast`,
   `ArithmeticException` to `:arithmetic`, `IndexOutOfBoundsException` to
-  `:index`, ...); on Clorus it is `:clorus/kind`. The same file runs
+  `:index`, ...); on Clorus it is `(ex-kind e)`. The same file runs
   unchanged on both.
 - **Wording against snapshots.** Each error case is a small program with
   its expected output stored beside it (`.stderr`): message, spans, labels,
@@ -140,14 +164,17 @@ what an error *is* still is.
 
 ## Order of work
 
-1. Positions through the reader, macro expansion and parser.
-2. Compile errors rendered with snippets and `help:`.
+1. Positions through the reader, macro expansion and parser. (done)
+2. Compile errors rendered with snippets and `help:`. (done)
 3. Runtime locations and short traces; uncaught exceptions printed as
-   diagnostics.
+   diagnostics. (done: frames are recorded only on the error path, kept in
+   the exception's metadata under `:clorus/trace`; standard-library frames
+   are counted unless `CLORUS_BACKTRACE=full`)
 4. Clorus messages and error kinds in place of JVM text.
 5. Explaining values, lazy-seq creation sites, error codes and
    `clorus explain`, JSON output.
 
 The programs we compared with jank (unresolved symbol, `inc` of nil, wrong
 arity, calling nil, index out of bounds, divide by zero, uncaught
-`ex-info`, an error inside a lazy seq) are the acceptance cases.
+`ex-info`, an error inside a lazy seq) are the acceptance cases. They live
+in `tests/errors/` as snapshot tests, run on both engines.

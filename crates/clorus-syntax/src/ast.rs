@@ -27,8 +27,10 @@ pub enum Expr {
     /// Nil value
     Nil,
 
-    /// Lists: (+ 1 2), (defn foo [] 42)
-    List(Vec<Expr>),
+    /// Lists: (+ 1 2), (defn foo [] 42); in code, a call of what its
+    /// first item evaluates to (`((:f m) 1)`). With where it is in its
+    /// source, for errors.
+    List(Vec<Expr>, crate::pos::Pos),
 
     /// Vectors: [1 2 3]
     Vector(Vec<Expr>),
@@ -327,6 +329,8 @@ pub enum Expr {
     /// Throws an exception/error
     Throw {
         expr: Box<Expr>,
+        /// Where the `throw` is in its source, for the exception's trace.
+        pos: crate::pos::Pos,
     },
 }
 
@@ -506,7 +510,7 @@ impl Expr {
             | Expr::Ns { .. }
             | Expr::Require { .. }
             | Expr::Defprotocol { .. } => Vec::new(),
-            Expr::List(items) | Expr::Vector(items) | Expr::Set(items) => items.iter().collect(),
+            Expr::List(items, ..) | Expr::Vector(items) | Expr::Set(items) => items.iter().collect(),
             Expr::Map(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
             Expr::Let { bindings, body } | Expr::Loop { bindings, body } => {
                 bindings.iter().map(|(_, init)| init.as_ref()).chain([body.as_ref()]).collect()
@@ -527,7 +531,7 @@ impl Expr {
             | Expr::UnquoteSplicing { expr }
             | Expr::Deref { expr }
             | Expr::Hinted { expr, .. }
-            | Expr::Throw { expr } => vec![expr],
+            | Expr::Throw { expr, .. } => vec![expr],
             Expr::Binding { bindings, body } => {
                 bindings.iter().map(|(_, value)| value.as_ref()).chain([body.as_ref()]).collect()
             }

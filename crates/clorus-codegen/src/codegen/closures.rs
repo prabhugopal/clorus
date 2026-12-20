@@ -110,7 +110,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.collect_free_vars(elem, free_vars, seen, bound);
                 }
             }
-            Expr::List(elements) => {
+            Expr::List(elements, ..) => {
                 for elem in elements {
                     self.collect_free_vars(elem, free_vars, seen, bound);
                 }
@@ -174,7 +174,7 @@ impl<'ctx> CodeGen<'ctx> {
             }
             Expr::Deref { expr }
             | Expr::Hinted { expr, .. }
-            | Expr::Throw { expr } => {
+            | Expr::Throw { expr, .. } => {
                 self.collect_free_vars(expr, free_vars, seen, bound);
             }
             Expr::Try {
@@ -312,7 +312,7 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Unquote { expr } | Expr::UnquoteSplicing { expr } => {
                 self.collect_free_vars(expr, free_vars, seen, bound);
             }
-            Expr::List(elements) | Expr::Vector(elements) | Expr::Set(elements) => {
+            Expr::List(elements, ..) | Expr::Vector(elements) | Expr::Set(elements) => {
                 for e in elements {
                     self.collect_free_vars_in_quoted(e, free_vars, seen, bound);
                 }

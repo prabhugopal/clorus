@@ -493,7 +493,7 @@ pub fn defmethod(name: &str, dispatch_value: Expr, method: Expr) -> Expr {
 pub(crate) fn method_impls(form: &Expr) -> Result<Vec<ProtocolMethodImpl>, String> {
     let (name, rest): (String, Vec<Expr>) = match form {
         Expr::Call { func, args, .. } => (func.clone(), args.clone()),
-        Expr::List(items) => match items.split_first() {
+        Expr::List(items, ..) => match items.split_first() {
             Some((Expr::Symbol(name), rest)) => (name.clone(), rest.to_vec()),
             _ => return Err(format!("expected a method implementation, got {form:?}")),
         },
@@ -512,7 +512,7 @@ pub(crate) fn method_impls(form: &Expr) -> Result<Vec<ProtocolMethodImpl>, Strin
     }
     rest.iter()
         .map(|form| match form {
-            Expr::List(items) => match items.split_first() {
+            Expr::List(items, ..) => match items.split_first() {
                 Some((Expr::Vector(params), body)) => arity(params, body),
                 _ => Err(format!("method {name} needs a parameter vector")),
             },

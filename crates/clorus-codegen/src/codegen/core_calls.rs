@@ -1727,6 +1727,6 @@ fn raise(message: String) -> Expr {
             func: "ex-info".to_string(),
             args: vec![Expr::String(message), Expr::Map(Vec::new())],
             pos: Pos::NONE,
-        }),
+        }), pos: Pos::NONE
     }
 }

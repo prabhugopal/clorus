@@ -196,8 +196,7 @@ impl Owned {
     /// caught).
     pub fn into_result(self) -> Result<Owned, String> {
         if clorus_runtime::value::clorus_is_exception(self.0) {
-            let payload = clorus_runtime::value::clorus_exception_payload(self.0);
-            return Err(format!("Uncaught exception: {}", printed(payload)));
+            return Err(clorus_runtime::trace::report(self.0));
         }
         Ok(self)
     }

@@ -1,0 +1,7 @@
+error: Cannot call nil as a function
+ --> errors/call-nil.clr:4:3
+  |
+4 |   ((:f m) 1))
+  |   ^^^^^^^^^^
+  |
+  = in user/h ← top level of user (errors/call-nil.clr:5:10)

@@ -64,7 +64,7 @@
    "compare-and-set!" "[false true 2]"
    "assoc vector" "[1 :x 3]"
    "assoc vector end" "[1 2 3 :x]"
-   "assoc vector past end" "ERR "
+   "assoc vector past end" "ERR index 5 is out of bounds: the collection has 1 item"
    "assoc vector non-integer key" "ERR Key must be integer"
    "assoc nil" "{:a 1}"
    "assoc number" "ERR class java.lang.Long cannot be cast to class clojure.lang.Associative"

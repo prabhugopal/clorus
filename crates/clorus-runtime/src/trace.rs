@@ -1,0 +1,226 @@
+//! Where an exception went (see docs/design/ERRORS.md): compiled code
+//! records a frame in each function an exception comes out of, on its way
+//! out only, and an exception nothing caught is reported with them.
+//!
+//! Frames are kept beside the exception's payload, as its metadata is, so
+//! they stay with it when it is caught and thrown again, and are freed with
+//! it. A frame is what the compiled code passes: pointers to the names it
+//! emitted (which live as long as the program: modules are never unloaded)
+//! and a line and column, so recording one builds no values.
+
+use std::collections::HashMap;
+use std::ffi::{c_char, CStr};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use crate::diagnostic::{call_width, Diagnostic, Mark};
+use crate::value::{clorus_exception_payload, clorus_release, Value, ValueTag, HEADER_HAS_TRACE};
+
+/// One place an exception passed: a function, and where in its source the
+/// exception came out of it (the call that raised it, or its `throw`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub function: String,
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Frame {
+    /// Whether the frame is in the standard library, not the program.
+    fn is_library(&self) -> bool {
+        matches!(self.function.split('.').next(), Some("clojure" | "clorus"))
+    }
+
+    /// The function as a trace shows it: a frame recorded outside any
+    /// function (named for its namespace alone) is that file's top level.
+    fn name(&self) -> String {
+        if self.function.contains('/') {
+            self.function.clone()
+        } else {
+            format!("top level of {}", self.function)
+        }
+    }
+
+    fn place(&self) -> String {
+        format!("{}:{}:{}", self.file, self.line, self.column)
+    }
+}
+
+/// A frame as compiled code records it.
+#[derive(Clone, Copy, PartialEq)]
+struct RawFrame {
+    function: usize,
+    file: usize,
+    line: u32,
+    column: u32,
+}
+
+impl RawFrame {
+    fn frame(&self) -> Frame {
+        let text = |p: usize| unsafe { CStr::from_ptr(p as *const c_char) }.to_string_lossy().into_owned();
+        Frame { function: text(self.function), file: text(self.file), line: self.line as usize, column: self.column as usize }
+    }
+}
+
+/// The frames of each payload that has some, by its address.
+fn traces() -> MutexGuard<'static, HashMap<usize, Vec<RawFrame>>> {
+    static TRACES: OnceLock<Mutex<HashMap<usize, Vec<RawFrame>>>> = OnceLock::new();
+    TRACES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Record that `exception` came out of `function` at `file:line:column`.
+/// A thrown one (`thrown` is not 0) is recorded only when it has no frames
+/// yet: thrown again after it was caught, it keeps the trace of where it
+/// was first thrown, as Java's exceptions do. Only exceptions whose payload
+/// is a map (`ex-info`'s, the runtime's) have a trace.
+///
+/// # Safety
+/// `function` and `file` are NUL-terminated strings that outlive the
+/// program's exceptions (constants the compiler emitted).
+#[no_mangle]
+pub unsafe extern "C" fn clorus_trace(
+    exception: *mut Value,
+    thrown: i32,
+    function: *const c_char,
+    file: *const c_char,
+    line: i32,
+    column: i32,
+) {
+    let payload = clorus_exception_payload(exception);
+    if payload.is_null() || (*payload).tag() != ValueTag::HashMap || function.is_null() || file.is_null() {
+        return;
+    }
+    let frame = RawFrame {
+        function: function as usize,
+        file: file as usize,
+        line: line.max(0) as u32,
+        column: column.max(0) as u32,
+    };
+    (*payload).header().set_flag(HEADER_HAS_TRACE);
+    let mut traces = traces();
+    let frames = traces.entry(payload as usize).or_default();
+    if (thrown != 0 && !frames.is_empty()) || frames.last() == Some(&frame) {
+        return;
+    }
+    frames.push(frame);
+}
+
+/// Drop the frames of `val`, which is being freed.
+pub(crate) fn forget(val: *mut Value) {
+    if unsafe { (*val).header().has_flag(HEADER_HAS_TRACE) } {
+        traces().remove(&(val as usize));
+    }
+}
+
+/// The frames of the exception whose payload is `payload`, innermost first.
+pub fn frames(payload: *mut Value) -> Vec<Frame> {
+    if payload.is_null() || !unsafe { (*payload).header().has_flag(HEADER_HAS_TRACE) } {
+        return Vec::new();
+    }
+    let raw = traces().get(&(payload as usize)).cloned().unwrap_or_default();
+    raw.iter().map(RawFrame::frame).collect()
+}
+
+/// The report of `exception`, which nothing caught: its message at the
+/// place in the program it came from, the source there, its data and
+/// causes, and the functions it passed through. Frames in the standard
+/// library are counted, not listed, unless `CLORUS_BACKTRACE=full`.
+pub fn report(exception: *mut Value) -> String {
+    let payload = clorus_exception_payload(exception);
+    let full = std::env::var("CLORUS_BACKTRACE").is_ok_and(|v| v == "full");
+    let frames = frames(payload);
+    let message = field(payload, "message").unwrap_or_else(|| printed(payload));
+    let mut notes = Vec::new();
+    if let Some(data) = field_printed(payload, "data") {
+        notes.push(format!("data: {data}"));
+    }
+    let mut cause = field_value(payload, "cause");
+    while let Some(value) = cause {
+        notes.push(format!("caused by: {}", field(value, "message").unwrap_or_else(|| printed(value))));
+        let next = field_value(value, "cause");
+        clorus_release(value);
+        cause = next;
+    }
+    let at = frames.iter().position(|f| !f.is_library()).or((!frames.is_empty()).then_some(0));
+    if let Some(trace) = trace_line(&frames, at, full) {
+        notes.push(trace);
+    }
+    let Some(top) = at.map(|i| &frames[i]) else {
+        let mut out = format!("error: {message}");
+        for note in notes {
+            out.push_str(&format!("\n  = {note}"));
+        }
+        return out;
+    };
+    let source = std::fs::read_to_string(&top.file).ok();
+    let width = source
+        .as_deref()
+        .and_then(|s| s.lines().nth(top.line.saturating_sub(1)))
+        .map_or(1, |line| call_width(line, top.column));
+    let mark = Mark { line: top.line, column: top.column, width, label: None };
+    Diagnostic { message, file: top.file.clone(), mark, form_line: top.line, notes, help: Vec::new() }
+        .render(source.as_deref())
+}
+
+/// `in f ← g (file:line:column) ← ...`: the frame at `at` (whose place the
+/// report shows) and the ones it was called from, the library's counted.
+fn trace_line(frames: &[Frame], at: Option<usize>, full: bool) -> Option<String> {
+    let at = at?;
+    let shown = if full { 0 } else { at };
+    let mut parts = Vec::new();
+    let mut hidden = 0;
+    for (i, frame) in frames.iter().enumerate().skip(shown) {
+        if !full && i != at && frame.is_library() {
+            hidden += 1;
+            continue;
+        }
+        if hidden > 0 {
+            parts.push(format!("… {hidden} in the standard library"));
+            hidden = 0;
+        }
+        parts.push(if i == at && !full { frame.name() } else { format!("{} ({})", frame.name(), frame.place()) });
+    }
+    (parts.len() > 1 || full).then(|| format!("in {}", parts.join(" ← ")))
+}
+
+/// The string at `key` of the map `map`, when it is one.
+fn field(map: *mut Value, key: &str) -> Option<String> {
+    let value = field_value(map, key)?;
+    let text = unsafe { ((*value).tag() == ValueTag::String).then(|| (*value).as_string().to_string()) };
+    clorus_release(value);
+    text
+}
+
+/// The value at `key` of the map `map`, printed, when there is one.
+fn field_printed(map: *mut Value, key: &str) -> Option<String> {
+    let value = field_value(map, key)?;
+    let text = printed(value);
+    clorus_release(value);
+    Some(text)
+}
+
+/// The value at `key` of the map `map`, owned; None for nil or no map.
+fn field_value(map: *mut Value, key: &str) -> Option<*mut Value> {
+    if map.is_null() || unsafe { (*map).tag() } != ValueTag::HashMap {
+        return None;
+    }
+    let key = Value::keyword(key);
+    let value = crate::map::clorus_map_get(map, key);
+    clorus_release(key);
+    if value.is_null() || unsafe { (*value).tag() } == ValueTag::Nil {
+        clorus_release(value);
+        return None;
+    }
+    Some(value)
+}
+
+/// `value` as `pr-str` prints it.
+fn printed(value: *mut Value) -> String {
+    let rendered = crate::string::clorus_pr_str(value);
+    if rendered.is_null() {
+        return "nil".to_string();
+    }
+    let text = unsafe { (*rendered).as_string().to_string() };
+    clorus_release(rendered);
+    text
+}

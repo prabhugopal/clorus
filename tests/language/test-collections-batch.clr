@@ -94,7 +94,7 @@
    "bounded-count short" "2"
    "bounded-count nil" "0"
    "rand-nth 1" "7"
-   "rand-nth empty" "ERR "
+   "rand-nth empty" "ERR index 0 is out of bounds: the collection has 0 items"
    "rand-nth list" "9"
    "shuffle" "(1 2 3)"
    "shuffle type" "true"

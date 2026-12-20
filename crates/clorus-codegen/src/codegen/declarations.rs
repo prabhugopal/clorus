@@ -136,6 +136,17 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_exception_payload", 1);
         self.declare_value_to_i32_fn("clorus_is_exception_i32");
         self.declare_value_to_i32_fn("clorus_report_uncaught_exception");
+        // clorus_trace(exception, thrown, function, file, line, column)
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let i32_type = self.context.i32_type();
+        let trace = self.context.void_type().fn_type(
+            &[ptr.into(), i32_type.into(), ptr.into(), ptr.into(), i32_type.into(), i32_type.into()],
+            false,
+        );
+        let trace = self.module.add_function("clorus_trace", trace, None);
+        // Only exceptions reach it: LLVM keeps its calls out of hot code.
+        let cold = inkwell::attributes::Attribute::get_named_enum_kind_id("cold");
+        trace.add_attribute(inkwell::attributes::AttributeLoc::Function, self.context.create_enum_attribute(cold, 0));
         self.declare_value_fn("clorus_var_new", 2);
         self.declare_value_fn("clorus_define_var", 4);
         self.declare_void_fn("clorus_var_track_direct", 2);

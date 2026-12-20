@@ -1,0 +1,5 @@
+;; An index past the end says which index and how many items there are.
+(ns user)
+(defn third [v]
+  (nth v 2))
+(println (third [1 2]))

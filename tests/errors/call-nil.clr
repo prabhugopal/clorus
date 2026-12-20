@@ -1,0 +1,5 @@
+;; Calling what is not a function: the place is the call.
+(ns user)
+(defn h [m]
+  ((:f m) 1))
+(println (h {}))

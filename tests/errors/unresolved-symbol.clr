@@ -1,0 +1,4 @@
+;; An unknown name at compile time: the exact symbol, and a close name.
+(ns user)
+(defn area [w h]
+  (* w hh))

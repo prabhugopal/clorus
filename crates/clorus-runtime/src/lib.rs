@@ -33,6 +33,8 @@ pub mod regex;  // Regular expression values: re-pattern, re-find, ...
 pub mod text;  // clojure.string operations
 pub mod namespace;  // Namespaces at run time: resolve, ns-publics, *ns*
 pub mod format;  // format, as Java's Formatter
+pub mod diagnostic;  // errors as shown: message, place, source, notes, help
+pub mod trace;  // where an exception passed, and the report of an uncaught one
 pub mod writer;  // *out* and *err*: where printing goes
 pub mod order;  // compare, as Clojure's
 pub mod tree;  // the persistent search tree under sorted maps and sets

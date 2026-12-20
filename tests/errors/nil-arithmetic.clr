@@ -1,0 +1,7 @@
+;; A value that is nil where a number is needed: the place is the call
+;; that failed, and the trace names the callers.
+(ns user)
+(defn parse [s]
+  (inc (get {:a 1} s)))
+(defn run [] (parse :b))
+(println (run))

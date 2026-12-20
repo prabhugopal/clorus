@@ -136,6 +136,14 @@ pub struct CodeGen<'ctx> {
     recur_barriers: usize,
     /// The position of the innermost call being compiled that has one.
     position: Pos,
+    /// The function being compiled, as an exception's trace names it
+    /// (`user/parse`, `user/parse/fn`); empty at the top level of a file.
+    frame: String,
+    /// The source file of the forms being compiled, as errors show it.
+    source_file: String,
+    /// The exception a `throw` just made, until it is raised: a thrown
+    /// exception keeps the trace it has (see `clorus_trace`).
+    thrown: Option<PointerValue<'ctx>>,
     /// Where the current form's first compile error is (see `ErrorPlace`).
     error_place: Option<ErrorPlace>,
     /// What an error being raised is about, before a position is found for
@@ -238,6 +246,9 @@ impl<'ctx> CodeGen<'ctx> {
             owned_locals: Vec::new(),
             recur_barriers: 0,
             position: Pos::NONE,
+            frame: String::new(),
+            source_file: String::new(),
+            thrown: None,
             error_place: None,
             error_subject: None,
             temporaries: Vec::new(),
@@ -1077,8 +1088,69 @@ impl<'ctx> CodeGen<'ctx> {
     /// handler, so an exception never flows onward as an ordinary argument.
     pub fn compile_expr(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
         match expr {
-            Expr::Call { pos, .. } if pos.is_known() => self.at(*pos, |this| this.compile_expr_here(expr)),
+            Expr::Call { pos, .. } | Expr::Throw { pos, .. } | Expr::List(_, pos) if pos.is_known() => {
+                self.at(*pos, |this| this.compile_expr_here(expr))
+            }
             _ => self.compile_expr_here(expr),
+        }
+    }
+
+    /// The source file of the forms compiled next, as errors show it.
+    pub fn set_source_file(&mut self, file: &str) {
+        self.source_file = file.to_string();
+    }
+
+    /// Compile what `f` compiles as the body of the function `name`, for
+    /// the traces of exceptions that come out of it.
+    pub(super) fn in_frame<T>(&mut self, name: String, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.frame, name);
+        let result = f(self);
+        self.frame = outer;
+        result
+    }
+
+    /// The name of the function being compiled, as a trace shows it: the
+    /// namespace itself at the top level of a file.
+    fn frame_name(&self) -> String {
+        if self.frame.is_empty() { self.namespace.current.clone() } else { self.frame.clone() }
+    }
+
+    /// On the path an exception takes out of here: record in its trace the
+    /// function and the place it leaves from (see `clorus_trace`). Nothing
+    /// runs unless an exception is raised.
+    fn record_frame(&mut self, exception: PointerValue<'ctx>) {
+        let thrown = self.thrown == Some(exception);
+        if thrown {
+            self.thrown = None;
+        }
+        let pos = self.position;
+        if !pos.is_known() || self.source_file.is_empty() {
+            return;
+        }
+        let Some(trace) = self.module.get_function("clorus_trace") else { return };
+        let (function, file) = (self.static_string(&self.frame_name()), self.static_string(&self.source_file.clone()));
+        let i32_type = self.context.i32_type();
+        let args = [
+            exception.into(),
+            i32_type.const_int(u64::from(thrown), false).into(),
+            function.into(),
+            file.into(),
+            i32_type.const_int(u64::from(pos.line), false).into(),
+            i32_type.const_int(u64::from(pos.column), false).into(),
+        ];
+        self.builder.build_call(trace, &args, "").unwrap();
+    }
+
+    /// A NUL-terminated constant `text`, one per module however often it
+    /// is used.
+    fn static_string(&self, text: &str) -> PointerValue<'ctx> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        let name = format!(".clorus.text.{:016x}", hasher.finish());
+        match self.module.get_global(&name) {
+            Some(global) => global.as_pointer_value(),
+            None => self.builder.build_global_string_ptr(text, &name).unwrap().as_pointer_value(),
         }
     }
 
@@ -1143,7 +1215,7 @@ impl<'ctx> CodeGen<'ctx> {
         let can_raise = matches!(
             expr,
             Expr::Call { .. } | Expr::Throw { .. } | Expr::Try { .. } | Expr::Deref { .. }
-        ) || matches!(expr, Expr::List(items) if !items.is_empty());
+        ) || matches!(expr, Expr::List(items, ..) if !items.is_empty());
         if can_raise {
             self.raise_if_exception(value);
         }
@@ -1200,6 +1272,7 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     fn raise_to(&mut self, target: ExceptionTarget<'ctx>, exception: PointerValue<'ctx>) {
+        self.record_frame(exception);
         self.release_pending(target.temporaries, self.temporaries.len());
         self.builder.build_store(target.slot, exception).unwrap();
         self.builder.build_unconditional_branch(target.block).unwrap();
@@ -2215,21 +2288,31 @@ impl<'ctx> CodeGen<'ctx> {
                 body,
                 metadata,
                 hints,
-            } => self.compile_defn_expr(name, params, rest_param, body, metadata, hints),
+            } => {
+                let frame = format!("{}/{name}", self.namespace.current);
+                self.in_frame(frame, |this| this.compile_defn_expr(name, params, rest_param, body, metadata, hints))
+            }
 
             Expr::DefnMulti {
                 name,
                 arities,
                 metadata,
-            } => self.compile_defn_multi_expr(name, arities, metadata),
+            } => {
+                let frame = format!("{}/{name}", self.namespace.current);
+                self.in_frame(frame, |this| this.compile_defn_multi_expr(name, arities, metadata))
+            }
 
             Expr::Fn { params, rest_param, body, hints } => {
-                self.compile_closure(&[bodies::Arity { params, rest_param: rest_param.as_ref(), body, hints }])
+                let frame = format!("{}/fn", self.frame_name());
+                self.in_frame(frame, |this| {
+                    this.compile_closure(&[bodies::Arity { params, rest_param: rest_param.as_ref(), body, hints }])
+                })
             }
 
             Expr::FnMulti { arities } => {
                 let arities: Vec<bodies::Arity<'_>> = arities.iter().map(bodies::Arity::of).collect();
-                self.compile_closure(&arities)
+                let frame = format!("{}/fn", self.frame_name());
+                self.in_frame(frame, |this| this.compile_closure(&arities))
             }
 
             Expr::Do { exprs } => {
@@ -2663,7 +2746,7 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(result_value)
             }
 
-            Expr::Throw { expr } => {
+            Expr::Throw { expr, .. } => {
                 // throw returns a language-level exception wrapper that
                 // propagates through expressions. The wrapper takes its own
                 // reference to the payload.
@@ -2682,6 +2765,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .unwrap()
                     .into_pointer_value();
                 self.release_arguments(mark)?;
+                self.thrown = Some(wrapped);
                 Ok(wrapped)
             }
 
@@ -3181,7 +3265,7 @@ impl<'ctx> CodeGen<'ctx> {
                 self.nil_value()
             }
 
-            Expr::List(list) if !list.is_empty() => {
+            Expr::List(list, ..) if !list.is_empty() => {
                 // Handle keyword calls: (:key map) => (get map :key)
                 if let Expr::Keyword(key) = &list[0] {
                     if list.len() == 2 {
@@ -3217,7 +3301,7 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             // `()` evaluates to the empty list, as in Clojure.
-            Expr::List(_) => {
+            Expr::List(_, ..) => {
                 let empty = self
                     .module
                     .get_function("clorus_list_empty")

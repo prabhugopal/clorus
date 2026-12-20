@@ -444,7 +444,7 @@ impl Parser {
                 "recur" => return self.parse_recur(),
                 "binding" => return self.parse_binding(),
                 "try" => return self.parse_try(),
-                "throw" => return self.parse_throw(),
+                "throw" => return self.parse_throw(at),
                 "set!" => return self.parse_set_bang(),
                 _ => {}
             }
@@ -470,7 +470,7 @@ impl Parser {
             });
         }
 
-        Ok(Expr::List(elements))
+        Ok(Expr::List(elements, at))
     }
 
     /// `(defonce name expr)`: defines `name` as `expr` unless it already has
@@ -1815,7 +1815,7 @@ impl Parser {
         Ok(Self::implicit_do(exprs))
     }
 
-    fn parse_throw(&mut self) -> Result<Expr, String> {
+    fn parse_throw(&mut self, at: Pos) -> Result<Expr, String> {
         // (throw exception-expr)
         // Already saw 'throw', consume it
         if let Token::Symbol(s, _) = self.current_token() {
@@ -1831,6 +1831,7 @@ impl Parser {
 
         Ok(Expr::Throw {
             expr: Box::new(expr),
+            pos: at,
         })
     }
 
@@ -2226,7 +2227,7 @@ impl Parser {
                 // Non-% symbols are ignored
             }
 
-            Expr::List(elements) | Expr::Vector(elements) | Expr::Set(elements) => {
+            Expr::List(elements, ..) | Expr::Vector(elements) | Expr::Set(elements) => {
                 for elem in elements {
                     params.extend(self.collect_shorthand_params_impl(elem, depth + 1)?);
                 }
@@ -2373,7 +2374,7 @@ impl Parser {
                 }
             }
 
-            Expr::Throw { expr } => {
+            Expr::Throw { expr, .. } => {
                 // Recurse into throw expression
                 params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
             }
@@ -2522,9 +2523,10 @@ impl Parser {
     /// data, never analyzed as code, so `'(if x 1 2)` is a list of four.
     fn parse_datum(&mut self) -> Result<Expr, String> {
         match self.current_token() {
-            Token::LParen(_) => {
+            Token::LParen(span) => {
+                let at = (*span).into();
                 self.advance();
-                Ok(Expr::List(self.parse_data_until(|t| matches!(t, Token::RParen(_)), ")")?))
+                Ok(Expr::List(self.parse_data_until(|t| matches!(t, Token::RParen(_)), ")")?, at))
             }
             Token::LBracket(_) => {
                 self.advance();
@@ -2545,11 +2547,11 @@ impl Parser {
             // 'x within quoted data is (quote x); @x is (clojure.core/deref x).
             Token::Quote(_) => {
                 self.advance();
-                Ok(Expr::List(vec![Expr::Symbol("quote".to_string()), self.parse_datum()?]))
+                Ok(Expr::List(vec![Expr::Symbol("quote".to_string()), self.parse_datum()?], Pos::NONE))
             }
             Token::Deref(_) => {
                 self.advance();
-                Ok(Expr::List(vec![Expr::Symbol("clojure.core/deref".to_string()), self.parse_datum()?]))
+                Ok(Expr::List(vec![Expr::Symbol("clojure.core/deref".to_string()), self.parse_datum()?], Pos::NONE))
             }
             Token::ReaderDiscard(_) => {
                 self.skip_reader_discard()?;
@@ -2636,7 +2638,7 @@ impl Parser {
         match chosen {
             None => Ok(Vec::new()),
             Some(form) if !splice => Ok(vec![form]),
-            Some(Expr::Vector(items)) | Some(Expr::List(items)) => Ok(items),
+            Some(Expr::Vector(items)) | Some(Expr::List(items, ..)) => Ok(items),
             Some(Expr::Call { func, args, .. }) => {
                 Ok(std::iter::once(Expr::Symbol(func)).chain(args).collect())
             }
@@ -2683,7 +2685,7 @@ mod tests {
             Expr::Call { func: "+".to_string(), args: vec![Expr::Long(1), Expr::Long(2)], pos: Pos::NONE }
         );
         // A list headed by something else stays a list.
-        assert!(matches!(parse_str("(1 2)").unwrap()[0], Expr::List(_)));
+        assert!(matches!(parse_str("(1 2)").unwrap()[0], Expr::List(_, ..)));
     }
 
     #[test]
@@ -3008,7 +3010,7 @@ mod tests {
             assert_eq!(params, &vec![crate::ast::Pattern::Symbol("%".to_string())]);
             // Body should be a list (* % 2)
             match &**body {
-                Expr::List(elements) => {
+                Expr::List(elements, ..) => {
                     assert_eq!(elements.len(), 3);
                     assert_eq!(elements[0], Expr::Symbol("*".to_string()));
                     assert_eq!(elements[1], Expr::Symbol("%".to_string()));
@@ -3638,7 +3640,7 @@ mod tests {
         let exprs = parse_str("(throw (new Error \"Something went wrong\"))").unwrap();
         assert_eq!(exprs.len(), 1);
 
-        if let Expr::Throw { expr } = &exprs[0] {
+        if let Expr::Throw { expr, .. } = &exprs[0] {
             // Expression should be a function call
             assert!(matches!(**expr, Expr::Call { .. }));
         } else {

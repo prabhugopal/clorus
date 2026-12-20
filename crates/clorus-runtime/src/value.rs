@@ -118,6 +118,12 @@ pub fn runtime_error(message: &str, data: *mut Value) -> *mut Value {
     exception
 }
 
+/// The error for an index outside a collection of `count` items.
+pub fn index_error(index: i64, count: i64) -> *mut Value {
+    let items = if count == 1 { "item" } else { "items" };
+    runtime_error(&format!("index {index} is out of bounds: the collection has {count} {items}"), Value::nil())
+}
+
 pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
     if val.is_null() {
         return;
@@ -300,6 +306,10 @@ const HEADER_HAS_METADATA: u8 = 1;
 /// MapEntry: what `key` and `val` take. Set once, when it is made.
 pub(crate) const HEADER_MAP_ENTRY: u8 = 2;
 
+/// The value is an exception's payload with frames in the trace table
+/// (see `trace`).
+pub(crate) const HEADER_HAS_TRACE: u8 = 4;
+
 impl Header {
     pub fn new(tag: ValueTag) -> Self {
         Header {
@@ -346,6 +356,18 @@ impl Header {
         } else {
             self.flags.fetch_and(!HEADER_HAS_METADATA, Ordering::Release);
         }
+    }
+
+    /// Whether the flag `flag` (`HEADER_HAS_TRACE`, ...) is set.
+    #[inline]
+    pub(crate) fn has_flag(&self, flag: u8) -> bool {
+        self.flags.load(Ordering::Acquire) & flag != 0
+    }
+
+    /// Set the flag `flag`; true when it was not set before.
+    #[inline]
+    pub(crate) fn set_flag(&self, flag: u8) -> bool {
+        self.flags.fetch_or(flag, Ordering::AcqRel) & flag == 0
     }
 
     #[inline]
@@ -825,23 +847,7 @@ pub extern "C" fn clorus_report_uncaught_exception(val: *mut Value) -> i32 {
     if !clorus_is_exception(val) {
         return 0;
     }
-    let payload = clorus_exception_payload(val);
-    let rendered = crate::string::clorus_pr_str(payload);
-    let message = unsafe {
-        if rendered.is_null() {
-            "<nil>".to_string()
-        } else {
-            let c_str = clorus_value_as_cstring(rendered);
-            if c_str.is_null() {
-                "<unprintable exception payload>".to_string()
-            } else {
-                let s = CStr::from_ptr(c_str).to_string_lossy().into_owned();
-                clorus_free_cstring(c_str);
-                s
-            }
-        }
-    };
-    eprintln!("Error: Uncaught exception: {}", message);
+    eprintln!("{}", crate::trace::report(val));
     1
 }
 
@@ -1056,6 +1062,7 @@ pub extern "C" fn clorus_value_with_meta(val: *mut Value, meta: *mut Value) -> *
 /// Deallocate a value and its contents
 unsafe fn deallocate_value(val: *mut Value) {
     value_meta_clear(val);
+    crate::trace::forget(val);
 
     match (*val).header.tag() {
         ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Nil | ValueTag::Char => {

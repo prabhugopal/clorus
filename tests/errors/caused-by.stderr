@@ -1,0 +1,9 @@
+error: cannot start
+ --> errors/caused-by.clr:7:7
+  |
+7 |       (throw (ex-info "cannot start" {:stage :config} e)))))
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = data: {:stage :config}
+  = caused by: file missing
+  = in user/read-config ← top level of user (errors/caused-by.clr:8:1)

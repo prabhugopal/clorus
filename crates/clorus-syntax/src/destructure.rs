@@ -374,7 +374,7 @@ pub fn lower(expr: Expr) -> Expr {
         Expr::Unquote { expr } => Expr::Unquote { expr: lower_box(expr) },
         Expr::UnquoteSplicing { expr } => Expr::UnquoteSplicing { expr: lower_box(expr) },
 
-        Expr::List(items) => Expr::List(lower_all(items)),
+        Expr::List(items, pos) => Expr::List(lower_all(items), pos),
         Expr::Vector(items) => Expr::Vector(lower_all(items)),
         Expr::Set(items) => Expr::Set(lower_all(items)),
         Expr::Map(entries) => {
@@ -480,7 +480,7 @@ pub fn lower(expr: Expr) -> Expr {
         Expr::Recur { args } => Expr::Recur { args: lower_all(args) },
         Expr::Deref { expr } => Expr::Deref { expr: lower_box(expr) },
         Expr::Hinted { tag, expr } => Expr::Hinted { tag, expr: lower_box(expr) },
-        Expr::Throw { expr } => Expr::Throw { expr: lower_box(expr) },
+        Expr::Throw { expr, pos } => Expr::Throw { expr: lower_box(expr), pos },
         Expr::SetBang { target, value } => Expr::SetBang { target, value: lower_box(value) },
         Expr::Binding { bindings, body } => Expr::Binding {
             bindings: bindings.into_iter().map(|(name, init)| (name, lower_box(init))).collect(),
@@ -513,7 +513,7 @@ fn lower_unquoted(expr: Expr) -> Expr {
     match expr {
         Expr::Unquote { expr } => Expr::Unquote { expr: lower_box(expr) },
         Expr::UnquoteSplicing { expr } => Expr::UnquoteSplicing { expr: lower_box(expr) },
-        Expr::List(items) => Expr::List(items.into_iter().map(lower_unquoted).collect()),
+        Expr::List(items, pos) => Expr::List(items.into_iter().map(lower_unquoted).collect(), pos),
         Expr::Vector(items) => Expr::Vector(items.into_iter().map(lower_unquoted).collect()),
         Expr::Set(items) => Expr::Set(items.into_iter().map(lower_unquoted).collect()),
         Expr::Map(entries) => Expr::Map(

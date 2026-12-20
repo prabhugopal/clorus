@@ -15,9 +15,9 @@
   (assert-eq "nth vector" (nth [1 2 3] 1) 2)
   (assert-eq "nth nil item, not-found" (nth [nil] 0 :d) nil)
   (assert-eq "nth past end, not-found" (nth [1] 5 :d) :d)
-  ;; Java's IndexOutOfBoundsException, which has no message.
-  (assert-eq "nth past end" (raises #(nth [1] 5)) "")
-  (assert-eq "nth negative" (raises #(nth [1] -1)) "")
+  ;; Past the end throws, as Clojure's does; the message is Clorus's own.
+  (assert-eq "nth past end" (raises #(nth [1] 5)) "index 5 is out of bounds: the collection has 1 item")
+  (assert-eq "nth negative" (raises #(nth [1] -1)) "index -1 is out of bounds: the collection has 1 item")
   (assert-eq "nth of nil" (nth nil 0) nil)
   (assert-eq "nth of nil, not-found" (nth nil 0 :d) :d)
   (assert-eq "nth list" (nth '(1 2) 1) 2)

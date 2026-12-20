@@ -57,6 +57,8 @@ pub struct Program<'ctx> {
     /// Where an error the program found itself (not the compiler) in the
     /// form being loaded is, for `locate`.
     error_place: Option<ErrorPlace>,
+    /// The file whose forms are being compiled, as errors show it.
+    codegen_source_file: String,
     /// Namespace prefixes of packages that are already compiled.
     precompiled: HashSet<String>,
     forms: Vec<LoadedForm>,
@@ -105,6 +107,7 @@ impl<'ctx> Program<'ctx> {
             project_root,
             source_dirs,
             error_place: None,
+            codegen_source_file: String::new(),
             precompiled,
             forms: Vec::new(),
             repl: None,
@@ -128,6 +131,8 @@ impl<'ctx> Program<'ctx> {
         });
         let file = scope.file.clone();
         self.codegen.set_namespace(scope.namespace.clone());
+        self.codegen.set_source_file("REPL");
+        self.codegen_source_file = "REPL".to_string();
         let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
         let mut reader = Reader::new(tokens, &resolver);
         let result = loop {
@@ -337,6 +342,7 @@ impl<'ctx> Program<'ctx> {
         let saved = self.codegen.get_namespace().clone();
         for form in stdlib.forms {
             self.codegen.set_namespace(form.namespace.clone());
+            self.codegen.set_source_file(crate::diagnostic::file_of(&form.location));
             if let Err(e) = self.loader.load(&mut self.codegen, &form.expr) {
                 self.codegen.set_namespace(saved);
                 let e = self.locate(LoadError::Here(e), &form.location, None).message();
@@ -415,6 +421,8 @@ impl<'ctx> Program<'ctx> {
         })?;
 
         let saved = self.codegen.get_namespace().clone();
+        let saved_file = std::mem::replace(&mut self.codegen_source_file, shown.clone());
+        self.codegen.set_source_file(&shown);
         let initial = namespace.unwrap_or(USER_NAMESPACE);
         self.codegen.set_namespace(NamespaceContext::new(initial));
         let file = Rc::new(FileNamespace::new(initial));
@@ -441,6 +449,8 @@ impl<'ctx> Program<'ctx> {
             }
         };
         self.codegen.set_namespace(saved);
+        self.codegen.set_source_file(&saved_file);
+        self.codegen_source_file = saved_file;
         result
     }
 

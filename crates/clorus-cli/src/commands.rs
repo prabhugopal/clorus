@@ -340,6 +340,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
             format!("expr_{}", i)
         };
         codegen.set_namespace(form.namespace.clone());
+        codegen.set_source_file(clorus::diagnostic::file_of(&form.location));
         codegen
             .wrap_in_function(&form.expr, &fn_name)
             .map_err(|e| clorus::diagnostic::compiling(&form.location, None, &e, codegen.take_error_place(), Vec::new()))?;

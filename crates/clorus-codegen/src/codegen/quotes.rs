@@ -47,7 +47,7 @@ impl<'ctx> CodeGen<'ctx> {
                 Err("Unquote-splicing (~@) can only be used inside a collection".to_string())
             }
             Expr::Vector(items) => self.quoted_collection("clorus_vector_of", items, quoting),
-            Expr::List(items) => self.quoted_collection("clorus_list_of", items, quoting),
+            Expr::List(items, ..) => self.quoted_collection("clorus_list_of", items, quoting),
             Expr::Set(items) => self.quoted_collection("clorus_set_of", items, quoting),
             Expr::Map(entries) => {
                 let mark = self.temporaries.len();

@@ -1005,7 +1005,7 @@ impl Associative for VectorType {
         } else if (0..count).contains(&index) {
             Ok(clorus_vector_assoc(this, index as u64, val))
         } else {
-            Err(crate::value::runtime_error("", Value::nil()))
+            Err(crate::value::index_error(index, count))
         }
     }
 }
