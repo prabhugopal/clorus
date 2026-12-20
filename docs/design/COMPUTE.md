@@ -39,6 +39,28 @@ vocabulary of sequence functions.
 4. **No new syntax** beyond type hints and metadata, and the two forms
    that mark the restricted contexts, `defcompute` and `defkernel`.
 
+## Data-oriented, the Clojure way
+
+Data-oriented design and Clojure agree: plain data, and functions over it.
+
+- **Data is plain values.** A struct-of-arrays layout is a map of
+  columns, `{:x (tensor/f32 ...) :y (tensor/f32 ...) :vx ...}`: ordinary
+  Clojure data, printable and comparable. No classes are needed.
+- **Systems are pure functions.** A frame is `(defn step [world dt] ...)`
+  returning a new world; the loop is `(iterate #(step % dt) world)`. Replay,
+  undo, testing one frame and parallel systems follow from nothing being
+  shared and mutated.
+- **Speed comes from representation, not mutation.** Views (slices,
+  reshapes) share a buffer, as persistent vectors share structure; a new
+  tensor is fused out of the old one in one pass; and a value nothing else
+  references (reference count 1) may have its buffer reused in place,
+  invisibly to the program.
+- **Mutation is scoped.** Writing in place happens between
+  `tensor/transient` and `tensor/persistent!`, and the mutable value cannot
+  leave that scope.
+- **Small fixed data are records.** `(defrecord Vec3 [^double x ^double y
+  ^double z])` is a value whose fields are stored unboxed.
+
 ## Layers
 
 ```
