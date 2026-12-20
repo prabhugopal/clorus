@@ -18,6 +18,10 @@ pub enum Expr {
     /// text, checked when read, is read into the value where it is
     /// evaluated, and the literal is itself as quoted data.
     Tagged { tag: String, text: String },
+    /// A form that does not compile, found while it was rewritten (a
+    /// malformed `(.method)`, `reify` or `extend-protocol`): compiling it
+    /// is the compile error `message`, at `pos`.
+    Error { message: String, pos: crate::pos::Pos },
 
     /// Characters: \a, \newline, \u03bb
     Char(char),
@@ -488,6 +492,7 @@ impl Expr {
                 | Expr::String(_)
                 | Expr::Regex(_)
                 | Expr::Tagged { .. }
+                | Expr::Error { .. }
                 | Expr::Char(_)
                 | Expr::Symbol(_)
                 | Expr::Keyword(_)
@@ -511,6 +516,7 @@ impl Expr {
             | Expr::String(_)
             | Expr::Regex(_)
             | Expr::Tagged { .. }
+            | Expr::Error { .. }
             | Expr::Char(_)
             | Expr::Symbol(_)
             | Expr::Keyword(_)

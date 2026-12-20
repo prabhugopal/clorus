@@ -134,6 +134,7 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Inst => &["Date", "Comparable", "Object"],
         ValueTag::Namespace => &["Namespace", "Object"],
         ValueTag::Writer => &["Writer", "Object"],
+        ValueTag::Reader => &["LineNumberingPushbackReader", "PushbackReader", "Reader", "Object"],
         ValueTag::Array => {
             return vec![crate::array::array_of(val).expect("an array").class_symbol(), "Object"];
         }
@@ -201,6 +202,7 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::OpaquePointer | ValueTag::Socket => return format!("clorus.lang.{}", type_chain(val)[0]),
         ValueTag::Deferred => (*((*val).as_ptr() as *const crate::deferred::Deferred)).class_name(),
         ValueTag::Writer => return crate::writer::writer_of(val).map_or("java.io.Writer", |w| w.class_name()).to_string(),
+        ValueTag::Reader => crate::input::reader_of(val).expect("a reader").class_name(),
         ValueTag::Transient => crate::transient::transient_of(val).expect("a transient").class_name(),
         ValueTag::Array => return crate::array::array_of(val).expect("an array").class_name(),
         _ => return format!("clojure.lang.{}", type_chain(val)[0]),
@@ -305,6 +307,28 @@ pub(crate) unsafe fn own_implementation(val: *mut Value, key: &str) -> Option<*m
 fn registered(key: &str, type_name: &str) -> Option<*mut Value> {
     let registry = registry().read().unwrap_or_else(|e| e.into_inner());
     registry.get(key)?.get(type_name).map(|f| f.0)
+}
+
+/// The method named `name` that `val`'s type implements (a `deftype`'s,
+/// record's or `reify`'s method of any protocol or interface), as Java
+/// finds the method `(.name val)` calls; owned. None for other values.
+pub(crate) unsafe fn method_named(val: *mut Value, name: &str) -> Option<*mut Value> {
+    let info = type_info(val)?;
+    let suffix = format!("/{name}");
+    let named = |key: &str| key.ends_with(&suffix);
+    if let Some(methods) = methods_of(info) {
+        for (key, method) in (*methods).entries_iter() {
+            if !key.is_null() && (*key).tag() == ValueTag::String && named((*key).as_string()) {
+                crate::value::clorus_retain(method);
+                return Some(method);
+            }
+        }
+    }
+    let registry = registry().read().unwrap_or_else(|e| e.into_inner());
+    registry.iter().filter(|(key, _)| named(key)).find_map(|(_, by_type)| by_type.get(&info.name)).map(|f| {
+        crate::value::clorus_retain(f.0);
+        f.0
+    })
 }
 
 /// The implementation of `key` for `val`, borrowed: the value's own

@@ -2693,6 +2693,58 @@
   "The writer for errors: stderr."
   (__clorus_stderr_writer))
 
+;; Reading text: *in* is where read-line reads, as Clojure's.
+
+(def ^:dynamic *in*
+  "The reader read-line and read read from: stdin, unless bound (as
+  with-in-str does)."
+  (__clorus_stdin_reader))
+
+(defn read-line
+  "The next line of *in*, without its line terminator; nil at the end."
+  []
+  (.readLine *in*))
+
+(defmacro with-in-str
+  "Evaluates body with *in* bound to a reader of the string s."
+  [s & body]
+  `(let [reader# (__clorus_string_reader ~s)]
+     (binding [*in* reader#]
+       ~@body)))
+
+;; The print settings pr and print follow, as Clojure's.
+
+(def ^:dynamic *print-length*
+  "The most items of a collection printed, the rest as ...; nil for all."
+  nil)
+
+(def ^:dynamic *print-level*
+  "How deep collections nest before printing as #; nil for any depth."
+  nil)
+
+(def ^:dynamic *print-meta*
+  "Whether pr prints a value's metadata before it, ^{...} x."
+  false)
+
+(def ^:dynamic *print-readably*
+  "Whether strings and characters print as the reader reads them; print
+  binds it false."
+  true)
+
+(def ^:dynamic *print-namespace-maps*
+  "Whether a map whose keys share a namespace prints as #:ns{...}. A
+  program and the REPL run with it true, as clojure.main's do."
+  false)
+
+(def ^:dynamic *print-dup*
+  "Whether pr prints through print-dup rather than print-method."
+  false)
+
+(def ^:dynamic *flush-on-newline*
+  "Whether a newline flushes *out*. (Clorus's writers write through: it is
+  always so.)"
+  true)
+
 (defmacro with-out-str
   "Evaluates body with *out* bound to a new string writer and returns what
   it printed."
@@ -2740,6 +2792,11 @@
   []
   (__clorus_flush)
   nil)
+
+(defn identical?
+  "Tests if 2 arguments are the same object."
+  [x y]
+  (__clorus_identical x y))
 
 ;; Multimethods, as Clojure's MultiFn: a callable value holding its dispatch
 ;; function and, in an atom, its methods and preferences. defmulti and
@@ -2796,8 +2853,11 @@
     :default default
     :state (atom {:methods {} :prefers {}})}))
 
+(declare __clorus-multi-changed)
+
 (defn __clorus-multi-update [mf f]
   (swap! (.-state mf) f)
+  (__clorus-multi-changed mf)
   mf)
 
 (defn __clorus_multi_add_method [mf dv method]
@@ -2837,6 +2897,65 @@
   (__clorus-multi-update
    mf
    (fn [s] (assoc s :prefers (assoc (get s :prefers) x (conj (get (get s :prefers) x #{}) y))))))
+
+;; print-method and print-dup, as Clojure's: how pr writes a value to a
+;; writer. Their default methods are the runtime's printer, which runs a
+;; method defined here for a value in place of its own printing of it.
+
+(defmulti print-method
+  "Writes x to the writer w, as pr prints it. Dispatches on x's :type
+  metadata when it is a keyword, else its class."
+  (fn [x w] (let [t (get (meta x) :type)] (if (keyword? t) t (class x)))))
+
+(defmulti print-dup
+  "Writes x to the writer w as pr prints it when *print-dup* is true."
+  (fn [x w] (class x)))
+
+(defn __clorus-multi-changed
+  "Tells the printer the dispatch values print-method and print-dup have
+  methods for when their methods change."
+  [mf]
+  (cond
+    (identical? mf print-method) (__clorus_print_dispatch_values false (keys (dissoc (methods mf) :default)))
+    (identical? mf print-dup) (__clorus_print_dispatch_values true (keys (dissoc (methods mf) :default)))))
+
+(defmethod print-method :default [x w]
+  (__clorus_print_default x w))
+
+(defmethod print-dup :default [x w]
+  (__clorus_print_default x w))
+
+(defn __clorus-print-method-of
+  "The method print-method (print-dup when dup) has for x other than its
+  default, or nil."
+  [x dup]
+  (let [mf (if dup print-dup print-method)]
+    (__clorus-multi-find (__clorus-multi-state mf) ((.-dispatch-fn mf) x nil) nil)))
+
+(defn print-simple
+  "Writes x to the writer w as str gives it."
+  [x w]
+  (.write w (str x)))
+
+(defmethod print-method TaggedLiteral [o w]
+  (.write w "#")
+  (print-method (:tag o) w)
+  (.write w " ")
+  (print-method (:form o) w))
+
+(defmethod print-method ReaderConditional [o w]
+  (.write w (if (:splicing? o) "#?@" "#?"))
+  (print-method (:form o) w))
+
+(def char-escape-string
+  "The escape a string literal writes for a character, or nil: \\n for a
+  newline, \\\" for a quote."
+  {\newline "\\n" \tab "\\t" \return "\\r" \" "\\\"" \\ "\\\\" \formfeed "\\f" \backspace "\\b"})
+
+(def char-name-string
+  "The name a character literal writes for a character, or nil: newline
+  for \\newline."
+  {\newline "newline" \tab "tab" \space "space" \backspace "backspace" \formfeed "formfeed" \return "return"})
 
 ;; ---------------------------------------------------------------------------
 ;; Compiler intrinsics as function values. A direct call such as (str a b)
@@ -2992,10 +3111,6 @@
   [& body]
   `(__clorus_delay_new (fn [] ~@body)))
 
-(defn identical?
-  "Tests if 2 arguments are the same object."
-  [x y]
-  (__clorus_identical x y))
 
 (defn delay? [x] (= (__clorus_deferred_kind x) :delay))
 

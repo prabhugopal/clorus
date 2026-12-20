@@ -219,6 +219,9 @@ impl<'ctx> Program<'ctx> {
         self.flush()?;
         // The REPL is evaluating: *repl* is true, as in Clojure's.
         clorus_runtime::var::set_core_root("*repl*", clorus_runtime::value::Value::boolean(true));
+        // Maps print with their keys' namespace lifted, as clojure.main's
+        // REPL binds *print-namespace-maps*.
+        clorus_runtime::var::set_core_root("*print-namespace-maps*", clorus_runtime::value::Value::boolean(true));
         file.observe(form);
         self.undoable(file, || self.load_form(Path::new("REPL"), at, form, file))
             .map_err(|e| self.locate(e, at, Some(source)).message())?;

@@ -1,0 +1,100 @@
+//! `(.method target args*)`, Clojure's method call: the method of that name
+//! the target's type implements (a `deftype`'s, record's or `reify`'s
+//! method of a protocol or interface), else one of the methods the
+//! runtime's own values have as their Java classes do (a writer's `write`,
+//! `toString` of anything). Clorus has no Java classes: these are the
+//! methods Clojure code calls on the values it prints to and closes.
+
+use crate::error::{self, Kind};
+use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
+
+/// `(.name target args…)`: `name` a string, `args` a vector of the other
+/// arguments. Borrows its arguments; the result is owned.
+#[no_mangle]
+pub extern "C" fn clorus_method_call(target: *mut Value, name: *mut Value, args: *mut Value) -> *mut Value {
+    unsafe {
+        let name = (*name).as_string().to_string();
+        let args: Vec<*mut Value> =
+            (0..crate::collections::clorus_count(args)).map(|i| crate::collections::clorus_nth(args, i)).collect();
+        let result = call(target, &name, &args);
+        args.into_iter().for_each(|arg| clorus_release(arg));
+        result
+    }
+}
+
+unsafe fn call(target: *mut Value, name: &str, args: &[*mut Value]) -> *mut Value {
+    if target.is_null() || (*target).tag() == ValueTag::Nil {
+        return error::raise(Kind::Nil, &format!("can't call .{name} on nil"));
+    }
+    if let Some(method) = crate::protocols::method_named(target, name) {
+        let all: Vec<*mut Value> = std::iter::once(target).chain(args.iter().copied()).collect();
+        let result = crate::function::clorus_function_call(method, all.as_ptr(), all.len() as i32);
+        clorus_release(method);
+        return result;
+    }
+    if let Some(result) = host(target, name, args) {
+        return result;
+    }
+    let count = args.len();
+    error::raise(
+        Kind::IllegalArgument,
+        &format!(
+            "no method {name} taking {count} argument{} for {}",
+            if count == 1 { "" } else { "s" },
+            error::described(target)
+        ),
+    )
+}
+
+/// The methods the runtime's own values have, as their Java classes do;
+/// None when `target` has no method `name` taking `args`.
+unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
+    if let Some(writer) = crate::writer::writer_of(target) {
+        match (name, args) {
+            // Writer.write takes a string, or a character as its code.
+            ("write", [x]) => {
+                writer.write(&text_of(*x)?);
+                return Some(Value::nil());
+            }
+            // Writer.append writes and returns the writer.
+            ("append", [x]) => {
+                writer.write(&text_of(*x)?);
+                clorus_retain(target);
+                return Some(target);
+            }
+            ("flush" | "close", []) => {
+                writer.flush();
+                return Some(Value::nil());
+            }
+            _ => {}
+        }
+    }
+    if let Some(reader) = crate::input::reader_of(target) {
+        match (name, args) {
+            // BufferedReader.readLine: the next line, nil at the end.
+            ("readLine", []) => {
+                return Some(reader.read_line().map_or_else(Value::nil, |line| Value::string(&line)));
+            }
+            // Reader.read: the next character's code, -1 at the end.
+            ("read", []) => return Some(Value::long(reader.read_char().map_or(-1, |c| c as i64))),
+            ("close", []) => return Some(Value::nil()),
+            _ => {}
+        }
+    }
+    match (name, args) {
+        ("toString", []) => Some(Value::string(&crate::string::value_to_rust_string(target))),
+        ("equals", [other]) => Some(Value::boolean(crate::value::clorus_equals(target, *other))),
+        _ => None,
+    }
+}
+
+/// What `Writer.write` writes for `x`: a string as it is, a character,
+/// or a long as the character with that code; None for anything else.
+unsafe fn text_of(x: *mut Value) -> Option<String> {
+    match (*x).tag() {
+        ValueTag::String => Some((*x).as_string().to_string()),
+        ValueTag::Char => Some((*x).as_char().to_string()),
+        ValueTag::Long => char::from_u32((*x).as_long() as u32).map(String::from),
+        _ => None,
+    }
+}

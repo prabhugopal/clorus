@@ -13,11 +13,6 @@ use crate::vector::PersistentVector;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
-/// A REPL/display safety boundary for possibly unbounded sequences.  This is
-/// deliberately internal for now; a user-configurable `*print-length*` needs
-/// dynamic-var support rather than another global setting.
-const GENERAL_SEQUENCE_PRINT_LIMIT: usize = 64;
-
 /// Return a reader-compatible spelling for a character value.
 pub fn char_to_reader_literal(ch: char) -> String {
     match ch {
@@ -30,71 +25,6 @@ pub fn char_to_reader_literal(ch: char) -> String {
         c if c.is_control() => format!("\\u{:04x}", c as u32),
         c => format!("\\{}", c),
     }
-}
-
-/// Render a sequence without walking beyond the display boundary.
-///
-/// Each printed element may force one lazy cell.  The tail after the final
-/// displayed element is never forced merely to decide whether to show `...`.
-unsafe fn bounded_sequence_to_string(
-    value: *mut Value,
-    render_element: &dyn Fn(*mut Value) -> String,
-) -> String {
-    let mut current = crate::collections::clorus_seq(value);
-    if crate::value::clorus_is_exception(current) {
-        let rendered = render_element(current);
-        crate::value::clorus_release(current);
-        return rendered;
-    }
-
-    let mut parts = Vec::new();
-    let mut truncated = false;
-
-    loop {
-        if current.is_null() || (*current).tag() == ValueTag::Nil {
-            if !current.is_null() {
-                crate::value::clorus_release(current);
-            }
-            break;
-        }
-
-        let first = crate::collections::clorus_first(current);
-        parts.push(render_element(first));
-        if !first.is_null() {
-            crate::value::clorus_release(first);
-        }
-
-        let next = crate::collections::clorus_rest(current);
-        crate::value::clorus_release(current);
-
-        if parts.len() == GENERAL_SEQUENCE_PRINT_LIMIT {
-            // Empty lists and nil are already known to be exhausted. Every
-            // other tail might yield another item, but must stay unforced.
-            truncated = !next.is_null()
-                && (*next).tag() != ValueTag::Nil
-                && !((*next).tag() == ValueTag::List
-                    && crate::collections::clorus_count(next) == 0);
-            if !next.is_null() {
-                crate::value::clorus_release(next);
-            }
-            break;
-        }
-
-        current = crate::collections::clorus_seq(next);
-        if !next.is_null() {
-            crate::value::clorus_release(next);
-        }
-        if crate::value::clorus_is_exception(current) {
-            parts.push(render_element(current));
-            crate::value::clorus_release(current);
-            break;
-        }
-    }
-
-    if truncated {
-        parts.push("...".to_string());
-    }
-    format!("({})", parts.join(" "))
 }
 
 // ============================================================================
@@ -111,12 +41,29 @@ unsafe fn bounded_sequence_to_string(
 /// - Nil: Empty string
 /// - Collections: Print representation
 pub(crate) unsafe fn value_to_rust_string(val: *mut Value) -> String {
-    // `str`: nil is "", strings and characters are written raw; anything
-    // else is written readably, nested strings quoted (Clojure's toString).
+    str_of(val).unwrap_or_else(|exception| {
+        crate::value::clorus_release(exception);
+        crate::printer::print_plain(val, PrintMode::Readable)
+    })
+}
+
+/// `(str x)`: nil is "", strings and characters are written raw; a record,
+/// type or reify instance is Java's `Object.toString` (`user.P@1f`);
+/// anything else is written readably, nested strings quoted (Clojure's
+/// toString). An exception a `print-method` method threw is the error.
+pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
     if val.is_null() {
-        return String::new();
+        return Ok(String::new());
     }
-    match (*val).header().tag() {
+    if crate::protocols::type_info(val).is_some() {
+        return Ok(crate::printer::identity_string(val));
+    }
+    Ok(match (*val).header().tag() {
+        // Their toString, which no print setting changes.
+        ValueTag::Long => (*val).as_long().to_string(),
+        ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
+        ValueTag::Keyword => format!(":{}", (*val).as_keyword()),
+        ValueTag::Symbol => (*val).as_symbol().to_string(),
         ValueTag::Nil => String::new(),
         ValueTag::String => (*val).as_string().to_string(),
         ValueTag::Char => (*val).as_char().to_string(),
@@ -130,23 +77,17 @@ pub(crate) unsafe fn value_to_rust_string(val: *mut Value) -> String {
         // A string writer's text, as Java's StringWriter's toString.
         ValueTag::Writer => match crate::writer::writer_of(val).and_then(|w| w.text()) {
             Some(text) => text,
-            None => print_value(val, PrintMode::Readable),
+            None => crate::printer::print(val, PrintMode::Readable)?,
         },
         // A pattern's toString is its source.
         ValueTag::Regex => (*((*val).as_ptr() as *const crate::regex::Pattern)).source.clone(),
-        _ => print_value(val, PrintMode::Readable),
-    }
+        _ => crate::printer::print(val, PrintMode::Readable)?,
+    })
 }
 
-/// Create a String Value* from a Rust String
-/// FIXED: Box the string to keep it alive before creating Value
+/// A string Value of `s` (Value::string copies it).
 unsafe fn rust_string_to_value(s: String) -> *mut Value {
-    // The key is that Value::string expects a &str that will be copied.
-    // We create a Box to give the String a stable heap location,
-    // then leak it so Value::string's internal Box::new(s.to_string())
-    // gets a stable reference. The Value's refcount will manage cleanup.
-    let stable_ref: &'static str = Box::leak(Box::new(s));
-    Value::string(stable_ref)
+    Value::string(&s)
 }
 
 /// Get string from Value*, returns None if not a string
@@ -192,8 +133,12 @@ pub extern "C" fn clorus_str(args: *mut Value) -> *mut Value {
 
         for i in 0..count {
             let elem = PersistentVector::nth(vec_ptr, i);
-            result.push_str(&value_to_rust_string(elem));
+            let text = str_of(elem);
             crate::value::clorus_release(elem);
+            match text {
+                Ok(text) => result.push_str(&text),
+                Err(exception) => return exception,
+            }
         }
 
         rust_string_to_value(result)
@@ -425,7 +370,7 @@ pub(crate) unsafe fn value_to_print_string(val: *mut Value) -> String {
     print_value(val, PrintMode::Display)
 }
 
-fn quote_string(s: &str) -> String {
+pub(crate) fn quote_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {
@@ -445,7 +390,7 @@ fn quote_string(s: &str) -> String {
 /// An exception (its payload map), as `#error {:kind :message :data
 /// :cause}`: `:kind` for an error the runtime raised (not for `ex-info`),
 /// `:data` and `:cause` when it has them.
-unsafe fn print_exception(payload: *mut Value, nested: &dyn Fn(*mut Value) -> String) -> String {
+pub(crate) unsafe fn print_exception(payload: *mut Value, nested: &mut dyn FnMut(*mut Value) -> String) -> String {
     let field = |key: &str| {
         let key = Value::keyword(key);
         let value = crate::map::clorus_map_get(payload, key);
@@ -463,159 +408,16 @@ unsafe fn print_exception(payload: *mut Value, nested: &dyn Fn(*mut Value) -> St
     format!("#error {{{}}}", parts.join(", "))
 }
 
-/// Write `val` as Clojure prints it. Every value kind is matched here, so a
-/// new kind must decide how it prints.
+/// `val` as Clojure prints it on this thread (see crate::printer), for
+/// the runtime's own text (error messages, the REPL's echo): a
+/// `print-method` method that throws is skipped, and the value printed as
+/// the runtime prints it.
 pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
-    if val.is_null() {
-        return "nil".to_string();
-    }
-    let nested = |v: *mut Value| print_value(v, mode);
-    match (*val).header().tag() {
-        ValueTag::Nil => "nil".to_string(),
-        ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
-        ValueTag::Long => (*val).as_long().to_string(),
-        ValueTag::Double => {
-            // Printed forms use the reader's symbolic values.
-            let d = (*val).as_double();
-            if d.is_nan() {
-                "##NaN".to_string()
-            } else if d.is_infinite() {
-                if d > 0.0 { "##Inf" } else { "##-Inf" }.to_string()
-            } else {
-                format_double(d)
-            }
-        }
-        ValueTag::String => match mode {
-            PrintMode::Readable => quote_string((*val).as_string()),
-            PrintMode::Display => (*val).as_string().to_string(),
-        },
-        ValueTag::Char => match mode {
-            PrintMode::Readable => char_to_reader_literal((*val).as_char()),
-            PrintMode::Display => (*val).as_char().to_string(),
-        },
-        ValueTag::Keyword => format!(":{}", (*val).as_keyword()),
-        ValueTag::Symbol => (*val).as_symbol().to_string(),
-        ValueTag::Vector => {
-            let vec_ptr = (*val).as_ptr() as *mut PersistentVector;
-            let mut parts = Vec::new();
-            for i in 0..(*vec_ptr).count() {
-                let elem = PersistentVector::nth(vec_ptr, i);
-                parts.push(nested(elem));
-                crate::value::clorus_release(elem);
-            }
-            format!("[{}]", parts.join(" "))
-        }
-        ValueTag::List => {
-            let mut parts = Vec::new();
-            let mut current = val;
-            while crate::list::clorus_list_count(current) > 0 {
-                let first = crate::list::clorus_list_first(current);
-                parts.push(nested(first));
-                crate::value::clorus_release(first);
-                let next = crate::list::clorus_list_rest(current);
-                if current != val {
-                    crate::value::clorus_release(current);
-                }
-                current = next;
-            }
-            if current != val {
-                crate::value::clorus_release(current);
-            }
-            format!("({})", parts.join(" "))
-        }
-        ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
-            bounded_sequence_to_string(val, &nested)
-        }
-        // An exception, as `catch` binds it, prints as Clojure prints one,
-        // #error {...}: what it says, not how Clorus keeps it.
-        ValueTag::HashMap if crate::error::is_exception_payload(val) => print_exception(val, &nested),
-        ValueTag::HashMap => {
-            // In the map's own order, which is `seq`'s, as Clojure prints.
-            let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
-            let rendered: Vec<String> = (*map_ptr)
-                .entries_iter()
-                .into_iter()
-                .map(|(k, v)| format!("{} {}", nested(k), nested(v)))
-                .collect();
-            match (*map_ptr).type_info() {
-                None => format!("{{{}}}", rendered.join(", ")),
-                Some(t) if t.kind == crate::map::TypeKind::Record => {
-                    format!("#{}{{{}}}", t.name, rendered.join(", "))
-                }
-                Some(t) => format!("#object[{}]", t.name),
-            }
-        }
-        ValueTag::HashSet => {
-            let set_ptr = (*val).as_ptr() as *mut crate::set::ClorusHashSet;
-            // In the set's own order, which is `seq`'s, as Clojure prints.
-            let elems: Vec<String> = (*set_ptr).values().iter().map(|e| nested(*e)).collect();
-            format!("#{{{}}}", elems.join(" "))
-        }
-        ValueTag::Exception => {
-            let payload = (*val).as_exception_payload();
-            if crate::error::is_exception_payload(payload) {
-                nested(payload)
-            } else {
-                format!("#error {{:thrown {}}}", nested(payload))
-            }
-        }
-        ValueTag::Function | ValueTag::MultiArityFunction => "#<function>".to_string(),
-        ValueTag::Atom => "#<atom>".to_string(),
-        ValueTag::Ref => "#<ref>".to_string(),
-        ValueTag::Agent => "#<agent>".to_string(),
-        ValueTag::Channel => "#<channel>".to_string(),
-        ValueTag::Var => {
-            let var_ptr = (*val).as_var();
-            if var_ptr.is_null() {
-                "#<var>".to_string()
-            } else {
-                if (&(*var_ptr).name).is_empty() {
-                    // A var with no name, as with-local-vars makes.
-                    "#<Var: --unnamed-->".to_string()
-                } else {
-                    format!("#'{}", (*var_ptr).name)
-                }
-            }
-        }
-        ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),
-        // As Java prints an object: its class and identity.
-        ValueTag::Transient | ValueTag::Array => {
-            let class = crate::protocols::class_name(val);
-            let id = crate::hash::hasheq(val) as u32;
-            format!("#object[{class} 0x{id:x} {}]", quote_string(&format!("{class}@{id:x}")))
-        }
-        // As Clojure prints a namespace: its class, identity and name.
-        ValueTag::Writer => format!(
-            "#object[{} 0x{:x} {}]",
-            crate::protocols::class_name(val),
-            crate::hash::hasheq(val) as u32,
-            quote_string(&crate::writer::writer_of(val).and_then(|w| w.text()).unwrap_or_default())
-        ),
-        ValueTag::Namespace => {
-            let name = crate::namespace::namespace_of(val).map_or("", |ns| ns.name.as_str());
-            format!("#object[clojure.lang.Namespace 0x{:x} \"{name}\"]", crate::hash::hasheq(val) as u32)
-        }
-        ValueTag::Deferred => {
-            let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
-            let state = if d.is_realized() { ":ready" } else { ":pending" };
-            format!("#object[{} {{:status {state}}}]", d.class_name())
-        }
-        ValueTag::Regex => {
-            let pattern = (*val).as_ptr() as *const crate::regex::Pattern;
-            format!("#\"{}\"", (*pattern).source)
-        }
-        ValueTag::Uuid | ValueTag::Inst => {
-            let (tag, text) = crate::instant::literal(val).expect("a UUID or an instant");
-            format!("#{tag} \"{text}\"")
-        }
-        ValueTag::Socket => {
-            let handle = (*val).as_ptr() as *const crate::net::SocketHandle;
-            match &*handle {
-                crate::net::SocketHandle::Listener(Some(_)) => "#<tcp-listener>".to_string(),
-                crate::net::SocketHandle::Listener(None) => "#<tcp-listener: closed>".to_string(),
-                crate::net::SocketHandle::Stream(Some(_)) => "#<tcp-stream>".to_string(),
-                crate::net::SocketHandle::Stream(None) => "#<tcp-stream: closed>".to_string(),
-            }
+    match crate::printer::print(val, mode) {
+        Ok(text) => text,
+        Err(exception) => {
+            crate::value::clorus_release(exception);
+            crate::printer::print_plain(val, mode)
         }
     }
 }

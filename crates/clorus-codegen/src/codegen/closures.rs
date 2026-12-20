@@ -280,6 +280,7 @@ impl<'ctx> CodeGen<'ctx> {
             | Expr::String(_)
             | Expr::Regex(_)
             | Expr::Tagged { .. }
+            | Expr::Error { .. }
             | Expr::Char(_)
             | Expr::Keyword(_)
             | Expr::Bool(_)

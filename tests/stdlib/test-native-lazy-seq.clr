@@ -80,11 +80,10 @@
   (assert-eq "general sequence structural equality" true (= xs [1 2]))
   (assert-eq "general sequence bounded display" "(1 2)" (str xs)))
 
-(let [rendered (str (range))]
-  (assert-eq "lazy range display starts with a prefix" true
-             (str/starts-with? rendered "(0 1 2"))
-  (assert-eq "lazy range display is bounded" true
-             (str/includes? rendered "...")))
+;; An unbounded seq prints only as far as *print-length* allows, as in
+;; Clojure (where printing it unbound never ends).
+(assert-eq "lazy range display is bounded by *print-length*" "(0 1 2 ...)"
+           (binding [*print-length* 3] (str (range))))
 
 ;; Clojure-compatible unbounded arities share the native sequence-step path;
 ;; the original finite arities remain covered by the long-tail suite.

@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 539 |
-| Missing, to implement | 63 |
+| Present in Clorus | 554 |
+| Missing, to implement | 48 |
 | Missing, JVM-only (excluded) | 77 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -20,10 +20,6 @@ present vars are listed at the end.
 
 Implement in Clorus (`stdlib/clojure/core.clr`) unless the operation needs the
 runtime kernel (allocation, printing, numeric primitives, concurrency).
-
-### Printing and output (15)
-
-`*in*` `*flush-on-newline*` `*print-dup*` `*print-length*` `*print-level*` `*print-meta*` `*print-namespace-maps*` `*print-readably*` `print-dup` `print-method` `print-simple` `char-escape-string` `char-name-string` `read-line` `with-in-str`
 
 ### Numbers and coercion (6)
 
@@ -99,9 +95,22 @@ they are listed above, backed by native buffers.
 - `read-string` has no `{:read-cond :preserve}` yet (it comes with `read`
   and `read+string`), and no `#=`; its platform feature is `:clorus`, not
   `:clj`.
-- A tagged literal and a reader conditional print as the records they
-  are (`#clojure.core.TaggedLiteral{:tag foo, :form 1}`), not as `#foo 1`
-  and `#?(:clj 1)`, until `print-method` (the printing group, next).
+- `print-method` and `print-dup` dispatch as Clojure's, on a value's
+  `:type` metadata or its class; a method for an interface such as
+  `clojure.lang.IPersistentMap` matches no value, since `isa?` has no
+  class hierarchy (below). `print-dup` writes what `print-method` writes:
+  Clojure's adds reader forms such as `#=(...)`, which Clorus does not
+  read. `*flush-on-newline*` is always in effect, since Clorus's writers
+  write through. `str` of a tagged literal names its record's class,
+  `clojure.core.TaggedLiteral@...`, where Clojure's is
+  `clojure.lang.TaggedLiteral@...`.
+- `*in*` is a reader of stdin or of a string (`with-in-str`), with
+  `read-line` and the `.readLine` and `.read` methods; `read` from `*in*`
+  comes with the reader group.
+- `.method` calls (`(.write w s)`, `(. x m)`) call a method a type,
+  record or reify defines, or the few host methods Clorus's own values
+  have: a writer's `write`, `append`, `flush` and `close`, a reader's
+  `readLine` and `read`, and `toString` and `equals` on any value.
 - `uri?` is false for every value: Clorus has no URI type.
 - `#inst` reads an instant with millisecond precision, as Clojure's
   default reader (a `java.util.Date`) keeps it; `str` of one is Java's

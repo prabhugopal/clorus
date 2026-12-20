@@ -1491,12 +1491,19 @@ impl<'ctx> CodeGen<'ctx> {
             ],
             pos: Pos::NONE,
         };
+        // Maps print with their keys' namespace lifted, #:a{:x 1}, as
+        // clojure.main binds *print-namespace-maps* for the programs it runs.
+        let namespace_maps = Expr::Call {
+            func: "__clorus_var_bind_root".to_string(),
+            args: vec![Expr::Var { name: "clojure.core/*print-namespace-maps*".to_string() }, Expr::Bool(true)],
+            pos: Pos::NONE,
+        };
         let call = Expr::Call {
             func: Self::APPLY_PRIMITIVE.to_string(),
             args: vec![Expr::Symbol("-main".to_string()), Expr::Symbol(ARGS.to_string())],
             pos: Pos::NONE,
         };
-        let result = self.compile_expr(&Expr::Do { exprs: vec![set_args, call] });
+        let result = self.compile_expr(&Expr::Do { exprs: vec![set_args, namespace_maps, call] });
         self.variables = saved_vars;
         let result = result?;
         if let Some(block) = self.builder.get_insert_block().filter(|b| b.get_terminator().is_none()) {

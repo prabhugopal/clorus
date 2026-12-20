@@ -606,8 +606,27 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
         _ if func.len() > 1 && func.ends_with('.') && !func.starts_with('.') => {
             Ok(call(&format!("->{}", &func[..func.len() - 1]), args))
         }
+        // (.m target args*) calls target's method m.
+        _ if func.len() > 1 && func.starts_with('.') && !func.starts_with("..") => match args.split_first() {
+            Some((target, rest)) => Ok(method_call(target, &func[1..], rest)),
+            None => Err(format!("Malformed member expression, expecting ({func} target ...)")),
+        },
+        // (. target m args*) and (. target (m args*)), as Clojure's `.`.
+        "." => match args.as_slice() {
+            [target, Expr::Symbol(member), rest @ ..] => Ok(method_call(target, member, rest)),
+            [target, Expr::Call { func: member, args: rest, .. }] => Ok(method_call(target, member, rest)),
+            _ => Err("Malformed member expression, expecting (. target member ...)".to_string()),
+        },
         _ => Ok(call(func, args)),
     }
+}
+
+/// `(.method target args…)`: the runtime finds the method on the target.
+fn method_call(target: &Expr, method: &str, args: &[Expr]) -> Expr {
+    call(
+        "__clorus_method_call",
+        vec![target.clone(), Expr::String(method.to_string()), Expr::Vector(args.to_vec())],
+    )
 }
 
 #[cfg(test)]

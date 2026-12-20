@@ -19,7 +19,7 @@ pub enum Writer {
 }
 
 impl Writer {
-    fn write(&self, text: &str) {
+    pub(crate) fn write(&self, text: &str) {
         match self {
             Writer::Stdout => {
                 let mut out = std::io::stdout().lock();
@@ -35,7 +35,7 @@ impl Writer {
         }
     }
 
-    fn flush(&self) {
+    pub(crate) fn flush(&self) {
         match self {
             Writer::Stdout => {
                 let _ = std::io::stdout().flush();

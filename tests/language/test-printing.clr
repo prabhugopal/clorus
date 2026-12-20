@@ -1,0 +1,131 @@
+;; Printing as Clojure 1.12 does it: the print settings (*print-length*,
+;; *print-level*, *print-meta*, *print-readably*, *print-namespace-maps*),
+;; print-method and print-dup with their methods, print-simple, str of
+;; records and types, tagged literals and reader conditionals, the
+;; character tables, and reading lines from *in*. Every expected value is
+;; Clojure's; the file runs unchanged on Clojure.
+(ns tests.language.test-printing)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defrecord P [x y])
+(deftype T [a])
+(defmethod print-method T [t w] (.write w (str "#T<" (.-a t) ">")))
+(defrecord Q [v])
+(defmethod print-method Q [q w] (.write w "#q") (print-method (:v q) w))
+(deftype Boom [])
+(defmethod print-method Boom [_ _] (throw (ex-info "boom" {})))
+(defmethod print-method ::thing [_ w] (.write w "THING"))
+
+(defn -main [& _]
+  ;; *print-length*: the rest of a collection as ...
+  (binding [*print-length* 3]
+    (assert-eq "length seq" (pr-str (range 10)) "(0 1 2 ...)")
+    (assert-eq "length vector" (pr-str [1 2 3 4 5]) "[1 2 3 ...]")
+    (assert-eq "length exact" (pr-str [1 2 3]) "[1 2 3]")
+    (assert-eq "length infinite" (pr-str (iterate inc 0)) "(0 1 2 ...)")
+    (assert-eq "length string" (pr-str "abcdef") "\"abcdef\""))
+  (binding [*print-length* 0] (assert-eq "length 0" (pr-str [1 2]) "[...]"))
+  (binding [*print-length* 1]
+    (assert-eq "length map" (pr-str {:a 1 :b 2}) "{:a 1, ...}")
+    (assert-eq "length set" (pr-str #{1}) "#{1}")
+    (assert-eq "length record" (pr-str (->P 1 2)) "#tests.language.test_printing.P{:x 1, ...}"))
+  (binding [*print-length* 2]
+    (assert-eq "length nested" (pr-str [[1 2 3] [4 5 6] 7]) "[[1 2 ...] [4 5 ...] ...]")
+    (assert-eq "length println" (with-out-str (println [1 2 3])) "[1 2 ...]\n")
+    (assert-eq "length str" (str [1 2 3]) "[1 2 ...]")
+    (assert-eq "length print-str" (print-str [1 2 3] "a") "[1 2 ...] a"))
+
+  ;; *print-level*: collections nested deeper print as #.
+  (binding [*print-level* 1]
+    (assert-eq "level 1" (pr-str [1 [2 [3]]]) "[1 #]")
+    (assert-eq "level map" (pr-str {:a {:b 1}}) "{:a #}")
+    (assert-eq "level list" (pr-str '(1 (2))) "(1 #)")
+    (assert-eq "level empty" (pr-str [[]]) "[#]")
+    (assert-eq "level record" (pr-str (->P [1] 2)) "#tests.language.test_printing.P{:x #, :y 2}"))
+  (binding [*print-level* 2] (assert-eq "level 2" (pr-str [1 [2 [3]]]) "[1 [2 #]]"))
+  (binding [*print-level* 0]
+    (assert-eq "level 0" (pr-str [1]) "#")
+    (assert-eq "level 0 atom" (pr-str 1) "1"))
+
+  ;; *print-meta*: pr prints metadata before the value; print doesn't.
+  (binding [*print-meta* true]
+    (assert-eq "meta" (pr-str (with-meta [1] {:a 1})) "^{:a 1} [1]")
+    (assert-eq "meta tag" (pr-str (with-meta 'x {:tag 'String})) "^String x")
+    (assert-eq "meta none" (pr-str [1]) "[1]")
+    (assert-eq "meta nested" (pr-str [(with-meta [2] {:k 1})]) "[^{:k 1} [2]]")
+    (assert-eq "meta map key" (pr-str {(with-meta [1] {:k 1}) 2}) "{^{:k 1} [1] 2}")
+    (assert-eq "meta print" (print-str (with-meta [1] {:a 1})) "[1]"))
+
+  ;; *print-readably*: false writes strings and characters as they are.
+  (binding [*print-readably* false]
+    (assert-eq "not readably" (pr-str "a\nb" \c) "a\nb c")
+    (assert-eq "not readably nested" (pr-str ["a" \c]) "[a c]")
+    (assert-eq "not readably map" (pr-str {:a "s"}) "{:a s}"))
+
+  ;; *print-namespace-maps*: keys sharing a namespace print as #:ns{...}.
+  (binding [*print-namespace-maps* true]
+    (assert-eq "ns map" (pr-str {:a/x 1 :a/y 2}) "#:a{:x 1, :y 2}")
+    (assert-eq "ns map symbols" (pr-str {'a/x 1 'a/y 2}) "#:a{x 1, y 2}")
+    (assert-eq "ns map mixed" (pr-str {:a/x 1 :b/y 2}) "{:a/x 1, :b/y 2}")
+    (assert-eq "ns map plain key" (pr-str {:a/x 1 :y 2}) "{:a/x 1, :y 2}")
+    (assert-eq "ns map string key" (pr-str {:a/x 1 "s" 2}) "{:a/x 1, \"s\" 2}")
+    (assert-eq "ns map nested" (pr-str {:a/x {:b/y 1}}) "#:a{:x #:b{:y 1}}")
+    (assert-eq "ns map empty" (pr-str {}) "{}")
+    (assert-eq "ns map sorted" (pr-str (sorted-map :a/x 1)) "#:a{:x 1}")
+    (assert-eq "ns map record" (pr-str (->P 1 2)) "#tests.language.test_printing.P{:x 1, :y 2}"))
+  (binding [*print-namespace-maps* false]
+    (assert-eq "ns map off" (pr-str {:a/x 1 :a/y 2}) "{:a/x 1, :a/y 2}"))
+
+  ;; print-method: a method prints its values wherever they are printed.
+  (assert-eq "method" (pr-str (->T 5)) "#T<5>")
+  (assert-eq "method in vector" (pr-str [(->T 5)]) "[#T<5>]")
+  (assert-eq "method println" (with-out-str (println (->T 5))) "#T<5>\n")
+  (assert-eq "method record" (pr-str (->Q 1)) "#q1")
+  (assert-eq "method record nested" (pr-str (->Q [1 "a"])) "#q[1 \"a\"]")
+  (assert-eq "default record" (pr-str (->P 1 2)) "#tests.language.test_printing.P{:x 1, :y 2}")
+  (assert-eq "method :type" (pr-str (with-meta {:a 1} {:type ::thing})) "THING")
+  (assert-eq "method direct" (with-out-str (print-method [1 "a"] *out*)) "[1 \"a\"]")
+  (assert-eq "method nil" (with-out-str (print-method nil *out*)) "nil")
+  (assert-eq "method throws"
+             (try (pr-str (->Boom)) (catch clojure.lang.ExceptionInfo e (ex-message e)))
+             "boom")
+  (assert-eq "method throws nested"
+             (try (pr-str [1 (->Boom)]) (catch clojure.lang.ExceptionInfo e (ex-message e)))
+             "boom")
+
+  ;; str of a record or type is its class and identity hash, as Java's.
+  (assert-eq "str type" (boolean (re-matches #"tests\.language\.test_printing\.T@[0-9a-f]+" (str (->T 5)))) true)
+  (assert-eq "str record" (boolean (re-matches #"tests\.language\.test_printing\.P@[0-9a-f]+" (str (->P 1 2)))) true)
+  (assert-eq "str nested type" (str [(->T 5)]) "[#T<5>]")
+
+  ;; print-dup and print-simple.
+  (assert-eq "print-dup" (with-out-str (print-dup [1 "a"] *out*)) "[1 \"a\"]")
+  (assert-eq "print-dup keyword" (with-out-str (print-dup :a *out*)) ":a")
+  (assert-eq "print-simple" (with-out-str (print-simple [1 2] *out*)) "[1 2]")
+  (assert-eq "print-simple string" (with-out-str (print-simple "a" *out*)) "a")
+
+  ;; Tagged literals and reader conditionals print as the reader reads them.
+  (assert-eq "tagged literal" (pr-str (tagged-literal 'foo 1)) "#foo 1")
+  (assert-eq "reader conditional" (pr-str (reader-conditional '(:clj 1) false)) "#?(:clj 1)")
+  (assert-eq "reader conditional splicing" (pr-str (reader-conditional '(:clj [1]) true)) "#?@(:clj [1])")
+
+  ;; The character tables.
+  (assert-eq "char-escape-string"
+             (mapv char-escape-string [\newline \tab \" \\ \a \backspace \formfeed \return])
+             ["\\n" "\\t" "\\\"" "\\\\" nil "\\b" "\\f" "\\r"])
+  (assert-eq "char-name-string"
+             (mapv char-name-string [\newline \tab \space \a \backspace \formfeed \return])
+             ["newline" "tab" "space" nil "backspace" "formfeed" "return"])
+
+  ;; Defaults.
+  (assert-eq "defaults" [*flush-on-newline* *print-length* *print-level* *print-meta* *print-readably* *print-dup*]
+             [true nil nil false true false])
+
+  ;; Reading lines from *in*.
+  (assert-eq "read-line" (with-in-str "a\nb\n" [(read-line) (read-line) (read-line)]) ["a" "b" nil])
+  (assert-eq "read-line crlf" (with-in-str "a\r\nb" [(read-line) (read-line)]) ["a" "b"])
+  (assert-eq "read-line empty" (with-in-str "" (read-line)) nil)
+  (println "PASS printing"))

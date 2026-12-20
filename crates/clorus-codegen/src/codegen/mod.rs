@@ -598,6 +598,11 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_unchecked_multiply", "clorus_unchecked_multiply", 2),
         ("__clorus_rand", "clorus_rand", 0),
         ("__clorus_read_uuid", "clorus_read_uuid", 1),
+        ("__clorus_method_call", "clorus_method_call", 3),
+        ("__clorus_print_default", "clorus_print_default", 2),
+        ("__clorus_stdin_reader", "clorus_stdin_reader", 0),
+        ("__clorus_string_reader", "clorus_string_reader", 1),
+        ("__clorus_print_dispatch_values", "clorus_print_dispatch_values", 2),
         ("__clorus_read_inst", "clorus_read_inst", 1),
         ("__clorus_random_uuid", "clorus_random_uuid", 0),
         ("__clorus_uuid_p", "clorus_uuid_p", 1),
@@ -2123,6 +2128,9 @@ impl<'ctx> CodeGen<'ctx> {
                 args: vec![Expr::String(pattern.clone())],
                 pos: Pos::NONE,
             }),
+
+            // A form that did not compile when it was rewritten.
+            Expr::Error { message, pos } => self.at(*pos, |_| Err(message.clone())),
 
             // A default data reader's literal: its text, read into the value.
             Expr::Tagged { tag, text } => self.compile_expr(&Expr::Call {

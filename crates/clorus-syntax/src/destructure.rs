@@ -361,6 +361,7 @@ pub fn lower(expr: Expr) -> Expr {
         | Expr::String(_)
         | Expr::Regex(_)
         | Expr::Tagged { .. }
+        | Expr::Error { .. }
         | Expr::Char(_)
         | Expr::Symbol(_)
         | Expr::Keyword(_)
@@ -472,7 +473,7 @@ pub fn lower(expr: Expr) -> Expr {
         Expr::Call { func, args, pos } => match protocols::lower_call(&func, args) {
             Ok(Expr::Call { func: same, args, .. }) if same == func => Expr::Call { func, args: lower_all(args), pos },
             Ok(rewritten) => lower(rewritten.at(pos)),
-            Err(message) => Expr::Call { func: "throw".to_string(), args: vec![Expr::String(message)], pos },
+            Err(message) => Expr::Error { message, pos },
         },
         Expr::If { condition, then_branch, else_branch } => Expr::If {
             condition: lower_box(condition),

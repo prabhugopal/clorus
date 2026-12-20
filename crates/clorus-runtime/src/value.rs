@@ -69,6 +69,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Array => "array",
         ValueTag::Uuid => "uuid",
         ValueTag::Inst => "inst",
+        ValueTag::Reader => "reader",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
         ValueTag::VectorSeq => "seq",
@@ -188,6 +189,8 @@ pub enum ValueTag {
     /// An instant, milliseconds since the epoch, as `#inst` reads it (see
     /// crate::instant).
     Inst = 32,
+    /// A reader: stdin, or a string reader (see crate::input).
+    Reader = 33,
 }
 
 /// Header for all heap-allocated values
@@ -321,7 +324,7 @@ impl Header {
     }
 
     #[inline]
-    fn has_metadata(&self) -> bool {
+    pub(crate) fn has_metadata(&self) -> bool {
         self.flags.load(Ordering::Acquire) & HEADER_HAS_METADATA != 0
     }
 
@@ -1248,6 +1251,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             drop(Box::from_raw((*val).as_ptr() as *mut u128));
             drop(Box::from_raw(val));
         }
+        ValueTag::Reader => {
+            crate::input::release_reader_value(val);
+            drop(Box::from_raw(val));
+        }
         ValueTag::Deferred => {
             crate::deferred::release_deferred((*val).as_ptr() as *mut crate::deferred::Deferred);
             drop(Box::from_raw(val));
@@ -1680,7 +1687,7 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
             ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex
             | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
-            | ValueTag::Array => (*left).as_ptr() == (*right).as_ptr(),
+            | ValueTag::Array | ValueTag::Reader => (*left).as_ptr() == (*right).as_ptr(),
 
             // As Java's UUID and Date: by value.
             ValueTag::Uuid => (*left).as_uuid() == (*right).as_uuid(),
