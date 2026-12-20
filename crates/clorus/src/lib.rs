@@ -12,6 +12,7 @@
 pub mod forms;
 pub mod load;
 pub mod macroexpand;
+mod object_cache;
 pub mod program;
 mod stdlib_cache;
 

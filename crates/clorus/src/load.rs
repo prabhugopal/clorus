@@ -13,7 +13,18 @@ use clorus_runtime::value::Value;
 use clorus_syntax::Expr;
 use inkwell::execution_engine::ExecutionEngine;
 use inkwell::module::Module;
+use inkwell::targets::{CodeModel, RelocMode, Target, TargetMachine};
 use inkwell::OptimizationLevel;
+
+/// The IR optimizations each module gets before the JIT generates code for
+/// it: the cheap ones that clean up what the compiler emits (locals kept
+/// in registers, redundant loads and boxing folded away, branches
+/// simplified). With the generated code cached (see `object_cache`) they
+/// cost only when a module's code is new.
+const OPTIMIZATIONS: &str = "function(sroa,early-cse,instcombine,simplifycfg)";
+
+/// How hard the JIT works at generating machine code.
+const CODE_GENERATION: OptimizationLevel = OptimizationLevel::Less;
 
 /// A JIT session that compiles and runs top-level forms in order.
 pub struct Loader<'ctx> {
@@ -26,6 +37,10 @@ pub struct Loader<'ctx> {
     /// External symbols already found in this process.
     resolved: std::collections::HashSet<String>,
     forms_loaded: usize,
+    /// This machine, which the optimizations are for.
+    target: TargetMachine,
+    /// Declared last: dropped after the engine, which uses it.
+    object_cache: Option<crate::object_cache::ObjectCache>,
 }
 
 impl<'ctx> Loader<'ctx> {
@@ -34,15 +49,17 @@ impl<'ctx> Loader<'ctx> {
     pub fn new(codegen: &mut CodeGen<'ctx>) -> Result<Self, String> {
         let first = codegen.take_module("clorus_load_0");
         verify(&first)?;
-        let engine = first
-            .create_jit_execution_engine(OptimizationLevel::None)
-            .map_err(|e| format!("JIT error: {e}"))?;
+        let engine = first.create_jit_execution_engine(CODE_GENERATION).map_err(|e| format!("JIT error: {e}"))?;
+        let object_cache = crate::object_cache::ObjectCache::attach(&engine, CODE_GENERATION, OPTIMIZATIONS);
+        let target = host_target_machine()?;
         let mut loader = Loader {
             engine,
             modules: Vec::new(),
             pending: Vec::new(),
             resolved: Default::default(),
             forms_loaded: 0,
+            target,
+            object_cache: object_cache,
         };
         // The engine has made this process's symbols searchable.
         loader.check_externals_resolve(&first, codegen)?;
@@ -125,6 +142,12 @@ impl<'ctx> Loader<'ctx> {
             }
         }
         verify(&module)?;
+        let cached = self.object_cache.as_ref().is_some_and(|cache| cache.prepare(&module));
+        if !cached {
+            module
+                .run_passes(OPTIMIZATIONS, &self.target, inkwell::passes::PassBuilderOptions::create())
+                .map_err(|e| format!("JIT: optimizing: {e}"))?;
+        }
         self.check_externals_resolve(&module, codegen)?;
         self.engine.add_module(&module).map_err(|()| "JIT: module added twice".to_string())?;
         self.modules.push(module);
@@ -195,6 +218,22 @@ pub fn printed(value: *mut clorus_runtime::value::Value) -> String {
     let text = unsafe { (*rendered).as_string().to_string() };
     clorus_runtime::value::clorus_release(rendered);
     text
+}
+
+/// A target machine for this host, as the JIT generates code for it.
+fn host_target_machine() -> Result<TargetMachine, String> {
+    let triple = TargetMachine::get_default_triple();
+    let target = Target::from_triple(&triple).map_err(|e| format!("JIT: {e}"))?;
+    target
+        .create_target_machine(
+            &triple,
+            &TargetMachine::get_host_cpu_name().to_string_lossy(),
+            &TargetMachine::get_host_cpu_features().to_string_lossy(),
+            CODE_GENERATION,
+            RelocMode::Default,
+            CodeModel::JITDefault,
+        )
+        .ok_or_else(|| "JIT: no target machine for this host".to_string())
 }
 
 fn verify(module: &Module) -> Result<(), String> {

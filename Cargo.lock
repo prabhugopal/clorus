@@ -389,10 +389,12 @@ version = "0.1.0"
 dependencies = [
  "bincode",
  "blake3",
+ "cc",
  "clorus-codegen",
  "clorus-runtime",
  "clorus-syntax",
  "inkwell",
+ "llvm-sys",
  "serde",
 ]
 

@@ -16,6 +16,12 @@ blake3 = "1.8"
 
 # Re-export inkwell for users
 inkwell = { workspace = true }
+# The LLVM inkwell links: build.rs compiles the JIT's object cache against
+# it, with the llvm-config it publishes.
+llvm-sys = "181"
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 clorus-runtime = { path = "../clorus-runtime" }
