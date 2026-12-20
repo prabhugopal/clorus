@@ -2,7 +2,7 @@
 /// Keywords are interned symbols that start with :
 /// Same keyword always has the same pointer address for fast equality
 
-use crate::value::Value;
+use crate::value::{Value, ValueTag};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::os::raw::c_char;
@@ -94,57 +94,84 @@ pub extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
     }
 }
 
-/// Get the "name" of a keyword, symbol, or string, matching Clojure's
-/// (name x): the local keyword/symbol name with no namespace separator, or
-/// the string itself unchanged. Returns null for any other type (real Clojure
-/// throws ClassCastException there).
-/// The returned string must be freed with clorus_free_cstring.
+/// `(name x)`: the name of a keyword or symbol, without its namespace, or a
+/// string itself. Anything else is Clojure's error (nil a `:nil` one).
 #[no_mangle]
-pub extern "C" fn clorus_name(val: *mut Value) -> *mut c_char {
-    if val.is_null() {
-        return std::ptr::null_mut();
-    }
-
+pub extern "C" fn clorus_name(val: *mut Value) -> *mut Value {
     unsafe {
-        let name = match (*val).header().tag() {
-            crate::value::ValueTag::Keyword => (*val)
-                .as_keyword()
-                .rsplit_once('/')
-                .map(|(_, name)| name)
-                .unwrap_or_else(|| (*val).as_keyword()),
-            crate::value::ValueTag::Symbol => (*val)
-                .as_symbol()
-                .rsplit_once('/')
-                .map(|(_, name)| name)
-                .unwrap_or_else(|| (*val).as_symbol()),
-            crate::value::ValueTag::String => (*val).as_string(),
-            _ => return std::ptr::null_mut(),
-        };
-        match std::ffi::CString::new(name) {
-            Ok(c_str) => c_str.into_raw(),
-            Err(_) => std::ptr::null_mut(),
+        match tag_of(val) {
+            ValueTag::Keyword => Value::string(local_part((*val).as_keyword())),
+            ValueTag::Symbol => Value::string(local_part((*val).as_symbol())),
+            ValueTag::String => {
+                crate::value::clorus_retain(val);
+                val
+            }
+            _ => crate::error::expected_but(val, "a keyword, symbol or string"),
         }
     }
 }
 
-/// Return the namespace portion of a keyword or symbol as a language string,
-/// or nil when the value is unqualified. Strings do not have namespaces.
+/// `(namespace x)`: the namespace of a keyword or symbol, or nil when it
+/// has none. Anything else is Clojure's error.
 #[no_mangle]
 pub extern "C" fn clorus_namespace(val: *mut Value) -> *mut Value {
-    if val.is_null() {
-        return Value::nil();
-    }
-
     unsafe {
-        let qualified = match (*val).header().tag() {
-            crate::value::ValueTag::Keyword => (*val).as_keyword(),
-            crate::value::ValueTag::Symbol => (*val).as_symbol(),
-            _ => return Value::nil(),
+        let qualified = match tag_of(val) {
+            ValueTag::Keyword => (*val).as_keyword(),
+            ValueTag::Symbol => (*val).as_symbol(),
+            _ => return crate::error::cast(val, "clojure.lang.Named"),
         };
-        qualified
-            .rsplit_once('/')
-            .map(|(namespace, _)| Value::string(namespace))
-            .unwrap_or_else(Value::nil)
+        qualified.rsplit_once('/').filter(|(ns, _)| !ns.is_empty()).map_or_else(Value::nil, |(ns, _)| Value::string(ns))
+    }
+}
+
+/// `(symbol x)`: a symbol itself; the symbol a string names; a keyword's
+/// symbol (`:a/b` is `a/b`); a var's qualified name. Anything else is
+/// Clojure's `:illegal-argument` error.
+#[no_mangle]
+pub extern "C" fn clorus_symbol_of(val: *mut Value) -> *mut Value {
+    unsafe {
+        match tag_of(val) {
+            ValueTag::Symbol => {
+                crate::value::clorus_retain(val);
+                val
+            }
+            ValueTag::String => crate::symbol::intern_symbol((*val).as_string()),
+            ValueTag::Keyword => crate::symbol::intern_symbol((*val).as_keyword()),
+            ValueTag::Var => crate::symbol::intern_symbol(&(*(*val).as_var()).name),
+            _ => crate::error::raise(
+                crate::error::Kind::IllegalArgument,
+                &format!("no conversion to symbol from {}", crate::error::described(val)),
+            ),
+        }
+    }
+}
+
+/// `(symbol ns name)`: the symbol `ns/name`, or `name` when `ns` is nil.
+/// Both are strings, as in Clojure.
+#[no_mangle]
+pub extern "C" fn clorus_symbol_in(ns: *mut Value, name: *mut Value) -> *mut Value {
+    unsafe {
+        if tag_of(name) != ValueTag::String {
+            return crate::error::cast(name, "java.lang.String");
+        }
+        match tag_of(ns) {
+            ValueTag::Nil => crate::symbol::intern_symbol((*name).as_string()),
+            ValueTag::String => crate::symbol::intern_symbol(&format!("{}/{}", (*ns).as_string(), (*name).as_string())),
+            _ => crate::error::cast(ns, "java.lang.String"),
+        }
+    }
+}
+
+unsafe fn tag_of(val: *mut Value) -> ValueTag {
+    if val.is_null() { ValueTag::Nil } else { (*val).tag() }
+}
+
+/// `a/b` is `b`; `/` (the division symbol) is itself.
+fn local_part(qualified: &str) -> &str {
+    match qualified.rsplit_once('/') {
+        Some((ns, name)) if !ns.is_empty() && !name.is_empty() => name,
+        _ => qualified,
     }
 }
 

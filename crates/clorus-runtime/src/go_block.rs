@@ -267,7 +267,7 @@ mod tests {
             _value: *mut Value,
             _result: *mut Value,
         ) -> *mut Value {
-            crate::value::runtime_error("go failed", Value::nil())
+            crate::error::raise(crate::error::Kind::IllegalState, "go failed")
         }
         unsafe {
             let result = clorus_go_start(fail as *mut Value, std::ptr::null_mut());

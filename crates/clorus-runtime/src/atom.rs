@@ -346,7 +346,7 @@ mod tests {
     }
 
     extern "C" fn fail(_value: *mut Value, _env: *mut i8) -> *mut Value {
-        crate::value::runtime_error("update failed", Value::nil())
+        crate::error::raise(crate::error::Kind::IllegalState, "update failed")
     }
 
     /// Readers and writers on different threads: every update lands, and no

@@ -1,4 +1,4 @@
-error: class nil cannot be cast to class java.lang.Number
+error: expected a number, got nil
  --> errors/nil-arithmetic.clr:5:3
   |
 5 |   (inc (get {:a 1} s)))

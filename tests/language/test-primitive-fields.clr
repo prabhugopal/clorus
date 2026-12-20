@@ -7,14 +7,7 @@
 ;; and this file runs unchanged on Clojure. (A nil stored in a primitive
 ;; field fails in both; Clojure's message is the JVM's NullPointerException
 ;; text, so that case is checked for failing, not for its message.)
-(ns tests.language.test-primitive-fields
-  (:require [clojure.string :as str]))
-
-(defn- message
-  "An exception's message, without the note the JVM adds to a cast error
-  naming the classes' modules."
-  [e]
-  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+(ns tests.language.test-primitive-fields)
 
 (defprotocol Shape
   (area [s])
@@ -57,13 +50,13 @@
   {"record field" "1.0"
    "record field access" "2.0"
    "record field nil fails" ":failed"
-   "record field string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "record field string" "ERR :cast"
    "map->record" "#tests.language.test_primitive_fields.V3{:x 1.0, :y 2.0, :z 3.0, :w 4}"
-   "map->record long into double" "ERR class java.lang.Long cannot be cast to class java.lang.Double"
-   "map->record string" "ERR class java.lang.String cannot be cast to class java.lang.Double"
+   "map->record long into double" "ERR :cast"
+   "map->record string" "ERR :cast"
    "map->record missing fails" ":failed"
    "assoc converts" "5.0"
-   "assoc string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "assoc string" "ERR :cast"
    "assoc other key" "\"s\""
    "dissoc field" "{:y 2.0, :z 3.0}"
    "record print" "#tests.language.test_primitive_fields.V3{:x 1.0, :y 2.0, :z 3.0}"
@@ -76,9 +69,26 @@
    "deftype method builds" "12"
    "deftype nil fails" ":failed"})
 
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

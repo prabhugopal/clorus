@@ -136,6 +136,13 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_exception_payload", 1);
         self.declare_value_to_i32_fn("clorus_is_exception_i32");
         self.declare_value_to_i32_fn("clorus_report_uncaught_exception");
+        // clorus_catches(payload, class) -> i32: whether a catch of an
+        // exception class catches what was thrown.
+        let catches = self.context.i32_type().fn_type(
+            &[self.context.ptr_type(AddressSpace::default()).into(), self.context.i32_type().into()],
+            false,
+        );
+        self.module.add_function("clorus_catches", catches, None);
         // clorus_trace(exception, thrown, function, file, line, column)
         let ptr = self.context.ptr_type(AddressSpace::default());
         let i32_type = self.context.i32_type();
@@ -402,7 +409,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// Functions the `clojure.core` namespace needs. Safe to call more than
     /// once (an explicit `(:require [clojure.core])` calls it again).
     pub(super) fn declare_core_functions(&mut self) {
-        for name in ["clorus_name", "clorus_print", "clorus_println", "clorus_println_variadic"] {
+        for name in ["clorus_print", "clorus_println", "clorus_println_variadic"] {
             self.declare_value_fn(name, 1);
         }
     }

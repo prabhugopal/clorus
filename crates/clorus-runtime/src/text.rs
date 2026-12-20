@@ -3,7 +3,7 @@
 //! Clojure's semantics. Indexes count characters, as `subs` and `count` do.
 
 use crate::regex::{match_value, pattern_of};
-use crate::value::{clorus_release, runtime_error, Value, ValueTag};
+use crate::value::{clorus_release, Value, ValueTag};
 
 unsafe fn text(val: *mut Value) -> Option<&'static str> {
     if val.is_null() || (*val).tag() != ValueTag::String {
@@ -12,12 +12,9 @@ unsafe fn text(val: *mut Value) -> Option<&'static str> {
     Some(std::mem::transmute::<&str, &'static str>((*val).as_string()))
 }
 
-unsafe fn kind(val: *mut Value) -> &'static str {
-    if val.is_null() { "nil" } else { crate::value::tag_name((*val).tag()) }
-}
-
 unsafe fn expected(fn_name: &str, what: &str, val: *mut Value) -> *mut Value {
-    runtime_error(&format!("{fn_name}: expected {what}, got {}", kind(val)), Value::nil())
+    let kind = if val.is_null() || (*val).tag() == ValueTag::Nil { crate::error::Kind::Nil } else { crate::error::Kind::Cast };
+    crate::error::raise(kind, &format!("{fn_name}: expected {what}, got {}", crate::error::described(val)))
 }
 
 /// The string argument of `fn_name`, or the error to return.
@@ -237,7 +234,7 @@ pub extern "C" fn clorus_text_replace(
                 } else {
                     match expand_replacement(template.expect("checked above"), &caps) {
                         Ok(expanded) => out.push_str(&expanded),
-                        Err(message) => return runtime_error(&message, Value::nil()),
+                        Err(message) => return crate::error::raise(crate::error::Kind::IllegalArgument, &message),
                     }
                 }
                 last = m.end();

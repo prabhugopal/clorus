@@ -64,14 +64,31 @@
    "object three" "-9223372036854775807"
    "unchecked double" "1.5"
    "ordinary result" "5"
-   "checked prim again" "ERR long overflow"
-   "checked object again" "ERR long overflow"
+   "checked prim again" "ERR :arithmetic"
+   "checked object again" "ERR :arithmetic"
    "flag now" "false"
    "object hinted long" "\"7\""})
 
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (ex-message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

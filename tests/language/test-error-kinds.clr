@@ -1,0 +1,162 @@
+;; Which kind of error each failing operation raises, as Clojure 1.12 does:
+;; compared by catching the class Clojure throws for it (ClassCastException,
+;; NullPointerException, ArityException, ...), which Clorus's catch maps to
+;; its error kinds (docs/design/ERRORS.md). Every expected value is what
+;; Clojure printed; this file runs unchanged on Clojure.
+(ns tests.language.test-error-kinds)
+
+(def cases
+  [["inc nil" #(inc nil)]
+   ["+ string" #(+ 1 "a")]
+   ["long overflow" #(+ Long/MAX_VALUE 1)]
+   ["quot by zero" #(quot 1 0)]
+   ["/ by zero" #(/ 1 0)]
+   ["mod by zero" #(mod 1 0)]
+   ["nth past end" #(nth [1 2] 5)]
+   ["nth negative" #(nth [1 2] -1)]
+   ["vector call past end" #([1 2] 5)]
+   ["nth string past end" #(nth "ab" 5)]
+   ["aget past end" #(aget (long-array 2) 5)]
+   ["subvec bad" #(subvec [1 2] 1 5)]
+   ["call nil" #(let [f nil] (f 1))]
+   ["call number" #(let [f 5] (f 1))]
+   ["wrong arity" #((fn [a] a) 1 2)]
+   ["assoc odd" #(assoc {} :a)]
+   ["count number" #(count 5)]
+   ["seq number" #(seq 5)]
+   ["first number" #(first 5)]
+   ["conj number" #(conj 5 1)]
+   ["assoc on list" #(assoc '(1) 0 2)]
+   ["pop empty vector" #(pop [])]
+   ["pop empty list" #(pop '())]
+   ["peek number" #(peek 5)]
+   ["deref number" #(deref 5)]
+   ["swap! non-atom" #(swap! 5 inc)]
+   ["transient after persistent" #(let [t (transient [])] (persistent! t) (conj! t 1))]
+   ["parse-long of a long" #(parse-long 5)]
+   ["keyword nil name" #(name nil)]
+   ["compare mixed" #(compare 1 "a")]
+   ["sort mixed" #(sort [1 "a"])]
+   ["case no match" #(case 3 1 :a 2 :b)]
+   ["cond-> bad" #(condp = 3 1 :a)]
+   ["assert" #(assert false)]
+   ["ex-info" #(throw (ex-info "x" {:a 1}))]
+   ["range step 0 ok" #(doall (take 2 (range 0 1 0)))]
+   ["re-pattern bad" #(re-pattern "(")]
+   ["format bad" #(format "%d" "x")]
+   ["get-in fine" #(get-in 5 [:a])]
+   ["min nil" #(min nil 1)]
+   ["reduce on number" #(reduce + 5)]
+   ["into number" #(into 5 [1])]
+   ["keys of number" #(keys 5)]
+   ["zero? nil" #(zero? nil)]
+   ["int of string" #(int "a")]
+   ["char of big" #(char -1)]
+      ["with-meta number" #(with-meta 5 {})]
+   ["disj on vector" #(disj [1] 1)]
+   ["dissoc on vector" #(dissoc [1] 0)]
+   ["contains? on list" #(contains? '(1) 0)]
+   ["find on string" #(find "ab" 0)]
+   ["rand-nth empty" #(rand-nth [])]
+   ["nthnext fine" #(nthnext [1] 5)]
+   ["symbol of number" #(symbol 5)]
+   ["keyword of number" #(keyword 5)]
+   ["str/join fine" #(apply str [1 2])]])
+
+(def expected
+  {"inc nil" "ERR :nil"
+   "+ string" "ERR :cast"
+   "long overflow" "ERR :arithmetic"
+   "quot by zero" "ERR :arithmetic"
+   "/ by zero" "ERR :arithmetic"
+   "mod by zero" "ERR :arithmetic"
+   "nth past end" "ERR :index"
+   "nth negative" "ERR :index"
+   "vector call past end" "ERR :index"
+   "nth string past end" "ERR :index"
+   "aget past end" "ERR :index"
+   "subvec bad" "ERR :index"
+   "call nil" "ERR :nil"
+   "call number" "ERR :cast"
+   "wrong arity" "ERR :arity"
+   "assoc odd" "ERR :arity"
+   "count number" "ERR :unsupported"
+   "seq number" "ERR :illegal-argument"
+   "first number" "ERR :illegal-argument"
+   "conj number" "ERR :cast"
+   "assoc on list" "ERR :cast"
+   "pop empty vector" "ERR :illegal-state"
+   "pop empty list" "ERR :illegal-state"
+   "peek number" "ERR :cast"
+   "deref number" "ERR :cast"
+   "swap! non-atom" "ERR :cast"
+   "transient after persistent" "ERR Transient used after persistent! call"
+   "parse-long of a long" "ERR :illegal-argument"
+   "keyword nil name" "ERR :nil"
+   "compare mixed" "ERR :cast"
+   "sort mixed" "ERR :cast"
+   "case no match" "ERR :illegal-argument"
+   "cond-> bad" "ERR :illegal-argument"
+   "assert" "ERR Assert failed: false"
+   "ex-info" "ERR x"
+   "range step 0 ok" "(0 0)"
+   "re-pattern bad" "ERR :illegal-argument"
+   "format bad" "ERR :illegal-argument"
+   "get-in fine" "nil"
+   "min nil" "ERR :nil"
+   "reduce on number" "ERR :illegal-argument"
+   "into number" "ERR :cast"
+   "keys of number" "ERR :illegal-argument"
+   "zero? nil" "ERR :nil"
+   "int of string" "ERR :cast"
+   "char of big" "ERR :illegal-argument"
+   "with-meta number" "ERR :cast"
+   "disj on vector" "ERR :cast"
+   "dissoc on vector" "ERR :cast"
+   "contains? on list" "ERR :illegal-argument"
+   "find on string" "ERR :illegal-argument"
+   "rand-nth empty" "ERR :index"
+   "nthnext fine" "nil"
+   "symbol of number" "ERR :illegal-argument"
+   "keyword of number" "nil"
+   "str/join fine" "\"12\""})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (outcome f)]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  ;; A catch catches its class's subclasses, as Java's hierarchy has them.
+  (doseq [[label actual expected]
+          [["RuntimeException catches a cast error"
+            (try (inc :a) (catch RuntimeException _ :caught)) :caught]
+           ["IllegalArgumentException catches an arity error"
+            (try ((fn [a] a)) (catch IllegalArgumentException _ :caught)) :caught]
+           ["RuntimeException catches an ex-info"
+            (try (throw (ex-info "x" {})) (catch IllegalArgumentException _ :wrong) (catch RuntimeException _ :caught)) :caught]
+           ["Exception does not catch a failed assert; Error does"
+            (try (assert false) (catch Exception _ :exception) (catch Error _ :error)) :error]
+           ["the first matching catch wins"
+            (try (nth [] 1) (catch ArithmeticException _ :wrong) (catch IndexOutOfBoundsException _ :index) (catch Exception _ :late)) :index]
+           ["a catch that does not match lets the error through"
+            (try (try (quot 1 0) (catch ClassCastException _ :wrong)) (catch ArithmeticException _ :outer)) :outer]]]
+    (when-not (= actual expected)
+      (throw (ex-info (str label ": expected " expected ", got " actual) {}))))
+  (println "PASS" (count cases)))

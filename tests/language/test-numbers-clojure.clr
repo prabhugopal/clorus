@@ -8,11 +8,24 @@
     true
     (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
 
-(defn error-message [f]
-  (try (f) nil (catch Exception e (ex-message e))))
+;; What an error is, as Clojure and Clorus agree on it: an ex-info's
+;; message, or for any other error its kind, as the class Clojure throws
+;; for it (the two word such errors differently; see docs/design/ERRORS.md).
+(defn error-kind [f]
+  (try (f) :no-error
+    (catch clojure.lang.ExceptionInfo e (ex-message e))
+    (catch clojure.lang.ArityException _ :arity)
+    (catch ClassCastException _ :cast)
+    (catch NullPointerException _ :nil)
+    (catch ArithmeticException _ :arithmetic)
+    (catch IndexOutOfBoundsException _ :index)
+    (catch IllegalArgumentException _ :illegal-argument)
+    (catch IllegalStateException _ :illegal-state)
+    (catch UnsupportedOperationException _ :unsupported)
+    (catch Throwable e (ex-message e))))
 
-(defn raises [label f message]
-  (assert-eq label (error-message f) message))
+(defn raises [label f kind]
+  (assert-eq label (error-kind f) kind))
 
 (def max-long 9223372036854775807)
 (def min-long (- (- max-long) 1))
@@ -35,22 +48,22 @@
   (assert-eq "comparison stops at first false" (< 2 1 :a) false)
   (assert-eq "operators as values" (map < [1 3] [2 2]) '(true false))
   (assert-eq "reduce with +" (reduce + [1 2 3]) 6)
-  (raises "< keyword" #(< 1 :a) "class clojure.lang.Keyword cannot be cast to class java.lang.Number")
-  (raises "< nil" #(< 1 nil) "class nil cannot be cast to class java.lang.Number")
+  (raises "< keyword" #(< 1 :a) :cast)
+  (raises "< nil" #(< 1 nil) :nil)
   ;; Arithmetic: long overflow raises, integer division by zero raises.
-  (raises "+ keyword" #(+ 1 :a) "class clojure.lang.Keyword cannot be cast to class java.lang.Number")
-  (raises "+ overflow" #(+ max-long 1) "long overflow")
-  (raises "* overflow" #(* max-long 2) "long overflow")
-  (raises "- overflow" #(- min-long 1) "long overflow")
-  (raises "inc overflow" #(inc max-long) "long overflow")
-  (raises "dec overflow" #(dec min-long) "long overflow")
-  (raises "negate overflow" #(- min-long) "long overflow")
-  (raises "/ by zero" #(/ 1 0) "Divide by zero")
-  (raises "quot by zero" #(quot 1 0) "Divide by zero")
-  (raises "rem by zero" #(rem 1 0) "Divide by zero")
-  (raises "mod by zero" #(mod 1 0) "Divide by zero")
-  (raises "inc nil" #(inc nil) "class nil cannot be cast to class java.lang.Number")
-  (raises "zero? keyword" #(zero? :a) "class clojure.lang.Keyword cannot be cast to class java.lang.Number")
+  (raises "+ keyword" #(+ 1 :a) :cast)
+  (raises "+ overflow" #(+ max-long 1) :arithmetic)
+  (raises "* overflow" #(* max-long 2) :arithmetic)
+  (raises "- overflow" #(- min-long 1) :arithmetic)
+  (raises "inc overflow" #(inc max-long) :arithmetic)
+  (raises "dec overflow" #(dec min-long) :arithmetic)
+  (raises "negate overflow" #(- min-long) :arithmetic)
+  (raises "/ by zero" #(/ 1 0) :arithmetic)
+  (raises "quot by zero" #(quot 1 0) :arithmetic)
+  (raises "rem by zero" #(rem 1 0) :arithmetic)
+  (raises "mod by zero" #(mod 1 0) :arithmetic)
+  (raises "inc nil" #(inc nil) :nil)
+  (raises "zero? keyword" #(zero? :a) :cast)
   (assert-eq "/ double by zero" (/ 1.0 0) ##Inf)
   (assert-eq "/ exact" (/ 6 3) 2)
   (assert-eq "/ one arg" (/ 2.0) 0.5)
@@ -74,7 +87,7 @@
   (assert-eq "bit-shift-left wraps count" (bit-shift-left 1 65) 2)
   (assert-eq "unsigned-bit-shift-right" (unsigned-bit-shift-right -1 60) 15)
   (assert-eq "bit-test" (bit-test 5 2) true)
-  (raises "bit-and double" #(bit-and 1 2.0) "bit operation not supported for: double")
+  (raises "bit-and double" #(bit-and 1 2.0) :illegal-argument)
   ;; Printing of symbolic values.
   (assert-eq "pr-str ##Inf" (pr-str ##Inf ##-Inf ##NaN [##Inf]) "##Inf ##-Inf ##NaN [##Inf]")
   (assert-eq "str of a bare double" (str ##Inf) "Infinity")

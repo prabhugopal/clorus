@@ -1262,7 +1262,7 @@ impl IPersistentCollection for MapType {
         }
         if (*item).tag() == crate::value::ValueTag::Vector {
             if crate::vector::clorus_vector_count(item) != 2 {
-                return Err(crate::value::runtime_error("Vector arg to map conj must be a pair", Value::nil()));
+                return Err(crate::error::raise(crate::error::Kind::IllegalArgument, "Vector arg to map conj must be a pair"));
             }
             let k = crate::vector::clorus_vector_nth(item, 0);
             let v = crate::vector::clorus_vector_nth(item, 1);
@@ -1311,7 +1311,7 @@ impl IPersistentCollection for MapType {
     unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
         let map = map_of(this);
         if let Some(info) = map.type_info() {
-            return Err(crate::value::runtime_error(&format!("Can't create empty: {}", info.name), Value::nil()));
+            return Err(crate::error::raise(crate::error::Kind::Unsupported, &format!("Can't create empty: {}", info.name)));
         }
         Ok(Value::from_ptr(crate::value::ValueTag::HashMap, map.empty_like() as *mut u8))
     }

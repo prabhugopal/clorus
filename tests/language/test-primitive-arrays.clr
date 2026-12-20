@@ -7,14 +7,7 @@
 ;; Clojure printed for the same expression, and this file runs unchanged on
 ;; Clojure. (nil as an array fails in both; Clojure's message is the JVM's
 ;; NullPointerException text, so those cases are checked for failing.)
-(ns tests.language.test-primitive-arrays
-  (:require [clojure.string :as str]))
-
-(defn- message
-  "An exception's message, without the note the JVM adds to a cast error
-  naming the classes' modules."
-  [e]
-  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+(ns tests.language.test-primitive-arrays)
 
 (defn get-d [^doubles a i] (aget a i))
 (defn get-l [^longs a i] (aget a i))
@@ -62,10 +55,10 @@
 (def expected
   {"get-d" "2.0"
    "get-d double index" "2.0"
-   "get-d out of bounds" "ERR Index 2 out of bounds for length 2"
-   "get-d negative index" "ERR Index -1 out of bounds for length 2"
-   "get-d wrong kind" "ERR class [J cannot be cast to class [D"
-   "get-d vector" "ERR class clojure.lang.PersistentVector cannot be cast to class [D"
+   "get-d out of bounds" "ERR :index"
+   "get-d negative index" "ERR :index"
+   "get-d wrong kind" "ERR :cast"
+   "get-d vector" "ERR :cast"
    "get-d nil fails" ":failed"
    "get-l" "7"
    "len" "5"
@@ -76,15 +69,32 @@
    "let hint sum" "6.0"
    "let hint nil" ":ok"
    "let hint wrong, unused" "2"
-   "let hint wrong, used" "ERR class [J cannot be cast to class [D"
+   "let hint wrong, used" "ERR :cast"
    "let hint longs" "11"
    "inferred local" "2.5"
    "hinted expression" "2.0"
    "casts of nil" "[\"nil\" \"nil\" \"nil\"]"})
 
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

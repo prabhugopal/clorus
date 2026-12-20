@@ -537,10 +537,7 @@ pub extern "C" fn clorus_await_for(timeout_ms: *mut Value, agent_val: *mut Value
             Some(ValueTag::Long) => (*timeout_ms).as_long(),
             Some(ValueTag::Double) => (*timeout_ms).as_double() as i64,
             _ => {
-                return crate::value::runtime_error(
-                    "await-for: the timeout must be a number of milliseconds",
-                    Value::nil(),
-                )
+                return crate::error::raise(crate::error::Kind::IllegalArgument, "await-for: the timeout must be a number of milliseconds")
             }
         }
     };

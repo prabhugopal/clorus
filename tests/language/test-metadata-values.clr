@@ -5,14 +5,7 @@
 ;; the value made; on a call or a symbol it is for the compiler only. Every
 ;; expected value is what Clojure printed for the same expression, and this
 ;; file runs unchanged on Clojure.
-(ns tests.language.test-metadata-values
-  (:require [clojure.string :as str]))
-
-(defn- message
-  "An exception's message, without the note the JVM adds to a cast error
-  naming the classes' modules."
-  [e]
-  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+(ns tests.language.test-metadata-values)
 
 (def xs [1 2])
 
@@ -55,9 +48,9 @@
    "function keeps its own" "[nil {:a 1} 2]"
    "vary-meta" "[nil {:k 2}]"
    "with-meta replaces" "{:b 2}"
-   "string" "ERR class java.lang.String cannot be cast to class clojure.lang.IObj"
-   "number" "ERR class java.lang.Long cannot be cast to class clojure.lang.IObj"
-   "keyword" "ERR class clojure.lang.Keyword cannot be cast to class clojure.lang.IObj"
+   "string" "ERR :cast"
+   "number" "ERR :cast"
+   "keyword" "ERR :cast"
    "code: call" "nil"
    "code: symbol" "nil"
    "code: hinted call value" "\"ab\""
@@ -66,9 +59,26 @@
    "code: set literal" "{:foo true}"
    "code: fn" "{:foo true}"})
 
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

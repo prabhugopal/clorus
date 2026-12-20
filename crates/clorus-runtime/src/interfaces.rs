@@ -161,20 +161,20 @@ pub(crate) unsafe fn is_nil(val: *mut Value) -> bool {
 }
 
 
-fn error(message: String) -> Raised {
-    crate::value::runtime_error(&message, Value::nil())
+fn error(kind: crate::error::Kind, message: String) -> Raised {
+    crate::error::raise(kind, &message)
 }
 
 /// Clojure's error for `nth` of `x`, which has no items by index.
 pub(crate) unsafe fn nth_not_supported(x: *mut Value) -> Raised {
-    error(format!("nth not supported on this type: {}", crate::protocols::simple_class_name(x)))
+    error(crate::error::Kind::Unsupported, format!("nth is not supported on {}", crate::error::described(x)))
 }
 
 /// `(seq x)`: nil, or a seq of `x`'s items.
 pub(crate) unsafe fn seq(x: *mut Value) -> Raises<*mut Value> {
     match type_of(x).seqable() {
         Some(s) => s.seq(x),
-        None => Err(error(format!("Don't know how to create ISeq from: {}", crate::protocols::class_name(x)))),
+        None => Err(error(crate::error::Kind::IllegalArgument, format!("can't make a seq of {}", crate::error::described(x)))),
     }
 }
 
@@ -239,7 +239,7 @@ pub(crate) unsafe fn count(x: *mut Value) -> Raises<i64> {
         return c.count(x);
     }
     if type_of(x).seqable().is_none() {
-        return Err(error(format!("count not supported on this type: {}", crate::protocols::simple_class_name(x))));
+        return Err(error(crate::error::Kind::Unsupported, format!("count is not supported on {}", crate::error::described(x))));
     }
     let mut n = 0_i64;
     let mut s = seq(x)?;
@@ -330,7 +330,7 @@ pub(crate) unsafe fn contains(x: *mut Value, key: *mut Value) -> Raises<bool> {
     }
     match type_of(x).contains() {
         Some(c) => c.contains_key(x, key),
-        None => Err(error(format!("contains? not supported on type: {}", crate::protocols::class_name(x)))),
+        None => Err(error(crate::error::Kind::IllegalArgument, format!("contains? is not supported on {}", crate::error::described(x)))),
     }
 }
 
@@ -345,7 +345,7 @@ pub(crate) unsafe fn find(x: *mut Value, key: *mut Value) -> Raises<*mut Value> 
         None => type_of(x).associative().is_some(),
     };
     if !associative {
-        return Err(error(format!("find not supported on type: {}", crate::protocols::class_name(x))));
+        return Err(error(crate::error::Kind::IllegalArgument, format!("find is not supported on {}", crate::error::described(x))));
     }
     if !contains(x, key)? {
         return Ok(Value::nil());

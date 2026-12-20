@@ -1,4 +1,4 @@
-error: class nil cannot be cast to class java.lang.Number
+error: expected a number, got nil
  --> errors/lazy-seq.clr:5:16
   |
 5 |   (map (fn [x] (inc x)) xs))

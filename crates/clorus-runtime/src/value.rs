@@ -36,13 +36,6 @@ pub(crate) fn value_meta_get(val: *mut Value) -> *mut Value {
     meta
 }
 
-fn metadata_type_name(val: *mut Value) -> &'static str {
-    if val.is_null() {
-        return "nil";
-    }
-    tag_name(unsafe { (*val).tag() })
-}
-
 /// The Clojure-facing name of a value kind, for error messages.
 pub fn tag_name(tag: ValueTag) -> &'static str {
     match tag {
@@ -81,12 +74,10 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
 }
 
 pub(crate) fn metadata_type_error(op: &str, meta: *mut Value) -> *mut Value {
-    let data = error_data(&[
-        ("op", Value::string(op)),
-        ("expected", Value::string("map-or-nil")),
-        ("actual", Value::string(metadata_type_name(meta))),
-    ]);
-    runtime_error("with-meta metadata must be a map or nil", data)
+    crate::error::raise(
+        crate::error::Kind::Cast,
+        &format!("{op}: metadata must be a map or nil, got {}", crate::error::described(meta)),
+    )
 }
 
 /// A map of keyword keys to values, for an exception's `:data`. Takes
@@ -100,28 +91,6 @@ pub fn error_data(entries: &[(&str, *mut Value)]) -> *mut Value {
         clorus_release(*value);
     }
     map
-}
-
-/// Raise an exception from the runtime. It has the same shape as one made
-/// by `ex-info`, so `ex-message` and `ex-data` work on every exception:
-/// `{:type :clorus/exception :message message :data data :cause nil}`.
-/// Takes ownership of `data`; pass `Value::nil()` for none.
-pub fn runtime_error(message: &str, data: *mut Value) -> *mut Value {
-    let payload = error_data(&[
-        ("type", Value::keyword("clorus/exception")),
-        ("message", Value::string(message)),
-        ("data", data),
-        ("cause", Value::nil()),
-    ]);
-    let exception = Value::exception(payload);
-    clorus_release(payload);
-    exception
-}
-
-/// The error for an index outside a collection of `count` items.
-pub fn index_error(index: i64, count: i64) -> *mut Value {
-    let items = if count == 1 { "item" } else { "items" };
-    runtime_error(&format!("index {index} is out of bounds: the collection has {count} {items}"), Value::nil())
 }
 
 pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {

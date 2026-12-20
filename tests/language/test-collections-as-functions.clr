@@ -8,8 +8,21 @@
     true
     (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
 
-(defn error-message [f]
-  (try (f) nil (catch Exception e (ex-message e))))
+;; What an error is, as Clojure and Clorus agree on it: an ex-info's
+;; message, or for any other error its kind, as the class Clojure throws
+;; for it (the two word such errors differently; see docs/design/ERRORS.md).
+(defn error-kind [f]
+  (try (f) :no-error
+    (catch clojure.lang.ExceptionInfo e (ex-message e))
+    (catch clojure.lang.ArityException _ :arity)
+    (catch ClassCastException _ :cast)
+    (catch NullPointerException _ :nil)
+    (catch ArithmeticException _ :arithmetic)
+    (catch IndexOutOfBoundsException _ :index)
+    (catch IllegalArgumentException _ :illegal-argument)
+    (catch IllegalStateException _ :illegal-state)
+    (catch UnsupportedOperationException _ :unsupported)
+    (catch Throwable e (ex-message e))))
 
 (defn -main [& _]
   (let [m {:a 1 :n nil}
@@ -30,9 +43,9 @@
     (assert-eq "keyword as mapv fn" (mapv :a [{:a 1} {}]) [1 nil])
     (assert-eq "set as filter predicate" (filterv #{1 3} [1 2 3]) [1 3])
     (assert-eq "apply a map" (apply m [:a]) 1)
-    (assert-eq "vector out of range" (error-message #(v 5)) "Index 5 out of bounds for length 2")
-    (assert-eq "vector non-integer key" (error-message #(v :a)) "Key must be integer")
-    (assert-eq "set takes one argument" (some? (error-message #(s 3 :nf))) true)
-    (assert-eq "map takes one or two" (some? (error-message #(m))) true)
-    (assert-eq "keyword takes one or two" (some? (error-message #(k {} 1 2))) true))
+    (assert-eq "vector out of range" (error-kind #(v 5)) :index)
+    (assert-eq "vector non-integer key" (error-kind #(v :a)) :illegal-argument)
+    (assert-eq "set takes one argument" (error-kind #(s 3 :nf)) :arity)
+    (assert-eq "map takes one or two" (error-kind #(m)) :arity)
+    (assert-eq "keyword takes one or two" (error-kind #(k {} 1 2)) :arity))
   "PASS")

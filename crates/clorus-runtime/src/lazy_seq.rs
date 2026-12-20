@@ -58,7 +58,7 @@ pub extern "C" fn clorus_lazy_seq_force(value: *mut Value) -> *mut Value {
         match (*value).as_lazy_seq().as_ref().expect("lazy sequence cell missing").force() {
             Ok(result) => result,
             Err(()) => {
-                crate::value::runtime_error("recursive lazy sequence realization", Value::nil())
+                crate::error::raise(crate::error::Kind::IllegalState, "recursive lazy sequence realization")
             }
         }
     }

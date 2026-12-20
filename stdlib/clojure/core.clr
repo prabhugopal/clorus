@@ -30,6 +30,19 @@
    ;; The last of `args` is the sequence; the ones before it go in front.
    (__clorus_apply f (cons a (cons b (cons c (cons d (apply-spread args))))))))
 
+;; symbol - A symbol from a string, keyword, var or symbol; with a
+;; namespace too, the symbol ns/name.
+(defn symbol
+  ([name] (__clorus_symbol_of name))
+  ([ns name] (__clorus_symbol_in ns name)))
+
+;; name - The name of a keyword or symbol, without its namespace, or a
+;; string itself.
+(defn name [x] (__clorus_name x))
+
+;; namespace - The namespace of a keyword or symbol, or nil.
+(defn namespace [x] (__clorus_namespace x))
+
 ;; Reduced values are a small runtime control marker.  The public helpers
 ;; remain source-level APIs; only construction crosses the explicit private
 ;; intrinsic boundary so `reduce` sees one canonical representation.
@@ -351,7 +364,7 @@
     (list 'if (first clauses)
           (if (next clauses)
             (second clauses)
-            (throw (ex-info "cond requires an even number of forms" {})))
+            (throw (__clorus_error :illegal-argument "cond requires an even number of forms")))
           (cons 'clojure.core/cond (next (next clauses))))))
 
 ;; not= is the variadic complement of equality.  Delegating to the existing
@@ -1107,7 +1120,7 @@
 (defn ensure-number [fname n]
   (if (number? n)
     n
-    (throw (ex-info (str fname " expects a number") {:value n}))))
+    (throw (cast-error n "java.lang.Number"))))
 
 (defn ensure-fn [fname f]
   (if (ifn? f)
@@ -1211,7 +1224,7 @@
    (assoc coll key value))
   ([coll key value & kvs]
    (if (odd? (count kvs))
-     (throw (ex-info "assoc expects even number of arguments after map/vector, found odd number" {}))
+     (throw (__clorus_error :illegal-argument "assoc expects even number of arguments after map/vector, found odd number"))
      (loop [result (assoc coll key value)
             remaining kvs]
        (if (empty? remaining)
@@ -1297,7 +1310,7 @@
       (if (next remaining)
         (recur (assoc result (first remaining) (second remaining))
                (next (next remaining)))
-        (throw (ex-info (str "No value supplied for key: " (first remaining)) {})))
+        (throw (__clorus_error :illegal-argument (str "No value supplied for key: " (first remaining)))))
       result)))
 
 ;; hash-map - Construct a map from key/value argument pairs.
@@ -1534,7 +1547,7 @@
 ;; Example: (split-at 3 [1 2 3 4 5]) ; => [[1 2 3] [4 5]]
 (defn split-at [n coll]
   (when-not (number? n)
-    (throw (ex-info (str "split-at expects a number, not " (pr-str n)) {:n n})))
+    (throw (cast-error n "java.lang.Number")))
   [(take n coll) (drop n coll)])
 
 ;; split-with - Split collection where predicate changes from true to false
@@ -1554,12 +1567,12 @@
 
 ;; min / max - As Clojure: at least one argument; non-numbers raise.
 (defn min
-  ([x] (if (number? x) x (throw (ex-info "min expects a number" {:value x}))))
+  ([x] (if (number? x) x (throw (cast-error x "java.lang.Number"))))
   ([x y] (if (< x y) x y))
   ([x y & more] (reduce min (min x y) more)))
 
 (defn max
-  ([x] (if (number? x) x (throw (ex-info "max expects a number" {:value x}))))
+  ([x] (if (number? x) x (throw (cast-error x "java.lang.Number"))))
   ([x y] (if (> x y) x y))
   ([x y & more] (reduce max (max x y) more)))
 
@@ -1950,16 +1963,12 @@
 ;; keys - A seq of a map's keys; nil for nil or an empty map, as Clojure's.
 ;; Example: (keys {:a 1 :b 2}) ; => (:a :b)
 (defn keys [m]
-  (seq (reduce (fn [result [k _v]] (conj result k))
-               []
-               (ensure-map-or-nil "keys" m))))
+  (seq (reduce (fn [result entry] (conj result (key entry))) [] (seq m))))
 
 ;; vals - A seq of a map's values; nil for nil or an empty map.
 ;; Example: (vals {:a 1 :b 2}) ; => (1 2)
 (defn vals [m]
-  (seq (reduce (fn [result [_k v]] (conj result v))
-               []
-               (ensure-map-or-nil "vals" m))))
+  (seq (reduce (fn [result entry] (conj result (val entry))) [] (seq m))))
 
 ;; select-keys - Select subset of keys from map
 ;; Example: (select-keys {:a 1 :b 2 :c 3} [:a :c]) ; => {:a 1 :c 3}
@@ -2076,7 +2085,7 @@
     (vector? coll) (__clorus_vector_pop coll)
     (list? coll) (if (seq coll)
                    (rest coll)
-                   (throw (ex-info "Can't pop empty list" {})))
+                   (throw (__clorus_error :illegal-state "Can't pop empty list")))
     :else (throw (cast-error coll "clojure.lang.IPersistentStack"))))
 
 ;; subvec - Return the half-open [start, end) slice of a vector. This is a
@@ -2094,7 +2103,7 @@
                 (<= start end)
                 (<= end size))
          (vec (take (- end start) (drop start v)))
-         (throw (ex-info (str "Index out of bounds: subvec " start " " end " of a vector of " size) {}))))
+         (throw (__clorus_error :index (str "Index out of bounds: subvec " start " " end " of a vector of " size)))))
      (throw (cast-error v "clojure.lang.IPersistentVector")))))
 
 ;; ============================================================================
@@ -2104,9 +2113,9 @@
 ;; The binding vector of a binding macro: a vector of `n` forms.
 (defn- check-bindings [macro bindings n]
   (when-not (vector? bindings)
-    (throw (ex-info (str macro " requires a vector for its binding") {})))
+    (throw (__clorus_error :illegal-argument (str macro " requires a vector for its binding"))))
   (when-not (= n (count bindings))
-    (throw (ex-info (str macro " requires exactly " n " forms in binding vector") {}))))
+    (throw (__clorus_error :illegal-argument (str macro " requires exactly " n " forms in binding vector")))))
 
 (defmacro if-let
   "bindings => binding-form test
@@ -2176,9 +2185,9 @@
 (defmacro assert
   "Evaluates expr and throws an exception if it does not evaluate to
   logical true."
-  ([x] `(when-not ~x (throw (ex-info (str "Assert failed: " (pr-str '~x)) {}))))
+  ([x] `(when-not ~x (throw (__clorus_error :assertion (str "Assert failed: " (pr-str '~x))))))
   ([x message]
-   `(when-not ~x (throw (ex-info (str "Assert failed: " ~message "\n" (pr-str '~x)) {})))))
+   `(when-not ~x (throw (__clorus_error :assertion (str "Assert failed: " ~message "\n" (pr-str '~x)))))))
 
 (defmacro ->
   "Threads the expr through the forms. Inserts x as the second item in the
@@ -2279,7 +2288,7 @@
                (let [[[a b c :as clause] more] (split-at (if (= :>> (second args)) 3 2) args)
                      n (count clause)]
                  (cond
-                   (= 0 n) `(throw (ex-info (str "No matching clause: " ~gexpr) {}))
+                   (= 0 n) `(throw (__clorus_error :illegal-argument (str "No matching clause: " ~gexpr)))
                    (= 1 n) a
                    (= 2 n) `(if (~gpred ~a ~gexpr) ~b ~(emit more))
                    :else `(if-let [p# (~gpred ~a ~gexpr)] (~c p#) ~(emit more)))))]
@@ -2305,7 +2314,7 @@
   (let [ge (gensym)
         default (if (odd? (count clauses))
                   (last clauses)
-                  `(throw (ex-info (str "No matching clause: " ~ge) {})))
+                  `(throw (__clorus_error :illegal-argument (str "No matching clause: " ~ge))))
         test (fn [constant]
                (if (seq? constant)
                  `(or ~@(map (fn [c] `(= ~ge '~c)) constant))
@@ -2356,9 +2365,9 @@
   sequence. Returns nil."
   [seq-exprs & body]
   (when-not (vector? seq-exprs)
-    (throw (ex-info "doseq requires a vector for its binding" {})))
+    (throw (__clorus_error :illegal-argument "doseq requires a vector for its binding")))
   (when-not (even? (count seq-exprs))
-    (throw (ex-info "doseq requires an even number of forms in binding vector" {})))
+    (throw (__clorus_error :illegal-argument "doseq requires an even number of forms in binding vector")))
   (let [step (fn step [recform exprs]
                (if-not exprs
                  [true `(do ~@body)]
@@ -2370,7 +2379,7 @@
                          (= k :let) [needrec `(let ~v ~subform)]
                          (= k :while) [false `(when ~v ~subform ~@(when needrec [recform]))]
                          (= k :when) [false `(if ~v (do ~subform ~@(when needrec [recform])) ~recform)]
-                         :else (throw (ex-info (str "Invalid 'doseq' keyword " k) {}))))
+                         :else (throw (__clorus_error :illegal-argument (str "Invalid 'doseq' keyword " k)))))
                      (let [s (gensym "seq_")
                            recform `(recur (next ~s))
                            [needrec subform] (step recform (nnext exprs))]
@@ -2391,9 +2400,9 @@
   :when test."
   [seq-exprs body-expr]
   (when-not (vector? seq-exprs)
-    (throw (ex-info "for requires a vector for its binding" {})))
+    (throw (__clorus_error :illegal-argument "for requires a vector for its binding")))
   (when-not (even? (count seq-exprs))
-    (throw (ex-info "for requires an even number of forms in binding vector" {})))
+    (throw (__clorus_error :illegal-argument "for requires an even number of forms in binding vector")))
   (let [to-groups (fn [seq-exprs]
                     (reduce (fn [groups [k v]]
                               (if (keyword? k)
@@ -2408,7 +2417,7 @@
                                      (= k :let) `(let ~v ~(do-mod etc))
                                      (= k :while) `(when ~v ~(do-mod etc))
                                      (= k :when) `(if ~v ~(do-mod etc) (recur (rest ~gxs)))
-                                     (keyword? k) (throw (ex-info (str "Invalid 'for' keyword " k) {}))
+                                     (keyword? k) (throw (__clorus_error :illegal-argument (str "Invalid 'for' keyword " k)))
                                      next-groups `(let [iterys# ~(emit-bind next-groups)
                                                         fs# (seq (iterys# ~next-expr))]
                                                     (if fs#
@@ -2431,9 +2440,9 @@
   reverse order."
   [bindings & body]
   (when-not (vector? bindings)
-    (throw (ex-info "with-open requires a vector for its binding" {})))
+    (throw (__clorus_error :illegal-argument "with-open requires a vector for its binding")))
   (when-not (even? (count bindings))
-    (throw (ex-info "with-open requires an even number of forms in binding vector" {})))
+    (throw (__clorus_error :illegal-argument "with-open requires an even number of forms in binding vector")))
   (cond
     (= (count bindings) 0) `(do ~@body)
     (symbol? (bindings 0)) `(let [~(bindings 0) ~(bindings 1)]
@@ -2441,7 +2450,7 @@
                                 (with-open ~(subvec bindings 2) ~@body)
                                 (finally
                                   (.close ~(bindings 0)))))
-    :else (throw (ex-info "with-open only allows Symbols in bindings" {}))))
+    :else (throw (__clorus_error :illegal-argument "with-open only allows Symbols in bindings"))))
 
 
 ;; time - Evaluate expr, print the time it took, and return its value.
@@ -2517,6 +2526,15 @@
   (and (map? x) (= (get x :type nil) :clorus/exception)))
 
 ;; ex-data - Return structured data from ex-info payload.
+;; ex-kind - What kind of error ex is, as Clojure code tests it by its
+;; class: :cast, :nil, :arithmetic, :index, :arity, :illegal-argument,
+;; :illegal-state, :unsupported, :illegal-access, :io or :assertion. An
+;; ex-info, or anything else, has none (see docs/design/ERRORS.md).
+(defn ex-kind [ex]
+  (if (exception? ex)
+    (get ex :kind nil)
+    nil))
+
 (defn ex-data [ex]
   (if (exception? ex)
     (get ex :data nil)
@@ -2630,10 +2648,9 @@
                         (nil? best) [k]
                         (__clorus-multi-dominates? state k (first best)) [k]
                         (__clorus-multi-dominates? state (first best) k) best
-                        :else (throw (ex-info (str "Multiple methods match dispatch value: "
+                        :else (throw (__clorus_error :illegal-argument (str "Multiple methods match dispatch value: "
                                                    (pr-str dv) " -> " (pr-str k) " and "
-                                                   (pr-str (first best)) ", and neither is preferred")
-                                              {})))
+                                                   (pr-str (first best)) ", and neither is preferred"))))
                       best))
                   nil
                   (keys methods))]
@@ -2645,14 +2662,13 @@
   (let [dv (apply (.-dispatch-fn mf) args)
         f (__clorus-multi-find (__clorus-multi-state mf) dv (.-default mf))]
     (if (nil? f)
-      (throw (ex-info (str "No method in multimethod '" (.-name mf)
-                           "' for dispatch value: " (pr-str dv))
-                      {}))
+      (throw (__clorus_error :illegal-argument (str "No method in multimethod '" (.-name mf)
+                           "' for dispatch value: " (pr-str dv))))
       (apply f args))))
 
 (defn __clorus_multi_new [mm-name dispatch-fn default hierarchy]
   (when (some? hierarchy)
-    (throw (ex-info "defmulti :hierarchy is not supported yet: methods use the global hierarchy" {})))
+    (throw (__clorus_error :unsupported "defmulti :hierarchy is not supported yet: methods use the global hierarchy")))
   (__clorus_new_instance
    (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :state] nil
                          (fn [mf & args] (__clorus-multi-invoke mf args))
@@ -2698,9 +2714,8 @@
   "Prefer dispatch value x over y when both match."
   [mf x y]
   (when (contains? (get (prefers mf) y #{}) x)
-    (throw (ex-info (str "Preference conflict in multimethod '" (.-name mf) "': "
-                         (pr-str y) " is already preferred to " (pr-str x))
-                    {})))
+    (throw (__clorus_error :illegal-state (str "Preference conflict in multimethod '" (.-name mf) "': "
+                         (pr-str y) " is already preferred to " (pr-str x)))))
   (__clorus-multi-update
    mf
    (fn [s] (assoc s :prefers (assoc (get s :prefers) x (conj (get (get s :prefers) x #{}) y))))))
@@ -2726,11 +2741,6 @@
 (defn keyword
   ([name] (keyword name))
   ([ns name] (keyword ns name)))
-(defn symbol
-  ([name] (symbol name))
-  ([ns name] (symbol ns name)))
-(defn name [x] (name x))
-(defn namespace [x] (namespace x))
 (defn interleave
   "A lazy seq of the first item of each coll, then the second, and so on,
   until one runs out."
@@ -2941,7 +2951,7 @@
   (if (__clorus_ns_name x)
     x
     (or (find-ns x)
-        (throw (ex-info (str "No namespace: " x " found") {})))))
+        (throw (__clorus_error :illegal-argument (str "No namespace: " x " found"))))))
 
 (defn all-ns
   "A seq of every namespace."
@@ -2993,8 +3003,8 @@
   (if (namespace sym)
     (if (find-ns (symbol (namespace sym)))
       (__clorus_find_var sym)
-      (throw (ex-info (str "No such namespace: " (namespace sym)) {})))
-    (throw (ex-info "Symbol must be namespace-qualified" {}))))
+      (throw (__clorus_error :illegal-argument (str "No such namespace: " (namespace sym)))))
+    (throw (__clorus_error :illegal-argument "Symbol must be namespace-qualified"))))
 
 (defn var?
   "Whether x is a var."
@@ -3038,7 +3048,7 @@
   [x]
   (let [d (double x)]
     (if (and (> (abs d) 3.4028234663852886E38) (< (abs d) ##Inf))
-      (throw (ex-info (str "Value out of range for float: " d) {}))
+      (throw (__clorus_error :illegal-argument (str "Value out of range for float: " d)))
       d)))
 
 (defn num
@@ -3108,9 +3118,7 @@
 (defn parse-boolean
   "true for \"true\", false for \"false\", else nil."
   [s]
-  (if (string? s)
-    (case s "true" true "false" false nil)
-    (throw (ex-info (str "Expected string, got " (__clorus_class_name s)) {}))))
+  (__clorus_parse_boolean s))
 
 (defn rand
   "A random double in [0, n), n defaulting to 1."
@@ -3375,7 +3383,7 @@
      (if kvs
        (if (next kvs)
          (recur ret (first kvs) (second kvs) (nnext kvs))
-         (throw (ex-info "assoc! expects even number of arguments after map/vector, found odd number" {})))
+         (throw (__clorus_error :illegal-argument "assoc! expects even number of arguments after map/vector, found odd number")))
        ret))))
 
 (defn dissoc!
@@ -3568,7 +3576,7 @@
   "A vector of coll's items in a random order."
   [coll]
   (when (nil? coll)
-    (throw (ex-info "Cannot shuffle nil" {})))
+    (throw (__clorus_error :nil "Cannot shuffle nil")))
   (let [v (vec coll)]
     (loop [i (dec (count v))
            t (transient v)]

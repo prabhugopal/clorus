@@ -626,9 +626,15 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_stderr_writer", "clorus_stderr_writer", 0),
         ("__clorus_string_writer", "clorus_string_writer", 0),
         ("__clorus_parse_long", "clorus_parse_long", 1),
+        ("__clorus_parse_boolean", "clorus_parse_boolean", 1),
         ("__clorus_parse_double", "clorus_parse_double", 1),
         ("__clorus_class_name", "clorus_class_name", 1),
         ("__clorus_cast_error", "clorus_cast_error", 2),
+        ("__clorus_error", "clorus_error", 2),
+        ("__clorus_name", "clorus_name", 1),
+        ("__clorus_namespace", "clorus_namespace", 1),
+        ("__clorus_symbol_of", "clorus_symbol_of", 1),
+        ("__clorus_symbol_in", "clorus_symbol_in", 2),
         ("__clorus_find_ns", "clorus_find_ns", 1),
         ("__clorus_create_ns", "clorus_create_ns", 1),
         ("__clorus_all_ns", "clorus_all_ns", 0),
@@ -793,9 +799,6 @@ impl<'ctx> CodeGen<'ctx> {
         "string?",
         "char?",
         "keyword",
-        "symbol",
-        "name",
-        "namespace",
         // Type predicates (public)
         "string?",
         "number?",
@@ -1095,6 +1098,57 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
+    /// Whether the `catch` of `class` (the `i`th of its `try`) catches what
+    /// was thrown with `payload`. An exception class (`ClassCastException`,
+    /// `Exception`) catches the errors of the kinds it stands for, as on
+    /// the JVM (`clorus_runtime::error`); a Clorus type name (`String`,
+    /// `Keyword`) catches a value of that type thrown as it is. Any other
+    /// name is an error, as an unknown class is in Clojure.
+    fn catch_matches(&mut self, class: &str, payload: PointerValue<'ctx>, i: usize) -> Result<inkwell::values::IntValue<'ctx>, String> {
+        let i32_type = self.context.i32_type();
+        let call = |this: &mut Self, function: &str, args: &[BasicMetadataValueEnum<'ctx>]| -> Result<inkwell::values::IntValue<'ctx>, String> {
+            let f = this.module.get_function(function).ok_or(format!("{function} not declared"))?;
+            let found = this.builder.build_call(f, args, &format!("catch_match_{i}_i32")).unwrap();
+            let found = found.try_as_basic_value().left().unwrap().into_int_value();
+            Ok(this
+                .builder
+                .build_int_compare(inkwell::IntPredicate::NE, found, i32_type.const_zero(), &format!("catch_match_{i}"))
+                .unwrap())
+        };
+        if let Some(index) = clorus_runtime::error::catch_class(class) {
+            let index = i32_type.const_int(u64::from(index), false);
+            return call(self, "clorus_catches", &[payload.into(), index.into()]);
+        }
+        let simple = class.rsplit(['.', '/']).next().unwrap_or(class).to_ascii_lowercase();
+        let predicate = match simple.as_str() {
+            "string" => "clorus_is_string_i32",
+            "number" | "long" | "double" | "int" | "float" => "clorus_is_number_i32",
+            "vector" => "clorus_is_vector_i32",
+            "list" => "clorus_is_list_i32",
+            "map" | "hashmap" => "clorus_is_map_i32",
+            "set" | "hashset" => "clorus_is_set_i32",
+            "keyword" => "clorus_is_keyword_i32",
+            "symbol" => "clorus_is_symbol_i32",
+            "nil" => "clorus_is_nil_i32",
+            "bool" | "boolean" => "clorus_is_bool_i32",
+            "seq" => "clorus_is_seq_i32",
+            "coll" | "collection" => "clorus_is_coll_i32",
+            "fn" | "function" => "clorus_is_fn_i32",
+            _ => {
+                let help = clorus_runtime::diagnostic::similar(class, clorus_runtime::error::catch_classes())
+                    .map(|found| format!("an exception class with a similar name exists: `{found}`"));
+                self.error_subject = Some(ErrorSubject {
+                    symbol: class.to_string(),
+                    label: Some("not an exception class".to_string()),
+                    unresolved_among: None,
+                    help,
+                });
+                return Err(format!("unknown exception class: {class}"));
+            }
+        };
+        call(self, predicate, &[payload.into()])
+    }
+
     /// The source file of the forms compiled next, as errors show it.
     pub fn set_source_file(&mut self, file: &str) {
         self.source_file = file.to_string();
@@ -1182,6 +1236,7 @@ impl<'ctx> CodeGen<'ctx> {
             symbol: symbol.to_string(),
             label: Some("not found in this scope".to_string()),
             unresolved_among: Some(self.variables.keys().cloned().collect()),
+            help: None,
         });
         match symbol.split_once('/').filter(|(ns, name)| !ns.is_empty() && !name.is_empty()) {
             Some((alias, name)) => {
@@ -2580,69 +2635,9 @@ impl<'ctx> CodeGen<'ctx> {
                     for (i, catch_clause) in catch_clauses.iter().enumerate() {
                         self.builder.position_at_end(current_check_bb);
 
-                        let type_match = if let Some(exception_type) = &catch_clause.exception_type
-                        {
-                            let simple = exception_type
-                                .rsplit(['.', '/'])
-                                .next()
-                                .unwrap_or(exception_type)
-                                .to_ascii_lowercase();
-
-                            let predicate_name = match simple.as_str() {
-                                "string" => Some("clorus_is_string_i32"),
-                                "number" | "long" | "double" | "int" | "float" => {
-                                    Some("clorus_is_number_i32")
-                                }
-                                "vector" => Some("clorus_is_vector_i32"),
-                                "list" => Some("clorus_is_list_i32"),
-                                "map" | "hashmap" => Some("clorus_is_map_i32"),
-                                "set" | "hashset" => Some("clorus_is_set_i32"),
-                                "keyword" => Some("clorus_is_keyword_i32"),
-                                "symbol" => Some("clorus_is_symbol_i32"),
-                                "nil" => Some("clorus_is_nil_i32"),
-                                "bool" | "boolean" => Some("clorus_is_bool_i32"),
-                                "seq" => Some("clorus_is_seq_i32"),
-                                "coll" | "collection" => Some("clorus_is_coll_i32"),
-                                "fn" | "function" => Some("clorus_is_fn_i32"),
-                                // In current language-level model, Exception/Error/Throwable are catch-all.
-                                "exception" | "error" | "throwable" | "object" | "any" => None,
-                                _ => Some("__clorus_unknown_catch_type__"),
-                            };
-
-                            match predicate_name {
-                                None => self.context.bool_type().const_int(1, false),
-                                Some("__clorus_unknown_catch_type__") => {
-                                    self.context.bool_type().const_zero()
-                                }
-                                Some(pred) => {
-                                    let pred_fn = self
-                                        .module
-                                        .get_function(pred)
-                                        .ok_or(format!("{} not declared", pred))?;
-                                    let pred_i32 = self
-                                        .builder
-                                        .build_call(
-                                            pred_fn,
-                                            &[payload.into()],
-                                            &format!("catch_match_{}_i32", i),
-                                        )
-                                        .unwrap()
-                                        .try_as_basic_value()
-                                        .left()
-                                        .unwrap()
-                                        .into_int_value();
-                                    self.builder
-                                        .build_int_compare(
-                                            inkwell::IntPredicate::NE,
-                                            pred_i32,
-                                            self.context.i32_type().const_zero(),
-                                            &format!("catch_match_{}", i),
-                                        )
-                                        .unwrap()
-                                }
-                            }
-                        } else {
-                            self.context.bool_type().const_int(1, false)
+                        let type_match = match &catch_clause.exception_type {
+                            Some(class) => self.catch_matches(class, payload, i)?,
+                            None => self.context.bool_type().const_int(1, false),
                         };
 
                         let handler_bb = self
@@ -3654,4 +3649,6 @@ pub struct ErrorSubject {
     /// When the error is that the symbol names nothing: the locals in scope
     /// where it is, to suggest the name likely meant.
     pub unresolved_among: Option<Vec<String>>,
+    /// A suggestion the compiler already knows, shown as `help:`.
+    pub help: Option<String>,
 }

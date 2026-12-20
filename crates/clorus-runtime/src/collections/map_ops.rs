@@ -12,9 +12,12 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
     }
 
     unsafe {
-        if (*map_val).header().tag() != ValueTag::HashMap {
-            (*map_val).header().retain();
-            return map_val;
+        // nil stays nil; anything but a map (a type's instance is not one)
+        // is Clojure's error.
+        match (*map_val).header().tag() {
+            ValueTag::Nil => return Value::nil(),
+            ValueTag::HashMap if !crate::map::is_object(map_val) => {}
+            _ => return crate::error::cast(map_val, "clojure.lang.IPersistentMap"),
         }
 
         let map_ptr = (*map_val).as_ptr() as *mut ClorusHashMap;

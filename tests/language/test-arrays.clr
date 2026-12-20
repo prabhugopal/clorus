@@ -7,14 +7,7 @@
 ;; reads (Long/MAX_VALUE, Long/TYPE, Math/PI, ...). Every expected value is
 ;; what Clojure printed for the same expression; this file runs unchanged on
 ;; Clojure.
-(ns tests.language.test-arrays
-  (:require [clojure.string :as str]))
-
-(defn- message
-  "An exception's message, without the note the JVM adds to a cast error
-  naming the classes' modules."
-  [e]
-  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+(ns tests.language.test-arrays)
 
 (def cases
   [["long-array n" #(vec (long-array 3))] ["long-array coll" #(vec (long-array [1 2 3]))] ["long-array n init" #(vec (long-array 2 7))]
@@ -110,8 +103,8 @@
    "doubles" "[1.0]"
    "bytes?" "true"
    "bytes? no" "false"
-   "aget oob" "ERR Index 5 out of bounds for length 2"
-   "aset oob" "ERR Index 5 out of bounds for length 2"
+   "aget oob" "ERR :index"
+   "aset oob" "ERR :index"
    "long-array of double" "[1]"
    "int-array overflow" "[-1294967296]"
    "seq array" "(1 2)"
@@ -130,8 +123,8 @@
    "boolean aset" "[true]"
    "byte-array wraps" "[-56 56]"
    "short-array wraps" "[4464]"
-   "char-array of longs" "ERR class java.lang.Long cannot be cast to class java.lang.Character"
-   "boolean-array of long" "ERR class java.lang.Long cannot be cast to class java.lang.Boolean"
+   "char-array of longs" "ERR :cast"
+   "boolean-array of long" "ERR :cast"
    "float-array decimal" "[0.1]"
    "float aget" "0.1"
    "long-array n nil" "[0 0]"
@@ -141,9 +134,9 @@
    "aset object" "[:k]"
    "aset char" "[\\z]"
    "aset-int into longs" "[5 0]"
-   "aset-long into ints" "ERR argument type mismatch"
+   "aset-long into ints" "ERR :illegal-argument"
    "aset-long into doubles" "[5.0 0.0]"
-   "aset-double into longs" "ERR argument type mismatch"
+   "aset-double into longs" "ERR :illegal-argument"
    "aset 2d" "[[1 2] [9]]"
    "aget double index" "2"
    "alength object" "3"
@@ -152,18 +145,18 @@
    "into-array String" "[\"a\" \"b\"]"
    "into-array nil" "[]"
    "into-array empty" "[]"
-   "into-array mixed" "ERR array element type mismatch"
+   "into-array mixed" "ERR :illegal-argument"
    "into-array int" "[1 2]"
    "into-array char" "[\\a]"
    "into-array double of longs" "[1.0 2.0]"
-   "into-array long of double" "ERR argument type mismatch"
+   "into-array long of double" "ERR :illegal-argument"
    "to-array string" "[\\a \\b]"
    "to-array map" "[[:a 1]]"
    "to-array set" "[1]"
    "ints" "[0]"
    "booleans" "[false]"
-   "longs of doubles" "ERR class [D cannot be cast to class [J"
-   "doubles of vector" "ERR class clojure.lang.PersistentVector cannot be cast to class [D"
+   "longs of doubles" "ERR :cast"
+   "doubles of vector" "ERR :cast"
    "class long array" "long/1"
    "class string array" "java.lang.String/1"
    "class 2d" "long/2"
@@ -173,7 +166,7 @@
    "into vector" "[1.0 2.0]"
    "seqable?" "true"
    "ifn?" "false"
-   "aget negative" "ERR Index -1 out of bounds for length 1"
+   "aget negative" "ERR :index"
    "nth not found" ":nf"
    "get missing" "nil"
    "areduce hinted" "6"
@@ -184,9 +177,26 @@
    "NaN field" "true"
    "TYPE" "[long double boolean]"})
 
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

@@ -191,7 +191,7 @@ impl Selection {
 }
 
 fn invalid_select(task: ParkedTask, message: &str) {
-    let error = crate::value::runtime_error(message, Value::nil());
+    let error = crate::error::raise(crate::error::Kind::IllegalArgument, message);
     unsafe {
         task.resume(error);
     }

@@ -1,0 +1,9 @@
+error: unknown exception class: ClassCastExeption
+ --> errors/unknown-catch-class.clr:6:12
+  |
+4 | (defn safe-inc [x]
+5 |   (try (inc x)
+6 |     (catch ClassCastExeption e 0)))
+  |            ^^^^^^^^^^^^^^^^^ not an exception class
+  |
+  = help: an exception class with a similar name exists: `ClassCastException`

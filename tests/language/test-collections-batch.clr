@@ -88,13 +88,13 @@
    "distinct? 2" "true"
    "distinct? dup" "false"
    "distinct? many" "true"
-   "distinct? none" "ERR Wrong number of args (0) passed to: clojure.core/distinct?"
+   "distinct? none" "ERR :arity"
    "bounded-count vec" "3"
    "bounded-count lazy" "2"
    "bounded-count short" "2"
    "bounded-count nil" "0"
    "rand-nth 1" "7"
-   "rand-nth empty" "ERR index 0 is out of bounds: the collection has 0 items"
+   "rand-nth empty" "ERR :index"
    "rand-nth list" "9"
    "shuffle" "(1 2 3)"
    "shuffle type" "true"
@@ -149,10 +149,10 @@
    "replace nil val" "[:one nil 3]"
    "replace list" "(:a 2)"
    "replace lazy" "(:z 1 2)"
-   "replace list smap" "ERR find not supported on type: clojure.lang.PersistentList"
-   "find string" "ERR find not supported on type: java.lang.String"
+   "replace list smap" "ERR :illegal-argument"
+   "find string" "ERR :illegal-argument"
    "find tvec" "[1 6]"
-   "find tset" "ERR find not supported on type: clojure.lang.PersistentHashSet$TransientHashSet"
+   "find tset" "ERR :illegal-argument"
    "find vec miss" "nil"
    "sequence 3 colls" "([1 :a :x])"
    "interleave 0" "()"
@@ -174,7 +174,7 @@
    "kwargs" "[1 2]"
    "kwargs map" "5"
    "kwargs none" "[1 nil]"
-   "kwargs odd" "ERR Don't know how to create ISeq from: clojure.lang.Keyword"
+   "kwargs odd" "ERR :illegal-argument"
    "kwargs trailing" "[1 2]"
    "s2m trailing wins" "{:a 9}"
    "s2m later pair" "{:a 2}"
@@ -186,10 +186,27 @@
    "rest vector" "[1 2]"
    "defn kwargs" "[2 6]"})
 
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
 (defn -main [& _]
   (let [all (concat cases more-cases)]
     (doseq [[label f] all]
-      (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (ex-message e))))]
+      (let [actual (outcome f)]
         (when-not (= actual (expected label))
           (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
     (println "PASS" (count all))))

@@ -848,6 +848,7 @@ impl<'ctx> CodeGen<'ctx> {
                         symbol: name.to_string(),
                         label: Some(format!("hinted ^{tag}, but its value is already a primitive")),
                         unresolved_among: None,
+                        help: None,
                     });
                     return Err("Can't type hint a local with a primitive initializer".to_string());
                 }

@@ -2,38 +2,46 @@
 ;; float, num), the numeric predicates, parse-long / parse-double /
 ;; parse-boolean, rand, max-key / min-key, unchecked arithmetic, and format
 ;; as Java's Formatter. Expected values are Clojure 1.12's.
-(ns tests.language.test-numbers-coercion
-  (:require [clojure.string :as str]))
+(ns tests.language.test-numbers-coercion)
 
 (defn assert-eq [label actual expected]
   (when-not (= actual expected)
     (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual)) {}))))
 
-(defn caught [f]
-  (try (f) :no-exception (catch e (ex-message e))))
-
-;; A cast error's message, without the module note the JVM appends to it.
-(defn cast-message [f]
-  (first (str/split (caught f) #" \(")))
+;; What an error is, as Clojure and Clorus agree on it: an ex-info's
+;; message, or for any other error its kind, as the class Clojure throws
+;; for it (the two word such errors differently; see docs/design/ERRORS.md).
+(defn error-kind [f]
+  (try (f) :no-error
+    (catch clojure.lang.ExceptionInfo e (ex-message e))
+    (catch clojure.lang.ArityException _ :arity)
+    (catch ClassCastException _ :cast)
+    (catch NullPointerException _ :nil)
+    (catch ArithmeticException _ :arithmetic)
+    (catch IndexOutOfBoundsException _ :index)
+    (catch IllegalArgumentException _ :illegal-argument)
+    (catch IllegalStateException _ :illegal-state)
+    (catch UnsupportedOperationException _ :unsupported)
+    (catch Throwable e (ex-message e))))
 
 (defn -main [& _]
   ;; Coercion
   (assert-eq "long" (map long [3.7 -3.7 5 \a ##NaN]) '(3 -3 5 97 0))
-  (assert-eq "long out of range" (caught #(long 1e19)) "Value out of range for long: 1.0E19")
-  (assert-eq "long of a string" (cast-message #(long "1")) "class java.lang.String cannot be cast to class java.lang.Number")
+  (assert-eq "long out of range" (error-kind #(long 1e19)) :illegal-argument)
+  (assert-eq "long of a string" (error-kind #(long "1")) :cast)
   (assert-eq "int" (map int [3.7 -2.5 \a]) '(3 -2 97))
-  (assert-eq "int overflow" (caught #(int 3000000000)) "integer overflow")
+  (assert-eq "int overflow" (error-kind #(int 3000000000)) :arithmetic)
   (assert-eq "double" (map double [3 1.5]) '(3.0 1.5))
-  (assert-eq "double of a char" (cast-message #(double \a)) "class java.lang.Character cannot be cast to class java.lang.Number")
+  (assert-eq "double of a char" (error-kind #(double \a)) :cast)
   (assert-eq "float" (float 1) 1.0)
   (assert-eq "short" (short 5) 5)
-  (assert-eq "short out of range" (caught #(short 40000)) "Value out of range for short: 40000")
+  (assert-eq "short out of range" (error-kind #(short 40000)) :illegal-argument)
   (assert-eq "byte" (byte -5) -5)
-  (assert-eq "byte out of range" (caught #(byte 200)) "Value out of range for byte: 200")
+  (assert-eq "byte out of range" (error-kind #(byte 200)) :illegal-argument)
   (assert-eq "char" (map char [97 \x]) '(\a \x))
-  (assert-eq "char out of range" (caught #(char -1)) "Value out of range for char: -1")
+  (assert-eq "char out of range" (error-kind #(char -1)) :illegal-argument)
   (assert-eq "num" (num 5) 5)
-  (assert-eq "num of a string" (cast-message #(num "x")) "class java.lang.String cannot be cast to class java.lang.Number")
+  (assert-eq "num of a string" (error-kind #(num "x")) :cast)
   ;; Predicates
   (assert-eq "int?" (map int? [1 1.0 nil]) '(true false false))
   (assert-eq "integer?" (map integer? [1 1.0]) '(true false))
@@ -47,11 +55,11 @@
   ;; Parsing
   (assert-eq "parse-long" (map parse-long ["12" "-3" "+4" "1.0" "x" "" " 1" "9223372036854775808"])
              '(12 -3 4 nil nil nil nil nil))
-  (assert-eq "parse-long nil" (caught #(parse-long nil)) "Expected string, got nil")
+  (assert-eq "parse-long nil" (error-kind #(parse-long nil)) :illegal-argument)
   (assert-eq "parse-double" (pr-str (map parse-double ["1.5" "-2" "1e3" "NaN" "Infinity" "x" "" " 1.5 " ".5" "1." "0x10"]))
              "(1.5 -2.0 1000.0 ##NaN ##Inf nil nil 1.5 0.5 1.0 nil)")
   (assert-eq "parse-boolean" (map parse-boolean ["true" "false" "TRUE" "x"]) '(true false nil nil))
-  (assert-eq "parse-boolean of a long" (caught #(parse-boolean 1)) "Expected string, got java.lang.Long")
+  (assert-eq "parse-boolean of a long" (error-kind #(parse-boolean 1)) :illegal-argument)
   ;; Random numbers
   (assert-eq "rand" (every? #(and (>= % 0) (< % 1)) (repeatedly 100 rand)) true)
   (assert-eq "rand n" (every? #(and (>= % 0) (< % 5)) (repeatedly 100 #(rand 5))) true)
@@ -93,7 +101,7 @@
              "0.100000000000000|0.10000000000000000000|100000000000000000000.000000")
   (assert-eq "format more rounding" (format "%.1f|%.1f|%.2f|%e|%.0e" 0.05 0.25 2.675 9.9999999 5.5) "0.1|0.3|2.68|1.000000e+01|6e+00")
   (assert-eq "format index" (format "%2$s %1$s" "a" "b") "b a")
-  (assert-eq "format missing argument" (caught #(format "%s %s" "a")) "Format specifier '%s'")
-  (assert-eq "format mismatch" (caught #(format "%d" "x")) "d != java.lang.String")
-  (assert-eq "format d of a double" (caught #(format "%d" 1.5)) "d != java.lang.Double")
+  (assert-eq "format missing argument" (error-kind #(format "%s %s" "a")) :illegal-argument)
+  (assert-eq "format mismatch" (error-kind #(format "%d" "x")) :illegal-argument)
+  (assert-eq "format d of a double" (error-kind #(format "%d" 1.5)) :illegal-argument)
   :ok)

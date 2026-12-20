@@ -113,7 +113,8 @@ pub extern "C" fn clorus_set_disj(set_val: *mut Value, val: *mut Value) -> *mut 
                 Ok(set) => Value::from_ptr(ValueTag::HashSet, set as *mut u8),
                 Err(e) => e,
             },
-            None => Value::nil(),
+            None if set_val.is_null() || (*set_val).header().tag() == ValueTag::Nil => Value::nil(),
+            None => crate::error::cast(set_val, "clojure.lang.IPersistentSet"),
         }
     }
 }

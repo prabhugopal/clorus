@@ -5,6 +5,22 @@
     true
     (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
 
+;; What an error is, as Clojure and Clorus agree on it: an ex-info's
+;; message, or for any other error its kind, as the class Clojure throws
+;; for it (the two word such errors differently; see docs/design/ERRORS.md).
+(defn error-kind [f]
+  (try (f) :no-error
+    (catch clojure.lang.ExceptionInfo e (ex-message e))
+    (catch clojure.lang.ArityException _ :arity)
+    (catch ClassCastException _ :cast)
+    (catch NullPointerException _ :nil)
+    (catch ArithmeticException _ :arithmetic)
+    (catch IndexOutOfBoundsException _ :index)
+    (catch IllegalArgumentException _ :illegal-argument)
+    (catch IllegalStateException _ :illegal-state)
+    (catch UnsupportedOperationException _ :unsupported)
+    (catch Throwable e (ex-message e))))
+
 (defn -main [& _args]
   (do
     ;; `empty` preserves persistent collection kind. Clojure strings are
@@ -32,17 +48,7 @@
     (assert-eq "not-empty empty string" (not-empty "") nil)
     (assert-eq "not-empty nil" (not-empty nil) nil)
     (assert-eq "empty? unsupported error"
-               (try
-                 (do
-                   (empty? 42)
-                   false)
-                 (catch e (ex-message e)))
-               "Don't know how to create ISeq from: java.lang.Long")
+               (error-kind #(empty? 42)) :illegal-argument)
     (assert-eq "not-empty unsupported error"
-               (try
-                 (do
-                   (not-empty 42)
-                   false)
-                 (catch e (ex-message e)))
-               "Don't know how to create ISeq from: java.lang.Long")
+               (error-kind #(not-empty 42)) :illegal-argument)
     (println "core empty/not-empty contract passed")))

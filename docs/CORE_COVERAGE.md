@@ -96,8 +96,10 @@ they are listed above, backed by native buffers.
 - `isa?` relates types only through `derive`: `(isa? Long Number)` is
   false, where Clojure follows the class hierarchy.
 - `class` gives a short name (`Long`, `PersistentVector`) where Clojure
-  gives the class (`java.lang.Long`); error messages that name a class
-  follow `class`.
+  gives the class (`java.lang.Long`).
+- Error messages are Clorus's own, naming no Java class; what kind of
+  error each is matches Clojure, so a `catch` of the class Clojure throws
+  catches it (`ex-kind` returns it; see docs/design/ERRORS.md).
 - Collection functions validate their arguments eagerly (`ensure-coll`,
   `ensure-fn`): `(map inc 5)` throws when called, where Clojure's lazy
   seq throws when realized. Each function's audit against Clojure makes

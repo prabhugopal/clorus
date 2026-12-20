@@ -157,7 +157,7 @@ pub extern "C" fn clorus_print_value(val: *mut Value) -> *mut Value {
 
 /// Raise `message` as a Clorus runtime exception value.
 fn io_exception(message: String) -> *mut Value {
-    crate::value::runtime_error(&message, Value::nil())
+    crate::error::raise(crate::error::Kind::Io, &message)
 }
 
 /// Borrow the text of a String argument, or describe why it is not one.

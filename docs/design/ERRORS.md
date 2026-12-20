@@ -170,7 +170,11 @@ what an error *is* still is.
    diagnostics. (done: frames are recorded only on the error path, kept in
    the exception's metadata under `:clorus/trace`; standard-library frames
    are counted unless `CLORUS_BACKTRACE=full`)
-4. Clorus messages and error kinds in place of JVM text.
+4. Clorus messages and error kinds in place of JVM text. (done: every
+   runtime error is made by `clorus_runtime::error`, with its kind and a
+   message naming what was expected and what came; `catch` of a Java class
+   catches its kinds; tests compare kinds, through `catch`, and run
+   unchanged on Clojure)
 5. Explaining values, lazy-seq creation sites, error codes and
    `clorus explain`, JSON output.
 

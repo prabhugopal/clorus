@@ -96,9 +96,9 @@
    "count map" "2"
    "count lazy" "3"
    "count cons" "3"
-   "count num" "ERR count not supported on this type: Long"
-   "count kw" "ERR count not supported on this type: Keyword"
-   "count deftype" "ERR count not supported on this type: T"
+   "count num" "ERR :unsupported"
+   "count kw" "ERR :unsupported"
+   "count deftype" "ERR :unsupported"
    "count record" "2"
    "get vec 1.0" "nil"
    "get vec 1" "2"
@@ -109,73 +109,90 @@
    "get set" "2"
    "get nf" "nil"
    "get nf2" ":nf"
-   "get sorted bad" "ERR class java.lang.Long cannot be cast to class clojure.lang.Keyword"
+   "get sorted bad" "ERR :cast"
    "contains vec 1.0" "false"
    "contains str 1" "true"
    "contains str 5" "false"
-   "contains num" "ERR contains? not supported on type: java.lang.Long"
-   "contains list" "ERR contains? not supported on type: clojure.lang.PersistentList"
-   "contains sorted bad" "ERR class java.lang.Long cannot be cast to class clojure.lang.Keyword"
+   "contains num" "ERR :illegal-argument"
+   "contains list" "ERR :illegal-argument"
+   "contains sorted bad" "ERR :cast"
    "contains nil" "false"
    "nth str" "\\b"
    "nth vec 1.5" "2"
-   "nth map" "ERR nth not supported on this type: PersistentArrayMap"
-   "nth set" "ERR nth not supported on this type: PersistentHashSet"
+   "nth map" "ERR :unsupported"
+   "nth set" "ERR :unsupported"
    "nth lazy" "4"
-   "nth list oob" "ERR index 5 is out of bounds: the collection has 2 items"
+   "nth list oob" "ERR :index"
    "nth nf" ":nf"
    "nth nil" "nil"
    "first map" "[:a 1]"
    "first str" "\\a"
-   "first num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "first num" "ERR :illegal-argument"
    "rest str" "(\\b \\c)"
    "rest nil" "()"
-   "rest num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "rest num" "ERR :illegal-argument"
    "last str" "\\c"
    "last set" "7"
-   "last num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "last num" "ERR :illegal-argument"
    "last empty" "nil"
    "seq str" "(\\a \\b)"
    "seq empty str" "nil"
    "seq map" "([:a 1] [:b 2])"
-   "seq num" "ERR Don't know how to create ISeq from: java.lang.Long"
-   "seq deftype" "ERR Don't know how to create ISeq from: tests.language.test_collection_interfaces.T"
+   "seq num" "ERR :illegal-argument"
+   "seq deftype" "ERR :illegal-argument"
    "empty vec" "[]"
    "empty str" "nil"
    "empty num" "nil"
-   "empty record" "ERR Can't create empty: tests.language.test_collection_interfaces.R"
+   "empty record" "ERR :unsupported"
    "empty lazy" "()"
    "empty sorted" "{3 3, 2 2}"
    "conj nil" "(1)"
    "conj map pair" "{1 2}"
-   "conj map triple" "ERR Vector arg to map conj must be a pair"
+   "conj map triple" "ERR :illegal-argument"
    "conj map nil" "{:a 1}"
    "conj map map" "{:a 1, :b 2}"
    "conj map entries" "{:x 1}"
-   "conj map list of vecs" "ERR class clojure.lang.PersistentVector cannot be cast to class java.util.Map$Entry"
+   "conj map list of vecs" "ERR :cast"
    "conj lazy" "(0 2)"
-   "conj str" "ERR class java.lang.String cannot be cast to class clojure.lang.IPersistentCollection"
-   "conj num" "ERR class java.lang.Long cannot be cast to class clojure.lang.IPersistentCollection"
+   "conj str" "ERR :cast"
+   "conj num" "ERR :cast"
    "assoc nil" "{:a 1}"
-   "assoc str" "ERR class java.lang.String cannot be cast to class clojure.lang.Associative"
-   "assoc vec oob" "ERR index 5 is out of bounds: the collection has 1 item"
-   "assoc vec 1.0" "ERR Key must be integer"
+   "assoc str" "ERR :cast"
+   "assoc vec oob" "ERR :index"
+   "assoc vec 1.0" "ERR :illegal-argument"
    "lazy of str" "(\\a \\b)"
    "cons onto str" "(1 \\a \\b)"
-   "cons onto num" "ERR Don't know how to create ISeq from: java.lang.Long"
+   "cons onto num" "ERR :illegal-argument"
    "transient count" "2"
    "transient nth" "2"
    "transient get" "1"
    "transient contains" "true"
-   "transient nth map" "ERR nth not supported on this type: TransientArrayMap"
+   "transient nth map" "ERR :unsupported"
    "transient call" "6"
    "transient after" "ERR Transient used after persistent! call"
-   "transient seq" "ERR Don't know how to create ISeq from: clojure.lang.PersistentVector$TransientVector"
-   "vector call 1.0" "ERR Key must be integer"})
+   "transient seq" "ERR :illegal-argument"
+   "vector call 1.0" "ERR :illegal-argument"})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
 
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch e (str "ERR " (ex-message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

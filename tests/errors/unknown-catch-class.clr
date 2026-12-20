@@ -1,0 +1,6 @@
+;; A catch of a class that is not an exception class is a compile error,
+;; as an unknown class is in Clojure, with the close name suggested.
+(ns user)
+(defn safe-inc [x]
+  (try (inc x)
+    (catch ClassCastExeption e 0)))

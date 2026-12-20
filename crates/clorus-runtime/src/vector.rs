@@ -687,7 +687,7 @@ pub extern "C" fn clorus_vector_pop(vec_val: *mut Value) -> *mut Value {
         let vec_ptr = (*vec_val).as_ptr() as *mut PersistentVector;
         match PersistentVector::pop(vec_ptr) {
             Some(popped) => Value::from_ptr(ValueTag::Vector, popped as *mut u8),
-            None => crate::value::runtime_error("Can't pop empty vector", Value::nil()),
+            None => crate::error::raise(crate::error::Kind::IllegalState, "Can't pop empty vector"),
         }
     }
 }
@@ -997,7 +997,7 @@ impl Associative for VectorType {
     /// The item at index `key` replaced, or added when `key` is the count.
     unsafe fn assoc(&self, this: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
         let Some(index) = index_of(key) else {
-            return Err(crate::value::runtime_error("Key must be integer", Value::nil()));
+            return Err(crate::error::raise(crate::error::Kind::IllegalArgument, "Key must be integer"));
         };
         let count = (*vector_of(this)).count() as i64;
         if index == count {
@@ -1005,7 +1005,7 @@ impl Associative for VectorType {
         } else if (0..count).contains(&index) {
             Ok(clorus_vector_assoc(this, index as u64, val))
         } else {
-            Err(crate::value::index_error(index, count))
+            Err(crate::error::index(index, count))
         }
     }
 }

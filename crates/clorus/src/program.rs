@@ -216,6 +216,9 @@ impl<'ctx> Program<'ctx> {
     /// `a/x`, a var of `a`'s namespace, or the namespace `a` abbreviates
     /// when no alias `a` is required.
     fn suggestion(&self, subject: &ErrorSubject) -> Option<String> {
+        if let Some(help) = &subject.help {
+            return Some(help.clone());
+        }
         let locals = subject.unresolved_among.as_ref()?;
         let vars = self.vars.borrow();
         let namespace = self.codegen.get_namespace();
@@ -520,6 +523,7 @@ impl<'ctx> Program<'ctx> {
                         symbol: symbol.clone(),
                         label: Some("private to its namespace".to_string()),
                         unresolved_among: None,
+                        help: None,
                     };
                     let place = ErrorPlace { pos: at, subject: Some(subject) };
                     return Err((format!("var: #'{namespace}/{name} is not public"), place));

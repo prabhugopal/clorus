@@ -13,7 +13,8 @@
 //! take the variadic calling convention (a vector of arguments plus an
 //! unused environment pointer) and borrow the vector.
 
-use crate::value::{runtime_error, tag_name, Value, ValueTag};
+use crate::error::{raise, Kind};
+use crate::value::{Value, ValueTag};
 
 /// A number read out of a Value.
 #[derive(Clone, Copy)]
@@ -55,7 +56,7 @@ unsafe fn num(val: *mut Value) -> Result<Num, *mut Value> {
 }
 
 fn overflow() -> *mut Value {
-    runtime_error("long overflow", Value::nil())
+    raise(Kind::Arithmetic, "long overflow")
 }
 
 /// The exception primitive long arithmetic in compiled code raises when it
@@ -122,7 +123,7 @@ pub extern "C" fn clorus_div(a: *mut Value, b: *mut Value) -> *mut Value {
             b,
             |x, y| {
                 if y == 0 {
-                    return Err(runtime_error("Divide by zero", Value::nil()));
+                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
                 }
                 match x.checked_rem(y) {
                     Some(0) => checked(x.checked_div(y)),
@@ -144,13 +145,13 @@ pub extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value {
             b,
             |x, y| {
                 if y == 0 {
-                    return Err(runtime_error("Divide by zero", Value::nil()));
+                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
                 }
                 checked(x.checked_div(y))
             },
             |x, y| {
                 if y == 0.0 {
-                    return Err(runtime_error("Divide by zero", Value::nil()));
+                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
                 }
                 Ok(Num::Double((x / y).trunc()))
             },
@@ -167,14 +168,14 @@ pub extern "C" fn clorus_rem(a: *mut Value, b: *mut Value) -> *mut Value {
             b,
             |x, y| {
                 if y == 0 {
-                    return Err(runtime_error("Divide by zero", Value::nil()));
+                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
                 }
                 // i64::MIN rem -1 is 0, not an overflow.
                 Ok(Num::Long(x.wrapping_rem(y)))
             },
             |x, y| {
                 if y == 0.0 {
-                    return Err(runtime_error("Divide by zero", Value::nil()));
+                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
                 }
                 Ok(Num::Double(x % y))
             },
@@ -192,14 +193,14 @@ pub extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
             b,
             |x, y| {
                 if y == 0 {
-                    return Err(runtime_error("Divide by zero", Value::nil()));
+                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
                 }
                 let r = x.wrapping_rem(y);
                 Ok(Num::Long(if r != 0 && (r < 0) != (y < 0) { r + y } else { r }))
             },
             |x, y| {
                 if y == 0.0 {
-                    return Err(runtime_error("Divide by zero", Value::nil()));
+                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
                 }
                 let r = x % y;
                 Ok(Num::Double(if r != 0.0 && (r < 0.0) != (y < 0.0) { r + y } else { r }))
@@ -286,7 +287,7 @@ unsafe fn frame<'a>(args: *const *mut Value, count: i32) -> &'a [*mut Value] {
 }
 
 fn arity_error(op: &str, count: usize) -> *mut Value {
-    runtime_error(&format!("Wrong number of args ({count}) passed to: {op}"), Value::nil())
+    raise(Kind::Arity, &format!("Wrong number of args ({count}) passed to: {op}"))
 }
 
 /// Left fold with Clojure's arities: `(op)` is `identity`, `(op x)` is
@@ -426,8 +427,7 @@ unsafe fn long_bits(val: *mut Value) -> Result<i64, *mut Value> {
     if !val.is_null() && (*val).tag() == ValueTag::Long {
         return Ok((*val).as_long());
     }
-    let kind = if val.is_null() { "nil" } else { tag_name((*val).tag()) };
-    Err(runtime_error(&format!("bit operation not supported for: {kind}"), Value::nil()))
+    Err(raise(Kind::IllegalArgument, &format!("bit operations need integers, got {}", crate::error::described(val))))
 }
 
 unsafe fn bits2(a: *mut Value, b: *mut Value, op: fn(i64, i64) -> i64) -> *mut Value {
@@ -609,14 +609,14 @@ mod tests {
 /// it is, a double truncated toward zero (NaN is 0, as Java casts it), a
 /// character as its code. Out of range is Clojure's error.
 unsafe fn integral(val: *mut Value, type_name: &str, min: i64, max: i64) -> Result<i64, *mut Value> {
-    let out_of_range = |shown: String| runtime_error(&format!("Value out of range for {type_name}: {shown}"), Value::nil());
+    let out_of_range = |shown: String| raise(Kind::IllegalArgument, &format!("Value out of range for {type_name}: {shown}"));
     let tag = if val.is_null() { ValueTag::Nil } else { (*val).tag() };
     match tag {
         ValueTag::Long => {
             let n = (*val).as_long();
             if n < min || n > max {
                 // Clojure's int of a long that does not fit.
-                return Err(if type_name == "int" { runtime_error("integer overflow", Value::nil()) } else { out_of_range(n.to_string()) });
+                return Err(if type_name == "int" { raise(Kind::Arithmetic, "integer overflow") } else { out_of_range(n.to_string()) });
             }
             Ok(n)
         }
@@ -678,7 +678,7 @@ pub extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
             Ok(code) => match char::from_u32(code as u32) {
                 Some(c) => Value::char(c),
                 // A lone surrogate is not a character here.
-                None => runtime_error(&format!("Value out of range for char: {code}"), Value::nil()),
+                None => raise(Kind::IllegalArgument, &format!("Value out of range for char: {code}")),
             },
             Err(e) => e,
         }
@@ -881,10 +881,29 @@ unsafe fn parse_input(s: *mut Value) -> Result<&'static str, *mut Value> {
     if !s.is_null() && (*s).tag() == ValueTag::String {
         return Ok((*s).as_string());
     }
-    Err(runtime_error(&format!("Expected string, got {}", crate::protocols::class_name(s)), Value::nil()))
+    // Clojure's parse functions raise IllegalArgumentException here.
+    Err(crate::error::raise(
+        crate::error::Kind::IllegalArgument,
+        &format!("expected a string, got {}", crate::error::described(s)),
+    ))
 }
 
-/// `(parse-long s)`: the long `s` reads as, or nil. Borrows `s`.
+/// `(parse-boolean s)`: true for "true", false for "false", else nil;
+/// anything but a string is Clojure's error. Borrows `s`.
+#[no_mangle]
+pub extern "C" fn clorus_parse_boolean(s: *mut Value) -> *mut Value {
+    unsafe {
+        match parse_input(s) {
+            Ok("true") => Value::boolean(true),
+            Ok("false") => Value::boolean(false),
+            Ok(_) => Value::nil(),
+            Err(e) => e,
+        }
+    }
+}
+
+/// `(parse-long s)`: the long `s` reads as, or nil; anything but a string
+/// is Clojure's error. Borrows `s`.
 #[no_mangle]
 pub extern "C" fn clorus_parse_long(s: *mut Value) -> *mut Value {
     unsafe {

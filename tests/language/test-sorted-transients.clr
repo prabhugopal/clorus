@@ -41,7 +41,7 @@
    ["memoize nil arg" #(let [f (memoize (fn [& xs] (count xs)))] [(f) (f nil) (f nil nil)])]
    ["with-redefs" #(with-redefs [plus1 (fn [x] (* 10 x))] (plus1 2))]
    ["with-redefs restores" #(do (with-redefs [plus1 dec] (plus1 1)) (plus1 1))]
-   ["with-redefs throw restores" #(do (try (with-redefs [plus1 dec] (throw (ex-info "x" {}))) (catch e nil)) (plus1 1))]
+   ["with-redefs throw restores" #(do (try (with-redefs [plus1 dec] (throw (ex-info "x" {}))) (catch Exception e nil)) (plus1 1))]
    ["with-redefs other thread" #(with-redefs [plus1 dec] @(future (plus1 5)))]
    ["lazy-cat" #(take 5 (lazy-cat [1 2] (range 10 20)))]
    ["lazy-cat lazy" #(let [a (atom 0)] (first (lazy-cat [1] (do (swap! a inc) [2]))) @a)]
@@ -70,7 +70,7 @@
    "sorted-map = map" "true"
    "sorted-map empty" "{}"
    "sorted-map count" "2"
-   "sorted-map mixed" "ERR class java.lang.Long cannot be cast to class clojure.lang.Keyword"
+   "sorted-map mixed" "ERR :cast"
    "sorted-map first last" "[[1 :a] [5 :e]]"
    "sorted? " "(true true false false false)"
    "sorted-map rseq" "([3 :c] [2 :b] [1 :a])"
@@ -110,13 +110,30 @@
    "transient nth" "[2 2]"
    "transient reduce" "[0 1 2 3 4]"
    "transient after persistent" "ERR Transient used after persistent! call"
-   "transient of list" "ERR class clojure.lang.PersistentList cannot be cast to class clojure.lang.IEditableCollection"
-   "transient set conj!" "ERR Wrong number of args (4) passed to: clojure.core/conj!"
+   "transient of list" "ERR :cast"
+   "transient set conj!" "ERR :arity"
    "into uses transients" "[0 1 2]"})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
 
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch e (str "ERR " (ex-message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

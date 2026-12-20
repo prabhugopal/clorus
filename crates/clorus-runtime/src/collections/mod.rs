@@ -112,7 +112,7 @@ pub extern "C" fn clorus_nth_value(coll: *mut Value, index: *mut Value) -> *mut 
             Ok(Some(item)) => item,
             Ok(None) if interfaces::is_nil(coll) => Value::nil(),
             Ok(None) => match interfaces::count(coll) {
-                Ok(count) => crate::value::index_error(index as i64, count),
+                Ok(count) => crate::error::index(index as i64, count),
                 Err(exception) => exception,
             },
             Err(exception) => exception,

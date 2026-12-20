@@ -8,13 +8,13 @@
 //!
 //! Floating-point output rounds as Java's does: half up, on the shortest
 //! decimal digits that read back as the double (so `%.1f` of 0.15 is 0.2 and
-//! `%.0f` of 2.5 is 3). Errors are Java's: `Format specifier '%s'` when an
-//! argument is missing, `d != java.lang.String` when one does not fit.
+//! `%.0f` of 2.5 is 3). An argument that does not fit its specifier is an
+//! error saying what it needs and what it got (`%d needs an integer`).
 //!
 //! `%c` takes a long as well as a character: Clorus' ints are longs, and
 //! Clojure's `(format "%c" (int 65))` gives "A".
 
-use crate::value::{runtime_error, Value, ValueTag};
+use crate::value::{Value, ValueTag};
 
 /// One parsed specifier.
 struct Spec {
@@ -34,8 +34,15 @@ struct Spec {
     text: String,
 }
 
+/// The error for `val` given to the conversion `%conversion`.
 fn mismatch(conversion: char, val: *mut Value) -> String {
-    format!("{conversion} != {}", unsafe { crate::protocols::class_name(val) })
+    let wants = match conversion.to_ascii_lowercase() {
+        'd' | 'o' | 'x' => "an integer",
+        'e' | 'f' | 'g' | 'a' => "a number",
+        'c' => "a character",
+        _ => "a value",
+    };
+    format!("format: %{conversion} needs {wants}, got {}", crate::error::described(val))
 }
 
 /// Parse the specifier starting just after a `%` at `chars[*at]`.
@@ -91,7 +98,7 @@ fn parse_spec(chars: &[char], at: &mut usize) -> Result<Spec, String> {
         *at += 1;
         spec.precision = Some(digits(at).and_then(|n| n.parse().ok()).ok_or("Missing precision")?);
     }
-    let conversion = *chars.get(*at).ok_or_else(|| format!("Format specifier '%{}'", chars[start..].iter().collect::<String>()))?;
+    let conversion = *chars.get(*at).ok_or_else(|| format!("format: the specifier '%{}' is incomplete", chars[start..].iter().collect::<String>()))?;
     *at += 1;
     spec.conversion = conversion;
     spec.text = std::iter::once('%').chain(chars[start..*at].iter().copied()).collect();
@@ -397,7 +404,7 @@ pub unsafe fn format(template: &str, args: &[*mut Value]) -> Result<String, Stri
                         next - 1
                     }
                 };
-                let val = *args.get(position).ok_or_else(|| format!("Format specifier '{}'", spec.text))?;
+                let val = *args.get(position).ok_or_else(|| format!("format: no argument for {}", spec.text))?;
                 out.push_str(&argument(&spec, val)?);
             }
         }
@@ -425,7 +432,7 @@ pub extern "C" fn clorus_format(template: *mut Value, args: *mut Value) -> *mut 
         }
         match result {
             Ok(text) => Value::string(&text),
-            Err(message) => runtime_error(&message, Value::nil()),
+            Err(message) => crate::error::raise(crate::error::Kind::IllegalArgument, &message),
         }
     }
 }
@@ -458,9 +465,9 @@ mod tests {
         assert_eq!(f("%.3f|%f|%.2f", vec![d(0.0004), d(0.0), d(-1.005)]).unwrap(), "0.000|0.000000|-1.01");
         assert_eq!(f("%(d|%(.1f| %d", vec![l(-5), d(-2.25), l(3)]).unwrap(), "(5)|(2.3)| 3");
         assert_eq!(f("%x", vec![l(-1)]).unwrap(), "ffffffffffffffff");
-        assert_eq!(f("%s %s", vec![Value::string("a")]).unwrap_err(), "Format specifier '%s'");
-        assert_eq!(f("%d", vec![Value::string("x")]).unwrap_err(), "d != java.lang.String");
-        assert_eq!(f("%d", vec![d(1.5)]).unwrap_err(), "d != java.lang.Double");
+        assert_eq!(f("%s %s", vec![Value::string("a")]).unwrap_err(), "format: no argument for %s");
+        assert_eq!(f("%d", vec![Value::string("x")]).unwrap_err(), "format: %d needs an integer, got the string \"x\"");
+        assert_eq!(f("%d", vec![d(1.5)]).unwrap_err(), "format: %d needs an integer, got the double 1.5");
         assert_eq!(f("%2$s %1$s%%%n", vec![Value::string("a"), Value::string("b")]).unwrap(), "b a%\n");
     }
 }

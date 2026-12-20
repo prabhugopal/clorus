@@ -102,7 +102,7 @@ pub(crate) unsafe fn contents(val: *mut Value) -> crate::interfaces::Raises<*mut
 }
 
 fn used_after_persistent() -> *mut Value {
-    crate::value::runtime_error("Transient used after persistent! call", Value::nil())
+    crate::error::raise(crate::error::Kind::IllegalAccess, "Transient used after persistent! call")
 }
 
 /// `(transient coll)`. Borrows `coll`.

@@ -8,7 +8,8 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use crate::once::{Completion, OnceCell};
-use crate::value::{clorus_release, clorus_retain, runtime_error, Value, ValueTag};
+use crate::error::{raise, Kind};
+use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 
 /// A value set at most once, which readers can wait for.
 pub struct Slot {
@@ -163,7 +164,7 @@ pub extern "C" fn clorus_promise_deliver(promise: *mut Value, v: *mut Value) -> 
                     Value::nil()
                 }
             }
-            _ => runtime_error("deliver expects a promise", Value::nil()),
+            _ => raise(Kind::IllegalArgument, "deliver expects a promise"),
         }
     }
 }
@@ -203,7 +204,7 @@ pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
 pub extern "C" fn clorus_future_cancel(future: *mut Value) -> *mut Value {
     unsafe {
         let Some(Deferred::Future(slot, cancelled)) = deferred_of(future) else {
-            return runtime_error("future-cancel expects a future", Value::nil());
+            return raise(Kind::IllegalArgument, "future-cancel expects a future");
         };
         let mut cancelled = cancelled.lock().unwrap_or_else(|e| e.into_inner());
         if *cancelled || slot.is_set() {
@@ -222,7 +223,7 @@ pub extern "C" fn clorus_future_cancelled(future: *mut Value) -> *mut Value {
             Some(Deferred::Future(_, cancelled)) => {
                 Value::boolean(*cancelled.lock().unwrap_or_else(|e| e.into_inner()))
             }
-            _ => runtime_error("future-cancelled? expects a future", Value::nil()),
+            _ => raise(Kind::IllegalArgument, "future-cancelled? expects a future"),
         }
     }
 }
@@ -241,7 +242,7 @@ pub extern "C" fn clorus_volatile_new(v: *mut Value) -> *mut Value {
 pub extern "C" fn clorus_vreset(volatile: *mut Value, v: *mut Value) -> *mut Value {
     unsafe {
         let Some(Deferred::Volatile(slot)) = deferred_of(volatile) else {
-            return runtime_error("vreset! expects a volatile", Value::nil());
+            return raise(Kind::IllegalArgument, "vreset! expects a volatile");
         };
         if !v.is_null() {
             clorus_retain(v); // the volatile's reference
@@ -261,12 +262,12 @@ pub(crate) unsafe fn deref(d: &Deferred, timeout: Option<Duration>) -> Result<Op
     match d {
         Deferred::Delay(cell) => match cell.force(|r| Completion::Cache(r)) {
             Ok(v) => Ok(Some(v)),
-            Err(()) => Err(runtime_error("recursive delay realization", Value::nil())),
+            Err(()) => Err(raise(Kind::IllegalState, "recursive delay realization")),
         },
         Deferred::Promise(slot) => Ok(slot.wait(timeout)),
         Deferred::Future(slot, cancelled) => {
             if *cancelled.lock().unwrap_or_else(|e| e.into_inner()) {
-                return Err(runtime_error("java.util.concurrent.CancellationException", Value::nil()));
+                return Err(raise(Kind::IllegalState, "the future was cancelled"));
             }
             Ok(slot.wait(timeout))
         }
@@ -285,10 +286,10 @@ pub(crate) unsafe fn deref(d: &Deferred, timeout: Option<Duration>) -> Result<Op
 pub extern "C" fn clorus_deref_timeout(r: *mut Value, ms: *mut Value, timeout_val: *mut Value) -> *mut Value {
     unsafe {
         let Some(d) = deferred_of(r).filter(|d| matches!(d, Deferred::Promise(_) | Deferred::Future(..))) else {
-            return runtime_error("deref with a timeout expects a promise or a future", Value::nil());
+            return raise(Kind::IllegalArgument, "deref with a timeout expects a promise or a future");
         };
         if ms.is_null() || (*ms).tag() != ValueTag::Long {
-            return runtime_error("deref timeout must be a number of milliseconds", Value::nil());
+            return raise(Kind::IllegalArgument, "deref timeout must be a number of milliseconds");
         }
         let limit = Duration::from_millis((*ms).as_long().max(0) as u64);
         match deref(d, Some(limit)) {
@@ -318,10 +319,7 @@ pub extern "C" fn clorus_realized(x: *mut Value) -> *mut Value {
         if let Some(result) = crate::protocols::invoke_host("clojure.lang.IPending/isRealized", x) {
             return result;
         }
-        runtime_error(
-            &format!("realized? is not supported on {}", crate::protocols::type_chain(x)[0]),
-            Value::nil(),
-        )
+        raise(Kind::IllegalArgument, &format!("realized? is not supported on {}", crate::protocols::type_chain(x)[0]))
     }
 }
 

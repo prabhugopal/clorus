@@ -49,7 +49,7 @@
    ["sort nil" #(sort nil)]
    ["sort mixed" #(sort [1 "x"])]
    ["operators are functions" #(let [ops [+ - * / < > <= >= = ==]] [(= ops ops) (identical? > >) (boolean (#{> >=} >)) (apply + (range 10)) (apply < (range 5)) (reduce max [3 9 2])])]
-   ["arity error" #(try (update {:a 1}) (catch e (ex-message e)))]])
+   ["arity error" #(try (update {:a 1}) (catch Exception e (ex-message e)))]])
 
 (def expected
   {
@@ -60,15 +60,15 @@
    "swap! extra args" "{:k 2, :j 3}"
    "swap-vals!" "[[1 6] 6]"
    "reset-vals!" "[[1 9] 9]"
-   "swap! non-atom" "ERR class java.lang.Long cannot be cast to class clojure.lang.IAtom"
+   "swap! non-atom" "ERR :cast"
    "compare-and-set!" "[false true 2]"
    "assoc vector" "[1 :x 3]"
    "assoc vector end" "[1 2 3 :x]"
-   "assoc vector past end" "ERR index 5 is out of bounds: the collection has 1 item"
-   "assoc vector non-integer key" "ERR Key must be integer"
+   "assoc vector past end" "ERR :index"
+   "assoc vector non-integer key" "ERR :illegal-argument"
    "assoc nil" "{:a 1}"
-   "assoc number" "ERR class java.lang.Long cannot be cast to class clojure.lang.Associative"
-   "assoc list" "ERR class clojure.lang.PersistentList cannot be cast to class clojure.lang.Associative"
+   "assoc number" "ERR :cast"
+   "assoc list" "ERR :cast"
    "assoc-in vectors" "[[1 :x] [3]]"
    "assoc-in creates maps" "{:a {:b 1}}"
    "assoc-in map of vector" "{:a [9 2]}"
@@ -77,12 +77,12 @@
    "update-in empty path" "{nil {:z 1}}"
    "key val" "[:a 1 true]"
    "find entry" "[[:a 1] :a true]"
-   "key of vector" "ERR class clojure.lang.PersistentVector cannot be cast to class java.util.Map$Entry"
+   "key of vector" "ERR :cast"
    "map-entry? vector" "false"
    "find vector" "[1 6]"
    "pop vector" "[1 2]"
    "pop large" "[1056 1055 1054]"
-   "pop empty" "ERR Can't pop empty vector"
+   "pop empty" "ERR :illegal-state"
    "sort" "(1 1 2 3)"
    "sort comparator fn" "(1 1 2 3)"
    "sort boolean comparator" "(3 2 1)"
@@ -90,13 +90,30 @@
    "sort-by comparator" "(\"ccc\" \"bb\" \"a\")"
    "sort empty" "()"
    "sort nil" "()"
-   "sort mixed" "ERR class java.lang.Long cannot be cast to class java.lang.String"
+   "sort mixed" "ERR :cast"
    "operators are functions" "[true true true 45 true 9]"
    "arity error" "\"Wrong number of args (1) passed to: clojure.core/update\""})
 
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch e (str "ERR " (ex-message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

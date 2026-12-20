@@ -43,8 +43,21 @@
 
 (defrecord P [a b])
 
-(defn caught [f]
-  (try (f) (catch Exception e (ex-message e))))
+;; What an error is, as Clojure and Clorus agree on it: an ex-info's
+;; message, or for any other error its kind, as the class Clojure throws
+;; for it (the two word such errors differently; see docs/design/ERRORS.md).
+(defn error-kind [f]
+  (try (f) :no-error
+    (catch clojure.lang.ExceptionInfo e (ex-message e))
+    (catch clojure.lang.ArityException _ :arity)
+    (catch ClassCastException _ :cast)
+    (catch NullPointerException _ :nil)
+    (catch ArithmeticException _ :arithmetic)
+    (catch IndexOutOfBoundsException _ :index)
+    (catch IllegalArgumentException _ :illegal-argument)
+    (catch IllegalStateException _ :illegal-state)
+    (catch UnsupportedOperationException _ :unsupported)
+    (catch Throwable e (ex-message e))))
 
 (defn -main [& _]
   (assert-eq "inline record method" (area (->Sq 3)) 9)
@@ -79,7 +92,7 @@
   (assert-eq "class of nil" (class nil) nil)
   (assert-eq "type of a record" (= (type (->Sq 1)) Sq) true)
   (assert-eq "assoc keeps the record" (:w (assoc (->Sq 1) :w 4)) 4)
-  (assert-eq "missing implementation raises" (caught #(area "nope")) "No implementation of method: :area of protocol: #'tests.language.test-protocols-clojure/Shape found for class: String")
+  (assert-eq "missing implementation raises" (error-kind #(area "nope")) :illegal-argument)
   (assert-eq "record prints with its type" (pr-str (->P 1 2)) "#tests.language.test_protocols_clojure.P{:a 1, :b 2}")
   (assert-eq "record keys are its fields" (sort (keys (->P 1 2))) '(:a :b))
   (assert-eq "record count" (count (->P 1 2)) 2)

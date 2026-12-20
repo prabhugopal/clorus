@@ -17,8 +17,8 @@ const CALL_CONVENTION_FRAME: u8 = 1;
 
 #[inline]
 /// A failed call raises, as in Clojure; it never yields nil.
-fn call_error(message: String) -> *mut Value {
-    crate::value::runtime_error(&message, Value::nil())
+fn call_error(kind: crate::error::Kind, message: String) -> *mut Value {
+    crate::error::raise(kind, &message)
 }
 
 /// The error a call of the var `var` (or of the function named by the C
@@ -34,11 +34,11 @@ pub extern "C" fn clorus_arity_error(var: *mut Value, name: *const std::os::raw:
             std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned()
         }
     };
-    call_error(format!("Wrong number of args ({arg_count}) passed to: {name}"))
+    call_error(crate::error::Kind::Arity, format!("Wrong number of args ({arg_count}) passed to: {name}"))
 }
 
 fn wrong_arg_count(arg_count: i32) -> *mut Value {
-    call_error(format!("Wrong number of args ({arg_count}) passed to function"))
+    call_error(crate::error::Kind::Arity, format!("Wrong number of args ({arg_count}) passed to function"))
 }
 
 /// Whether `value` can be called, as Clojure's `ifn?`: functions, vars,
@@ -106,7 +106,7 @@ unsafe fn invoke_value(
     }
     let arg = |i: isize| *args.offset(i);
     let wrong = |what: &str| {
-        call_error(format!("Wrong number of args ({arg_count}) passed to: {what}"))
+        call_error(crate::error::Kind::Arity, format!("Wrong number of args ({arg_count}) passed to: {what}"))
     };
     Some(match tag {
         ValueTag::HashMap if crate::protocols::type_info(target).is_some() => {
@@ -138,14 +138,12 @@ unsafe fn invoke_value(
             1 => {
                 let key = arg(0);
                 if key.is_null() || (*key).tag() != ValueTag::Long {
-                    return Some(call_error("Key must be integer".to_string()));
+                    return Some(call_error(crate::error::Kind::IllegalArgument, "Key must be integer".to_string()));
                 }
                 let index = (*key).as_long();
                 let count = crate::collections::clorus_count(target);
                 if index < 0 || index >= count {
-                    return Some(call_error(format!(
-                        "Index {index} out of bounds for length {count}"
-                    )));
+                    return Some(crate::error::index(index, count));
                 }
                 crate::collections::clorus_nth(target, index)
             }
@@ -363,7 +361,7 @@ unsafe fn call_non_variadic_function(
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), *args.offset(4), *args.offset(5), env_ptr)
         }
         _ => {
-            call_error(format!("internal error: no direct-call adapter for {arg_count} arguments; compiled functions are called through call frames"))
+            call_error(crate::error::Kind::IllegalState, format!("internal error: no direct-call adapter for {arg_count} arguments; compiled functions are called through call frames"))
         }
     }
 }
@@ -407,7 +405,7 @@ unsafe fn call_variadic_function(
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), *args.offset(4), rest_vec, env_ptr)
         }
         _ => {
-            call_error(format!("internal error: no direct-call adapter for {fixed_count} fixed arguments; compiled functions are called through call frames"))
+            call_error(crate::error::Kind::IllegalState, format!("internal error: no direct-call adapter for {fixed_count} fixed arguments; compiled functions are called through call frames"))
         }
     };
     crate::value::clorus_release(rest_vec);
@@ -467,10 +465,10 @@ pub extern "C" fn clorus_function_call(
 ) -> *mut Value {
     unsafe {
         if arg_count < 0 {
-            return call_error(format!("internal error: negative argument count {arg_count}"));
+            return call_error(crate::error::Kind::IllegalState, format!("internal error: negative argument count {arg_count}"));
         }
         if func_val.is_null() {
-            return call_error("Cannot call nil as a function".to_string());
+            return call_error(crate::error::Kind::Nil, "Cannot call nil as a function".to_string());
         }
 
         // Be defensive at the runtime boundary: call sites should pass function values.
@@ -478,7 +476,7 @@ pub extern "C" fn clorus_function_call(
         if (*func_val).tag() == crate::value::ValueTag::Var {
             let value = crate::var::clorus_var_get((*func_val).as_var());
             if value.is_null() {
-                return call_error("Attempted to call an unbound var".to_string());
+                return call_error(crate::error::Kind::IllegalState, "Attempted to call an unbound var".to_string());
             }
             let result = clorus_function_call(value, args, arg_count);
             crate::value::clorus_release(value);
@@ -494,7 +492,7 @@ pub extern "C" fn clorus_function_call(
                 return result;
             }
             return if target_tag == crate::value::ValueTag::Nil {
-                call_error("Cannot call nil as a function".to_string())
+                call_error(crate::error::Kind::Nil, "Cannot call nil as a function".to_string())
             } else {
                 // Clojure's error: the value is not an IFn.
                 crate::protocols::cast_error(target, "clojure.lang.IFn")
@@ -723,7 +721,7 @@ pub extern "C" fn clorus_multi_arity_function_call(
 ) -> *mut Value {
     unsafe {
         if arg_count < 0 {
-            return call_error(format!("internal error: negative argument count {arg_count}"));
+            return call_error(crate::error::Kind::IllegalState, format!("internal error: negative argument count {arg_count}"));
         }
         // Extract multi-arity function data
         let multi_func_data = (*func_val).as_multi_arity_function();

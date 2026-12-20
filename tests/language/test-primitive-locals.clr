@@ -5,14 +5,7 @@
 ;; as objects (captured by closures, called, printed). The values are the
 ;; same as boxed arithmetic's; every expected value is what Clojure printed
 ;; for the same expression, and this file runs unchanged on Clojure.
-(ns tests.language.test-primitive-locals
-  (:require [clojure.string :as str]))
-
-(defn- message
-  "An exception's message, without the note the JVM adds to a cast error
-  naming the classes' modules."
-  [e]
-  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+(ns tests.language.test-primitive-locals)
 
 (def cases
   [["loop long sum" #(loop [i 0 acc 0] (if (< i 10) (recur (inc i) (+ acc i)) acc))]
@@ -81,18 +74,18 @@
    "do in arithmetic" "2"
    "if numbers" "6"
    "if mixed branches" "3"
-   "overflow add" "ERR long overflow"
-   "overflow mul" "ERR long overflow"
-   "overflow inc" "ERR long overflow"
-   "overflow negate" "ERR long overflow"
-   "overflow in loop" "ERR long overflow"
+   "overflow add" "ERR :arithmetic"
+   "overflow mul" "ERR :arithmetic"
+   "overflow inc" "ERR :arithmetic"
+   "overflow negate" "ERR :arithmetic"
+   "overflow in loop" "ERR :arithmetic"
    "unchecked inc" "-9223372036854775808"
    "unchecked add" "-9223372036854775807"
    "unchecked negate" "-9223372036854775808"
    "long of double" "[3 -3]"
-   "long out of range" "ERR Value out of range for long: 1.0E19"
+   "long out of range" "ERR :illegal-argument"
    "long of NaN" "0"
-   "long of string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "long of string" "ERR :cast"
    "double of long" "3.0"
    "compare mixed" "[true false true true true true]"
    "equal kinds differ" "false"
@@ -103,7 +96,7 @@
    "reciprocal" "0.25"
    "closure captures" "6"
    "closure in map" "(2.5 5.0)"
-   "call a number" "ERR class java.lang.Long cannot be cast to class clojure.lang.IFn"
+   "call a number" "ERR :cast"
    "str of local" "\"1a2.5\""
    "locals in vector" "[1 2 2]"
    "loop try" "3"
@@ -115,13 +108,30 @@
    "same NaN value" "[true true]"
    "mixed compare" "[true false true true true]"
    "mixed zero" "[[true false false] [true false false] [true false false] [false true false] [false false true]]"
-   "mixed compare string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
-   "zero of string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "mixed compare string" "ERR :cast"
+   "zero of string" "ERR :cast"
    "loop to param" "4950"})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
 
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

@@ -158,7 +158,7 @@ fn float_value(f: f32) -> f64 {
 }
 
 fn error(message: impl Into<String>) -> *mut Value {
-    crate::value::runtime_error(&message.into(), Value::nil())
+    crate::error::raise(crate::error::Kind::IllegalArgument, &message.into())
 }
 
 fn type_mismatch() -> *mut Value {
@@ -477,7 +477,7 @@ unsafe fn index_arg(val: *mut Value) -> Raises<i64> {
 }
 
 fn out_of_bounds(index: i64, len: usize) -> *mut Value {
-    error(format!("Index {index} out of bounds for length {len}"))
+    crate::error::index(index, len as i64)
 }
 
 unsafe fn checked_index(array: &Array, index: *mut Value) -> Raises<usize> {
@@ -506,7 +506,7 @@ unsafe fn from_items(kind: Kind, items: &[*mut Value], len: Option<usize>, eleme
 unsafe fn length_arg(size: *mut Value) -> Raises<usize> {
     let n = index_arg(size)?;
     if n < 0 {
-        Err(error(n.to_string()))
+        Err(error(format!("negative array size: {n}")))
     } else {
         Ok(n as usize)
     }

@@ -11,7 +11,7 @@
 //! package (`String`, `Long`); a record, `deftype` or `reify` by its
 //! namespace-qualified name (`user.Point`), kept in its map's `TypeInfo`.
 
-use crate::value::{clorus_release, clorus_retain, runtime_error, Value, ValueTag};
+use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
@@ -219,8 +219,7 @@ unsafe fn is_tag(val: *mut Value, tag: ValueTag) -> bool {
 /// Clojure's error for `val` used as a `target` it is not (a class name:
 /// `java.lang.Number`, `clojure.lang.IFn`).
 pub(crate) fn cast_error(val: *mut Value, target: &str) -> *mut Value {
-    let class = unsafe { class_name(val) };
-    crate::value::runtime_error(&format!("class {class} cannot be cast to class {target}"), Value::nil())
+    crate::error::cast(val, target)
 }
 
 /// `(cast-error x target)`: the exception for `x` used as `target` (a
@@ -253,9 +252,8 @@ pub extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mut Value
                 };
             }
         }
-        crate::value::runtime_error(
-            &format!("No matching field found: {name} for class {}", class_name(val)),
-            Value::nil(),
+crate::error::raise(crate::error::Kind::IllegalArgument,
+            &format!("no field {name} in {}", crate::error::described(val)),
         )
     }
 }
@@ -374,7 +372,7 @@ impl TypeInfo {
     /// (the instance first).
     unsafe fn call(&self, key: &str, args: &[*mut Value]) -> Raises<*mut Value> {
         let method = self.implementation(key).ok_or_else(|| {
-            runtime_error(&format!("{} does not implement {key}", self.name), Value::nil())
+crate::error::raise(crate::error::Kind::IllegalArgument, &format!("{} does not implement {key}", self.name))
         })?;
         crate::function::call(method, args)
     }
@@ -460,7 +458,7 @@ pub extern "C" fn clorus_protocol_extend(
 ) -> *mut Value {
     unsafe {
         let (Some(key), Some(type_name)) = (string_of(key), string_of(type_name)) else {
-            return runtime_error("protocol extend: method and type must be strings", Value::nil());
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "protocol extend: method and type must be strings");
         };
         clorus_retain(implementation);
         let mut registry = registry().write().unwrap_or_else(|e| e.into_inner());
@@ -483,11 +481,11 @@ pub extern "C" fn clorus_protocol_extend(
 pub extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
         let Some(key) = string_of(key) else {
-            return runtime_error("protocol invoke: method key must be a string", Value::nil());
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "protocol invoke: method key must be a string");
         };
         let items = items_of(args);
         let result = match items.first() {
-            None => runtime_error(&format!("Wrong number of args (0) passed to: {key}"), Value::nil()),
+            None => crate::error::raise(crate::error::Kind::Arity, &format!("Wrong number of args (0) passed to: {key}")),
             Some(&instance) => match find_impl(key, instance) {
                 Some(implementation) => crate::function::clorus_function_call(
                     implementation,
@@ -496,12 +494,11 @@ pub extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *
                 ),
                 None => {
                     let (protocol, method) = key.rsplit_once('/').unwrap_or(("", key));
-                    let class = type_chain(instance)[0];
-                    runtime_error(
+                    crate::error::raise(crate::error::Kind::IllegalArgument,
                         &format!(
-                            "No implementation of method: :{method} of protocol: #'{protocol} found for class: {class}"
+                            "no implementation of {method} (protocol {protocol}) for {}",
+                            crate::error::described(instance)
                         ),
-                        Value::nil(),
                     )
                 }
             },
@@ -519,7 +516,7 @@ pub extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *
 pub extern "C" fn clorus_protocol_satisfies(protocol: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         let Some(protocol) = string_of(protocol) else {
-            return runtime_error("satisfies?: expected a protocol", Value::nil());
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "satisfies?: expected a protocol");
         };
         let prefix = format!("{protocol}/");
         if let Some(methods) = own_methods(val) {
@@ -546,7 +543,7 @@ pub extern "C" fn clorus_protocol_satisfies(protocol: *mut Value, val: *mut Valu
 pub extern "C" fn clorus_protocol_extends(protocol: *mut Value, type_name: *mut Value) -> *mut Value {
     unsafe {
         let (Some(protocol), Some(type_name)) = (string_of(protocol), string_of(type_name)) else {
-            return runtime_error("extends?: expected a protocol and a type", Value::nil());
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "extends?: expected a protocol and a type");
         };
         let prefix = format!("{protocol}/");
         let registry = registry().read().unwrap_or_else(|e| e.into_inner());
@@ -575,7 +572,7 @@ pub extern "C" fn clorus_type_name(val: *mut Value) -> *mut Value {
 pub extern "C" fn clorus_instance_of(type_name: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         let Some(type_name) = string_of(type_name) else {
-            return runtime_error("instance?: expected a type", Value::nil());
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "instance?: expected a type");
         };
         if val.is_null() || (*val).tag() == ValueTag::Nil {
             return Value::boolean(false);
@@ -605,10 +602,10 @@ pub extern "C" fn clorus_define_type(
             Some("record") => TypeKind::Record,
             Some("type") => TypeKind::Type,
             Some("reify") => TypeKind::Reify,
-            _ => return runtime_error("define type: kind must be :record, :type or :reify", Value::nil()),
+            _ => return crate::error::raise(crate::error::Kind::IllegalArgument, "define type: kind must be :record, :type or :reify"),
         };
         let Some(name) = string_of(name) else {
-            return runtime_error("define type: name must be a string", Value::nil());
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "define type: name must be a string");
         };
         let mut field_names = Vec::new();
         for field in items_of(fields) {
@@ -636,7 +633,7 @@ pub extern "C" fn clorus_define_type(
                 Some("long") => FieldType::Long,
                 Some("double") => FieldType::Double,
                 None => FieldType::Object,
-                Some(other) => return runtime_error(&format!("define type: unknown field type :{other}"), Value::nil()),
+                Some(other) => return crate::error::raise(crate::error::Kind::IllegalArgument, &format!("define type: unknown field type :{other}")),
             });
         }
         types.resize(field_names.len(), FieldType::Object);
@@ -660,7 +657,7 @@ pub extern "C" fn clorus_define_type(
 pub extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut Value) -> *mut Value {
     unsafe {
         let Some(info) = type_info(prototype) else {
-            return runtime_error("new instance: not a type", Value::nil());
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "new instance: not a type");
         };
         let proto_map = (*prototype).as_ptr() as *mut ClorusHashMap;
         let source = (!fields.is_null() && (*fields).tag() == ValueTag::HashMap)

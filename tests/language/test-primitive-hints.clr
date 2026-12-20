@@ -6,14 +6,7 @@
 ;; this file runs unchanged on Clojure. The compile errors Clojure gives
 ;; (a mismatched primitive return, a recur passing another type) are in
 ;; test-primitive-hint-*-error.clr.
-(ns tests.language.test-primitive-hints
-  (:require [clojure.string :as str]))
-
-(defn- message
-  "An exception's message, without the note the JVM adds to a cast error
-  naming the classes' modules."
-  [e]
-  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+(ns tests.language.test-primitive-hints)
 
 (defn sq ^long [^long x] (* x x))
 (defn half ^double [^double x] (/ x 2))
@@ -53,8 +46,8 @@
 (def expected
   {"sq" "25"
    "sq double arg" "4"
-   "sq overflow" "ERR long overflow"
-   "sq string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "sq overflow" "ERR :arithmetic"
+   "sq string" "ERR :cast"
    "half" "1.5"
    "dot" "11.0"
    "mixed" "[1 2.0]"
@@ -62,11 +55,11 @@
    "recur to hinted param" "55"
    "fib" "6765"
    "return long from untyped" "3"
-   "return long from string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "return long from string" "ERR :cast"
    "return double from long" "3.0"
    "sq as value" "(1 4 9)"
    "apply sq" "16"
-   "sq arity" "ERR Wrong number of args (2) passed to: tests.language.test-primitive-hints/sq"
+   "sq arity" "ERR :arity"
    "hinted param used as object" "[7 \"7\" [7]]"
    "double param from long" "[3.0 6.0]"
    "multi-arity hints" "[2 3.0]"
@@ -75,9 +68,26 @@
    "map-style hint" "4"
    "loop recur demotes" "3.0"})
 
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
 (defn -main [& _]
   (doseq [[label f] cases]
-    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+    (let [actual (outcome f)]
       (when-not (= actual (expected label))
         (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
   (println "PASS" (count cases)))

@@ -200,66 +200,6 @@ impl<'ctx> CodeGen<'ctx> {
                     .unwrap();
                 Ok(result.try_as_basic_value().left().unwrap().into_pointer_value())
             }
-            "symbol" => {
-                // symbol mirrors keyword's one- and two-argument construction
-                // forms but interns a symbol value instead of a keyword.
-                let name_expr = match args {
-                    [name] => name.clone(),
-                    [namespace, name] => Expr::Call {
-                        func: "str".to_string(),
-                        args: vec![namespace.clone(), Expr::String("/".to_string()), name.clone()],
-                        pos: Pos::NONE,
-                    },
-                    _ => {
-                        return Err("symbol requires 1 or 2 arguments: [namespace] name".to_string())
-                    }
-                };
-                let str_val = self.compile_argument(&name_expr)?;
-                let cstr_ptr = self.extract_cstring_from_value(str_val);
-                let symbol_fn = self
-                    .module
-                    .get_function("clorus_symbol")
-                    .ok_or("clorus_symbol not declared")?;
-                let result = self
-                    .builder
-                    .build_call(symbol_fn, &[cstr_ptr.into()], "symbol_call")
-                    .unwrap();
-                Ok(result.try_as_basic_value().left().unwrap().into_pointer_value())
-            }
-            "namespace" => {
-                if args.len() != 1 {
-                    return Err("namespace requires 1 argument: keyword or symbol".to_string());
-                }
-                let val = self.compile_argument(&args[0])?;
-                let namespace_fn = self
-                    .module
-                    .get_function("clorus_namespace")
-                    .ok_or("clorus_namespace not declared")?;
-                let result = self
-                    .builder
-                    .build_call(namespace_fn, &[val.into()], "namespace_call")
-                    .unwrap();
-                Ok(result.try_as_basic_value().left().unwrap().into_pointer_value())
-            }
-            "name" => {
-                // name takes 1 arg: a keyword, symbol, or string -- returns
-                // its name with no leading `:`/namespace, or the string
-                // itself unchanged. (name :foo) => "foo".
-                if args.len() != 1 {
-                    return Err("name requires 1 argument: keyword, symbol, or string".to_string());
-                }
-                let val = self.compile_argument(&args[0])?;
-                let name_fn = self
-                    .module
-                    .get_function("clorus_name")
-                    .ok_or("clorus_name not declared")?;
-                let result = self
-                    .builder
-                    .build_call(name_fn, &[val.into()], "name_call")
-                    .unwrap();
-                let str_ptr = result.try_as_basic_value().left().unwrap().into_pointer_value();
-                Ok(self.box_owned_c_string(str_ptr))
-            }
             "get" => {
                 // get takes 2-3 args: collection, key, [default]
                 if args.len() < 2 || args.len() > 3 {
@@ -1682,14 +1622,17 @@ impl<'ctx> CodeGen<'ctx> {
         if args.is_empty() {
             return match name {
                 "conj" => self.compile_expr(&Expr::Vector(Vec::new())),
-                _ => self.compile_expr(&raise(format!("Wrong number of args (0) passed to: clojure.core/{name}"))),
+                _ => self.compile_expr(&raise("arity", format!("Wrong number of args (0) passed to: clojure.core/{name}"))),
             };
         }
         if (args.len() - 1) % width != 0 {
             let mut exprs = args.to_vec();
-            exprs.push(raise(format!(
-                "{name} expects even number of arguments after map/vector, found odd number"
-            )));
+            // Fewer than one group is no arity of it, as in Clojure.
+            exprs.push(if args.len() <= width {
+                raise("arity", format!("Wrong number of args ({}) passed to: clojure.core/{name}", args.len()))
+            } else {
+                raise("illegal-argument", format!("{name} expects even number of arguments after map/vector, found odd number"))
+            });
             return self.compile_expr(&Expr::Do { exprs });
         }
         let function = self.module.get_function(step).ok_or_else(|| format!("{step} not declared"))?;
@@ -1721,12 +1664,15 @@ impl<'ctx> CodeGen<'ctx> {
 }
 
 /// `(throw (ex-info message {}))`: an error raised where it is evaluated.
-fn raise(message: String) -> Expr {
+/// `(throw (__clorus_error kind message))`: an error of `kind` (see
+/// `clorus_runtime::error::Kind`) raised where the call is.
+fn raise(kind: &str, message: String) -> Expr {
     Expr::Throw {
         expr: Box::new(Expr::Call {
-            func: "ex-info".to_string(),
-            args: vec![Expr::String(message), Expr::Map(Vec::new())],
+            func: "__clorus_error".to_string(),
+            args: vec![Expr::Keyword(kind.to_string()), Expr::String(message)],
             pos: Pos::NONE,
-        }), pos: Pos::NONE
+        }),
+        pos: Pos::NONE,
     }
 }

@@ -4,7 +4,7 @@
 //! match as a string, or as a vector of the whole match and its groups when
 //! the pattern has groups.
 
-use crate::value::{clorus_release, runtime_error, Value, ValueTag};
+use crate::value::{clorus_release, Value, ValueTag};
 use regex_lite::{Captures, Regex};
 
 /// A compiled pattern and the source it was compiled from.
@@ -50,8 +50,8 @@ unsafe fn string_arg(val: *mut Value) -> Option<&'static str> {
 }
 
 unsafe fn type_error(what: &str, val: *mut Value) -> *mut Value {
-    let kind = if val.is_null() { "nil".to_string() } else { crate::value::tag_name((*val).tag()).to_string() };
-    runtime_error(&format!("{what}, got {kind}"), Value::nil())
+    let kind = if val.is_null() { crate::error::Kind::Nil } else { crate::error::Kind::Cast };
+    crate::error::raise(kind, &format!("{what}, got {}", crate::error::described(val)))
 }
 
 /// A match: the matched text, or `[whole group1 ...]` when the pattern has
@@ -84,7 +84,7 @@ pub extern "C" fn clorus_re_pattern(source: *mut Value) -> *mut Value {
         };
         match compile(text) {
             Ok(pattern) => pattern_value(pattern),
-            Err(message) => runtime_error(&message, Value::nil()),
+            Err(message) => crate::error::raise(crate::error::Kind::IllegalArgument, &message),
         }
     }
 }
