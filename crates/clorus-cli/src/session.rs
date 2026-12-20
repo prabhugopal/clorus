@@ -62,16 +62,15 @@ impl<'ctx> Session<'ctx> {
             Some(manifest) => manifest.source_dirs(),
             None => clorus::toolchain::DEFAULT_SOURCE_DIRS.iter().map(|d| d.to_string()).collect(),
         };
-        let mut program = Program::new(codegen, project_root, source_dirs, precompiled)?;
+        let program = Program::new(codegen, project_root, source_dirs, precompiled)?;
 
         // Packages' top-level forms (protocol registrations and the like) run
         // before the program's.
         for package in clip_packages {
             let init = clip_init_function(&package.name);
             type InitFunc = unsafe extern "C" fn() -> *mut u8;
-            let Program { codegen, loader, .. } = &mut program;
-            let result = loader
-                .run(codegen, &init, |init: InitFunc| unsafe { init() })
+            let result = program
+                .run(&init, |init: InitFunc| unsafe { init() })
                 .map_err(|e| format!("Failed to initialize package {}: {e}", package.name))?;
             clorus::load::Owned::new(result as *mut clorus_runtime::value::Value)
                 .into_result()

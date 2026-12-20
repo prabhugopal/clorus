@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 472 |
-| Missing, to implement | 127 |
+| Present in Clorus | 474 |
+| Missing, to implement | 125 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -38,9 +38,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*` `seque`
 
-### Vars, namespaces and evaluation (45)
+### Vars, namespaces and evaluation (43)
 
-`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `eval` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version` `destructure`
+`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version` `destructure`
 
 ### Identity, types and keywords (20)
 
@@ -97,6 +97,11 @@ they are listed above, backed by native buffers.
 - `read-string` has no `#inst` or `#uuid` reader (no date or UUID type
   yet), no `{:read-cond :preserve}` (no reader-conditional values), and
   no `#=`; its platform feature is `:clorus`, not `:clj`.
+- `eval` and `load-string` need the compiler: they work under
+  `clorus run` and in the REPL, on the thread that loads the program. A
+  program built ahead of time does not include the compiler (it would
+  carry LLVM), and there they raise `:unsupported`; so do calls from a
+  `future` or another thread.
 - Recursion deeper than the native stack aborts the process; Clojure
   throws a catchable `StackOverflowError`.
 - `defmulti :hierarchy` is rejected: there is one global hierarchy and no

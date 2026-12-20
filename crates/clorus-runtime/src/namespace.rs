@@ -72,9 +72,29 @@ impl Namespace {
     }
 }
 
+impl Namespace {
+    /// Its aliases: (alias, the namespace it names).
+    pub fn aliases(&self) -> Vec<(String, String)> {
+        self.mappings().aliases.iter().map(|(a, n)| (a.clone(), n.clone())).collect()
+    }
+
+    /// The names it refers from other namespaces: (name, the namespace of
+    /// the var it refers to, the var's name there).
+    pub fn refers(&self) -> Vec<(String, String, String)> {
+        self.mappings()
+            .refers
+            .iter()
+            .filter_map(|(name, qualified)| {
+                let (ns, var) = qualified.split_once('/')?;
+                Some((name.clone(), ns.to_string(), var.to_string()))
+            })
+            .collect()
+    }
+}
+
 /// The namespace `*ns*` is: this thread's binding of it, else its root;
 /// `user` before core defines `*ns*`.
-pub(crate) fn current() -> Arc<Namespace> {
+pub fn current() -> Arc<Namespace> {
     let name = find_var("clojure.core/*ns*").and_then(|var| unsafe {
         let value = crate::var::clorus_var_get((*var).as_var());
         let name = namespace_of(value).map(|ns| ns.name.clone());

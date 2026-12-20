@@ -85,14 +85,19 @@ impl<'ctx> Loader<'ctx> {
     /// run the pending forms in order. Returns what the last of them
     /// evaluates to (nil when none was pending). An exception no form caught
     /// ends the load, as in Clojure.
+    ///
+    /// Within a `Program`, use `Program::flush`, which runs the forms with
+    /// nothing borrowed.
     pub fn flush(&mut self, codegen: &mut CodeGen<'ctx>) -> Result<Owned, String> {
+        let forms = self.take_pending(codegen)?;
+        run_forms(&forms)
+    }
+
+    /// Add what has been compiled since the last flush to the session, and
+    /// take the pending forms, compiled, to run in order (`run_forms`).
+    pub fn take_pending(&mut self, codegen: &mut CodeGen<'ctx>) -> Result<Vec<Form>, String> {
         self.add_pending(codegen)?;
-        let mut result = Owned::new(std::ptr::null_mut());
-        for symbol in std::mem::take(&mut self.pending) {
-            let value = self.call(&symbol, |form: unsafe extern "C" fn() -> *mut u8| unsafe { form() })?;
-            result = Owned::new(value as *mut Value).into_result()?;
-        }
-        Ok(result)
+        std::mem::take(&mut self.pending).iter().map(|symbol| self.function::<Form>(symbol)).collect()
     }
 
     /// The value of the global `symbol` (a var's root), as the forms run so
@@ -104,19 +109,9 @@ impl<'ctx> Loader<'ctx> {
         Some(unsafe { *(address as *const *mut clorus_runtime::value::Value) })
     }
 
-    /// Flush, then call `symbol` (such as the program's entry point, or a
-    /// library's initializer) with `call`.
-    pub fn run<F: Copy, R>(
-        &mut self,
-        codegen: &mut CodeGen<'ctx>,
-        symbol: &str,
-        call: impl FnOnce(F) -> R,
-    ) -> Result<R, String> {
-        self.flush(codegen)?;
-        self.call(symbol, call)
-    }
-
-    fn call<F: Copy, R>(&self, symbol: &str, call: impl FnOnce(F) -> R) -> Result<R, String> {
+    /// The compiled function `symbol`, as `F`, which the caller chooses to
+    /// match the signature it was compiled with.
+    pub fn function<F: Copy>(&self, symbol: &str) -> Result<F, String> {
         let address = self
             .engine
             .get_function_address(symbol)
@@ -124,8 +119,7 @@ impl<'ctx> Loader<'ctx> {
         assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<usize>());
         // SAFETY: `symbol` was compiled with the signature `F` names; the
         // caller chooses `F` to match what it compiled.
-        let function: F = unsafe { std::mem::transmute_copy(&address) };
-        Ok(call(function))
+        Ok(unsafe { std::mem::transmute_copy(&address) })
     }
 
     fn add_pending(&mut self, codegen: &mut CodeGen<'ctx>) -> Result<(), String> {
@@ -176,6 +170,30 @@ impl<'ctx> Loader<'ctx> {
             Err(format!("JIT: no definition for external function(s): {}", unresolved.join(", ")))
         }
     }
+}
+
+/// A top-level form, compiled: called, it returns the form's value.
+pub type Form = unsafe extern "C" fn() -> *mut u8;
+
+/// Run `forms` in order. Returns what the last evaluates to (nil when there
+/// is none); an exception nothing caught ends the run, as in Clojure.
+pub fn run_forms(forms: &[Form]) -> Result<Owned, String> {
+    Owned::new(run_forms_raw(forms)).into_result()
+}
+
+/// Run `forms` in order: what the last evaluates to (nil when there is
+/// none), or the exception one raised, which ends the run; owned.
+pub fn run_forms_raw(forms: &[Form]) -> *mut Value {
+    let mut result: *mut Value = std::ptr::null_mut();
+    for form in forms {
+        clorus_runtime::value::clorus_release(result);
+        // SAFETY: each is a compiled top-level form, which takes nothing.
+        result = unsafe { form() } as *mut Value;
+        if clorus_runtime::value::clorus_is_exception(result) {
+            break;
+        }
+    }
+    result
 }
 
 /// A value compiled code returned, which this holds a reference to and

@@ -3143,6 +3143,21 @@
     (assoc opts :readers *data-readers* :default *default-data-reader-fn*)
     s)))
 
+(defn eval
+  "Evaluates form, data as read-string reads it: compiles it in the
+  namespace *ns* names, and runs it. Needs the compiler, which a program
+  run by `clorus run` and the REPL have, on the thread that loads the
+  program; a program built ahead of time has none."
+  [form]
+  (__clorus_eval form))
+
+(defn load-string
+  "Reads and evaluates every form of the string s in order, as loading a
+  file does; returns what the last evaluates to. Needs the compiler, as
+  eval does."
+  [s]
+  (__clorus_load_string s))
+
 (defn rand
   "A random double in [0, n), n defaulting to 1."
   ([] (__clorus_rand))

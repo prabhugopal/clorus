@@ -15,7 +15,7 @@ use clorus::program::Program;
 
 /// Run the REPL on `program`, each input first rewritten by the adaptive
 /// wrapper (which runs operations that would block the REPL apart from it).
-pub fn run(program: &mut Program, config: AdaptiveConfig) -> Result<(), String> {
+pub fn run(program: &Program, config: AdaptiveConfig) -> Result<(), String> {
     let wrapper = AdaptiveWrapper::new(config.clone());
     let transform = |input: &str| {
         let (expr, adapted) = wrapper.transform_expr(input);

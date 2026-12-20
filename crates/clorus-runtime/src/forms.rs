@@ -190,7 +190,7 @@ pub fn from_value(value: *mut Value) -> Result<Form, String> {
             }
             other => {
                 return Err(format!(
-                    "a macro returned a {} value, which is not code",
+                    "a {} value is not code",
                     crate::value::tag_name(other)
                 ))
             }

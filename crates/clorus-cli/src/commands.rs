@@ -165,10 +165,9 @@ pub fn check() -> Result<(), String> {
     let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, false)?;
     let clip_packages = crate::pack::load_clip_dependencies(&manifest)?;
     let context = inkwell::context::Context::create();
-    let mut session = crate::session::Session::start(&context, Some(&manifest), &clip_packages, Some(&rust_ffi), false)?;
+    let session = crate::session::Session::start(&context, Some(&manifest), &clip_packages, Some(&rust_ffi), false)?;
     session.program.load_file(entry_path)?;
-    let clorus::program::Program { codegen, loader, .. } = &mut session.program;
-    loader.flush(codegen)?;
+    session.program.flush()?;
 
     print_finished(&format!("checking {}", manifest.package.name), started);
 
@@ -303,13 +302,10 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     // Load the program as Clojure compiles a namespace: in a JIT session, so
     // its macros run and its top-level forms take effect.
     let session_context = inkwell::context::Context::create();
-    let mut session = crate::session::Session::start(&session_context, Some(&manifest), &clip_packages, Some(&rust_ffi), debug)?;
+    let session = crate::session::Session::start(&session_context, Some(&manifest), &clip_packages, Some(&rust_ffi), debug)?;
     let entry_namespace = session.program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
-    {
-        let clorus::program::Program { codegen, loader, .. } = &mut session.program;
-        loader.flush(codegen)?;
-    }
+    session.program.flush()?;
     let forms = session.program.forms();
     if debug {
         println!("   [DEBUG] Total expressions to compile: {}", forms.len());
@@ -814,17 +810,20 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     println!();
 
     let context = inkwell::context::Context::create();
-    let mut session = crate::session::Session::start(&context, Some(&manifest), &clip_packages, Some(&rust_ffi), debug)?;
-    let program = &mut session.program;
+    let session = crate::session::Session::start(&context, Some(&manifest), &clip_packages, Some(&rust_ffi), debug)?;
+    let program = &session.program;
     let entry_namespace = program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
 
-    let clorus::program::Program { codegen, loader, .. } = program;
-    let mut result = loader.flush(codegen)?;
+    let mut result = program.flush()?;
 
     // -main is looked up in the entry file's namespace.
-    codegen.set_namespace(clorus_codegen::namespace_context::NamespaceContext::new(&entry_namespace));
-    if codegen.emit_entry_point()? {
+    let has_main = {
+        let mut codegen = program.codegen.borrow_mut();
+        codegen.set_namespace(clorus_codegen::namespace_context::NamespaceContext::new(&entry_namespace));
+        codegen.emit_entry_point()?
+    };
+    if has_main {
         if debug {
             println!("   [DEBUG] Found -main function, calling with {} args", extra_args.len());
         }
@@ -841,7 +840,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
             args_vec
         };
         type EntryFunc = unsafe extern "C" fn(*mut u8) -> *mut u8;
-        let returned = loader.run(codegen, clorus_codegen::CodeGen::ENTRY_POINT, |entry: EntryFunc| unsafe {
+        let returned = program.run(clorus_codegen::CodeGen::ENTRY_POINT, |entry: EntryFunc| unsafe {
             entry(args_vec as *mut u8)
         })?;
         result = clorus::load::Owned::new(returned as *mut clorus_runtime::value::Value).into_result()?;
@@ -865,7 +864,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
 /// CLORUS_REPL_NO_AUTO_LOAD is set) its entry namespace loaded and current,
 /// as `lein repl` starts in the main namespace. The REPL runs on the main
 /// thread, so code it runs can open GUI windows on macOS.
-fn with_repl_session(run: impl FnOnce(&mut clorus::program::Program) -> Result<(), String>) -> Result<(), String> {
+fn with_repl_session(run: impl FnOnce(&clorus::program::Program) -> Result<(), String>) -> Result<(), String> {
     let manifest = Manifest::find_in_current_dir().ok();
     let (clip_packages, rust_ffi) = match &manifest {
         Some(manifest) => (
@@ -875,14 +874,13 @@ fn with_repl_session(run: impl FnOnce(&mut clorus::program::Program) -> Result<(
         None => (Vec::new(), None),
     };
     let context = inkwell::context::Context::create();
-    let mut session =
+    let session =
         crate::session::Session::start(&context, manifest.as_ref(), &clip_packages, rust_ffi.as_ref(), false)?;
     let auto_load = std::env::var("CLORUS_REPL_NO_AUTO_LOAD").map_or(true, |v| matches!(v.as_str(), "" | "0" | "false"));
     if let Some(entry) = manifest.as_ref().and_then(|m| m.build.entry.clone()).filter(|_| auto_load) {
-        let program = &mut session.program;
+        let program = &session.program;
         let loaded = program.load_file(Path::new(&entry)).and_then(|namespace| {
-            let clorus::program::Program { codegen, loader, .. } = &mut *program;
-            loader.flush(codegen)?;
+            program.flush()?;
             Ok(namespace)
         });
         match loaded {
@@ -890,7 +888,7 @@ fn with_repl_session(run: impl FnOnce(&mut clorus::program::Program) -> Result<(
             Err(e) => eprintln!("Error loading {entry}: {e}"),
         }
     }
-    run(&mut session.program)
+    run(&session.program)
 }
 
 pub fn repl() -> Result<(), String> {

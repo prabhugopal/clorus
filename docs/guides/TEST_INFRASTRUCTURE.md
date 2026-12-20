@@ -44,6 +44,15 @@ line, and passes when compilation fails with that text:
 ; EXPECT_COMPILE_ERROR: Unquote (~) can only be used inside syntax-quote
 ```
 
+A test whose behavior differs by engine names the engines it runs on, and
+the suite runs it only there; another file covers the other engine. `eval`
+is the case: the JIT engine has the compiler, a program built ahead of time
+does not.
+
+```clojure
+;; ENGINES: jit
+```
+
 Expected values come from JVM Clojure wherever behavior is Clojure's: run the
 same expressions with `clojure -M file.clj` and copy the results. Tests named
 `test-*-clojure.clr` are written this way, and say so in their header.

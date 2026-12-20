@@ -30,7 +30,7 @@ pub type Transform<'a> = &'a dyn Fn(&str) -> String;
 
 /// Run the REPL on `program` until `:quit` or the end of input: with line
 /// editing, history and completion on a terminal, else reading stdin.
-pub fn run(program: &mut Program, config: &ReplConfig, transform: Option<Transform>) -> Result<(), String> {
+pub fn run(program: &Program, config: &ReplConfig, transform: Option<Transform>) -> Result<(), String> {
     if io::stdin().is_terminal() {
         if !config.no_banner {
             println!("Clorus {} REPL", env!("CARGO_PKG_VERSION"));
@@ -61,7 +61,7 @@ fn classify(input: &str) -> Input {
 
 /// Evaluate `input`, printing each form's value readably, or the error that
 /// stopped it.
-fn eval(program: &mut Program, input: &str, transform: Option<Transform>) {
+fn eval(program: &Program, input: &str, transform: Option<Transform>) {
     let input = match transform {
         Some(transform) => transform(input),
         None => input.to_string(),
@@ -73,7 +73,7 @@ fn eval(program: &mut Program, input: &str, transform: Option<Transform>) {
     let _ = io::stdout().flush();
 }
 
-fn run_interactive(program: &mut Program, config: &ReplConfig, transform: Option<Transform>) -> Result<(), String> {
+fn run_interactive(program: &Program, config: &ReplConfig, transform: Option<Transform>) -> Result<(), String> {
     let mut editor = Editor::<ReplHelper, DefaultHistory>::new().map_err(|e| e.to_string())?;
     editor.set_helper(Some(ReplHelper { names: program.var_names(), hinter: HistoryHinter::new() }));
     let history = config.history_file.clone().unwrap_or_else(default_history_file);
@@ -120,7 +120,7 @@ fn run_interactive(program: &mut Program, config: &ReplConfig, transform: Option
     Ok(())
 }
 
-fn run_piped(program: &mut Program, transform: Option<Transform>) {
+fn run_piped(program: &Program, transform: Option<Transform>) {
     let mut input = String::new();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };

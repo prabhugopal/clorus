@@ -39,10 +39,13 @@ pub enum Kind {
     /// Text the reader can't read (Clojure's reader throws a plain
     /// RuntimeException).
     Read,
+    /// Code `eval` or `load-string` can't compile (Clojure's
+    /// CompilerException, a RuntimeException).
+    Compile,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 13] = [
         Kind::Cast,
         Kind::Nil,
         Kind::Arithmetic,
@@ -55,6 +58,7 @@ impl Kind {
         Kind::Io,
         Kind::Assertion,
         Kind::Read,
+        Kind::Compile,
     ];
 
     /// The kind's name, as `ex-kind` returns it (a keyword without `:`).
@@ -72,6 +76,7 @@ impl Kind {
             Kind::Io => "io",
             Kind::Assertion => "assertion",
             Kind::Read => "read",
+            Kind::Compile => "compile",
         }
     }
 
@@ -108,6 +113,40 @@ pub fn raise_with(kind: Kind, message: &str, data: *mut Value) -> *mut Value {
     let exception = Value::exception(payload);
     clorus_release(payload);
     exception
+}
+
+/// An error of kind `kind` caused by `exception` (taken), which says
+/// what it says: as Clojure's loader wraps what a loaded form throws, so
+/// `ex-cause` is what was thrown.
+pub fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
+    let cause = crate::value::clorus_exception_payload(exception);
+    let message = {
+        let is_map = !is_nil(cause) && unsafe { (*cause).tag() } == ValueTag::HashMap;
+        let text = is_map.then(|| {
+            let key = Value::keyword("message");
+            let message = crate::map::clorus_map_get(cause, key);
+            clorus_release(key);
+            let text = (!is_nil(message) && unsafe { (*message).tag() } == ValueTag::String)
+                .then(|| unsafe { (*message).as_string().to_string() });
+            clorus_release(message);
+            text
+        });
+        text.flatten().unwrap_or_else(|| format!("threw {}", described(cause)))
+    };
+    if !cause.is_null() {
+        unsafe { (*cause).header().retain() };
+    }
+    clorus_release(exception);
+    let payload = error_data(&[
+        ("type", Value::keyword("clorus/exception")),
+        ("kind", Value::keyword(kind.name())),
+        ("message", Value::string(&message)),
+        ("data", Value::nil()),
+        ("cause", cause),
+    ]);
+    let wrapped = Value::exception(payload);
+    clorus_release(payload);
+    wrapped
 }
 
 /// `(__clorus_error kind message)`: an error of the kind named by the
@@ -310,6 +349,7 @@ const CLASSES: &[(&str, Catches)] = &[
     ("AssertionError", Catches::Kinds(&[Kind::Assertion])),
     ("IllegalAccessError", Catches::Kinds(&[Kind::IllegalAccess])),
     ("ReaderException", Catches::Kinds(&[Kind::Read])),
+    ("CompilerException", Catches::Kinds(&[Kind::Compile])),
 ];
 
 /// The number the compiled code passes to `clorus_catches` for a `catch`
@@ -354,6 +394,15 @@ enum Thrown {
     ExInfo,
     /// Any other value, thrown as it is.
     Value,
+}
+
+/// The kind of error `exception` (an exception value, borrowed) is, if
+/// it is one the runtime raised.
+pub fn kind_of(exception: *mut Value) -> Option<Kind> {
+    match thrown_kind(crate::value::clorus_exception_payload(exception)) {
+        Thrown::Error(kind) => Some(kind),
+        _ => None,
+    }
 }
 
 fn thrown_kind(payload: *mut Value) -> Thrown {

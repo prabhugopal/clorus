@@ -157,6 +157,10 @@ impl FileNamespace {
     }
 
     /// Refer `symbol` from `namespace`, as `:refer :all` does for each var.
+    pub fn add_alias(&self, alias: &str, namespace: &str) {
+        self.state.borrow_mut().aliases.insert(alias.to_string(), namespace.to_string());
+    }
+
     pub fn refer(&self, symbol: &str, namespace: &str) {
         self.state.borrow_mut().refers.insert(symbol.to_string(), namespace.to_string());
     }

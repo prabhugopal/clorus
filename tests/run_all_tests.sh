@@ -111,6 +111,16 @@ run_one() {
     invoke_clorus "$1" "$2" /dev/null
 }
 
+# The engines a test file says it runs on (";; ENGINES: jit"), else all.
+# A file whose behaviour differs by engine says so: eval needs the
+# compiler, which the JIT engine has and a program built ahead of time
+# does not, so the two are tested by separate files.
+test_engines() {
+    local engines
+    engines=$(rg "^;+\\s*ENGINES:\\s*(.+)$" "$1" -r '$1' | head -n 1)
+    echo "${engines:-$CLORUS_TEST_ENGINES}"
+}
+
 expected_compile_error() {
     local test_file=$1
     rg "^;\\s*EXPECT_COMPILE_ERROR:\\s*(.+)$" "$test_file" -r '$1' | head -n 1
@@ -201,7 +211,10 @@ run_category() {
     jobs_file=$(mktemp "/tmp/clorus-test-jobs.XXXXXX")
     local index=0 test_file mode
     for test_file in "${test_files[@]}"; do
+        local engines
+        engines=" $(test_engines "$test_file") "
         for mode in $CLORUS_TEST_ENGINES; do
+            [[ "$engines" == *" $mode "* ]] || continue
             printf "%s\t%s\t%s\n" "$index" "$mode" "$test_file" >> "$jobs_file"
             labels+=("$(basename "$(dirname "$test_file")")/$(basename "$test_file" .clr) [$mode]")
             index=$((index + 1))

@@ -28,6 +28,43 @@ use crate::stdlib_cache;
 /// The namespace the startup stdlib loads into, and core vars live in.
 const CORE_NAMESPACE: &str = "clojure.core";
 
+/// The source `eval` and `load-string` compile from, as errors name it
+/// (Clojure's name for it).
+const EVAL_SOURCE: &str = "NO_SOURCE_PATH";
+
+/// Whether a compiled form is one of the program's forms, those a build
+/// compiles ahead of time.
+#[derive(Clone, Copy, PartialEq)]
+enum Record {
+    Yes,
+    No,
+}
+
+thread_local! {
+    /// The program whose compiled code this thread is running, if any: the
+    /// one `eval` compiles with.
+    static RUNNING: std::cell::Cell<*const ()> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// The evaluator `eval` uses (see `clorus_runtime::eval`): this thread's
+/// running program, which compiled the code calling it.
+fn evaluate(input: clorus_runtime::eval::Input) -> *mut Value {
+    let running = RUNNING.with(|running| running.get());
+    if running.is_null() {
+        return clorus_runtime::error::raise(
+            clorus_runtime::error::Kind::Unsupported,
+            "eval runs only on the thread that loads the program, not in a future or another thread",
+        );
+    }
+    // SAFETY: `running` is set (by `Program::running`) only while the
+    // program it points to runs compiled code on this thread, and unset
+    // when that returns; the code calling eval is part of that, so the
+    // program is alive. Its lifetime parameter is erased: it is used only
+    // within this call, within the program's lifetime.
+    let program = unsafe { &*(running as *const Program<'static>) };
+    program.evaluate(input)
+}
+
 /// The namespace a REPL starts in, and a file without an `ns` form loads
 /// into, as Clojure's `*ns*` starts as `user`.
 const USER_NAMESPACE: &str = "user";
@@ -44,29 +81,34 @@ pub struct LoadedForm {
 }
 
 /// A program being loaded into a JIT session.
+///
+/// Its state is in cells, borrowed only while a step of compiling uses it,
+/// never while compiled code runs: code that runs (a top-level form, a
+/// macro, `-main`) may compile more through the program, as `eval` does,
+/// and so may find any of it borrowed only by a mistake, which panics.
 pub struct Program<'ctx> {
-    pub codegen: CodeGen<'ctx>,
-    pub loader: Loader<'ctx>,
+    pub codegen: RefCell<CodeGen<'ctx>>,
+    loader: RefCell<Loader<'ctx>>,
     /// Macros defined so far, by qualified name (`ns/name`).
-    macros: HashSet<String>,
+    macros: RefCell<HashSet<String>>,
     vars: Rc<RefCell<Vars>>,
-    loaded: HashSet<String>,
-    loading: Vec<String>,
+    loaded: RefCell<HashSet<String>>,
+    loading: RefCell<Vec<String>>,
     project_root: PathBuf,
     source_dirs: Vec<String>,
     /// Where an error the program found itself (not the compiler) in the
     /// form being loaded is, for `locate`.
-    error_place: Option<ErrorPlace>,
+    error_place: RefCell<Option<ErrorPlace>>,
     /// The file whose forms are being compiled, as errors show it.
-    codegen_source_file: String,
+    codegen_source_file: RefCell<String>,
     /// Namespace prefixes of packages that are already compiled.
     precompiled: HashSet<String>,
-    forms: Vec<LoadedForm>,
+    forms: RefCell<Vec<LoadedForm>>,
     /// Where REPL input is read and evaluated, kept from one input to the
     /// next; made by the first `eval`.
-    repl: Option<ReplScope>,
+    repl: RefCell<Option<ReplScope>>,
     /// The namespace `*ns*` names when the code loaded so far has run.
-    runtime_namespace: Option<String>,
+    runtime_namespace: RefCell<Option<String>>,
 }
 
 /// The namespace REPL input is in: the reader's view of it (aliases,
@@ -98,20 +140,20 @@ impl<'ctx> Program<'ctx> {
         let loader = Loader::new(&mut codegen)?;
         let vars = Vars { intrinsics: CodeGen::intrinsic_names().collect(), ..Vars::default() };
         Ok(Program {
-            codegen,
-            loader,
-            macros: HashSet::new(),
+            codegen: RefCell::new(codegen),
+            loader: RefCell::new(loader),
+            macros: RefCell::default(),
             vars: Rc::new(RefCell::new(vars)),
-            loaded: HashSet::new(),
-            loading: Vec::new(),
+            loaded: RefCell::default(),
+            loading: RefCell::default(),
             project_root,
             source_dirs,
-            error_place: None,
-            codegen_source_file: String::new(),
+            error_place: RefCell::default(),
+            codegen_source_file: RefCell::default(),
             precompiled,
-            forms: Vec::new(),
-            repl: None,
-            runtime_namespace: None,
+            forms: RefCell::default(),
+            repl: RefCell::default(),
+            runtime_namespace: RefCell::default(),
         })
     }
 
@@ -119,20 +161,23 @@ impl<'ctx> Program<'ctx> {
     /// turn, in the namespace the REPL is in (`user` at first, as `ns` and
     /// `in-ns` leave it), and `each` gets its value. Stops at the first form
     /// that fails to compile or throws.
-    pub fn eval(&mut self, source: &str, mut each: impl FnMut(&Owned)) -> Result<(), String> {
+    pub fn eval(&self, source: &str, mut each: impl FnMut(&Owned)) -> Result<(), String> {
         let mut lexer = Lexer::new(source);
         let tokens = lexer.tokenize().map_err(|e| {
             let (line, column) = lexer.location();
             diagnostic::reading(&format!("REPL:{line}:{column}"), Some(source), &e, line)
         })?;
-        let scope = self.repl.get_or_insert_with(|| ReplScope {
-            file: Rc::new(FileNamespace::new(USER_NAMESPACE)),
-            namespace: NamespaceContext::new(USER_NAMESPACE),
-        });
-        let file = scope.file.clone();
-        self.codegen.set_namespace(scope.namespace.clone());
-        self.codegen.set_source_file("REPL");
-        self.codegen_source_file = "REPL".to_string();
+        let (file, namespace) = {
+            let mut repl = self.repl.borrow_mut();
+            let scope = repl.get_or_insert_with(|| ReplScope {
+                file: Rc::new(FileNamespace::new(USER_NAMESPACE)),
+                namespace: NamespaceContext::new(USER_NAMESPACE),
+            });
+            (scope.file.clone(), scope.namespace.clone())
+        };
+        self.codegen.borrow_mut().set_namespace(namespace);
+        self.codegen.borrow_mut().set_source_file("REPL");
+        *self.codegen_source_file.borrow_mut() = "REPL".to_string();
         let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
         let mut reader = Reader::new(tokens, &resolver);
         let result = loop {
@@ -149,8 +194,8 @@ impl<'ctx> Program<'ctx> {
                 Err(e) => break Err(e),
             }
         };
-        let namespace = self.codegen.get_namespace().clone();
-        if let Some(scope) = self.repl.as_mut() {
+        let namespace = self.codegen.borrow().get_namespace().clone();
+        if let Some(scope) = self.repl.borrow_mut().as_mut() {
             scope.namespace = namespace;
         }
         result
@@ -161,46 +206,154 @@ impl<'ctx> Program<'ctx> {
     /// it began to load and the aliases it read are all forgotten, so the
     /// session goes on as before it. (A form that compiled and then threw
     /// has run, as in Clojure: what it did stays done.)
-    fn eval_form(&mut self, form: &Form, at: &str, source: &str, file: &Rc<FileNamespace>) -> Result<Owned, String> {
+    fn eval_form(&self, form: &Form, at: &str, source: &str, file: &Rc<FileNamespace>) -> Result<Owned, String> {
         // Run what is pending first, so the form compiles into a module of
         // its own that a rollback can discard.
-        self.loader.flush(&mut self.codegen)?;
-        let checkpoint = self.codegen.checkpoint()?;
+        self.flush()?;
+        file.observe(form);
+        self.undoable(file, || self.load_form(Path::new("REPL"), at, form, file))
+            .map_err(|e| self.locate(e, at, Some(source)).message())?;
+        self.flush()
+    }
+
+    /// Compile with `compile`; if it fails, forget all it did: its code,
+    /// the vars and macros it would define, the namespaces it began to load
+    /// and the aliases `file` read, so the program goes on as before it.
+    /// Nothing may be pending (compiled and not run) when it starts.
+    fn undoable(&self, file: &FileNamespace, compile: impl FnOnce() -> Result<(), LoadError>) -> Result<(), LoadError> {
+        let checkpoint = self.codegen.borrow_mut().checkpoint()?;
         let file_before = FileNamespace::clone(file);
         let vars_before = self.vars.borrow().clone();
-        let (macros_before, loaded_before, forms_before) = (self.macros.clone(), self.loaded.clone(), self.forms.len());
-        let runtime_namespace_before = self.runtime_namespace.clone();
+        let macros_before = self.macros.borrow().clone();
+        let loaded_before = self.loaded.borrow().clone();
+        let forms_before = self.forms.borrow().len();
+        let runtime_namespace_before = self.runtime_namespace.borrow().clone();
+        let loading_before = self.loading.borrow().len();
+        let compiled = compile();
+        if compiled.is_err() {
+            self.codegen.borrow_mut().rollback(checkpoint);
+            self.loader.borrow_mut().discard_pending();
+            file.restore(&file_before);
+            *self.vars.borrow_mut() = vars_before;
+            *self.macros.borrow_mut() = macros_before;
+            *self.loaded.borrow_mut() = loaded_before;
+            self.forms.borrow_mut().truncate(forms_before);
+            *self.runtime_namespace.borrow_mut() = runtime_namespace_before;
+            self.loading.borrow_mut().truncate(loading_before);
+        }
+        compiled
+    }
 
-        file.observe(form);
-        match self.load_form(Path::new("REPL"), at, form, file) {
-            Ok(()) => self.loader.flush(&mut self.codegen),
-            Err(e) => {
-                let e = self.locate(e, at, Some(source)).message();
-                self.codegen.rollback(checkpoint);
-                self.loader.discard_pending();
-                file.restore(&file_before);
-                *self.vars.borrow_mut() = vars_before;
-                self.macros = macros_before;
-                self.loaded = loaded_before;
-                self.forms.truncate(forms_before);
-                self.runtime_namespace = runtime_namespace_before;
-                self.loading.clear();
-                Err(e)
+    /// `eval` and `load-string`: compile `input` in the namespace `*ns*`
+    /// names, as it maps names now, and run it. Returns its value or the
+    /// exception it raised, raw, for the compiled code that called `eval`;
+    /// a form that does not compile raises a `:compile` error and leaves
+    /// nothing behind. What it compiles is not one of the program's forms:
+    /// a build does not compile it ahead of time.
+    fn evaluate(&self, input: clorus_runtime::eval::Input) -> *mut Value {
+        use clorus_runtime::error::{raise, Kind};
+        let runtime = clorus_runtime::namespace::current();
+        let mut namespace = NamespaceContext::new(&runtime.name);
+        let file = Rc::new(FileNamespace::new(&runtime.name));
+        for (alias, target) in runtime.aliases() {
+            file.add_alias(&alias, &target);
+            namespace.aliases.insert(alias, target);
+        }
+        for (name, target, var) in runtime.refers() {
+            file.refer(&name, &target);
+            let _ = namespace.register_import(name, target, var);
+        }
+
+        // The compiler's state is that of the code calling eval: compiling
+        // here keeps it, as it was, for when that code goes on compiling.
+        let saved_namespace = self.codegen.borrow().get_namespace().clone();
+        let saved_file = std::mem::replace(&mut *self.codegen_source_file.borrow_mut(), EVAL_SOURCE.to_string());
+        let saved_place = self.error_place.borrow_mut().take();
+        let saved_runtime = self.runtime_namespace.borrow_mut().replace(runtime.name.clone());
+        self.codegen.borrow_mut().set_namespace(namespace);
+        self.codegen.borrow_mut().set_source_file(EVAL_SOURCE);
+
+        let path = Path::new(EVAL_SOURCE);
+        let eval_one = |form: &Form, at: &str| -> *mut Value {
+            file.observe(form);
+            let compiled = self.undoable(&file, || self.compile_form(path, at, form, &file, Record::No));
+            if let Err(e) = compiled {
+                let message = match e {
+                    LoadError::Here(message) => message,
+                    located => located.message(),
+                };
+                self.codegen.borrow_mut().take_error_place();
+                return raise(Kind::Compile, &message);
+            }
+            match self.take_pending() {
+                Ok(forms) => self.running(|| crate::load::run_forms_raw(&forms)),
+                Err(e) => raise(Kind::Compile, &e),
+            }
+        };
+        let result = match input {
+            clorus_runtime::eval::Input::Form(value) => match forms::from_value(value) {
+                Ok(form) => eval_one(&form, EVAL_SOURCE),
+                Err(e) => raise(Kind::Compile, &e),
+            },
+            clorus_runtime::eval::Input::Source(source) => self.evaluate_source(source, &file, eval_one),
+        };
+
+        self.codegen.borrow_mut().set_namespace(saved_namespace);
+        self.codegen.borrow_mut().set_source_file(&saved_file);
+        *self.codegen_source_file.borrow_mut() = saved_file;
+        *self.error_place.borrow_mut() = saved_place;
+        *self.runtime_namespace.borrow_mut() = saved_runtime;
+        result
+    }
+
+    /// Every form of `source`, read as `file` maps names when it is read
+    /// and evaluated by `eval_one`, in order: what the last evaluates to
+    /// (nil when there is none), or the first exception.
+    fn evaluate_source(&self, source: &str, file: &Rc<FileNamespace>, eval_one: impl Fn(&Form, &str) -> *mut Value) -> *mut Value {
+        use clorus_runtime::error::{raise, Kind};
+        let mut lexer = Lexer::new(source);
+        let tokens = match lexer.tokenize() {
+            Ok(tokens) => tokens,
+            Err(e) => return raise(Kind::Read, &e),
+        };
+        let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
+        let mut reader = Reader::new(tokens, &resolver);
+        let mut result = Value::nil();
+        loop {
+            let form = match reader.read_top() {
+                Ok(Some(form)) => form,
+                Ok(None) => return result,
+                Err(e) => {
+                    clorus_release(result);
+                    return raise(Kind::Read, &e);
+                }
+            };
+            let at = location(EVAL_SOURCE, reader.form_start());
+            clorus_release(result);
+            result = eval_one(&form, &at);
+            if clorus_runtime::value::clorus_is_exception(result) {
+                // As Clojure's loader: what a form throws is wrapped in a
+                // compiler error, whose cause it is (eval leaves it as is).
+                return if clorus_runtime::error::kind_of(result) == Some(Kind::Compile) {
+                    result
+                } else {
+                    clorus_runtime::error::wrapping(Kind::Compile, result)
+                };
             }
         }
     }
 
     /// The namespace REPL input is evaluated in.
     pub fn repl_namespace(&self) -> String {
-        self.repl.as_ref().map(|scope| scope.file.namespace()).unwrap_or_else(|| USER_NAMESPACE.to_string())
+        self.repl.borrow().as_ref().map(|scope| scope.file.namespace()).unwrap_or_else(|| USER_NAMESPACE.to_string())
     }
 
     /// An error the top-level form at `form_at` (in `source`, or its file)
     /// raised, as a diagnostic: placed where the compiler found it, with
     /// the name likely meant when it is about a misspelt one.
-    fn locate(&mut self, error: LoadError, form_at: &str, source: Option<&str>) -> LoadError {
-        let found = self.codegen.take_error_place();
-        let place = self.error_place.take().or(found);
+    fn locate(&self, error: LoadError, form_at: &str, source: Option<&str>) -> LoadError {
+        let found = self.codegen.borrow_mut().take_error_place();
+        let place = self.error_place.borrow_mut().take().or(found);
         match error {
             LoadError::Here(message) => {
                 let subject = place.as_ref().and_then(|p| p.subject.as_ref());
@@ -221,7 +374,8 @@ impl<'ctx> Program<'ctx> {
         }
         let locals = subject.unresolved_among.as_ref()?;
         let vars = self.vars.borrow();
-        let namespace = self.codegen.get_namespace();
+        let codegen = self.codegen.borrow();
+        let namespace = codegen.get_namespace();
         let public = |ns: &str| -> Vec<String> {
             vars.by_namespace
                 .get(ns)
@@ -255,8 +409,8 @@ impl<'ctx> Program<'ctx> {
 
     /// Start the REPL in `namespace` (a loaded program's), as if by
     /// `(ns namespace)`.
-    pub fn enter_namespace(&mut self, namespace: &str) {
-        self.repl = Some(ReplScope {
+    pub fn enter_namespace(&self, namespace: &str) {
+        *self.repl.borrow_mut() = Some(ReplScope {
             file: Rc::new(FileNamespace::new(namespace)),
             namespace: NamespaceContext::new(namespace),
         });
@@ -273,7 +427,7 @@ impl<'ctx> Program<'ctx> {
             .flatten()
             .cloned()
             .chain(vars.intrinsics.iter().map(|name| name.to_string()))
-            .chain(self.macros.iter().filter_map(|name| name.rsplit_once('/').map(|(_, short)| short.to_string())))
+            .chain(self.macros.borrow().iter().filter_map(|name| name.rsplit_once('/').map(|(_, short)| short.to_string())))
             .collect();
         names.sort();
         names.dedup();
@@ -284,7 +438,7 @@ impl<'ctx> Program<'ctx> {
     /// gives is cached (see `stdlib_cache`): a later run with the same
     /// sources and the same compiler compiles the forms it recorded instead
     /// of reading and expanding the sources again.
-    pub fn load_stdlib(&mut self) -> Result<(), String> {
+    pub fn load_stdlib(&self) -> Result<(), String> {
         let mut sources = Vec::new();
         for relative in crate::toolchain::STARTUP_STDLIB {
             let path = crate::toolchain::stdlib_file(relative)?;
@@ -296,10 +450,10 @@ impl<'ctx> Program<'ctx> {
             return self.load_cached_stdlib(stdlib);
         }
 
-        let first = self.forms.len();
+        let first = self.forms.borrow().len();
         for (relative, (path, _)) in crate::toolchain::STARTUP_STDLIB.iter().zip(&sources) {
             self.load_path(path, Some(CORE_NAMESPACE)).map_err(LoadError::message)?;
-            self.loaded.insert(crate::toolchain::namespace_of_stdlib_file(relative));
+            self.loaded.borrow_mut().insert(crate::toolchain::namespace_of_stdlib_file(relative));
         }
         if let Some((dir, key)) = &cache {
             // A cache that cannot be written leaves every run to load the
@@ -311,7 +465,7 @@ impl<'ctx> Program<'ctx> {
 
     /// What loading the standard library gave, its forms from `first` on.
     fn loaded_stdlib(&self, first: usize) -> stdlib_cache::LoadedStdlib {
-        let forms = &self.forms[first..];
+        let forms = &self.forms.borrow_mut()[first..];
         let mut files: Vec<(PathBuf, String)> = Vec::new();
         for form in forms {
             if files.iter().all(|(path, _)| *path != form.origin) {
@@ -330,60 +484,61 @@ impl<'ctx> Program<'ctx> {
                     expr: form.expr.clone(),
                 })
                 .collect(),
-            macros: self.macros.clone(),
+            macros: self.macros.borrow().clone(),
             vars: vars.by_namespace.clone(),
             private: vars.private.clone(),
-            loaded: self.loaded.clone(),
-            runtime_namespace: self.runtime_namespace.clone(),
+            loaded: self.loaded.borrow().clone(),
+            runtime_namespace: self.runtime_namespace.borrow().clone(),
             files,
         }
     }
 
     /// Load the standard library from what a run before recorded: each
     /// form compiled in the namespace it was compiled in then.
-    fn load_cached_stdlib(&mut self, stdlib: stdlib_cache::LoadedStdlib) -> Result<(), String> {
-        let saved = self.codegen.get_namespace().clone();
+    fn load_cached_stdlib(&self, stdlib: stdlib_cache::LoadedStdlib) -> Result<(), String> {
+        let saved = self.codegen.borrow().get_namespace().clone();
         for form in stdlib.forms {
-            self.codegen.set_namespace(form.namespace.clone());
-            self.codegen.set_source_file(crate::diagnostic::file_of(&form.location));
-            if let Err(e) = self.loader.load(&mut self.codegen, &form.expr) {
-                self.codegen.set_namespace(saved);
+            self.codegen.borrow_mut().set_namespace(form.namespace.clone());
+            self.codegen.borrow_mut().set_source_file(crate::diagnostic::file_of(&form.location));
+            let loaded = self.loader.borrow_mut().load(&mut self.codegen.borrow_mut(), &form.expr);
+            if let Err(e) = loaded {
+                self.codegen.borrow_mut().set_namespace(saved);
                 let e = self.locate(LoadError::Here(e), &form.location, None).message();
                 return Err(e);
             }
-            self.forms.push(LoadedForm {
+            self.forms.borrow_mut().push(LoadedForm {
                 origin: form.origin,
                 location: form.location,
                 namespace: form.namespace,
                 expr: form.expr,
             });
         }
-        self.codegen.set_namespace(saved);
-        self.macros.extend(stdlib.macros);
+        self.codegen.borrow_mut().set_namespace(saved);
+        self.macros.borrow_mut().extend(stdlib.macros);
         let mut vars = self.vars.borrow_mut();
         for (namespace, names) in stdlib.vars {
             vars.by_namespace.entry(namespace).or_default().extend(names);
         }
         vars.private.extend(stdlib.private);
         drop(vars);
-        self.loaded.extend(stdlib.loaded);
-        self.runtime_namespace = stdlib.runtime_namespace;
+        self.loaded.borrow_mut().extend(stdlib.loaded);
+        *self.runtime_namespace.borrow_mut() = stdlib.runtime_namespace;
         Ok(())
     }
 
     /// Load a program's file, after the namespaces it requires. Returns the
     /// namespace the file is in.
-    pub fn load_file(&mut self, path: &Path) -> Result<String, String> {
+    pub fn load_file(&self, path: &Path) -> Result<String, String> {
         let namespace = self.load_path(path, None).map_err(LoadError::message)?;
         // As in Clojure, the program runs (`-main`) in `user`.
-        self.set_runtime_namespace(path, USER_NAMESPACE)?;
+        self.set_runtime_namespace(path, USER_NAMESPACE, Record::Yes)?;
         Ok(namespace)
     }
 
     /// Make `*ns*` name `namespace` when the code loaded so far has run, as
     /// Clojure's loading sets it to the namespace each form is read in.
-    fn set_runtime_namespace(&mut self, path: &Path, namespace: &str) -> Result<(), String> {
-        if self.runtime_namespace.as_deref() == Some(namespace) {
+    fn set_runtime_namespace(&self, path: &Path, namespace: &str, record: Record) -> Result<(), String> {
+        if self.runtime_namespace.borrow().as_deref() == Some(namespace) {
             return Ok(());
         }
         let expr = Expr::Call {
@@ -391,30 +546,68 @@ impl<'ctx> Program<'ctx> {
             args: vec![Expr::String(namespace.to_string())],
             pos: Pos::NONE,
         };
-        let saved = self.codegen.get_namespace().clone();
-        self.codegen.set_namespace(NamespaceContext::new(CORE_NAMESPACE));
-        let loaded = self.loader.load(&mut self.codegen, &expr);
-        let compiled_in = self.codegen.get_namespace().clone();
-        self.codegen.set_namespace(saved);
+        let saved = self.codegen.borrow().get_namespace().clone();
+        self.codegen.borrow_mut().set_namespace(NamespaceContext::new(CORE_NAMESPACE));
+        let loaded = self.loader.borrow_mut().load(&mut self.codegen.borrow_mut(), &expr);
+        let compiled_in = self.codegen.borrow().get_namespace().clone();
+        self.codegen.borrow_mut().set_namespace(saved);
         loaded?;
-        self.forms.push(LoadedForm {
-            origin: path.to_path_buf(),
-            location: path.display().to_string(),
-            namespace: compiled_in,
-            expr,
-        });
-        self.runtime_namespace = Some(namespace.to_string());
+        if record == Record::Yes {
+            self.forms.borrow_mut().push(LoadedForm {
+                origin: path.to_path_buf(),
+                location: path.display().to_string(),
+                namespace: compiled_in,
+                expr,
+            });
+        }
+        *self.runtime_namespace.borrow_mut() = Some(namespace.to_string());
         Ok(())
     }
 
     /// The forms loaded so far, in load order.
-    pub fn forms(&self) -> &[LoadedForm] {
-        &self.forms
+    pub fn forms(&self) -> std::cell::Ref<'_, Vec<LoadedForm>> {
+        self.forms.borrow()
+    }
+
+    /// Run the forms compiled since the last flush, in order, with nothing
+    /// of the program borrowed (see `Program`). Returns what the last one
+    /// evaluates to; an exception nothing caught ends the run, as in Clojure.
+    pub fn flush(&self) -> Result<Owned, String> {
+        let forms = self.take_pending()?;
+        self.running(|| crate::load::run_forms(&forms))
+    }
+
+    fn take_pending(&self) -> Result<Vec<crate::load::Form>, String> {
+        let mut codegen = self.codegen.borrow_mut();
+        self.loader.borrow_mut().take_pending(&mut codegen)
+    }
+
+    /// Run `code`, which runs compiled code, as this thread's running
+    /// program: code it runs can `eval` through it.
+    fn running<R>(&self, code: impl FnOnce() -> R) -> R {
+        clorus_runtime::eval::install(evaluate);
+        struct Restore(*const ());
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                RUNNING.with(|running| running.set(self.0));
+            }
+        }
+        let _restore = Restore(RUNNING.with(|running| running.replace(self as *const Program as *const ())));
+        code()
+    }
+
+    /// Flush, then call the compiled function `symbol` (the entry point, a
+    /// package's initializer) with `call`, choosing `F` to match its
+    /// signature.
+    pub fn run<F: Copy, R>(&self, symbol: &str, call: impl FnOnce(F) -> R) -> Result<R, String> {
+        self.flush()?;
+        let function = self.loader.borrow().function::<F>(symbol)?;
+        Ok(self.running(|| call(function)))
     }
 
     /// Load `path`. With `namespace`, its forms load into that namespace
     /// whatever its `ns` form says. Returns the namespace the file ends in.
-    fn load_path(&mut self, path: &Path, namespace: Option<&str>) -> Result<String, LoadError> {
+    fn load_path(&self, path: &Path, namespace: Option<&str>) -> Result<String, LoadError> {
         let shown = self.shown_path(path);
         let source = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {shown}: {e}"))?;
         let mut lexer = Lexer::new(&source);
@@ -423,11 +616,11 @@ impl<'ctx> Program<'ctx> {
             LoadError::At(diagnostic::reading(&format!("{shown}:{line}:{column}"), Some(&source), &e, line))
         })?;
 
-        let saved = self.codegen.get_namespace().clone();
-        let saved_file = std::mem::replace(&mut self.codegen_source_file, shown.clone());
-        self.codegen.set_source_file(&shown);
+        let saved = self.codegen.borrow().get_namespace().clone();
+        let saved_file = std::mem::replace(&mut *self.codegen_source_file.borrow_mut(), shown.clone());
+        self.codegen.borrow_mut().set_source_file(&shown);
         let initial = namespace.unwrap_or(USER_NAMESPACE);
-        self.codegen.set_namespace(NamespaceContext::new(initial));
+        self.codegen.borrow_mut().set_namespace(NamespaceContext::new(initial));
         let file = Rc::new(FileNamespace::new(initial));
         let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
         let mut reader = Reader::new(tokens, &resolver);
@@ -451,23 +644,25 @@ impl<'ctx> Program<'ctx> {
                 break Err(self.locate(e, &at, Some(&source)));
             }
         };
-        self.codegen.set_namespace(saved);
-        self.codegen.set_source_file(&saved_file);
-        self.codegen_source_file = saved_file;
+        self.codegen.borrow_mut().set_namespace(saved);
+        self.codegen.borrow_mut().set_source_file(&saved_file);
+        *self.codegen_source_file.borrow_mut() = saved_file;
         result
     }
 
-    fn load_form(&mut self, path: &Path, at: &str, form: &Form, file: &FileNamespace) -> Result<(), LoadError> {
-        let mut host = MacroHost {
-            codegen: &mut self.codegen,
-            loader: &mut self.loader,
-            macros: &self.macros,
-            file,
-        };
+    fn load_form(&self, path: &Path, at: &str, form: &Form, file: &FileNamespace) -> Result<(), LoadError> {
+        self.compile_form(path, at, form, file, Record::Yes)
+    }
+
+    /// Compile `form`, adding it to the forms that run at the next flush,
+    /// and, as `record` says, to the program's forms (those a build
+    /// compiles ahead of time).
+    fn compile_form(&self, path: &Path, at: &str, form: &Form, file: &FileNamespace, record: Record) -> Result<(), LoadError> {
+        let mut host = MacroHost { program: self, file };
         let expanded = macroexpand::expand_all(form, &mut host)?;
         let (expanded, defined_macro) = defmacro_as_function(expanded, &file.namespace());
         if let Err((message, place)) = self.check_private_access(&expanded, Pos::NONE, file) {
-            self.error_place = Some(place);
+            *self.error_place.borrow_mut() = Some(place);
             return Err(LoadError::Here(message));
         }
 
@@ -483,25 +678,28 @@ impl<'ctx> Program<'ctx> {
             // A namespace an `ns` form makes is loaded, as Clojure's `ns`
             // adds it to *loaded-libs*: requiring it does not look for a file.
             if let Expr::Ns { name, .. } = &expr {
-                self.loaded.insert(name.clone());
+                self.loaded.borrow_mut().insert(name.clone());
             }
             let expr = clorus_syntax::destructure::lower(expr);
             if let Some((name, private)) = defined_name(&expr) {
-                let namespace = self.codegen.get_namespace().current.clone();
+                let namespace = self.codegen.borrow().get_namespace().current.clone();
                 let mut vars = self.vars.borrow_mut();
                 if private {
                     vars.private.insert(format!("{namespace}/{name}"));
                 }
                 vars.by_namespace.entry(namespace).or_default().insert(name);
             }
-            let current = self.codegen.get_namespace().current.clone();
-            self.set_runtime_namespace(path, &current)?;
-            let namespace = self.codegen.get_namespace().clone();
-            self.loader.load(&mut self.codegen, &expr)?;
-            self.forms.push(LoadedForm { origin: path.to_path_buf(), location: at.to_string(), namespace, expr });
+            let current = self.codegen.borrow().get_namespace().current.clone();
+            self.set_runtime_namespace(path, &current, record)?;
+            let namespace = self.codegen.borrow().get_namespace().clone();
+            let loaded = self.loader.borrow_mut().load(&mut self.codegen.borrow_mut(), &expr);
+            loaded?;
+            if record == Record::Yes {
+                self.forms.borrow_mut().push(LoadedForm { origin: path.to_path_buf(), location: at.to_string(), namespace, expr });
+            }
         }
         if let Some(name) = defined_macro {
-            self.macros.insert(name);
+            self.macros.borrow_mut().insert(name);
         }
         Ok(())
     }
@@ -590,17 +788,17 @@ impl<'ctx> Program<'ctx> {
 
     /// Load the namespace `namespace`, unless it is loaded, being loaded, or
     /// provided already compiled.
-    fn require(&mut self, namespace: &str) -> Result<(), LoadError> {
-        if self.loaded.contains(namespace)
-            || self.loading.iter().any(|n| n == namespace)
+    fn require(&self, namespace: &str) -> Result<(), LoadError> {
+        if self.loaded.borrow().contains(namespace)
+            || self.loading.borrow().iter().any(|n| n == namespace)
             || self.precompiled.iter().any(|prefix| namespace.starts_with(prefix.as_str()))
         {
             return Ok(());
         }
         let path = crate::toolchain::resolve_namespace(namespace, &self.project_root, &self.source_dirs)?;
-        self.loading.push(namespace.to_string());
+        self.loading.borrow_mut().push(namespace.to_string());
         let result = self.load_path(&path, None);
-        self.loading.pop();
+        self.loading.borrow_mut().pop();
         let loaded_as = result?;
         if loaded_as != namespace {
             eprintln!(
@@ -608,16 +806,14 @@ impl<'ctx> Program<'ctx> {
                 path.display()
             );
         }
-        self.loaded.insert(namespace.to_string());
+        self.loaded.borrow_mut().insert(namespace.to_string());
         Ok(())
     }
 }
 
 /// Runs macros for the expander: each is a function loaded into the session.
 struct MacroHost<'a, 'ctx> {
-    codegen: &'a mut CodeGen<'ctx>,
-    loader: &'a mut Loader<'ctx>,
-    macros: &'a HashSet<String>,
+    program: &'a Program<'ctx>,
     file: &'a FileNamespace,
 }
 
@@ -638,17 +834,17 @@ impl Macros for MacroHost<'_, '_> {
                 candidates
             }
         };
-        candidates.into_iter().find(|name| self.macros.contains(name))
+        let macros = self.program.macros.borrow();
+        candidates.into_iter().find(|name| macros.contains(name))
     }
 
     fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: Option<&[String]>) -> Result<Form, String> {
         // The macro, and what it uses, run before it can.
-        self.loader.flush(self.codegen)?;
+        self.program.flush()?;
         let (namespace, short) = name.rsplit_once('/').expect("macro names are qualified");
-        let function = self
-            .codegen
-            .var_symbol(namespace, short)
-            .and_then(|symbol| self.loader.global_value(&symbol))
+        let symbol = self.program.codegen.borrow().var_symbol(namespace, short);
+        let function = symbol
+            .and_then(|symbol| self.program.loader.borrow().global_value(&symbol))
             .filter(|f| !f.is_null())
             .ok_or_else(|| format!("macro {name} is not defined yet"))?;
 
@@ -660,7 +856,9 @@ impl Macros for MacroHost<'_, '_> {
         };
         let values: Vec<*mut Value> =
             [form, &env].into_iter().chain(args).map(forms::to_value).collect();
-        let result = clorus_runtime::function::clorus_function_call(function, values.as_ptr(), values.len() as i32);
+        let result = self
+            .program
+            .running(|| clorus_runtime::function::clorus_function_call(function, values.as_ptr(), values.len() as i32));
         values.into_iter().for_each(|v| clorus_release(v));
 
         let expansion = if clorus_runtime::value::clorus_is_exception(result) {
