@@ -46,6 +46,11 @@
   (check "quoted let" '(let [a 1] a) (list 'let '[a 1] 'a))
   (check "nested quote" '(quote x) ''x)
   (check "deref in quoted data" '(a (clojure.core/deref b)) '(a @b))
-  (check "macroexpand-1" '(if x 2 1) (macroexpand-1 '(unless x 1 2)))
+  ;; macroexpand resolves the macro in *ns*, which is user while -main
+  ;; runs, as in Clojure: this namespace's macro expands with it bound here.
+  (check "macroexpand-1" '(if x 2 1)
+         (binding [*ns* (the-ns 'tests.language.test-macros-clojure)]
+           (macroexpand-1 '(unless x 1 2))))
+  (check "macroexpand-1 in user" '(unless x 1 2) (macroexpand-1 '(unless x 1 2)))
   (check "macroexpand of a non-macro" '(+ 1 2) (macroexpand '(+ 1 2)))
   :PASS)

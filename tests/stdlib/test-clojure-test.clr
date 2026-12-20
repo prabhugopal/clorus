@@ -1,0 +1,118 @@
+;; clojure.test, as Clojure 1.12 has it: this file defines sample tests,
+;; runs them with run-tests and checks the summary and each report. It
+;; runs unchanged on Clojure; the expected reports are Clojure's output.
+;; Clojure runs a namespace's tests in no set order (Clorus runs them in
+;; the order they are defined), so reports are compared as sorted lists,
+;; and the file a report names is left out (Clojure names only the file).
+(ns tests.stdlib.test-clojure-test
+  (:require [clojure.test :as t :refer [deftest deftest- is are testing use-fixtures
+                                        with-test set-test successful? run-tests]]
+            [clojure.string :as str]))
+
+(def log (atom []))
+(use-fixtures :once (fn [f] (swap! log conj :once-before) (f) (swap! log conj :once-after)))
+(use-fixtures :each (fn [f] (swap! log conj :each) (f)))
+
+(deftest passing
+  (is (= 1 1))
+  (is (true? true) "with a message")
+  (testing "nested context"
+    (is (= [1 2] (conj [1] 2)))))
+
+(deftest failing
+  (testing "outer"
+    (testing "inner"
+      (is (= 1 2) "one is two")))
+  (is (nil? 5)))
+
+(deftest thrown
+  (is (thrown? ArithmeticException (/ 1 0)))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"bo+m" (throw (ex-info "boom" {}))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"other" (throw (ex-info "boom" {}))))
+  (is (thrown? ArithmeticException (+ 1 1))))
+
+(deftest with-are
+  (are [x y] (= x (inc y))
+    2 1
+    3 2
+    5 3))
+
+(deftest plain-is
+  (is (even? 3))
+  (is false)
+  (is (let [n 4] (even? n))))
+
+(deftest- private-test
+  (is (= :private :private)))
+
+(defn doubled [x] (* 2 x))
+(set-test doubled (is (= 4 (doubled 2))))
+
+(with-test
+  (defn tripled [x] (* 3 x))
+  (is (= 9 (tripled 3))))
+
+(defn file-free
+  "Report text with the file a FAIL or ERROR line names left out."
+  [text]
+  (str/replace text #"\(([^()]*):(\d+)\)$" "(FILE:$2)"))
+
+(defn report-blocks [text]
+  (->> (str/split text #"\n\n")
+       (map str/trim)
+       (remove str/blank?)
+       (map #(str/join "\n" (map file-free (str/split-lines %))))))
+
+(def expected-reports
+  ["FAIL in (failing) (FILE:25)\nouter inner\none is two\nexpected: (= 1 2)\n  actual: (not (= 1 2))"
+   "FAIL in (failing) (FILE:26)\nexpected: (nil? 5)\n  actual: (not (nil? 5))"
+   "FAIL in (plain-is) (FILE:41)\nexpected: (even? 3)\n  actual: (not (even? 3))"
+   "FAIL in (plain-is) (FILE:42)\nexpected: false\n  actual: false"
+   "FAIL in (thrown) (FILE:32)\nexpected: (thrown? ArithmeticException (+ 1 1))\n  actual: nil"
+   "FAIL in (with-are) (FILE:35)\nexpected: (= 5 (inc 3))\n  actual: (not (= 5 4))"
+   "Ran 8 tests containing 18 assertions.\n7 failures, 0 errors."
+   "Testing tests.stdlib.test-clojure-test"])
+
+(defn check [label expected actual]
+  (when-not (= expected actual)
+    (println "FAIL" label "\n  expected:" (pr-str expected) "\n  actual:  " (pr-str actual))
+    (throw (ex-info (str "check failed: " label) {}))))
+
+(defn -main []
+  (let [summary (atom nil)
+        out (with-out-str
+              (binding [t/*test-out* *out*]
+                (reset! summary (run-tests 'tests.stdlib.test-clojure-test))))
+        blocks (report-blocks out)
+        ;; The failing thrown-with-msg? report holds the exception, which
+        ;; each prints its own way.
+        thrown-with-msg (filter #(str/includes? % "#\"other\"") blocks)]
+    (check "summary" {:test 8, :pass 11, :fail 7, :error 0, :type :summary} @summary)
+    (check "successful?" false (successful? @summary))
+    (check "summary order" [:test :pass :fail :error :type] (keys @summary))
+    (check "thrown-with-msg? report" 1 (count thrown-with-msg))
+    (check "thrown-with-msg? line" "FAIL in (thrown) (FILE:31)"
+           (first (str/split-lines (first thrown-with-msg))))
+    (check "reports" (sort expected-reports)
+           (sort (remove #(str/includes? % "#\"other\"") blocks)))
+    (check "fixtures" (vec (concat [:once-before] (repeat 8 :each) [:once-after])) @log)
+    (check "is returns the value" 3 (binding [t/*report-counters* nil] (is (+ 1 2))))
+    (check "successful? of a clean run" true (successful? {:test 1 :pass 1 :fail 0 :error 0}))
+    (check "an error is reported"
+           {:test 1, :pass 0, :fail 0, :error 1}
+           (let [counters (ref t/*initial-report-counters*)]
+             (with-out-str
+               (binding [t/*test-out* *out*
+                         t/*report-counters* counters]
+                 (t/test-var (with-meta [] {}))
+                 (t/inc-report-counter :test)
+                 (t/do-report {:type :error :message nil :expected nil :actual (ex-info "x" {})})))
+             @counters))
+    (check "are needs whole groups" "The number of args doesn't match are's argv."
+           (try (macroexpand '(clojure.test/are [x y] (= x y) 1 2 3)) :no-error
+                ;; Clojure wraps what a macro throws in a CompilerException.
+                (catch Exception e (ex-message (or (ex-cause e) e)))))
+    (check "*load-tests* false defines no test" nil
+           (binding [t/*load-tests* false]
+             (macroexpand '(clojure.test/deftest not-loaded (clojure.test/is false)))))
+    (println "PASS clojure.test")))

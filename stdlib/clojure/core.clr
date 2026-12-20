@@ -2935,6 +2935,11 @@
 
 (def ^:dynamic *ns* (__clorus_create_ns "user"))
 
+(def ^:dynamic *file*
+  "The file being loaded, as errors show it, while it loads; else
+  NO_SOURCE_PATH, as in Clojure."
+  "NO_SOURCE_PATH")
+
 (defn find-ns
   "The namespace named by the symbol, or nil."
   [sym]
@@ -3010,6 +3015,29 @@
   "Whether x is a var."
   [x]
   (__clorus_var_q x))
+
+(declare var?)
+
+(defn macroexpand-1
+  "form, expanded once if it is a call of a macro (its head names a macro
+  in *ns*); else form itself."
+  [form]
+  (if (seq? form)
+    (let [op (first form)
+          v (when (symbol? op) (resolve op))]
+      (if (and (var? v) (:macro (meta v)))
+        (apply @v form nil (rest form))
+        form))
+    form))
+
+(defn macroexpand
+  "form, expanded until it is not a call of a macro: only form itself, not
+  the forms in it."
+  [form]
+  (let [expanded (macroexpand-1 form)]
+    (if (identical? expanded form)
+      form
+      (recur expanded))))
 
 ;; ============================================================================
 ;; Numbers: coercion, predicates, parsing, random numbers, format

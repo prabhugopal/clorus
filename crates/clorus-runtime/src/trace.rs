@@ -121,6 +121,17 @@ pub fn frames(payload: *mut Value) -> Vec<Frame> {
     raw.iter().map(RawFrame::frame).collect()
 }
 
+/// `(__clorus_exception_report e)`: the report of `e`, an exception as
+/// `catch` binds it (borrowed), as a string: as an uncaught one is shown.
+/// clojure.test shows errors in tests with it.
+#[no_mangle]
+pub extern "C" fn clorus_exception_report(caught: *mut Value) -> *mut Value {
+    let exception = Value::exception(caught);
+    let text = report(exception);
+    clorus_release(exception);
+    Value::string(&text)
+}
+
 /// The report of `exception`, which nothing caught: its message at the
 /// place in the program it came from, the source there, its data and
 /// causes, and the functions it passed through. Frames in the standard

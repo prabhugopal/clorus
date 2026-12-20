@@ -120,7 +120,6 @@ impl Expander<'_> {
         };
         let expanded = match head.as_str() {
             "quote" | "ns" | "require" | "import" | "defprotocol" | "definterface" => items,
-            "macroexpand" | "macroexpand-1" => self.macroexpand_call(&head, items)?,
             "fn" | "fn*" => self.function(&items, 1, locals)?,
             "defn" | "defn-" | "defmacro" => self.function(&items, 2, locals)?,
             "defmethod" => {
@@ -153,27 +152,6 @@ impl Expander<'_> {
             _ => self.all(&items, locals)?,
         };
         Ok(Form::List(expanded, pos))
-    }
-
-    /// `(macroexpand '(m ...))` and `(macroexpand-1 '(m ...))`: the
-    /// expansion, as quoted data, made at compile time. `macroexpand-1`
-    /// expands one step; `macroexpand` until the form calls no macro. A
-    /// form that calls none is its own expansion.
-    fn macroexpand_call(&mut self, head: &str, items: Vec<Form>) -> Result<Vec<Form>, String> {
-        let quote = |form: Form| Form::List(vec![Form::Symbol("quote".into()), form], Pos::NONE);
-        let mut expansion = match items.get(1).map(strip_meta) {
-            Some(Form::List(quoted, ..)) if items.len() == 2 && quoted.len() == 2 && quoted[0] == Form::Symbol("quote".into()) => {
-                quoted[1].clone()
-            }
-            _ => return Err(format!("{head} takes one quoted form, as (macroexpand '(when x y))")),
-        };
-        while let Some(next) = self.once(&expansion, &Locals::default())? {
-            expansion = next;
-            if head == "macroexpand-1" {
-                break;
-            }
-        }
-        Ok(vec![Form::Symbol("identity".into()), quote(expansion)])
     }
 
     /// A function form: `(fn name? [params] body...)` or with arities
@@ -366,15 +344,6 @@ mod tests {
                 _ => Form::List(vec![s("do"), args[0].clone(), args[0].clone()], Pos::NONE),
             })
         }
-    }
-
-    #[test]
-    fn macroexpand_expands_a_quoted_form_at_compile_time() {
-        // One step.
-        assert_eq!(expanded("(macroexpand-1 '(unless a (twice b)))"), "(identity (quote (if a nil (twice b))))");
-        // Until the form calls no macro; only the outer form, as Clojure's.
-        assert_eq!(expanded("(macroexpand '(twice (unless a b)))"), "(identity (quote (do (unless a b) (unless a b))))");
-        assert_eq!(expanded("(macroexpand '(f x))"), "(identity (quote (f x)))");
     }
 
     fn expanded(source: &str) -> String {

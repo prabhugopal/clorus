@@ -152,6 +152,7 @@ fn pattern_or_data(form: &Expr) -> Option<String> {
         Expr::Long(n) => n.to_string(),
         Expr::Double(d) => d.to_string(),
         Expr::String(s) => format!("{s:?}"),
+        Expr::Regex(s) => format!("#\"{s}\""),
         Expr::Keyword(k) => format!(":{k}"),
         Expr::Symbol(s) => s.clone(),
         Expr::Nil => "nil".to_string(),
@@ -357,6 +358,7 @@ pub fn lower(expr: Expr) -> Expr {
         Expr::Long(_)
         | Expr::Double(_)
         | Expr::String(_)
+        | Expr::Regex(_)
         | Expr::Char(_)
         | Expr::Symbol(_)
         | Expr::Keyword(_)

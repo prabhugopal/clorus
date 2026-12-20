@@ -360,6 +360,21 @@ pub extern "C" fn clorus_set_ns(name: *mut Value) -> *mut Value {
     }
 }
 
+/// Make `file` (a string) what `*file*` names: the root of
+/// `clojure.core/*file*`, once it is defined, as the loader sets it while
+/// a file loads. Returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_set_file(file: *mut Value) -> *mut Value {
+    unsafe {
+        if !file.is_null() && (*file).tag() == ValueTag::String {
+            if let Some(var) = find_var("clojure.core/*file*") {
+                (*(*var).as_var()).set_root(file);
+            }
+        }
+        Value::nil()
+    }
+}
+
 /// Record that namespace `ns` (a name) aliases `alias` to `target`.
 #[no_mangle]
 pub extern "C" fn clorus_ns_add_alias(ns: *mut Value, alias: *mut Value, target: *mut Value) -> *mut Value {

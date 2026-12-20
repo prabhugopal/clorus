@@ -91,6 +91,26 @@ pub struct Var {
     /// root is replaced or it is dynamic, from then on calls go through
     /// the var and see its current value, as Clojure's do.
     direct: AtomicPtr<*mut Value>,
+
+    /// Where it is defined, as `def` records it: `:line`, `:column` and
+    /// `:file` of its metadata, kept as they are and made entries only when
+    /// the metadata is asked for.
+    place: Mutex<Option<Place>>,
+}
+
+/// Where a var is defined.
+#[derive(Clone)]
+struct Place {
+    line: i64,
+    column: i64,
+    file: Arc<str>,
+}
+
+/// `file`, shared: the vars of one file share its name.
+fn interned_file(file: &str) -> Arc<str> {
+    static FILES: std::sync::OnceLock<Mutex<HashMap<String, Arc<str>>>> = std::sync::OnceLock::new();
+    let mut files = FILES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    files.entry(file.to_string()).or_insert_with(|| Arc::from(file)).clone()
 }
 
 impl Var {
@@ -106,6 +126,7 @@ impl Var {
             bindings: AtomicUsize::new(0),
             altering: Mutex::new(()),
             direct: AtomicPtr::new(std::ptr::null_mut()),
+            place: Mutex::new(None),
         }
     }
 
@@ -263,12 +284,18 @@ pub extern "C" fn clorus_var_new(name_ptr: *mut Value, root_value: *mut Value) -
 /// A var already in the slot is the same var, its root and metadata
 /// replaced, as Clojure's def does on redefinition. Borrows `value` and
 /// `meta`; returns the var (owned), what `def` evaluates to.
+///
+/// `line`, `column` and `file` (null, or a C string) are where it is
+/// defined, for its metadata; a line of 0 is no place.
 #[no_mangle]
 pub extern "C" fn clorus_define_var(
     slot: *mut *mut Value,
     name: *const std::os::raw::c_char,
     value: *mut Value,
     meta: *mut Value,
+    line: i64,
+    column: i64,
+    file: *const std::os::raw::c_char,
 ) -> *mut Value {
     unsafe {
         let existing = *slot;
@@ -286,6 +313,12 @@ pub extern "C" fn clorus_define_var(
         let var = &*(*var_value).as_var();
         var.set_root(value);
         var.replace_meta_from_map(meta);
+        let place = (line > 0 && !file.is_null()).then(|| Place {
+            line,
+            column,
+            file: interned_file(&std::ffi::CStr::from_ptr(file).to_string_lossy()),
+        });
+        *var.place.lock().unwrap_or_else(|e| e.into_inner()) = place;
         // Interned in its namespace, for resolve, ns-publics and the rest.
         crate::namespace::intern(&var.name, var_value);
         crate::value::clorus_retain(var_value);
@@ -481,6 +514,11 @@ pub extern "C" fn clorus_var_meta(var_ptr: *mut Var) -> *mut Value {
         let mut entries = vec![("name", Value::symbol(name))];
         if let Some(namespace) = namespace {
             entries.push(("ns", Value::symbol(namespace)));
+        }
+        if let Some(place) = var.place.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            entries.push(("line", Value::long(place.line)));
+            entries.push(("column", Value::long(place.column)));
+            entries.push(("file", Value::string(&place.file)));
         }
         for (key, value) in entries {
             let key = Value::keyword(key);

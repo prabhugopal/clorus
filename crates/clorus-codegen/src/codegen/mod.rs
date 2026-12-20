@@ -630,6 +630,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_read_string", "clorus_read_string", 2),
         ("__clorus_read_edn", "clorus_read_edn", 2),
         ("__clorus_eval", "clorus_eval", 1),
+        ("__clorus_exception_report", "clorus_exception_report", 1),
         ("__clorus_load_string", "clorus_load_string", 1),
         ("__clorus_parse_double", "clorus_parse_double", 1),
         ("__clorus_class_name", "clorus_class_name", 1),
@@ -647,6 +648,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_ns_resolve", "clorus_ns_resolve", 2),
         ("__clorus_find_var", "clorus_find_var", 1),
         ("__clorus_set_ns", "clorus_set_ns", 1),
+        ("__clorus_set_file", "clorus_set_file", 1),
         ("__clorus_ns_add_alias", "clorus_ns_add_alias", 3),
         ("__clorus_ns_add_refer", "clorus_ns_add_refer", 3),
         ("__clorus_ns_refer_all", "clorus_ns_refer_all", 2),
@@ -2092,6 +2094,13 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
 
+            // As Clojure's reader: the pattern, compiled where it is read.
+            Expr::Regex(pattern) => self.compile_expr(&Expr::Call {
+                func: "re-pattern".to_string(),
+                args: vec![Expr::String(pattern.clone())],
+                pos: Pos::NONE,
+            }),
+
             Expr::String(s) => {
                 // String literals now work! Box them into Value*
                 let c_str = self.builder.build_global_string_ptr(s, "str").unwrap();
@@ -3012,22 +3021,10 @@ impl<'ctx> CodeGen<'ctx> {
                     || self.functions.contains_key(&function_to_lookup)
                     || self.functions.contains_key(func);
                 if !has_static_target {
-                    let resolved_name = if Self::is_qualified_name(func) {
-                        let parts: Vec<&str> = func.split('/').collect();
-                        if parts.len() == 2 {
-                            let namespace_or_alias = parts[0];
-                            let var_name = parts[1];
-                            let resolved_namespace = self
-                                .namespace
-                                .aliases
-                                .get(namespace_or_alias)
-                                .map(|s| s.as_str())
-                                .unwrap_or(namespace_or_alias);
-                            Self::mangle_symbol(&resolved_namespace, &var_name)
-                        } else {
-                            func.clone()
-                        }
-                    } else { Self::mangle_symbol(&self.namespace.current, &func) };
+                    // The var it names, as any symbol resolves: an alias, a
+                    // referred name (a multimethod or other value a library
+                    // defines), or core.
+                    let resolved_name = self.global_name(func);
 
                     if let Some(global_ptr) = self
                         .globals
@@ -3040,23 +3037,17 @@ impl<'ctx> CodeGen<'ctx> {
                             .build_load(i8_ptr_type, global_ptr, "load_global_func_var")
                             .unwrap()
                             .into_pointer_value();
-                        let deref_fn = self
+                        // Called through the var, as Clojure calls it: it is
+                        // read when called, and a wrong number of arguments
+                        // names it. Held (retained) for the call.
+                        let retain_fn = self
                             .module
-                            .get_function("clorus_deref_var_value")
-                            .ok_or("clorus_deref_var_value not declared")?;
-                        let func_val = self
-                            .builder
-                            .build_call(deref_fn, &[raw_func_val.into()], "deref_global_func_var")
-                            .unwrap()
-                            .try_as_basic_value()
-                            .left()
-                            .unwrap()
-                            .into_pointer_value();
-
-                        // The deref retains the callee.
+                            .get_function("clorus_retain")
+                            .ok_or("clorus_retain not declared")?;
+                        self.builder.build_call(retain_fn, &[raw_func_val.into()], "retain_called_var").unwrap();
                         let mark = self.temporaries.len();
-                        self.hold_temporary(func_val);
-                        return self.compile_function_value_call(mark, func_val, args, "global_dynamic_call");
+                        self.hold_temporary(raw_func_val);
+                        return self.compile_function_value_call(mark, raw_func_val, args, "global_dynamic_call");
                     }
                 }
 
@@ -3431,9 +3422,22 @@ impl<'ctx> CodeGen<'ctx> {
         let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
         let global = self.global_slot(&mangled_name);
         let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-        let meta = match metadata {
-            Some(entries) if !entries.is_empty() => Some(self.compile_expr(&Expr::Map(entries.clone()))?),
-            _ => None,
+        // Where it is defined goes to the var as it is, not as a map built
+        // at every def: the var makes it entries of its metadata when that
+        // is asked for (see clorus_define_var).
+        let (place, rest) = split_place(metadata.as_deref().unwrap_or_default());
+        let meta = match rest.is_empty() {
+            false => Some(self.compile_expr(&Expr::Map(rest))?),
+            true => None,
+        };
+        let i64_type = self.context.i64_type();
+        let (line, column, file) = match place {
+            Some((line, column, file)) => (
+                i64_type.const_int(line as u64, true),
+                i64_type.const_int(column as u64, true),
+                self.builder.build_global_string_ptr(&file, "var_file").unwrap().as_pointer_value(),
+            ),
+            None => (i64_type.const_zero(), i64_type.const_zero(), value_ptr_type.const_null()),
         };
         let qualified = format!("{}/{}", self.namespace.current, name);
         let name_str = self.builder.build_global_string_ptr(&qualified, "var_name").unwrap();
@@ -3450,6 +3454,9 @@ impl<'ctx> CodeGen<'ctx> {
                     name_str.as_pointer_value().into(),
                     value.into(),
                     meta.unwrap_or(value_ptr_type.const_null()).into(),
+                    line.into(),
+                    column.into(),
+                    file.into(),
                 ],
                 "var",
             )
@@ -3655,4 +3662,24 @@ pub struct ErrorSubject {
     pub unresolved_among: Option<Vec<String>>,
     /// A suggestion the compiler already knows, shown as `help:`.
     pub help: Option<String>,
+}
+
+/// A def's metadata as where it is defined (`:line`, `:column` and `:file`,
+/// all given as constants), and the rest of it.
+fn split_place(entries: &[(Expr, Expr)]) -> (Option<(i64, i64, String)>, Vec<(Expr, Expr)>) {
+    let constant = |key: &str| {
+        entries.iter().find_map(|(k, v)| match (k, v) {
+            (Expr::Keyword(k), value) if k == key => Some(value),
+            _ => None,
+        })
+    };
+    let place = match (constant("line"), constant("column"), constant("file")) {
+        (Some(Expr::Long(line)), Some(Expr::Long(column)), Some(Expr::String(file))) => {
+            Some((*line, *column, file.clone()))
+        }
+        _ => None,
+    };
+    let is_place_key = |k: &Expr| matches!(k, Expr::Keyword(k) if place.is_some() && matches!(k.as_str(), "line" | "column" | "file"));
+    let rest = entries.iter().filter(|(k, _)| !is_place_key(k)).cloned().collect();
+    (place, rest)
 }

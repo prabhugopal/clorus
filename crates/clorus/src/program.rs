@@ -109,6 +109,8 @@ pub struct Program<'ctx> {
     repl: RefCell<Option<ReplScope>>,
     /// The namespace `*ns*` names when the code loaded so far has run.
     runtime_namespace: RefCell<Option<String>>,
+    /// What `*file*` names when the code loaded so far has run.
+    runtime_file: RefCell<Option<String>>,
 }
 
 /// The namespace REPL input is in: the reader's view of it (aliases,
@@ -154,6 +156,7 @@ impl<'ctx> Program<'ctx> {
             forms: RefCell::default(),
             repl: RefCell::default(),
             runtime_namespace: RefCell::default(),
+            runtime_file: RefCell::default(),
         })
     }
 
@@ -530,8 +533,10 @@ impl<'ctx> Program<'ctx> {
     /// namespace the file is in.
     pub fn load_file(&self, path: &Path) -> Result<String, String> {
         let namespace = self.load_path(path, None).map_err(LoadError::message)?;
-        // As in Clojure, the program runs (`-main`) in `user`.
+        // As in Clojure, the program runs (`-main`) in `user`, and `*file*`
+        // names a file only while it loads.
         self.set_runtime_namespace(path, USER_NAMESPACE, Record::Yes)?;
+        self.set_runtime_file(path, EVAL_SOURCE)?;
         Ok(namespace)
     }
 
@@ -541,9 +546,30 @@ impl<'ctx> Program<'ctx> {
         if self.runtime_namespace.borrow().as_deref() == Some(namespace) {
             return Ok(());
         }
+        self.load_core_call(path, "__clorus_set_ns", namespace, record)?;
+        *self.runtime_namespace.borrow_mut() = Some(namespace.to_string());
+        Ok(())
+    }
+
+    /// Set `*file*` to `shown` (the file being loaded, as errors show it)
+    /// where the code loaded so far has run, as Clojure binds it while it
+    /// loads a file: macros that run while it loads see it too.
+    fn set_runtime_file(&self, path: &Path, shown: &str) -> Result<(), String> {
+        if self.runtime_file.borrow().as_deref() == Some(shown) {
+            return Ok(());
+        }
+        self.load_core_call(path, "__clorus_set_file", shown, Record::Yes)?;
+        *self.runtime_file.borrow_mut() = Some(shown.to_string());
+        Ok(())
+    }
+
+    /// Load `(function argument)`, a call of a core function on a string,
+    /// as one of `path`'s forms (one of the program's forms, as `record`
+    /// says).
+    fn load_core_call(&self, path: &Path, function: &str, argument: &str, record: Record) -> Result<(), String> {
         let expr = Expr::Call {
-            func: "__clorus_set_ns".to_string(),
-            args: vec![Expr::String(namespace.to_string())],
+            func: function.to_string(),
+            args: vec![Expr::String(argument.to_string())],
             pos: Pos::NONE,
         };
         let saved = self.codegen.borrow().get_namespace().clone();
@@ -560,8 +586,45 @@ impl<'ctx> Program<'ctx> {
                 expr,
             });
         }
-        *self.runtime_namespace.borrow_mut() = Some(namespace.to_string());
         Ok(())
+    }
+
+    /// As Clojure's `def`: the var a top-level form defines has the place
+    /// it is defined in its metadata, `:line`, `:column` and `:file` (the
+    /// file as errors show it; `NO_SOURCE_PATH` for the REPL and `eval`),
+    /// unless the form gives them itself.
+    ///
+    /// Defs in a top-level `do` (as macros such as `deftest` expand to) are
+    /// top-level too, as Clojure compiles a top-level `do` form by form.
+    fn add_position_metadata(&self, expr: &mut Expr, pos: Pos) {
+        let metadata = match expr {
+            Expr::Def { metadata, .. } | Expr::Defn { metadata, .. } | Expr::DefnMulti { metadata, .. } => metadata,
+            Expr::Do { exprs } => {
+                for expr in exprs {
+                    self.add_position_metadata(expr, pos);
+                }
+                return;
+            }
+            _ => return,
+        };
+        if pos.line == 0 {
+            return;
+        }
+        let file = match self.codegen_source_file.borrow().as_str() {
+            "" | "REPL" => EVAL_SOURCE.to_string(),
+            file => file.to_string(),
+        };
+        let entries = metadata.get_or_insert_with(Vec::new);
+        for (key, value) in [
+            ("line", Expr::Long(i64::from(pos.line))),
+            ("column", Expr::Long(i64::from(pos.column))),
+            ("file", Expr::String(file)),
+        ] {
+            let key = Expr::Keyword(key.to_string());
+            if !entries.iter().any(|(k, _)| *k == key) {
+                entries.push((key, value));
+            }
+        }
     }
 
     /// The forms loaded so far, in load order.
@@ -640,6 +703,9 @@ impl<'ctx> Program<'ctx> {
             }
             file.observe(&form);
             let at = location(&shown, reader.form_start());
+            if let Err(e) = self.set_runtime_file(path, &shown) {
+                break Err(LoadError::At(e));
+            }
             if let Err(e) = self.load_form(path, &at, &form, &file) {
                 break Err(self.locate(e, &at, Some(&source)));
             }
@@ -680,7 +746,8 @@ impl<'ctx> Program<'ctx> {
             if let Expr::Ns { name, .. } = &expr {
                 self.loaded.borrow_mut().insert(name.clone());
             }
-            let expr = clorus_syntax::destructure::lower(expr);
+            let mut expr = clorus_syntax::destructure::lower(expr);
+            self.add_position_metadata(&mut expr, form.pos());
             if let Some((name, private)) = defined_name(&expr) {
                 let namespace = self.codegen.borrow().get_namespace().current.clone();
                 let mut vars = self.vars.borrow_mut();

@@ -439,6 +439,27 @@ fn quote_string(s: &str) -> String {
     out
 }
 
+/// An exception (its payload map), as `#error {:kind :message :data
+/// :cause}`: `:kind` for an error the runtime raised (not for `ex-info`),
+/// `:data` and `:cause` when it has them.
+unsafe fn print_exception(payload: *mut Value, nested: &dyn Fn(*mut Value) -> String) -> String {
+    let field = |key: &str| {
+        let key = Value::keyword(key);
+        let value = crate::map::clorus_map_get(payload, key);
+        crate::value::clorus_release(key);
+        value
+    };
+    let mut parts = Vec::new();
+    for key in ["kind", "message", "data", "cause"] {
+        let value = field(key);
+        if !value.is_null() && (*value).tag() != ValueTag::Nil {
+            parts.push(format!(":{key} {}", nested(value)));
+        }
+        crate::value::clorus_release(value);
+    }
+    format!("#error {{{}}}", parts.join(", "))
+}
+
 /// Write `val` as Clojure prints it. Every value kind is matched here, so a
 /// new kind must decide how it prints.
 pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
@@ -502,6 +523,9 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
         ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
             bounded_sequence_to_string(val, &nested)
         }
+        // An exception, as `catch` binds it, prints as Clojure prints one,
+        // #error {...}: what it says, not how Clorus keeps it.
+        ValueTag::HashMap if crate::error::is_exception_payload(val) => print_exception(val, &nested),
         ValueTag::HashMap => {
             // In the map's own order, which is `seq`'s, as Clojure prints.
             let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
@@ -525,7 +549,12 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
             format!("#{{{}}}", elems.join(" "))
         }
         ValueTag::Exception => {
-            format!("#error {}", print_value((*val).as_exception_payload(), PrintMode::Readable))
+            let payload = (*val).as_exception_payload();
+            if crate::error::is_exception_payload(payload) {
+                nested(payload)
+            } else {
+                format!("#error {{:thrown {}}}", nested(payload))
+            }
         }
         ValueTag::Function | ValueTag::MultiArityFunction => "#<function>".to_string(),
         ValueTag::Atom => "#<atom>".to_string(),

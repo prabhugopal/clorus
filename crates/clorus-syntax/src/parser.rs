@@ -166,13 +166,7 @@ impl Parser {
             Token::Regex(s, _) => {
                 let pattern = s.clone();
                 self.advance();
-                // Clojure reader parity: #"..." expands to (re-pattern "...").
-                // Route through function-call lowering path.
-                Ok(Expr::Call {
-                    func: "re-pattern".to_string(),
-                    args: vec![Expr::String(pattern)],
-                    pos: Pos::NONE,
-                })
+                Ok(Expr::Regex(pattern))
             }
 
             Token::Symbol(s, _) => {
@@ -2403,6 +2397,7 @@ impl Parser {
             Expr::Long(_)
             | Expr::Double(_)
             | Expr::String(_)
+            | Expr::Regex(_)
             | Expr::Char(_)
             | Expr::Keyword(_)
             | Expr::Bool(_)
@@ -3686,13 +3681,7 @@ mod tests {
     fn test_parse_regex_reader_literal() {
         let exprs = parse_str(r#"#"\d+\s\w""#).unwrap();
         assert_eq!(exprs.len(), 1);
-        assert_eq!(
-            exprs[0],
-            Expr::Call {
-                func: "re-pattern".to_string(),
-                args: vec![Expr::String(r#"\d+\s\w"#.to_string())], pos: Pos::NONE
-            }
-        );
+        assert_eq!(exprs[0], Expr::Regex(r#"\d+\s\w"#.to_string()));
     }
 
     #[test]
@@ -3701,13 +3690,7 @@ mod tests {
         assert_eq!(exprs.len(), 1);
         assert_eq!(
             exprs[0],
-            Expr::Vector(vec![
-                Expr::Call {
-                    func: "re-pattern".to_string(),
-                    args: vec![Expr::String(r#"\d+"#.to_string())], pos: Pos::NONE
-                },
-                Expr::Long(1),
-            ])
+            Expr::Vector(vec![Expr::Regex(r#"\d+"#.to_string()), Expr::Long(1)])
         );
     }
 

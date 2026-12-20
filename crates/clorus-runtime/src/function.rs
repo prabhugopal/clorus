@@ -37,6 +37,30 @@ pub extern "C" fn clorus_arity_error(var: *mut Value, name: *const std::os::raw:
     call_error(crate::error::Kind::Arity, format!("Wrong number of args ({arg_count}) passed to: {name}"))
 }
 
+/// Whether an arity, as functions encode it (`n` for exactly n arguments,
+/// `-(n + 1)` for n or more), takes `arg_count` arguments.
+fn arity_takes(encoded: i32, arg_count: i32) -> bool {
+    if encoded >= 0 {
+        encoded == arg_count
+    } else {
+        arg_count >= -encoded - 1
+    }
+}
+
+/// Whether the function `value` has an arity for `arg_count` arguments;
+/// true for anything else called as a function, which checks its own.
+unsafe fn takes(value: *mut Value, arg_count: i32) -> bool {
+    match (*value).tag() {
+        crate::value::ValueTag::Function => arity_takes((*(*value).as_function()).arity, arg_count),
+        crate::value::ValueTag::MultiArityFunction => {
+            let data = (*value).as_multi_arity_function();
+            let variants = data.offset(1) as *const ArityVariant;
+            (0..(*data).arity_count).any(|i| arity_takes((*variants.offset(i as isize)).arity, arg_count))
+        }
+        _ => true,
+    }
+}
+
 fn wrong_arg_count(arg_count: i32) -> *mut Value {
     call_error(crate::error::Kind::Arity, format!("Wrong number of args ({arg_count}) passed to function"))
 }
@@ -478,6 +502,12 @@ pub extern "C" fn clorus_function_call(
             if value.is_null() {
                 return call_error(crate::error::Kind::IllegalState, "Attempted to call an unbound var".to_string());
             }
+            // Called through its var, a function is named in the error, as
+            // Clojure names it.
+            if !takes(value, arg_count) {
+                crate::value::clorus_release(value);
+                return clorus_arity_error(func_val, std::ptr::null(), arg_count);
+            }
             let result = clorus_function_call(value, args, arg_count);
             crate::value::clorus_release(value);
             return result;
@@ -512,7 +542,7 @@ pub extern "C" fn clorus_function_call(
         // Non-variadic: arity >= 0 and exact match required.
         // Variadic: arity < 0 encodes fixed prefix as (-arity - 1).
         let encoded_arity = (*func_data).arity;
-        if encoded_arity >= 0 && encoded_arity != arg_count {
+        if !arity_takes(encoded_arity, arg_count) {
             return wrong_arg_count(arg_count);
         }
 
@@ -526,10 +556,6 @@ pub extern "C" fn clorus_function_call(
         } else {
             std::ptr::null_mut()
         };
-
-        if encoded_arity < 0 && arg_count < -encoded_arity - 1 {
-            return wrong_arg_count(arg_count);
-        }
 
         if (*func_data).call_convention == CALL_CONVENTION_FRAME {
             return call_frame_function(func_ptr, args, arg_count, env_ptr);

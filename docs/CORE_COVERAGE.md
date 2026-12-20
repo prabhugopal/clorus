@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 474 |
-| Missing, to implement | 125 |
+| Present in Clorus | 475 |
+| Missing, to implement | 124 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -38,9 +38,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*` `seque`
 
-### Vars, namespaces and evaluation (43)
+### Vars, namespaces and evaluation (42)
 
-`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version` `destructure`
+`*1` `*2` `*3` `*e` `*command-line-args*` `*assert*` `*clojure-version*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version` `destructure`
 
 ### Identity, types and keywords (20)
 
@@ -74,7 +74,17 @@ qualified symbols.
 - `clojure.edn`: `read-string`, with `:eof`, `:readers` and `:default`
   (`stdlib/clojure/edn.clr`, `tests/language/test-read-string.clr`);
   `read`, which reads from a reader, is missing with core's `read`.
-- `clojure.test`, `clojure.pprint`, `clojure.data`: missing.
+- `clojure.test`: all its public vars (`deftest`, `is`, `are`, `testing`,
+  fixtures, `run-tests` and the rest, with the `report` and `assert-expr`
+  multimethods to extend), with Clojure's report maps and summary
+  (`stdlib/clojure/test.clr`, `tests/stdlib/test-clojure-test.clr`). It
+  differs where Clojure's leans on the JVM: an error in a test shows as
+  Clorus shows an uncaught one, not a JVM stack trace
+  (`*stack-trace-depth*` has no effect); tests run in the order they are
+  defined; fixtures are kept by `clojure.test`, not in the namespace's
+  metadata.
+- `clojure.template`: `apply-template`, `do-template`.
+- `clojure.pprint`, `clojure.data`: missing.
 
 ## Excluded: JVM-only
 
@@ -97,6 +107,13 @@ they are listed above, backed by native buffers.
 - `read-string` has no `#inst` or `#uuid` reader (no date or UUID type
   yet), no `{:read-cond :preserve}` (no reader-conditional values), and
   no `#=`; its platform feature is `:clorus`, not `:clj`.
+- A function value does not know its name, as a Clojure fn does: a call
+  of one with the wrong number of arguments through a var names the var
+  (`Wrong number of args (1) passed to: clojure.core/update`), but through
+  a local it says `passed to function`.
+- `macroexpand` and `macroexpand-1` are functions, as Clojure's: they
+  expand a macro named in `*ns*` (`user` while `-main` runs), and skip
+  Clojure's `.method` and `Class.` interop forms, which Clorus has no use for.
 - `eval` and `load-string` need the compiler: they work under
   `clorus run` and in the REPL, on the thread that loads the program. A
   program built ahead of time does not include the compiler (it would

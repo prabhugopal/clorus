@@ -1,0 +1,21 @@
+;; clojure.template, as Clojure's: an expression as a template of
+;; symbols, filled in with values. clojure.test's `are` uses it.
+
+(ns clojure.template
+  (:require [clojure.walk :as walk]))
+
+(defn apply-template
+  "expr, each symbol of argv in it replaced by the value at the same index
+  of values."
+  [argv expr values]
+  (assert (vector? argv))
+  (assert (every? symbol? argv))
+  (walk/postwalk-replace (zipmap argv values) expr))
+
+(defmacro do-template
+  "expr, as apply-template fills it, once for each group of (count argv)
+  values, in a do."
+  [argv expr & values]
+  (let [c (count argv)]
+    `(do ~@(map (fn [a] (apply-template argv expr a))
+                (partition c values)))))

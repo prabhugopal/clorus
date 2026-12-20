@@ -155,7 +155,13 @@ impl<'ctx> CodeGen<'ctx> {
         let cold = inkwell::attributes::Attribute::get_named_enum_kind_id("cold");
         trace.add_attribute(inkwell::attributes::AttributeLoc::Function, self.context.create_enum_attribute(cold, 0));
         self.declare_value_fn("clorus_var_new", 2);
-        self.declare_value_fn("clorus_define_var", 4);
+        {
+            // (slot, name, value, meta, line, column, file) -> var
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let i64_type = self.context.i64_type();
+            let params = [ptr.into(), ptr.into(), ptr.into(), ptr.into(), i64_type.into(), i64_type.into(), ptr.into()];
+            self.module.add_function("clorus_define_var", ptr.fn_type(&params, false), None);
+        }
         self.declare_void_fn("clorus_var_track_direct", 2);
         let ptr = self.context.ptr_type(AddressSpace::default());
         let arity_error = ptr.fn_type(&[ptr.into(), ptr.into(), self.context.i32_type().into()], false);

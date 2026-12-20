@@ -396,6 +396,12 @@ enum Thrown {
     Value,
 }
 
+/// Is `payload` (borrowed) an exception as `catch` binds one: a map made
+/// by `ex-info`, or an error the runtime raised?
+pub fn is_exception_payload(payload: *mut Value) -> bool {
+    !matches!(thrown_kind(payload), Thrown::Value)
+}
+
 /// The kind of error `exception` (an exception value, borrowed) is, if
 /// it is one the runtime raised.
 pub fn kind_of(exception: *mut Value) -> Option<Kind> {

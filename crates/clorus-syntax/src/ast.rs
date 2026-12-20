@@ -11,6 +11,9 @@ pub enum Expr {
 
     /// Strings: "hello world"
     String(String),
+    /// A regex literal, `#"pattern"`: a pattern, compiled where it is read
+    /// as Clojure's reader does, and itself as quoted data.
+    Regex(String),
 
     /// Characters: \a, \newline, \u03bb
     Char(char),
@@ -477,6 +480,7 @@ impl Expr {
             Expr::Long(_)
                 | Expr::Double(_)
                 | Expr::String(_)
+                | Expr::Regex(_)
                 | Expr::Char(_)
                 | Expr::Symbol(_)
                 | Expr::Keyword(_)
@@ -498,6 +502,7 @@ impl Expr {
             Expr::Long(_)
             | Expr::Double(_)
             | Expr::String(_)
+            | Expr::Regex(_)
             | Expr::Char(_)
             | Expr::Symbol(_)
             | Expr::Keyword(_)
