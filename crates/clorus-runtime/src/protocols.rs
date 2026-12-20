@@ -132,6 +132,9 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Regex => &["Pattern", "Object"],
         ValueTag::Namespace => &["Namespace", "Object"],
         ValueTag::Writer => &["Writer", "Object"],
+        ValueTag::Array => {
+            return vec![crate::array::array_of(val).expect("an array").class_symbol(), "Object"];
+        }
         ValueTag::Transient => {
             let t = crate::transient::transient_of(val).expect("a transient");
             let mut chain = vec![simple_name(t.class_name())];
@@ -151,6 +154,23 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
 }
 
 /// A class's name without its package: `clojure.lang.Delay` -> `Delay`.
+/// `name`, stored once for the life of the program: the names of classes
+/// made at run time (an array's, `java.lang.String/1`), as a type chain
+/// holds them. Each distinct name is kept once.
+pub(crate) fn interned(name: String) -> &'static str {
+    static NAMES: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let names = names.get_or_insert_with(Default::default);
+    match names.get(name.as_str()) {
+        Some(&existing) => existing,
+        None => {
+            let leaked: &'static str = Box::leak(name.into_boxed_str());
+            names.insert(leaked);
+            leaked
+        }
+    }
+}
+
 fn simple_name(class: &'static str) -> &'static str {
     class.rsplit('.').next().unwrap_or(class)
 }
@@ -178,6 +198,7 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::Deferred => (*((*val).as_ptr() as *const crate::deferred::Deferred)).class_name(),
         ValueTag::Writer => return crate::writer::writer_of(val).map_or("java.io.Writer", |w| w.class_name()).to_string(),
         ValueTag::Transient => crate::transient::transient_of(val).expect("a transient").class_name(),
+        ValueTag::Array => return crate::array::array_of(val).expect("an array").class_name(),
         _ => return format!("clojure.lang.{}", type_chain(val)[0]),
     };
     name.to_string()

@@ -62,6 +62,47 @@ pub fn class_name(symbol: &str) -> Option<String> {
     Some(symbol.to_string())
 }
 
+/// The value of a static field of a `java.lang` class that Clojure code
+/// reads, as an expression: `Long/MAX_VALUE`, `Double/NaN`, `Math/PI`,
+/// and a primitive class `Long/TYPE` (the symbol `long`, the element type
+/// `make-array` and `into-array` take). `None` for any other symbol.
+pub fn host_static_field(symbol: &str) -> Option<Expr> {
+    let (class, field) = symbol.split_once('/')?;
+    let class = class.strip_prefix("java.lang.").unwrap_or(class);
+    let primitive = |name: &str| Some(Expr::Quote { expr: Box::new(Expr::Symbol(name.to_string())) });
+    match (class, field) {
+        ("Long", "TYPE") => primitive("long"),
+        ("Integer", "TYPE") => primitive("int"),
+        ("Short", "TYPE") => primitive("short"),
+        ("Byte", "TYPE") => primitive("byte"),
+        ("Double", "TYPE") => primitive("double"),
+        ("Float", "TYPE") => primitive("float"),
+        ("Character", "TYPE") => primitive("char"),
+        ("Boolean", "TYPE") => primitive("boolean"),
+        ("Long", "MAX_VALUE") => Some(Expr::Long(i64::MAX)),
+        ("Long", "MIN_VALUE") => Some(Expr::Long(i64::MIN)),
+        ("Integer", "MAX_VALUE") => Some(Expr::Long(i32::MAX as i64)),
+        ("Integer", "MIN_VALUE") => Some(Expr::Long(i32::MIN as i64)),
+        ("Short", "MAX_VALUE") => Some(Expr::Long(i16::MAX as i64)),
+        ("Short", "MIN_VALUE") => Some(Expr::Long(i16::MIN as i64)),
+        ("Byte", "MAX_VALUE") => Some(Expr::Long(i8::MAX as i64)),
+        ("Byte", "MIN_VALUE") => Some(Expr::Long(i8::MIN as i64)),
+        ("Character", "MAX_VALUE") => Some(Expr::Char('\u{ffff}')),
+        ("Character", "MIN_VALUE") => Some(Expr::Char('\0')),
+        ("Double", "MAX_VALUE") => Some(Expr::Double(f64::MAX)),
+        // Java's MIN_VALUE is the smallest positive value.
+        ("Double", "MIN_VALUE") => Some(Expr::Double(f64::from_bits(1))),
+        ("Double", "POSITIVE_INFINITY") | ("Float", "POSITIVE_INFINITY") => Some(Expr::Double(f64::INFINITY)),
+        ("Double", "NEGATIVE_INFINITY") | ("Float", "NEGATIVE_INFINITY") => Some(Expr::Double(f64::NEG_INFINITY)),
+        ("Double", "NaN") | ("Float", "NaN") => Some(Expr::Double(f64::NAN)),
+        ("Float", "MAX_VALUE") => Some(Expr::Double(f32::MAX as f64)),
+        ("Float", "MIN_VALUE") => Some(Expr::Double(f32::from_bits(1) as f64)),
+        ("Math", "PI") => Some(Expr::Double(std::f64::consts::PI)),
+        ("Math", "E") => Some(Expr::Double(std::f64::consts::E)),
+        _ => None,
+    }
+}
+
 fn host_interface(protocol: &str) -> Option<&str> {
     let short = class_name(protocol).unwrap_or_else(|| protocol.to_string());
     HOST_INTERFACES.iter().copied().find(|name| *name == short)

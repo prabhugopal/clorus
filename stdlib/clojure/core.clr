@@ -3670,3 +3670,223 @@
   "seed's hash combined with the host hash of x."
   [seed x]
   (__clorus_hash_combine seed x))
+
+;; ============================================================================
+;; Arrays, as Java's that Clojure uses: fixed-length and mutable, compared by
+;; identity; a primitive array's elements are stored unboxed and contiguous
+;; (see crates/clorus-runtime/src/array.rs).
+;; ============================================================================
+
+(defn boolean-array
+  "An array of booleans: size default elements, or the items of a seq; with
+  size and init, size elements each init, or a seq's items then defaults."
+  ([size-or-seq] (__clorus_array_new "boolean" size-or-seq))
+  ([size init-val-or-seq] (__clorus_array_new_init "boolean" size init-val-or-seq)))
+
+(defn byte-array
+  "An array of bytes: size default elements, or the items of a seq; with
+  size and init, size elements each init, or a seq's items then defaults."
+  ([size-or-seq] (__clorus_array_new "byte" size-or-seq))
+  ([size init-val-or-seq] (__clorus_array_new_init "byte" size init-val-or-seq)))
+
+(defn char-array
+  "An array of chars: size default elements, or the items of a seq; with
+  size and init, size elements each init, or a seq's items then defaults."
+  ([size-or-seq] (__clorus_array_new "char" size-or-seq))
+  ([size init-val-or-seq] (__clorus_array_new_init "char" size init-val-or-seq)))
+
+(defn short-array
+  "An array of shorts: size default elements, or the items of a seq; with
+  size and init, size elements each init, or a seq's items then defaults."
+  ([size-or-seq] (__clorus_array_new "short" size-or-seq))
+  ([size init-val-or-seq] (__clorus_array_new_init "short" size init-val-or-seq)))
+
+(defn int-array
+  "An array of ints: size default elements, or the items of a seq; with
+  size and init, size elements each init, or a seq's items then defaults."
+  ([size-or-seq] (__clorus_array_new "int" size-or-seq))
+  ([size init-val-or-seq] (__clorus_array_new_init "int" size init-val-or-seq)))
+
+(defn long-array
+  "An array of longs: size default elements, or the items of a seq; with
+  size and init, size elements each init, or a seq's items then defaults."
+  ([size-or-seq] (__clorus_array_new "long" size-or-seq))
+  ([size init-val-or-seq] (__clorus_array_new_init "long" size init-val-or-seq)))
+
+(defn float-array
+  "An array of floats: size default elements, or the items of a seq; with
+  size and init, size elements each init, or a seq's items then defaults."
+  ([size-or-seq] (__clorus_array_new "float" size-or-seq))
+  ([size init-val-or-seq] (__clorus_array_new_init "float" size init-val-or-seq)))
+
+(defn double-array
+  "An array of doubles: size default elements, or the items of a seq; with
+  size and init, size elements each init, or a seq's items then defaults."
+  ([size-or-seq] (__clorus_array_new "double" size-or-seq))
+  ([size init-val-or-seq] (__clorus_array_new_init "double" size init-val-or-seq)))
+
+(defn object-array
+  "An array of values: size nils, or the items of a seq."
+  [size-or-seq]
+  (__clorus_array_new "object" size-or-seq))
+
+(defn make-array
+  "An array of type (a class, or a primitive type as Long/TYPE) of len
+  default elements; with more dimensions, an array of such arrays."
+  ([type len] (__clorus_make_array type len))
+  ([type dim & more-dims]
+   (__clorus_array_of_arrays
+     (map (fn [_] (apply make-array type more-dims)) (range dim)))))
+
+(defn into-array
+  "An array of aseq's items: of the class of its first item, or of type (a
+  class, or a primitive type as Long/TYPE)."
+  ([aseq] (__clorus_into_array nil aseq))
+  ([type aseq] (__clorus_into_array type aseq)))
+
+(defn to-array
+  "An object array of coll's items."
+  [coll]
+  (__clorus_into_array 'Object coll))
+
+(defn to-array-2d
+  "An array of object arrays, one of each collection in coll."
+  [coll]
+  (__clorus_array_of_arrays (map to-array coll)))
+
+(defn aget
+  "The element at index idx of array (each idx in turn for nested arrays)."
+  ([array idx] (__clorus_aget array idx))
+  ([array idx & idxs] (apply aget (aget array idx) idxs)))
+
+(defn aset
+  "Sets the element at idx of array (each idx in turn for nested arrays) to
+  val, and returns val."
+  ([array idx val] (__clorus_aset array idx val))
+  ([array idx idx2 & idxv] (apply aset (aget array idx) idx2 idxv)))
+
+(defn aset-boolean
+  "Sets the element at idx (each idx in turn for nested arrays) to
+  (boolean val), and returns val."
+  ([array idx val] (__clorus_aset_kind "boolean" array idx (boolean val)) val)
+  ([array idx idx2 & idxv] (apply aset-boolean (aget array idx) idx2 idxv)))
+
+(defn aset-byte
+  "Sets the element at idx (each idx in turn for nested arrays) to
+  (byte val), and returns val."
+  ([array idx val] (__clorus_aset_kind "byte" array idx (byte val)) val)
+  ([array idx idx2 & idxv] (apply aset-byte (aget array idx) idx2 idxv)))
+
+(defn aset-char
+  "Sets the element at idx (each idx in turn for nested arrays) to
+  (char val), and returns val."
+  ([array idx val] (__clorus_aset_kind "char" array idx (char val)) val)
+  ([array idx idx2 & idxv] (apply aset-char (aget array idx) idx2 idxv)))
+
+(defn aset-short
+  "Sets the element at idx (each idx in turn for nested arrays) to
+  (short val), and returns val."
+  ([array idx val] (__clorus_aset_kind "short" array idx (short val)) val)
+  ([array idx idx2 & idxv] (apply aset-short (aget array idx) idx2 idxv)))
+
+(defn aset-int
+  "Sets the element at idx (each idx in turn for nested arrays) to
+  (int val), and returns val."
+  ([array idx val] (__clorus_aset_kind "int" array idx (int val)) val)
+  ([array idx idx2 & idxv] (apply aset-int (aget array idx) idx2 idxv)))
+
+(defn aset-long
+  "Sets the element at idx (each idx in turn for nested arrays) to
+  (long val), and returns val."
+  ([array idx val] (__clorus_aset_kind "long" array idx (long val)) val)
+  ([array idx idx2 & idxv] (apply aset-long (aget array idx) idx2 idxv)))
+
+(defn aset-float
+  "Sets the element at idx (each idx in turn for nested arrays) to
+  (float val), and returns val."
+  ([array idx val] (__clorus_aset_kind "float" array idx (float val)) val)
+  ([array idx idx2 & idxv] (apply aset-float (aget array idx) idx2 idxv)))
+
+(defn aset-double
+  "Sets the element at idx (each idx in turn for nested arrays) to
+  (double val), and returns val."
+  ([array idx val] (__clorus_aset_kind "double" array idx (double val)) val)
+  ([array idx idx2 & idxv] (apply aset-double (aget array idx) idx2 idxv)))
+
+(defn alength
+  "The length of array."
+  [array]
+  (__clorus_alength array))
+
+(defn aclone
+  "A new array with array's elements."
+  [array]
+  (__clorus_aclone array))
+
+(defn booleans
+  "xs, which must be an array of booleans."
+  [xs]
+  (if (= (__clorus_array_kind xs) "boolean") xs (throw (cast-error xs "[Z"))))
+
+(defn bytes
+  "xs, which must be an array of bytes."
+  [xs]
+  (if (= (__clorus_array_kind xs) "byte") xs (throw (cast-error xs "[B"))))
+
+(defn chars
+  "xs, which must be an array of chars."
+  [xs]
+  (if (= (__clorus_array_kind xs) "char") xs (throw (cast-error xs "[C"))))
+
+(defn shorts
+  "xs, which must be an array of shorts."
+  [xs]
+  (if (= (__clorus_array_kind xs) "short") xs (throw (cast-error xs "[S"))))
+
+(defn ints
+  "xs, which must be an array of ints."
+  [xs]
+  (if (= (__clorus_array_kind xs) "int") xs (throw (cast-error xs "[I"))))
+
+(defn longs
+  "xs, which must be an array of longs."
+  [xs]
+  (if (= (__clorus_array_kind xs) "long") xs (throw (cast-error xs "[J"))))
+
+(defn floats
+  "xs, which must be an array of floats."
+  [xs]
+  (if (= (__clorus_array_kind xs) "float") xs (throw (cast-error xs "[F"))))
+
+(defn doubles
+  "xs, which must be an array of doubles."
+  [xs]
+  (if (= (__clorus_array_kind xs) "double") xs (throw (cast-error xs "[D"))))
+
+(defn bytes?
+  "Is x an array of bytes?"
+  [x]
+  (= (__clorus_array_kind x) "byte"))
+
+(defmacro amap
+  "An array of a's elements, each the value of expr with idx bound to its
+  index and ret to the array being filled (a clone of a)."
+  [a idx ret expr]
+  `(let [a# ~a l# (alength a#)
+         ~ret (aclone a#)]
+     (loop [~idx 0]
+       (if (< ~idx l#)
+         (do
+           (aset ~ret ~idx ~expr)
+           (recur (unchecked-inc ~idx)))
+         ~ret))))
+
+(defmacro areduce
+  "Reduces array a: init bound to ret, then for each index idx, ret bound to
+  the value of expr."
+  [a idx ret init expr]
+  `(let [a# ~a l# (alength a#)]
+     (loop [~idx 0 ~ret ~init]
+       (if (< ~idx l#)
+         (recur (unchecked-inc ~idx) ~expr)
+         ~ret))))

@@ -137,6 +137,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::LazySeq => &crate::lazy_seq::LAZY_SEQ,
         ValueTag::SeqNode => &crate::seq_node::SEQ_NODE,
         ValueTag::Transient => &crate::transient::TRANSIENT,
+        ValueTag::Array => &crate::array::ARRAY,
         _ => &Opaque,
     }
 }

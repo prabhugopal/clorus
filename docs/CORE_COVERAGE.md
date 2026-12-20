@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 433 |
-| Missing, to implement | 166 |
+| Present in Clorus | 469 |
+| Missing, to implement | 130 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -30,9 +30,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 `numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint`
 
 
-### Typed arrays (the engine data path) (37)
+### Typed arrays (the engine data path) (1)
 
-`aclone` `aget` `alength` `amap` `areduce` `aset` `aset-boolean` `aset-byte` `aset-char` `aset-double` `aset-float` `aset-int` `aset-long` `aset-short` `boolean-array` `booleans` `byte-array` `bytes` `bytes?` `char-array` `chars` `double-array` `doubles` `float-array` `floats` `int-array` `ints` `long-array` `longs` `make-array` `short-array` `shorts` `vector-of` `to-array` `to-array-2d` `into-array` `object-array`
+`vector-of` (a persistent vector of primitives, with its own type)
 
 ### State, concurrency and references (25)
 

@@ -37,6 +37,7 @@ pub mod writer;  // *out* and *err*: where printing goes
 pub mod order;  // compare, as Clojure's
 pub mod tree;  // the persistent search tree under sorted maps and sets
 pub mod transient;  // transient vectors, maps and sets
+pub mod array;  // Java-style arrays, primitive elements unboxed
 mod interfaces;  // Clojure's collection interfaces, as traits, and RT's operations on them
 pub mod deferred;  // delay, promise, future, volatile!
 pub(crate) mod once;  // Run-once cached thunks (lazy seqs, delays)

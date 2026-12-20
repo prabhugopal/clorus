@@ -542,7 +542,7 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
         }
         ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),
         // As Java prints an object: its class and identity.
-        ValueTag::Transient => {
+        ValueTag::Transient | ValueTag::Array => {
             let class = crate::protocols::class_name(val);
             let id = crate::hash::hasheq(val) as u32;
             format!("#object[{class} 0x{id:x} {}]", quote_string(&format!("{class}@{id:x}")))
@@ -647,7 +647,14 @@ pub fn format_double(num: f64) -> String {
         let plain = format!("{num}");
         return if plain.contains('.') { plain } else { format!("{plain}.0") };
     }
-    let scientific = format!("{num:e}");
+    let mut scientific = format!("{num:e}");
+    if !scientific.split_once('e').expect("{:e} always has an exponent").0.contains('.') {
+        // Java writes at least two significant digits, choosing the two
+        // closest to the exact value: Double.MIN_VALUE is 4.9E-324, where
+        // the shortest one-digit form is 5e-324.
+        let two_digits = format!("{num:.1e}");
+        scientific = if two_digits.parse::<f64>() == Ok(num) { two_digits } else { scientific };
+    }
     let (mantissa, exponent) = scientific.split_once('e').expect("{:e} always has an exponent");
     if mantissa.contains('.') {
         format!("{mantissa}E{exponent}")
@@ -674,6 +681,9 @@ mod format_double_tests {
             (9999999.0, "9999999.0"),
             (0.001, "0.001"),
             (-2.5e10, "-2.5E10"),
+            (f64::from_bits(1), "4.9E-324"),
+            (f64::MAX, "1.7976931348623157E308"),
+            (1e100, "1.0E100"),
             (f64::NAN, "NaN"),
             (f64::INFINITY, "Infinity"),
             (f64::NEG_INFINITY, "-Infinity"),

@@ -73,6 +73,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Namespace => "namespace",
         ValueTag::Writer => "writer",
         ValueTag::Transient => "transient",
+        ValueTag::Array => "array",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
         ValueTag::VectorSeq => "seq",
@@ -203,6 +204,8 @@ pub enum ValueTag {
     Writer = 28,
     /// A transient vector, map or set (see crate::transient).
     Transient = 29,
+    /// A Java-style array: primitive elements unboxed (see crate::array).
+    Array = 30,
 }
 
 /// Header for all heap-allocated values
@@ -1113,6 +1116,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             crate::transient::release_transient_value(val);
             drop(Box::from_raw(val));
         }
+        ValueTag::Array => {
+            crate::array::release_array_value(val);
+            drop(Box::from_raw(val));
+        }
         ValueTag::OpaquePointer => {
             // Opaque pointers are managed by FFI layer
             // Just free the Value wrapper, not the pointer itself
@@ -1559,7 +1566,8 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
             ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex
-            | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient => (*left).as_ptr() == (*right).as_ptr(),
+            | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
+            | ValueTag::Array => (*left).as_ptr() == (*right).as_ptr(),
         }
     }
 }

@@ -599,6 +599,17 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_destructuring_map", "clorus_destructuring_map", 1),
         ("__clorus_seq_to_map", "clorus_seq_to_map", 1),
         ("__clorus_find", "clorus_find", 2),
+        ("__clorus_array_new", "clorus_array_new", 2),
+        ("__clorus_array_new_init", "clorus_array_new_init", 3),
+        ("__clorus_into_array", "clorus_into_array", 2),
+        ("__clorus_make_array", "clorus_make_array", 2),
+        ("__clorus_array_of_arrays", "clorus_array_of_arrays", 1),
+        ("__clorus_aget", "clorus_aget", 2),
+        ("__clorus_aset", "clorus_aset", 3),
+        ("__clorus_aset_kind", "clorus_aset_kind", 4),
+        ("__clorus_alength", "clorus_alength", 1),
+        ("__clorus_aclone", "clorus_aclone", 1),
+        ("__clorus_array_kind", "clorus_array_kind", 1),
         ("__clorus_hash_ordered_coll", "clorus_hash_ordered_coll", 1),
         ("__clorus_hash_unordered_coll", "clorus_hash_unordered_coll", 1),
         ("__clorus_mix_collection_hash", "clorus_mix_collection_hash", 2),
@@ -1398,6 +1409,9 @@ impl<'ctx> CodeGen<'ctx> {
                             .left()
                             .unwrap()
                             .into_pointer_value())
+                    } else if let Some(field) = clorus_syntax::protocols::host_static_field(name) {
+                        // A host class's static field, as `Long/MAX_VALUE`.
+                        self.compile_expr(&field)
                     } else if let Some(class) = clorus_syntax::protocols::class_name(name) {
                         // A dotted symbol naming no var is a class, as in
                         // Clojure: its value is the class's name, as

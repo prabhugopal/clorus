@@ -1363,6 +1363,13 @@ impl Parser {
     fn parse_pattern(&mut self) -> Result<crate::ast::Pattern, String> {
         use crate::ast::Pattern;
 
+        // A binding's metadata (a type hint, `^longs a`, `^{:tag long} x`)
+        // describes the local; it does not change what is bound.
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            self.parse_metadata_form()?;
+        }
+
         match self.current_token() {
             Token::Symbol(s, _) => {
                 let name = s.clone();

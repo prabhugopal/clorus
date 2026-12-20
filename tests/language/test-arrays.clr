@@ -1,0 +1,192 @@
+;; Arrays as Clojure 1.12's: the primitive and object array constructors,
+;; aget and aset (with nested indices), the aset-* setters with Java's
+;; widening, alength, aclone, amap and areduce, into-array, to-array,
+;; to-array-2d and make-array, the longs/doubles/... casts and bytes?, array
+;; classes (long/1, long/2), arrays as seqs (count, nth, get, seq, reduce)
+;; that are not collections, and the java.lang static fields Clojure code
+;; reads (Long/MAX_VALUE, Long/TYPE, Math/PI, ...). Every expected value is
+;; what Clojure printed for the same expression; this file runs unchanged on
+;; Clojure.
+(ns tests.language.test-arrays
+  (:require [clojure.string :as str]))
+
+(defn- message
+  "An exception's message, without the note the JVM adds to a cast error
+  naming the classes' modules."
+  [e]
+  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+
+(def cases
+  [["long-array n" #(vec (long-array 3))] ["long-array coll" #(vec (long-array [1 2 3]))] ["long-array n init" #(vec (long-array 2 7))]
+   ["long-array n seq" #(vec (long-array 4 [1 2]))] ["double-array" #(vec (double-array [1 2.5]))] ["double-array n" #(vec (double-array 2))]
+   ["int-array" #(vec (int-array [1 2]))] ["float-array" #(vec (float-array [1.5]))] ["short-array" #(vec (short-array [1]))]
+   ["byte-array" #(vec (byte-array [1 -1]))] ["char-array" #(vec (char-array "ab"))] ["boolean-array" #(vec (boolean-array 2))]
+   ["object-array" #(vec (object-array [1 :a]))] ["object-array n" #(vec (object-array 2))]
+   ["aget" #(aget (long-array [5 6]) 1)] ["aget 2d" #(aget (to-array-2d [[1 2] [3 4]]) 1 0)]
+   ["aset" #(let [a (long-array 2)] (aset a 0 9) (vec a))] ["aset returns" #(aset (long-array 2) 0 9)]
+   ["aset-long" #(let [a (long-array 2)] (aset-long a 1 4) (vec a))] ["aset-double" #(let [a (double-array 1)] (aset-double a 0 2) (vec a))]
+   ["alength" #(alength (int-array 5))] ["aclone" #(let [a (long-array [1 2]) b (aclone a)] (aset b 0 9) [(vec a) (vec b)])]
+   ["amap" #(vec (let [a (long-array [1 2 3])] (amap a i ret (* 2 (aget a i)))))]
+   ["areduce" #(let [a (long-array [1 2 3])] (areduce a i acc 0 (+ acc (aget a i))))]
+   ["to-array" #(vec (to-array [1 2]))] ["to-array nil" #(vec (to-array nil))] ["to-array-2d" #(mapv vec (to-array-2d [[1] [2 3]]))]
+   ["into-array" #(vec (into-array [1 2]))] ["into-array type" #(vec (into-array Long/TYPE [1 2]))]
+   ["make-array" #(vec (make-array Long/TYPE 3))] ["make-array 2d" #(mapv vec (make-array Long/TYPE 2 2))]
+   ["longs" #(vec (longs (long-array [1])))] ["doubles" #(vec (doubles (double-array [1])))]
+   ["bytes?" #(bytes? (byte-array 1))] ["bytes? no" #(bytes? (long-array 1))]
+   ["aget oob" #(aget (long-array 2) 5)] ["aset oob" #(aset (long-array 2) 5 1)] 
+   ["long-array of double" #(vec (long-array [1.7]))] ["int-array overflow" #(vec (int-array [3000000000]))]
+   ["seq array" #(seq (long-array [1 2]))] ["seq empty array" #(seq (long-array 0))] ["count array" #(count (long-array 3))]
+   ["nth array" #(nth (long-array [4 5]) 1)] ["get array" #(get (long-array [4 5]) 1)] ["reduce array" #(reduce + (long-array [1 2 3]))]
+   ["map array" #(map inc (long-array [1 2]))] ["counted? array" #(counted? (long-array 1))] ["sequential? array" #(sequential? (long-array 1))]
+   ["coll? array" #(coll? (long-array 1))] ["= arrays" #(= (long-array [1]) (long-array [1]))] ["vec array type" #(vector? (vec (long-array 1)))]
+     
+    
+   ["char-array aget" #(aget (char-array "hi") 1)] ["boolean aset" #(let [a (boolean-array 1)] (aset a 0 true) (vec a))]
+   ["byte-array wraps" #(vec (byte-array [200 -200]))] ["short-array wraps" #(vec (short-array [70000]))]
+   ["char-array of longs" #(vec (char-array [65 66]))] ["boolean-array of long" #(vec (boolean-array [1]))]
+   ["float-array decimal" #(vec (float-array [0.1]))] ["float aget" #(aget (float-array [0.1]) 0)]
+   ["long-array n nil" #(vec (long-array 2 nil))] ["double-array n init" #(vec (double-array 2 1))]
+   ["int-array double size" #(vec (int-array 2.5))] ["object-array 0" #(vec (object-array 0))]
+   ["aset object" #(let [a (object-array 1)] (aset a 0 :k) (vec a))] ["aset char" #(let [a (char-array 1)] (aset a 0 \z) (vec a))]
+   ["aset-int into longs" #(let [a (long-array 2)] (aset-int a 0 5) (vec a))]
+   ["aset-long into ints" #(let [a (int-array 2)] (aset-long a 0 5) (vec a))]
+   ["aset-long into doubles" #(let [a (double-array 2)] (aset-long a 0 5) (vec a))]
+   ["aset-double into longs" #(let [a (long-array 2)] (aset-double a 0 5) (vec a))]
+   ["aset 2d" #(let [a (to-array-2d [[1 2] [3]])] (aset a 1 0 9) (mapv vec a))]
+   ["aget double index" #(aget (long-array [1 2]) 1.5)] ["alength object" #(alength (object-array 3))]
+   ["aclone object" #(vec (aclone (object-array [1 2])))] ["aclone identity" #(let [a (long-array 1)] (identical? a (aclone a)))]
+   ["into-array String" #(vec (into-array String ["a" "b"]))] ["into-array nil" #(vec (into-array nil))]
+   ["into-array empty" #(vec (into-array []))] ["into-array mixed" #(vec (into-array [1 "a"]))]
+   ["into-array int" #(vec (into-array Integer/TYPE [1 2]))] ["into-array char" #(vec (into-array Character/TYPE [\a]))]
+   ["into-array double of longs" #(vec (into-array Double/TYPE [1 2]))] ["into-array long of double" #(vec (into-array Long/TYPE [1.5]))]
+   ["to-array string" #(vec (to-array "ab"))] ["to-array map" #(vec (to-array {:a 1}))] ["to-array set" #(vec (to-array #{1}))]
+   ["ints" #(vec (ints (int-array 1)))] ["booleans" #(vec (booleans (boolean-array 1)))]
+   ["longs of doubles" #(longs (double-array 1))] ["doubles of vector" #(doubles [1])]
+   ["class long array" #(class (long-array 1))] ["class string array" #(class (into-array ["a"]))]
+   ["class 2d" #(class (make-array Long/TYPE 2 2))] ["make-array String" #(vec (make-array String 2))]
+   ["seq object array" #(seq (object-array [nil 1]))] ["reduce init" #(reduce + 10 (int-array [1 2]))]
+   ["into vector" #(into [] (double-array [1 2]))] ["seqable?" #(seqable? (long-array 1))] ["ifn?" #(ifn? (long-array 1))]
+   ["aget negative" #(aget (long-array 1) -1)] ["nth not found" #(nth (long-array 1) 3 :nf)] ["get missing" #(get (long-array 1) 3)]
+   ["areduce hinted" #(let [^longs a (long-array [1 2 3])] (areduce a i ret 0 (+ ret (aget a i))))]
+   ["amap doubles" #(let [a (double-array [1 2])] (vec (amap a i r (* 3 (aget a i)))))]
+   ["amap leaves source" #(let [a (long-array [1 2])] (amap a i r (* 2 (aget a i))) (vec a))]
+   ["host fields" #(vector Long/MAX_VALUE Long/MIN_VALUE Integer/MAX_VALUE Short/MIN_VALUE Byte/MAX_VALUE)]
+   ["host doubles" #(vector Double/POSITIVE_INFINITY Double/NEGATIVE_INFINITY Double/MIN_VALUE Math/PI)]
+   ["NaN field" #(NaN? Double/NaN)] ["TYPE" #(vector Long/TYPE Double/TYPE Boolean/TYPE)]])
+
+(def expected
+  {"long-array n" "[0 0 0]"
+   "long-array coll" "[1 2 3]"
+   "long-array n init" "[7 7]"
+   "long-array n seq" "[1 2 0 0]"
+   "double-array" "[1.0 2.5]"
+   "double-array n" "[0.0 0.0]"
+   "int-array" "[1 2]"
+   "float-array" "[1.5]"
+   "short-array" "[1]"
+   "byte-array" "[1 -1]"
+   "char-array" "[\\a \\b]"
+   "boolean-array" "[false false]"
+   "object-array" "[1 :a]"
+   "object-array n" "[nil nil]"
+   "aget" "6"
+   "aget 2d" "3"
+   "aset" "[9 0]"
+   "aset returns" "9"
+   "aset-long" "[0 4]"
+   "aset-double" "[2.0]"
+   "alength" "5"
+   "aclone" "[[1 2] [9 2]]"
+   "amap" "[2 4 6]"
+   "areduce" "6"
+   "to-array" "[1 2]"
+   "to-array nil" "[]"
+   "to-array-2d" "[[1] [2 3]]"
+   "into-array" "[1 2]"
+   "into-array type" "[1 2]"
+   "make-array" "[0 0 0]"
+   "make-array 2d" "[[0 0] [0 0]]"
+   "longs" "[1]"
+   "doubles" "[1.0]"
+   "bytes?" "true"
+   "bytes? no" "false"
+   "aget oob" "ERR Index 5 out of bounds for length 2"
+   "aset oob" "ERR Index 5 out of bounds for length 2"
+   "long-array of double" "[1]"
+   "int-array overflow" "[-1294967296]"
+   "seq array" "(1 2)"
+   "seq empty array" "nil"
+   "count array" "3"
+   "nth array" "5"
+   "get array" "5"
+   "reduce array" "6"
+   "map array" "(2 3)"
+   "counted? array" "false"
+   "sequential? array" "false"
+   "coll? array" "false"
+   "= arrays" "false"
+   "vec array type" "true"
+   "char-array aget" "\\i"
+   "boolean aset" "[true]"
+   "byte-array wraps" "[-56 56]"
+   "short-array wraps" "[4464]"
+   "char-array of longs" "ERR class java.lang.Long cannot be cast to class java.lang.Character"
+   "boolean-array of long" "ERR class java.lang.Long cannot be cast to class java.lang.Boolean"
+   "float-array decimal" "[0.1]"
+   "float aget" "0.1"
+   "long-array n nil" "[0 0]"
+   "double-array n init" "[1.0 1.0]"
+   "int-array double size" "[0 0]"
+   "object-array 0" "[]"
+   "aset object" "[:k]"
+   "aset char" "[\\z]"
+   "aset-int into longs" "[5 0]"
+   "aset-long into ints" "ERR argument type mismatch"
+   "aset-long into doubles" "[5.0 0.0]"
+   "aset-double into longs" "ERR argument type mismatch"
+   "aset 2d" "[[1 2] [9]]"
+   "aget double index" "2"
+   "alength object" "3"
+   "aclone object" "[1 2]"
+   "aclone identity" "false"
+   "into-array String" "[\"a\" \"b\"]"
+   "into-array nil" "[]"
+   "into-array empty" "[]"
+   "into-array mixed" "ERR array element type mismatch"
+   "into-array int" "[1 2]"
+   "into-array char" "[\\a]"
+   "into-array double of longs" "[1.0 2.0]"
+   "into-array long of double" "ERR argument type mismatch"
+   "to-array string" "[\\a \\b]"
+   "to-array map" "[[:a 1]]"
+   "to-array set" "[1]"
+   "ints" "[0]"
+   "booleans" "[false]"
+   "longs of doubles" "ERR class [D cannot be cast to class [J"
+   "doubles of vector" "ERR class clojure.lang.PersistentVector cannot be cast to class [D"
+   "class long array" "long/1"
+   "class string array" "java.lang.String/1"
+   "class 2d" "long/2"
+   "make-array String" "[nil nil]"
+   "seq object array" "(nil 1)"
+   "reduce init" "13"
+   "into vector" "[1.0 2.0]"
+   "seqable?" "true"
+   "ifn?" "false"
+   "aget negative" "ERR Index -1 out of bounds for length 1"
+   "nth not found" ":nf"
+   "get missing" "nil"
+   "areduce hinted" "6"
+   "amap doubles" "[3.0 6.0]"
+   "amap leaves source" "[1 2]"
+   "host fields" "[9223372036854775807 -9223372036854775808 2147483647 -32768 127]"
+   "host doubles" "[##Inf ##-Inf 4.9E-324 3.141592653589793]"
+   "NaN field" "true"
+   "TYPE" "[long double boolean]"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))
