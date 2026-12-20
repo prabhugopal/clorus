@@ -139,6 +139,25 @@ error[E-KERNEL-001]: prohibited host effect
 println requires host I/O, which is unavailable in device execution.
 ```
 
+## Macros in compute code
+
+Macros expand before any check or lowering, so compute code keeps all of
+Clojure's macros:
+
+- **Threading macros.** `->`, `->>`, `as->`, `cond->`, `some->` and `doto`
+  expand to plain calls, so `(->> xs (tensor/map f) (tensor/filter p)
+  (tensor/reduce + 0))` reaches the compiler as one nested pipeline: the
+  shape fusion works on. Threading costs nothing.
+- **Macros that generate kernels.** Unrolling, tiling and choosing a
+  version per element type are ordinary macros. Their output is checked
+  as hand-written code is: a macro cannot put host effects or managed
+  values into a kernel.
+- **Specialization.** `:specialize` parameters (tile sizes, element types)
+  are known when macros run, so a macro can branch on them: compile-time
+  parameters, as Mojo's, written as Clojure macros.
+- **Diagnostics through expansion.** An error in expanded code names the
+  source position and the macro it came from.
+
 ## Effects
 
 Effects are inferred, and declared effects are checked, never trusted. Only
