@@ -400,13 +400,14 @@ mod tests {
         let a = Owned::channel(1);
         let b = Owned::channel(1);
         let result = select(&Owned::vector(&[&a, &b]));
-        let value = Owned::long(42);
+        // Past the shared small longs, so its references are counted.
+        let value = Owned::long(1_000_042);
         assert!(b.chan().put(value.0));
-        assert_eq!(pair(&result, &b).as_long(), 42);
+        assert_eq!(pair(&result, &b).as_long(), 1_000_042);
         assert_no_waiters(&a);
         assert_no_waiters(&b);
         assert!(a.chan().put(value.0));
-        assert_eq!(a.receive().as_long(), 42, "loser consumed a later message");
+        assert_eq!(a.receive().as_long(), 1_000_042, "loser consumed a later message");
         wait_until_released(&[&a, &b, &result, &value]);
         assert!(result.chan().try_take().is_none(), "continuation ran twice");
     }
@@ -448,8 +449,9 @@ mod tests {
     fn pending_put_cancels_losing_value_and_releases_captures() {
         let a = Owned::channel(0);
         let b = Owned::channel(0);
-        let av = Owned::long(11);
-        let bv = Owned::long(22);
+        // Past the shared small longs, so their references are counted.
+        let av = Owned::long(1_000_011);
+        let bv = Owned::long(1_000_022);
         let captures = Owned(Value::string("selection capture"));
         let result = Owned::channel(-1);
         let ports = Owned::vector(&[&Owned::vector(&[&a, &av]), &Owned::vector(&[&b, &bv])]);
@@ -460,7 +462,7 @@ mod tests {
             );
         }
         drop(ports);
-        assert_eq!(b.receive().as_long(), 22);
+        assert_eq!(b.receive().as_long(), 1_000_022);
         assert!(pair(&result, &b).as_bool());
         assert_no_waiters(&a);
         assert_no_waiters(&b);

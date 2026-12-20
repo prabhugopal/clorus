@@ -716,6 +716,100 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(phi.as_basic_value().into_int_value())
     }
 
+    /// `(op a b)` for a two-argument `+`, `-` or `*` (`runtime` is the
+    /// runtime's function for it) where an operand is not known to be a
+    /// primitive number: when each such operand is a long, the long
+    /// arithmetic runs in place (overflow raising, as Clojure's) and only
+    /// the result is boxed; otherwise the runtime function does it, for any
+    /// number, raising Clojure's error for anything else. Other operators,
+    /// and operands with a double, go to the runtime function.
+    pub(super) fn compile_binary_numeric(&mut self, runtime: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let op = match runtime {
+            "clorus_add" => '+',
+            "clorus_sub" => '-',
+            "clorus_mul" => '*',
+            _ => return self.compile_binary_runtime_call(runtime, args),
+        };
+        let kinds: Vec<Option<Prim>> = args.iter().map(|arg| self.ty(arg).number()).collect();
+        if !self.prims_enabled() || args.len() != 2 || kinds.iter().any(|kind| kind.is_some_and(|k| k != Prim::Long)) {
+            return self.compile_binary_runtime_call(runtime, args);
+        }
+        let mark = self.temporaries.len();
+        let mut operands = Vec::with_capacity(2);
+        for (expr, kind) in args.iter().zip(&kinds) {
+            operands.push(match kind {
+                Some(kind) => (true, self.compile_prim(expr, *kind)?),
+                None => (false, self.compile_argument(expr)?.into()),
+            });
+        }
+
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("arithmetic outside a function")?;
+        let fast = self.context.append_basic_block(function, "arith_long");
+        let slow = self.context.append_basic_block(function, "arith_runtime");
+        let merge = self.context.append_basic_block(function, "arith_done");
+        let long_tag = self.context.i8_type().const_int(clorus_runtime::value::ValueTag::Long as u64, false);
+        let null = self.context.ptr_type(AddressSpace::default()).const_null();
+        for (raw, value) in &operands {
+            if *raw {
+                continue;
+            }
+            let object = value.into_pointer_value();
+            let next = self.context.append_basic_block(function, "arith_check");
+            let is_null = self.builder.build_int_compare(IntPredicate::EQ, object, null, "is_nil").unwrap();
+            let check_tag = self.context.append_basic_block(function, "arith_tag");
+            self.builder.build_conditional_branch(is_null, slow, check_tag).unwrap();
+            self.builder.position_at_end(check_tag);
+            let is_long = self.builder.build_int_compare(IntPredicate::EQ, self.value_tag(object), long_tag, "is_long").unwrap();
+            self.builder.build_conditional_branch(is_long, next, slow).unwrap();
+            self.builder.position_at_end(next);
+        }
+        self.builder.build_unconditional_branch(fast).unwrap();
+
+        self.builder.position_at_end(fast);
+        let longs: Vec<BasicValueEnum<'ctx>> = operands
+            .iter()
+            .map(|(raw, value)| if *raw { *value } else { self.unbox(value.into_pointer_value(), Prim::Long) })
+            .collect();
+        let result = self.arithmetic(op, longs[0], longs[1], Prim::Long, true)?;
+        let boxed = self.box_prim(result, Prim::Long)?;
+        let fast_end = self.builder.get_insert_block().unwrap();
+        self.builder.build_unconditional_branch(merge).unwrap();
+
+        self.builder.position_at_end(slow);
+        let mut values = Vec::with_capacity(2);
+        let mut boxes = Vec::new();
+        for (raw, value) in &operands {
+            if *raw {
+                let boxed = self.box_prim(*value, Prim::Long)?;
+                boxes.push(boxed);
+                values.push(boxed);
+            } else {
+                values.push(value.into_pointer_value());
+            }
+        }
+        let call = self.module.get_function(runtime).ok_or_else(|| format!("{runtime} not declared"))?;
+        let computed = self
+            .builder
+            .build_call(call, &[values[0].into(), values[1].into()], "computed")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{runtime} returns no value"))?
+            .into_pointer_value();
+        for boxed in boxes {
+            self.release_value(boxed)?;
+        }
+        self.raise_if_exception(computed);
+        let slow_end = self.builder.get_insert_block().unwrap();
+        self.builder.build_unconditional_branch(merge).unwrap();
+
+        self.builder.position_at_end(merge);
+        let phi = self.builder.build_phi(self.context.ptr_type(AddressSpace::default()), "arith").unwrap();
+        phi.add_incoming(&[(&boxed, fast_end), (&computed, slow_end)]);
+        self.release_arguments(mark)?;
+        Ok(phi.as_basic_value().into_pointer_value())
+    }
+
     /// The type tag of the (non-nil) value `value`.
     fn value_tag(&self, value: PointerValue<'ctx>) -> IntValue<'ctx> {
         let offset = self.context.i64_type().const_int(clorus_runtime::value::VALUE_TAG_OFFSET as u64, false);

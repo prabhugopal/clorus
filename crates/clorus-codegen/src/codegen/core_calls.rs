@@ -100,14 +100,14 @@ impl<'ctx> CodeGen<'ctx> {
                     return Err(format!("Wrong number of args ({}) passed to: inc", args.len()));
                 }
                 let rewritten = vec![args[0].clone(), Expr::Long(1)];
-                return self.compile_binary_runtime_call("clorus_add", &rewritten);
+                return self.compile_binary_numeric("clorus_add", &rewritten);
             }
             "dec" => {
                 if args.len() != 1 {
                     return Err(format!("Wrong number of args ({}) passed to: dec", args.len()));
                 }
                 let rewritten = vec![args[0].clone(), Expr::Long(1)];
-                return self.compile_binary_runtime_call("clorus_sub", &rewritten);
+                return self.compile_binary_numeric("clorus_sub", &rewritten);
             }
             "zero?" => {
                 if args.len() != 1 {

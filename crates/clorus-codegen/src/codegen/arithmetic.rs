@@ -34,7 +34,7 @@ impl<'ctx> CodeGen<'ctx> {
         args: &[Expr],
     ) -> Result<PointerValue<'ctx>, String> {
         if args.len() == 2 {
-            return self.compile_binary_runtime_call(binary, args);
+            return self.compile_binary_numeric(binary, args);
         }
         let mark = self.temporaries.len();
         let values = self.compile_arguments(args)?;

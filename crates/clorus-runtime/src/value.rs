@@ -223,6 +223,76 @@ pub struct Header {
     pub(crate) flags: AtomicU8,
 }
 
+/// Values the whole program shares, as the JVM shares Clojure's `nil`,
+/// booleans and small `Long`s: nil, true, false and the longs from
+/// `SMALLEST` to `LARGEST`. Making one allocates nothing; its reference
+/// count is `UNCOUNTED`, which retains and releases leave alone, so it is
+/// never freed. A `debug-rc` build allocates them as any other value, so
+/// its double-free detection covers them too.
+mod shared {
+    use super::{Header, Value, ValueData, ValueTag};
+    use std::sync::atomic::{AtomicU64, AtomicU8};
+
+    /// The reference count of a shared value; no counted value reaches it.
+    pub(super) const UNCOUNTED: u64 = 1 << 62;
+    const SMALLEST: i64 = -128;
+    const LARGEST: i64 = 1024;
+    const LONGS: usize = (LARGEST - SMALLEST + 1) as usize;
+
+    const fn value(tag: ValueTag, data: ValueData) -> Value {
+        Value { header: Header { refcount: AtomicU64::new(UNCOUNTED), tag, flags: AtomicU8::new(0) }, data }
+    }
+
+    struct Values {
+        nil: Value,
+        yes: Value,
+        no: Value,
+        longs: [Value; LONGS],
+    }
+
+    // Only the atomic header is ever written, and a shared value's never is.
+    unsafe impl Sync for Values {}
+
+    static VALUES: Values = {
+        let mut longs = [const { value(ValueTag::Long, ValueData { long: 0 }) }; LONGS];
+        let mut index = 0;
+        while index < LONGS {
+            longs[index] = value(ValueTag::Long, ValueData { long: SMALLEST + index as i64 });
+            index += 1;
+        }
+        Values {
+            nil: value(ValueTag::Nil, ValueData { long: 0 }),
+            yes: value(ValueTag::Bool, ValueData { boolean: 1.0 }),
+            no: value(ValueTag::Bool, ValueData { boolean: 0.0 }),
+            longs,
+        }
+    };
+
+    fn of(value: &'static Value) -> Option<*mut Value> {
+        if cfg!(feature = "debug-rc") {
+            None
+        } else {
+            Some(value as *const Value as *mut Value)
+        }
+    }
+
+    pub(super) fn nil() -> Option<*mut Value> {
+        of(&VALUES.nil)
+    }
+
+    pub(super) fn boolean(b: bool) -> Option<*mut Value> {
+        of(if b { &VALUES.yes } else { &VALUES.no })
+    }
+
+    pub(super) fn long(n: i64) -> Option<*mut Value> {
+        if (SMALLEST..=LARGEST).contains(&n) {
+            of(&VALUES.longs[(n - SMALLEST) as usize])
+        } else {
+            None
+        }
+    }
+}
+
 /// The value has an entry in the metadata table.
 const HEADER_HAS_METADATA: u8 = 1;
 
@@ -241,6 +311,10 @@ impl Header {
 
     #[inline]
     pub fn retain(&self) {
+        // A shared value (see `shared`) is not counted.
+        if self.refcount.load(Ordering::Relaxed) >= shared::UNCOUNTED {
+            return;
+        }
         // A new reference can only be made from an existing one, so no
         // ordering is needed (as in `Arc::clone`).
         self.refcount.fetch_add(1, Ordering::Relaxed);
@@ -254,6 +328,9 @@ impl Header {
     /// the same choice).
     #[inline]
     pub fn release(&self) -> bool {
+        if self.refcount.load(Ordering::Relaxed) >= shared::UNCOUNTED {
+            return false;
+        }
         last_reference(&self.refcount)
     }
 
@@ -330,6 +407,9 @@ pub struct Value {
 impl Value {
     /// Create a Long (i64) value
     pub fn long(n: i64) -> *mut Self {
+        if let Some(shared) = shared::long(n) {
+            return shared;
+        }
         let val = Box::new(Value {
             header: Header::new(ValueTag::Long),
             data: ValueData { long: n },
@@ -352,6 +432,9 @@ impl Value {
 
     /// Create a boolean value
     pub fn boolean(b: bool) -> *mut Self {
+        if let Some(shared) = shared::boolean(b) {
+            return shared;
+        }
         let val = Box::new(Value {
             header: Header::new(ValueTag::Bool),
             data: ValueData {
@@ -365,6 +448,9 @@ impl Value {
 
     /// Create a nil value
     pub fn nil() -> *mut Self {
+        if let Some(shared) = shared::nil() {
+            return shared;
+        }
         let val = Box::new(Value {
             header: Header::new(ValueTag::Nil),
             data: ValueData { long: 0 },
@@ -1678,14 +1764,29 @@ mod tests {
 
     #[test]
     fn test_long_value() {
-        let val = Value::long(42);
+        let val = Value::long(1 << 40);
         unsafe {
             assert_eq!((*val).header.tag(), ValueTag::Long);
-            assert_eq!((*val).as_long(), 42);
+            assert_eq!((*val).as_long(), 1 << 40);
             assert_eq!((*val).header.refcount(), 1);
         }
-        // Clean up
-        unsafe { drop(Box::from_raw(val)); }
+        clorus_release(val);
+    }
+
+    #[test]
+    fn small_longs_nil_and_booleans_are_shared() {
+        for (a, b) in [(Value::long(7), Value::long(7)), (Value::nil(), Value::nil()), (Value::boolean(true), Value::boolean(true))] {
+            unsafe {
+                assert_eq!((*a).header.tag(), (*b).header.tag());
+                assert_eq!(a == b, !cfg!(feature = "debug-rc"));
+            }
+            clorus_retain(a);
+            for value in [a, a, b] {
+                clorus_release(value);
+            }
+        }
+        unsafe { assert_eq!((*Value::long(-128)).as_long(), -128) };
+        unsafe { assert_eq!((*Value::long(1024)).as_long(), 1024) };
     }
 
     #[test]
@@ -1762,10 +1863,9 @@ mod tests {
             assert_eq!((*val_false).header.tag(), ValueTag::Bool);
             assert_eq!((*val_false).as_bool(), false);
 
-            // Clean up
-            drop(Box::from_raw(val_true));
-            drop(Box::from_raw(val_false));
         }
+        clorus_release(val_true);
+        clorus_release(val_false);
     }
 
     #[test]
