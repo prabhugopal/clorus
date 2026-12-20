@@ -8,9 +8,9 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 475 |
-| Missing, to implement | 124 |
-| Missing, JVM-only (excluded) | 78 |
+| Present in Clorus | 519 |
+| Missing, to implement | 83 |
+| Missing, JVM-only (excluded) | 77 |
 
 Present does not yet mean correct: each present var still needs parity
 cases run against JVM Clojure (see `tests/parity/`). Known defects in
@@ -38,10 +38,6 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*` `seque`
 
-### Vars, namespaces and evaluation (42)
-
-`*1` `*2` `*3` `*e` `*command-line-args*` `*assert*` `*clojure-version*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version` `destructure`
-
 ### Identity, types and keywords (20)
 
 `ident?` `qualified-ident?` `qualified-keyword?` `qualified-symbol?` `simple-ident?` `simple-keyword?` `simple-symbol?` `uuid?` `parse-uuid` `random-uuid` `uri?` `inst?` `inst-ms` `inst-ms*` `Inst` `default-data-readers` `tagged-literal` `tagged-literal?` `reader-conditional` `reader-conditional?`
@@ -50,9 +46,9 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `read` `read+string` `unquote` `unquote-splicing`
 
-### Functions and control (5)
+### Functions and control (4)
 
-`time` `extend` `extenders` `make-hierarchy` `Throwable->map`
+`extend` `extenders` `make-hierarchy` `Throwable->map`
 
 ### Taps and files (6)
 
@@ -111,6 +107,21 @@ they are listed above, backed by native buffers.
   of one with the wrong number of arguments through a var names the var
   (`Wrong number of args (1) passed to: clojure.core/update`), but through
   a local it says `passed to function`.
+- Namespaces changed at run time (`alias`, `refer`, `ns-unmap`,
+  `refer-clojure`, `in-ns` and the rest) change what the runtime keeps,
+  which `resolve`, `ns-map` and the rest see; code already compiled is not
+  compiled again. A top-level `(in-ns 'x)` changes the namespace the forms
+  after it compile in, and the REPL compiles each form in whatever `*ns*`
+  is then, as Clojure's compiler does; a file built ahead of time cannot
+  follow an `in-ns` hidden inside another form. `create-ns` makes a
+  namespace that refers `clojure.core`, as `ns` does (Clojure's refers
+  nothing until `refer-clojure`). `ns-imports` is always empty: Clorus has
+  no classes.
+- `load-file`, `load` and `requiring-resolve` (for a namespace not yet
+  loaded) need the compiler, as `eval` does. `load` finds a lib by its
+  path in the source paths, as `require` finds it by name.
+- `destructure` is Clojure's, as data for macros; `let` and `fn`
+  destructure in the compiler.
 - `macroexpand` and `macroexpand-1` are functions, as Clojure's: they
   expand a macro named in `*ns*` (`user` while `-main` runs), and skip
   Clojure's `.method` and `Class.` interop forms, which Clorus has no use for.

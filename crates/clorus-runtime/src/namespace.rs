@@ -8,7 +8,7 @@
 //! Resolution of an unqualified symbol falls back to `clojure.core`, which
 //! every namespace refers, as Clojure's do.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::value::{Value, ValueTag};
@@ -30,6 +30,20 @@ struct Mappings {
     aliases: BTreeMap<String, String>,
     /// A referred name -> the qualified name of the var it refers to.
     refers: BTreeMap<String, String>,
+    /// `clojure.core`'s public vars are referred by name unless
+    /// `refer-clojure` chose which (then `refers` has them), as Clojure's
+    /// `ns` refers them.
+    chose_core: bool,
+    /// Names of core's no longer referred here (`ns-unmap`).
+    unmapped: BTreeSet<String>,
+}
+
+impl Mappings {
+    /// Whether `name` resolves to core's var of that name when nothing
+    /// here maps it.
+    fn refers_core(&self, name: &str) -> bool {
+        !self.chose_core && !self.unmapped.contains(name)
+    }
 }
 
 // The var values a namespace holds are shared, refcounted values; the
@@ -61,10 +75,13 @@ impl Namespace {
                 if let Some(var) = self.interned(name) {
                     return Some(var);
                 }
-                let referred = self.mappings().refers.get(name).cloned();
+                let (referred, refers_core) = {
+                    let mappings = self.mappings();
+                    (mappings.refers.get(name).cloned(), mappings.refers_core(name))
+                };
                 match referred {
                     Some(qualified) => find_var(&qualified),
-                    None if self.name != CORE => find(CORE)?.interned(name),
+                    None if self.name != CORE && refers_core => find(CORE)?.interned(name),
                     None => None,
                 }
             }
@@ -301,11 +318,18 @@ pub extern "C" fn clorus_ns_map(ns: *mut Value, which: *mut Value) -> *mut Value
             // Every namespace but core refers core's public vars, as
             // Clojure's `ns` does; its own refers come after, replacing them.
             let refers = mappings.refers.clone();
-            drop(mappings);
+            let core_names = |name: &String| mappings.refers_core(name);
             let core: Vec<(String, *mut Value)> = match find(CORE).filter(|_| namespace.name != CORE) {
-                Some(core) => core.mappings().interns.iter().filter(|(_, var)| !is_private(**var)).map(|(n, v)| (n.clone(), *v)).collect(),
+                Some(core) => core
+                    .mappings()
+                    .interns
+                    .iter()
+                    .filter(|(name, var)| core_names(name) && !is_private(**var))
+                    .map(|(n, v)| (n.clone(), *v))
+                    .collect(),
                 None => Vec::new(),
             };
+            drop(mappings);
             let own = refers.into_iter().filter_map(|(name, qualified)| Some((name, find_var(&qualified)?)));
             core.into_iter().chain(own).collect()
         } else if which == Listing::Aliases as i64 {
@@ -422,6 +446,161 @@ pub extern "C" fn clorus_ns_refer_all(ns: *mut Value, from: *mut Value) -> *mut 
         }
         Value::nil()
     }
+}
+
+/// The symbol `sym` (borrowed) names, or the cast error to raise.
+unsafe fn symbol_arg<'a>(sym: *mut Value) -> Result<&'a str, *mut Value> {
+    if sym.is_null() || (*sym).tag() != ValueTag::Symbol {
+        return Err(crate::protocols::cast_error(sym, "clojure.lang.Symbol"));
+    }
+    Ok((*sym).as_symbol())
+}
+
+/// The namespace `ns` (a namespace value, borrowed) is, or the cast error.
+unsafe fn namespace_arg<'a>(ns: *mut Value) -> Result<&'a Namespace, *mut Value> {
+    namespace_of(ns).ok_or_else(|| crate::protocols::cast_error(ns, "clojure.lang.Namespace"))
+}
+
+/// `(ns-unmap ns sym)`: `ns` no longer maps `sym`: not to a var interned
+/// there, one it refers, or core's. Returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_ns_unmap(ns: *mut Value, sym: *mut Value) -> *mut Value {
+    unsafe {
+        let namespace = match namespace_arg(ns) {
+            Ok(namespace) => namespace,
+            Err(error) => return error,
+        };
+        let name = match symbol_arg(sym) {
+            Ok(name) => name,
+            Err(error) => return error,
+        };
+        let removed = {
+            let mut mappings = namespace.mappings();
+            mappings.refers.remove(name);
+            mappings.unmapped.insert(name.to_string());
+            mappings.interns.remove(name)
+        };
+        if let Some(var) = removed {
+            crate::value::clorus_release(var);
+        }
+        Value::nil()
+    }
+}
+
+/// `(ns-unalias ns sym)`: `ns` no longer has the alias `sym`. Returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_ns_unalias(ns: *mut Value, sym: *mut Value) -> *mut Value {
+    unsafe {
+        let namespace = match namespace_arg(ns) {
+            Ok(namespace) => namespace,
+            Err(error) => return error,
+        };
+        match symbol_arg(sym) {
+            Ok(alias) => {
+                namespace.mappings().aliases.remove(alias);
+                Value::nil()
+            }
+            Err(error) => error,
+        }
+    }
+}
+
+/// `(alias alias target)` in the namespace `ns`: `alias` (a symbol) names
+/// the namespace `target`; an alias naming another namespace is an error,
+/// as in Clojure. Borrows its arguments; returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_alias(ns: *mut Value, alias: *mut Value, target: *mut Value) -> *mut Value {
+    unsafe {
+        let (namespace, target) = match (namespace_arg(ns), namespace_arg(target)) {
+            (Ok(namespace), Ok(target)) => (namespace, target),
+            (Err(error), _) | (_, Err(error)) => return error,
+        };
+        let alias = match symbol_arg(alias) {
+            Ok(alias) => alias,
+            Err(error) => return error,
+        };
+        let mut mappings = namespace.mappings();
+        match mappings.aliases.get(alias) {
+            Some(existing) if *existing != target.name => {
+                let message = format!(
+                    "Alias {alias} already exists in namespace {}, aliasing {existing}",
+                    namespace.name
+                );
+                drop(mappings);
+                crate::error::raise(crate::error::Kind::IllegalState, &message)
+            }
+            _ => {
+                mappings.aliases.insert(alias.to_string(), target.name.clone());
+                Value::nil()
+            }
+        }
+    }
+}
+
+/// `refer-clojure`, before it refers what it chose: `ns` refers no var of
+/// core's but those it is told to. Returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_ns_choose_core(ns: *mut Value) -> *mut Value {
+    unsafe {
+        match namespace_arg(ns) {
+            Ok(namespace) => {
+                namespace.mappings().chose_core = true;
+                Value::nil()
+            }
+            Err(error) => error,
+        }
+    }
+}
+
+/// `(remove-ns sym)`: the namespace `sym` names, no longer in the
+/// registry; nil when there is none. `clojure.core` is not removed.
+#[no_mangle]
+pub extern "C" fn clorus_remove_ns(sym: *mut Value) -> *mut Value {
+    unsafe {
+        let name = match symbol_arg(sym) {
+            Ok(name) => name,
+            Err(error) => return error,
+        };
+        if name == CORE {
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "Cannot remove clojure namespace");
+        }
+        let removed = registry().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+        removed.map_or_else(Value::nil, namespace_value)
+    }
+}
+
+/// The libs loaded so far, by name, as Clojure's `*loaded-libs*`.
+fn loaded_libs() -> &'static Mutex<BTreeSet<String>> {
+    static LIBS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    LIBS.get_or_init(Default::default)
+}
+
+/// Record that the lib `name` (a string or symbol, borrowed) is loaded, as
+/// an `ns` form does. Returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_lib_loaded(name: *mut Value) -> *mut Value {
+    unsafe {
+        if let Some(name) = name_of(name) {
+            loaded_libs().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string());
+        }
+        Value::nil()
+    }
+}
+
+/// The libs loaded so far, as a vector of symbols in order.
+#[no_mangle]
+pub extern "C" fn clorus_loaded_libs() -> *mut Value {
+    let names: Vec<String> = loaded_libs().lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
+    let mut vector = crate::vector::clorus_vector_empty();
+    for name in names {
+        let sym = Value::symbol(&name);
+        let next = crate::collections::clorus_conj(vector, sym);
+        for owned in [vector, sym] {
+            crate::value::clorus_release(owned);
+        }
+        vector = next;
+    }
+    vector
 }
 
 #[cfg(test)]

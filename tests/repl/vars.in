@@ -1,0 +1,12 @@
+*repl*
+(+ 1 2)
+(* 10 *1)
+[*1 *2 *3]
+(/ 1 0)
+(ex-message *e)
+(str (in-ns (quote repl.other)))
+(def here 5)
+(str *ns*)
+(str (in-ns (quote user)))
+repl.other/here
+:q

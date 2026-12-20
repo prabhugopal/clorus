@@ -111,6 +111,9 @@ pub struct Program<'ctx> {
     runtime_namespace: RefCell<Option<String>>,
     /// What `*file*` names when the code loaded so far has run.
     runtime_file: RefCell<Option<String>>,
+    /// The namespaces `in-ns` left, as the compiler and the reader knew
+    /// them (their aliases and refers), to go back to.
+    left: RefCell<HashMap<String, (NamespaceContext, FileNamespace)>>,
 }
 
 /// The namespace REPL input is in: the reader's view of it (aliases,
@@ -157,6 +160,7 @@ impl<'ctx> Program<'ctx> {
             repl: RefCell::default(),
             runtime_namespace: RefCell::default(),
             runtime_file: RefCell::default(),
+            left: RefCell::default(),
         })
     }
 
@@ -213,10 +217,24 @@ impl<'ctx> Program<'ctx> {
         // Run what is pending first, so the form compiles into a module of
         // its own that a rollback can discard.
         self.flush()?;
+        // The REPL is evaluating: *repl* is true, as in Clojure's.
+        clorus_runtime::var::set_core_root("*repl*", clorus_runtime::value::Value::boolean(true));
         file.observe(form);
         self.undoable(file, || self.load_form(Path::new("REPL"), at, form, file))
             .map_err(|e| self.locate(e, at, Some(source)).message())?;
-        self.flush()
+        // Run it, keeping its value in *1 (or its exception in *e).
+        let forms = self.take_pending()?;
+        let result = self.running(|| crate::load::run_forms_raw(&forms));
+        clorus_runtime::var::repl_result(result);
+        // The next form is read and compiled in the namespace *ns* is now,
+        // whatever changed it (in-ns anywhere in the form), as Clojure's
+        // REPL reads *ns* for each form.
+        let now = clorus_runtime::namespace::current().name.clone();
+        if now != self.codegen.borrow().get_namespace().current {
+            self.switch_namespace(&now, file);
+        }
+        *self.runtime_namespace.borrow_mut() = Some(now);
+        crate::load::Owned::new(result).into_result()
     }
 
     /// Compile with `compile`; if it fails, forget all it did: its code,
@@ -299,6 +317,19 @@ impl<'ctx> Program<'ctx> {
                 Err(e) => raise(Kind::Compile, &e),
             },
             clorus_runtime::eval::Input::Source(source) => self.evaluate_source(source, &file, eval_one),
+            clorus_runtime::eval::Input::File(path) => self.evaluate_file(Path::new(path), &file),
+            clorus_runtime::eval::Input::Lib(lib) => {
+                // A lib's path names its namespace: clojure/set is clojure.set.
+                let lib = lib.trim_start_matches('/');
+                let namespace = lib.replace('/', ".").replace('_', "-");
+                match crate::toolchain::resolve_namespace(&namespace, &self.project_root, &self.source_dirs) {
+                    Ok(path) => self.evaluate_file(&path, &file),
+                    Err(_) => raise(
+                        Kind::Io,
+                        &format!("Could not locate {lib}.clr, {lib}.cljc or {lib}.clj in the source paths"),
+                    ),
+                }
+            }
         };
 
         self.codegen.borrow_mut().set_namespace(saved_namespace);
@@ -306,6 +337,40 @@ impl<'ctx> Program<'ctx> {
         *self.codegen_source_file.borrow_mut() = saved_file;
         *self.error_place.borrow_mut() = saved_place;
         *self.runtime_namespace.borrow_mut() = saved_runtime;
+        result
+    }
+
+    /// `load-file` and `load`: the file at `path` loaded as requiring it
+    /// loads one (its `ns` form, positions, `*file*`), compiled and run;
+    /// what its last form evaluates to, or the exception it raised.
+    /// `*ns*` and `*file*` are as they were after, as Clojure's `load`
+    /// binds them while it loads.
+    fn evaluate_file(&self, path: &Path, file: &FileNamespace) -> *mut Value {
+        use clorus_runtime::error::{raise, Kind};
+        if !path.is_file() {
+            return raise(Kind::Io, &format!("{} (No such file or directory)", path.display()));
+        }
+        // Loading sets the roots of *ns* and *file*; they are as they were
+        // after.
+        let roots: Vec<(&str, *mut Value)> =
+            ["*ns*", "*file*"].into_iter().map(|name| (name, clorus_runtime::var::core_root(name))).collect();
+        let tracked_file = self.runtime_file.borrow().clone();
+        let compiled = self.undoable(file, || self.load_path(path, None).map(|_| ()));
+        let result = match compiled {
+            Err(e) => {
+                self.codegen.borrow_mut().take_error_place();
+                raise(Kind::Compile, &e.message())
+            }
+            Ok(()) => match self.take_pending() {
+                Ok(forms) => self.running(|| crate::load::run_forms_raw(&forms)),
+                Err(e) => raise(Kind::Compile, &e),
+            },
+        };
+        for (name, root) in roots {
+            clorus_runtime::var::set_core_root(name, root);
+            clorus_release(root);
+        }
+        *self.runtime_file.borrow_mut() = tracked_file;
         result
     }
 
@@ -727,6 +792,9 @@ impl<'ctx> Program<'ctx> {
         let mut host = MacroHost { program: self, file };
         let expanded = macroexpand::expand_all(form, &mut host)?;
         let (expanded, defined_macro) = defmacro_as_function(expanded, &file.namespace());
+        if let Some(namespace) = in_ns_target(&expanded) {
+            self.switch_namespace(&namespace, file);
+        }
         if let Err((message, place)) = self.check_private_access(&expanded, Pos::NONE, file) {
             *self.error_place.borrow_mut() = Some(place);
             return Err(LoadError::Here(message));
@@ -769,6 +837,24 @@ impl<'ctx> Program<'ctx> {
             self.macros.borrow_mut().insert(name);
         }
         Ok(())
+    }
+
+    /// A top-level `(in-ns 'name)`: the forms after it compile, and are
+    /// read, in `name`, as Clojure's compiler reads `*ns*` for each form.
+    /// The namespace it leaves is kept as the compiler and the reader knew
+    /// it, to go back to.
+    fn switch_namespace(&self, namespace: &str, file: &FileNamespace) {
+        let leaving = self.codegen.borrow().get_namespace().clone();
+        if leaving.current == namespace {
+            return;
+        }
+        let mut left = self.left.borrow_mut();
+        let entering = left
+            .remove(namespace)
+            .unwrap_or_else(|| (NamespaceContext::new(namespace), FileNamespace::new(namespace)));
+        left.insert(leaving.current.clone(), (leaving, FileNamespace::clone(file)));
+        self.codegen.borrow_mut().set_namespace(entering.0);
+        file.restore(&entering.1);
     }
 
     /// Clojure's rule that code reaches another namespace's private var
@@ -1074,4 +1160,18 @@ impl LoadError {
 
 fn location(shown: &str, at: Span) -> String {
     format!("{shown}:{}:{}", at.line, at.column)
+}
+
+/// The namespace a top-level `(in-ns 'name)` (fully expanded) enters.
+fn in_ns_target(form: &Form) -> Option<String> {
+    let Form::List(items, ..) = form else { return None };
+    match items.as_slice() {
+        [Form::Symbol(head), Form::List(quoted, ..)] if matches!(head.as_str(), "in-ns" | "clojure.core/in-ns") => {
+            match quoted.as_slice() {
+                [Form::Symbol(quote), Form::Symbol(name)] if quote == "quote" => Some(name.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

@@ -3,13 +3,17 @@
 use crate::value::{Value, ValueTag};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 thread_local! {
     /// Thread-local dynamic binding stack.
     /// Key is Var pointer address, value is stack of bound values (top = last).
     static DYNAMIC_BINDINGS: RefCell<HashMap<usize, Vec<*mut Value>>> = RefCell::new(HashMap::new());
+
+    /// The frames `push-thread-bindings` pushed, innermost last: the vars
+    /// each bound, for `pop-thread-bindings` to unbind together.
+    static FRAMES: RefCell<Vec<Vec<usize>>> = const { RefCell::new(Vec::new()) };
 }
 
 #[inline]
@@ -96,6 +100,15 @@ pub struct Var {
     /// `:file` of its metadata, kept as they are and made entries only when
     /// the metadata is asked for.
     place: Mutex<Option<Place>>,
+
+    /// The Var value that is this var (`Value::from_var` records it), so a
+    /// var met by its address, as the binding stacks key it, is the same
+    /// value `#'x` is.
+    this: AtomicPtr<Value>,
+
+    /// Made dynamic without metadata saying so, as `with-local-vars`'
+    /// vars are (Clojure's `setDynamic`).
+    dynamic: AtomicBool,
 }
 
 /// Where a var is defined.
@@ -127,6 +140,8 @@ impl Var {
             altering: Mutex::new(()),
             direct: AtomicPtr::new(std::ptr::null_mut()),
             place: Mutex::new(None),
+            this: AtomicPtr::new(std::ptr::null_mut()),
+            dynamic: AtomicBool::new(false),
         }
     }
 
@@ -165,8 +180,27 @@ impl Var {
 
     /// Check if this var is dynamic (has :dynamic metadata)
     pub fn is_dynamic(&self) -> bool {
+        if self.dynamic.load(Ordering::Acquire) {
+            return true;
+        }
         let meta = self.metadata.lock().unwrap();
-        meta.contains_key("dynamic")
+        meta.get("dynamic").is_some_and(|v| crate::value::clorus_is_truthy(*v) != 0)
+    }
+
+    /// Record `value` as the Var value that is this var.
+    pub(crate) fn set_value(&self, value: *mut Value) {
+        self.this.store(value, Ordering::Release);
+    }
+
+    /// The Var value that is this var, borrowed.
+    fn value(&self) -> *mut Value {
+        self.this.load(Ordering::Acquire)
+    }
+
+    /// Whether this thread binds it.
+    fn thread_bound(var: *mut Var) -> bool {
+        let any = unsafe { (*var).bindings.load(Ordering::Acquire) > 0 };
+        any && DYNAMIC_BINDINGS.with(|map| map.borrow().get(&(var as usize)).is_some_and(|stack| !stack.is_empty()))
     }
 
     /// Get metadata value for a key
@@ -511,7 +545,8 @@ pub extern "C" fn clorus_var_meta(var_ptr: *mut Var) -> *mut Value {
             Some((namespace, name)) if !namespace.is_empty() && !name.is_empty() => (Some(namespace), name),
             _ => (None, var.name.as_str()),
         };
-        let mut entries = vec![("name", Value::symbol(name))];
+        // A var with no name (with-local-vars') has no :name.
+        let mut entries = if name.is_empty() { vec![] } else { vec![("name", Value::symbol(name))] };
         if let Some(namespace) = namespace {
             entries.push(("ns", Value::symbol(namespace)));
         }
@@ -742,4 +777,217 @@ pub extern "C" fn clorus_var_track_direct(v: *mut Value, flag: *mut *mut Value) 
             }
         }
     }
+}
+
+
+// ========================================
+// Thread bindings and vars, for clojure.core
+// ========================================
+
+/// The var `v` is (a Var value, borrowed), or the cast error to raise.
+unsafe fn var_arg(v: *mut Value) -> Result<*mut Var, *mut Value> {
+    match var_of(v) {
+        Some(var) => Ok(var as *const Var as *mut Var),
+        None => Err(crate::protocols::cast_error(v, "clojure.lang.Var")),
+    }
+}
+
+/// A var's name without its namespace, as Clojure's errors give it.
+fn short_name(var: &Var) -> &str {
+    var.name.rsplit_once('/').map_or(var.name.as_str(), |(_, name)| name)
+}
+
+/// `(push-thread-bindings bindings)`: bind each var of the map `bindings`
+/// to the value it maps to, on this thread, as one frame. Each must be
+/// dynamic. Borrows `bindings`; returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_push_thread_bindings(bindings: *mut Value) -> *mut Value {
+    unsafe {
+        let mut pairs = Vec::new();
+        if !bindings.is_null() && (*bindings).tag() == ValueTag::HashMap {
+            let map = (*bindings).as_ptr() as *mut crate::map::ClorusHashMap;
+            for (key, value) in (*map).entries_iter() {
+                let var = match var_arg(key) {
+                    Ok(var) => var,
+                    Err(error) => return error,
+                };
+                if !(*var).is_dynamic() {
+                    return crate::error::raise(
+                        crate::error::Kind::IllegalState,
+                        &format!("Can't dynamically bind non-dynamic var: {}", (*var).name),
+                    );
+                }
+                pairs.push((var, value));
+            }
+        } else if !bindings.is_null() && (*bindings).tag() != ValueTag::Nil {
+            return crate::protocols::cast_error(bindings, "java.util.Map");
+        }
+        let frame = pairs
+            .into_iter()
+            .map(|(var, value)| {
+                clorus_var_push_binding(var, value);
+                var as usize
+            })
+            .collect();
+        FRAMES.with(|frames| frames.borrow_mut().push(frame));
+        Value::nil()
+    }
+}
+
+/// `(pop-thread-bindings)`: undo the innermost `push-thread-bindings` on
+/// this thread. Returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_pop_thread_bindings() -> *mut Value {
+    match FRAMES.with(|frames| frames.borrow_mut().pop()) {
+        Some(frame) => {
+            for var in frame.into_iter().rev() {
+                clorus_var_pop_binding(var as *mut Var);
+            }
+            Value::nil()
+        }
+        None => crate::error::raise(crate::error::Kind::IllegalState, "Pop without matching push"),
+    }
+}
+
+/// `(get-thread-bindings)`: a map of each var this thread binds to the
+/// value it binds it to.
+#[no_mangle]
+pub extern "C" fn clorus_get_thread_bindings() -> *mut Value {
+    let bound: Vec<(usize, *mut Value)> = DYNAMIC_BINDINGS.with(|map| {
+        map.borrow().iter().filter_map(|(var, stack)| stack.last().map(|value| (*var, *value))).collect()
+    });
+    let mut map = crate::map::clorus_map_empty();
+    for (var, value) in bound {
+        let key = unsafe { (*(var as *mut Var)).value() };
+        if key.is_null() {
+            continue;
+        }
+        let next = crate::map::clorus_map_assoc(map, key, value);
+        crate::value::clorus_release(map);
+        map = next;
+    }
+    map
+}
+
+/// `(bound? v)`: whether the var has a root or this thread binds it.
+#[no_mangle]
+pub extern "C" fn clorus_var_bound(v: *mut Value) -> *mut Value {
+    unsafe {
+        match var_arg(v) {
+            Ok(var) => {
+                let has_root = !(*(*var).root.lock().unwrap_or_else(|e| e.into_inner())).is_null();
+                Value::boolean(has_root || Var::thread_bound(var))
+            }
+            Err(error) => error,
+        }
+    }
+}
+
+/// `(thread-bound? v)`: whether this thread binds the var.
+#[no_mangle]
+pub extern "C" fn clorus_var_thread_bound(v: *mut Value) -> *mut Value {
+    unsafe {
+        match var_arg(v) {
+            Ok(var) => Value::boolean(Var::thread_bound(var)),
+            Err(error) => error,
+        }
+    }
+}
+
+/// `(var-set v x)`: make `x` this thread's binding of the var, which this
+/// thread must bind. Borrows both; returns `x` (owned).
+#[no_mangle]
+pub extern "C" fn clorus_var_set_bound(v: *mut Value, x: *mut Value) -> *mut Value {
+    unsafe {
+        let var = match var_arg(v) {
+            Ok(var) => var,
+            Err(error) => return error,
+        };
+        if !Var::thread_bound(var) {
+            return crate::error::raise(
+                crate::error::Kind::IllegalState,
+                &format!("Can't change/establish root binding of: {} with set", short_name(&*var)),
+            );
+        }
+        clorus_var_set(var, x);
+        crate::value::clorus_retain(x);
+        x
+    }
+}
+
+/// A new var with no name and no root, dynamic: what `with-local-vars`
+/// binds.
+#[no_mangle]
+pub extern "C" fn clorus_local_var() -> *mut Value {
+    let var = Var::new(String::new(), std::ptr::null_mut());
+    var.dynamic.store(true, Ordering::Release);
+    Value::from_var(Box::into_raw(Box::new(var)))
+}
+
+/// `(intern ns name)` and `(intern ns name value)`: the var `name` in the
+/// namespace `ns` (a namespace, or a symbol naming one that exists), made
+/// if there is none; with `has_value` true its root becomes `value`.
+/// Borrows the arguments; returns the var (owned).
+#[no_mangle]
+pub extern "C" fn clorus_intern(ns: *mut Value, name: *mut Value, has_value: *mut Value, value: *mut Value) -> *mut Value {
+    unsafe {
+        // core passes the namespace `the-ns` finds.
+        let Some(namespace) = crate::namespace::namespace_of(ns) else {
+            return crate::protocols::cast_error(ns, "clojure.lang.Namespace");
+        };
+        if name.is_null() || (*name).tag() != ValueTag::Symbol {
+            return crate::protocols::cast_error(name, "clojure.lang.Symbol");
+        }
+        let qualified = format!("{}/{}", namespace.name, (*name).as_symbol());
+        let var_value = match crate::namespace::find_var(&qualified) {
+            Some(existing) => existing,
+            None => {
+                let created = Value::from_var(Box::into_raw(Box::new(Var::new(qualified.clone(), std::ptr::null_mut()))));
+                crate::namespace::intern(&qualified, created);
+                crate::value::clorus_release(created);
+                created
+            }
+        };
+        if crate::value::clorus_is_truthy(has_value) != 0 {
+            (*(*var_value).as_var()).set_root(value);
+        }
+        crate::value::clorus_retain(var_value);
+        var_value
+    }
+}
+
+/// Make `value` (borrowed) the root of the `clojure.core` var `name`, when
+/// core defines it.
+pub fn set_core_root(name: &str, value: *mut Value) {
+    if let Some(var) = crate::namespace::find_var(&format!("clojure.core/{name}")) {
+        unsafe { (*(*var).as_var()).set_root(value) };
+    }
+}
+
+/// The root of the `clojure.core` var `name`, owned; nil when there is none.
+pub fn core_root(name: &str) -> *mut Value {
+    match crate::namespace::find_var(&format!("clojure.core/{name}")) {
+        Some(var) => {
+            let root = unsafe { (*(*var).as_var()).root_owned() };
+            if root.is_null() { Value::nil() } else { root }
+        }
+        None => Value::nil(),
+    }
+}
+
+/// What the REPL keeps of what a form evaluated to (borrowed), as
+/// Clojure's: a value becomes `*1`, the last `*1` becomes `*2` and the
+/// last `*2` `*3`; an exception becomes `*e`.
+pub fn repl_result(result: *mut Value) {
+    if crate::value::clorus_is_exception(result) {
+        set_core_root("*e", unsafe { (*result).as_exception_payload() });
+        return;
+    }
+    for (to, from) in [("*3", "*2"), ("*2", "*1")] {
+        let value = core_root(from);
+        set_core_root(to, value);
+        crate::value::clorus_release(value);
+    }
+    let value = if result.is_null() { Value::nil() } else { result };
+    set_core_root("*1", value);
 }

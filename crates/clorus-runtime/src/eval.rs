@@ -15,6 +15,11 @@ use crate::value::{Value, ValueTag};
 pub enum Input<'a> {
     Form(*mut Value),
     Source(&'a str),
+    /// `load-file`: the file at this path, as given.
+    File(&'a str),
+    /// `load`: the lib at this path in the source paths (`clojure/set`),
+    /// without its extension.
+    Lib(&'a str),
 }
 
 /// Compiles and runs `Input` in the namespace `*ns*` names. Returns what
@@ -53,4 +58,25 @@ pub extern "C" fn clorus_load_string(source: *mut Value) -> *mut Value {
         return error::expected_but(source, "a string");
     }
     evaluate(Input::Source(unsafe { (*source).as_string() }))
+}
+
+/// `(load-file path)`: every form of the file at `path` (a string,
+/// borrowed), compiled and run in order, as loading a file does; what the
+/// last evaluates to.
+#[no_mangle]
+pub extern "C" fn clorus_load_file(path: *mut Value) -> *mut Value {
+    if path.is_null() || unsafe { (*path).tag() } != ValueTag::String {
+        return error::expected_but(path, "a string");
+    }
+    evaluate(Input::File(unsafe { (*path).as_string() }))
+}
+
+/// `(load path)`, for one path: the lib at `path` (a string, borrowed,
+/// relative to the source paths and without its extension) loaded again.
+#[no_mangle]
+pub extern "C" fn clorus_load_lib(path: *mut Value) -> *mut Value {
+    if path.is_null() || unsafe { (*path).tag() } != ValueTag::String {
+        return error::expected_but(path, "a string");
+    }
+    evaluate(Input::Lib(unsafe { (*path).as_string() }))
 }

@@ -637,7 +637,11 @@ impl Value {
 
     /// Create a var value from Var pointer
     pub fn from_var(var_ptr: *mut crate::var::Var) -> *mut Self {
-        Self::from_ptr(ValueTag::Var, var_ptr as *mut u8)
+        let value = Self::from_ptr(ValueTag::Var, var_ptr as *mut u8);
+        if !var_ptr.is_null() {
+            unsafe { (*var_ptr).set_value(value) };
+        }
+        value
     }
 
     /// Get the var pointer (unsafe - caller must ensure tag is Var)
@@ -1719,17 +1723,17 @@ pub extern "C" fn clorus_symbol(name_ptr: *const std::os::raw::c_char) -> *mut V
     crate::symbol::intern_symbol(&name)
 }
 
-/// Create a generated symbol-like value.
-/// `prefix_ptr` may be null (defaults to \"G\").
+/// `(gensym prefix)`: a new symbol, `prefix` followed by a number no
+/// other gensym has, as Clojure's; `prefix_ptr` null is `G__`.
 #[no_mangle]
 pub extern "C" fn clorus_gensym(prefix_ptr: *const std::os::raw::c_char) -> *mut Value {
     let prefix = if prefix_ptr.is_null() {
-        "G".to_string()
+        "G__".to_string()
     } else {
         unsafe { CStr::from_ptr(prefix_ptr).to_string_lossy().to_string() }
     };
     let n = GENSYM_SEQ.fetch_add(1, Ordering::Relaxed);
-    let sym = format!("{}__G__{}", prefix, n);
+    let sym = format!("{prefix}{n}");
     let c = CString::new(sym).expect("gensym should never contain NUL");
     clorus_symbol(c.as_ptr())
 }

@@ -566,7 +566,12 @@ pub(crate) unsafe fn print_value(val: *mut Value, mode: PrintMode) -> String {
             if var_ptr.is_null() {
                 "#<var>".to_string()
             } else {
-                format!("#'{}", (*var_ptr).name)
+                if (&(*var_ptr).name).is_empty() {
+                    // A var with no name, as with-local-vars makes.
+                    "#<Var: --unnamed-->".to_string()
+                } else {
+                    format!("#'{}", (*var_ptr).name)
+                }
             }
         }
         ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),

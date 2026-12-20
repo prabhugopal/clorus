@@ -1,0 +1,126 @@
+;; Namespaces changed at run time, as Clojure 1.12 has them: alias,
+;; ns-unalias, ns-map, ns-imports, ns-unmap, refer, refer-clojure, in-ns,
+;; remove-ns, requiring-resolve, loaded-libs and destructure. Every expected
+;; value is what Clojure gives; the file runs unchanged on it.
+
+(ns tests.language.test-namespace-ops
+  (:require [clojure.set :as set]
+            [clojure.string :as str]))
+
+;; in-ns at the top level: the forms after it are in that namespace, as
+;; Clojure's compiler reads *ns* for each form.
+(in-ns 'tests.language.test-namespace-ops-other)
+(def other-var 5)
+(in-ns 'tests.language.test-namespace-ops)
+
+(def here 1)
+(def ^:private hidden 2)
+
+(defn- check [label expected actual]
+  (when-not (= expected actual)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn- message [f]
+  (try (f) nil (catch Throwable e (ex-message e))))
+
+(defn- kind [f]
+  (try (f) :none
+       (catch IllegalStateException _ :illegal-state)
+       (catch IllegalArgumentException _ :illegal-argument)))
+
+(defn -main [& _]
+  (binding [*ns* (the-ns 'tests.language.test-namespace-ops)]
+    ;; A top-level in-ns.
+    (check "in-ns at the top level" 5 @(find-var 'tests.language.test-namespace-ops-other/other-var))
+    ;; alias and ns-unalias
+    (check "alias returns nil" nil (alias 'ws 'clojure.string))
+    (check "alias maps to the namespace" 'clojure.string (ns-name (get (ns-aliases *ns*) 'ws)))
+    (check "resolve through the alias" #'clojure.string/upper-case (ns-resolve *ns* 'ws/upper-case))
+    (check "alias again to the same namespace" nil (alias 'ws 'clojure.string))
+    (check "alias to another namespace" :illegal-state (kind #(alias 'ws 'clojure.set)))
+    (check "alias to another namespace message"
+           "Alias ws already exists in namespace tests.language.test-namespace-ops, aliasing clojure.string"
+           (message #(alias 'ws 'clojure.set)))
+    (check "alias to no namespace" "No namespace: no.such.ns.anywhere found"
+           (message #(alias 'nope 'no.such.ns.anywhere)))
+    (check "ns-unalias" false (do (ns-unalias *ns* 'ws) (contains? (ns-aliases *ns*) 'ws)))
+    (check "ns-unalias of none" nil (ns-unalias *ns* 'never-an-alias))
+    ;; ns-map and ns-imports
+    (check "ns-map has core's" #'clojure.core/map (get (ns-map *ns*) 'map))
+    (check "ns-map has its own" #'tests.language.test-namespace-ops/here (get (ns-map *ns*) 'here))
+    (check "ns-map has private ones" #'tests.language.test-namespace-ops/hidden (get (ns-map *ns*) 'hidden))
+    (check "ns-imports is a map" true (map? (ns-imports *ns*)))
+    ;; ns-unmap
+    (check "ns-unmap returns nil" nil
+           (do (intern *ns* 'goes-away 1) (ns-unmap *ns* 'goes-away)))
+    (check "ns-unmap removes an interned var" false (contains? (ns-interns *ns*) 'goes-away))
+    (check "ns-unmap: resolve finds nothing" nil (ns-resolve *ns* 'goes-away))
+    (check "ns-unmap of a core name" nil
+           (do (ns-unmap *ns* 'frequencies) (ns-resolve *ns* 'frequencies)))
+    (check "ns-unmap of a core name leaves core's var" #'clojure.core/frequencies
+           (ns-resolve *ns* 'clojure.core/frequencies))
+    (check "ns-unmap of a core name leaves ns-map" false (contains? (ns-map *ns*) 'frequencies))
+    ;; refer
+    (create-ns 'src.of.refers)
+    (intern 'src.of.refers 'shared 3)
+    (intern 'src.of.refers 'other 4)
+    (alter-meta! (intern 'src.of.refers 'secret 5) assoc :private true)
+    (check "refer :only" [true false]
+           (do (refer 'src.of.refers :only '[shared])
+               [(var? (get (ns-refers *ns*) 'shared)) (contains? (ns-refers *ns*) 'other)]))
+    (check "refer :rename" (find-var 'src.of.refers/other)
+           (do (refer 'src.of.refers :only '[other] :rename '{other renamed-other})
+               (ns-resolve *ns* 'renamed-other)))
+    (check "refer :exclude refers the rest" [true false]
+           (binding [*ns* (create-ns 'refer.target.one)]
+             (refer 'src.of.refers :exclude '[other])
+             [(some? (ns-resolve *ns* 'shared)) (contains? (ns-refers *ns*) 'other)]))
+    (check "refer leaves private vars" false
+           (binding [*ns* (create-ns 'refer.target.two)]
+             (refer 'src.of.refers)
+             (contains? (ns-refers *ns*) 'secret)))
+    (check "refer :only a private var" "secret is not public"
+           (message #(refer 'src.of.refers :only '[secret])))
+    (check "refer :only a var that does not exist" "nothing does not exist"
+           (message #(refer 'src.of.refers :only '[nothing])))
+    (check "refer a namespace that does not exist" "No namespace: no.such.ns.anywhere"
+           (message #(refer 'no.such.ns.anywhere)))
+    ;; refer-clojure
+    (check "refer-clojure :exclude" [true nil]
+           (binding [*ns* (create-ns 'refer.clojure.target)]
+             (refer-clojure :exclude '[map])
+             [(some? (ns-resolve *ns* 'filter)) (ns-resolve *ns* 'map)]))
+    (check "refer-clojure :only" [#'clojure.core/inc nil]
+           (binding [*ns* (create-ns 'refer.clojure.only)]
+             (refer-clojure :only '[inc])
+             [(ns-resolve *ns* 'inc) (ns-resolve *ns* 'dec)]))
+    ;; in-ns as a function
+    (check "in-ns" ["fresh.in.ns" "fresh.in.ns"]
+           (binding [*ns* *ns*]
+             (let [r (in-ns 'fresh.in.ns)] [(str r) (str *ns*)])))
+    (check "in-ns leaves *ns* after" "tests.language.test-namespace-ops" (str *ns*))
+    ;; remove-ns
+    (check "remove-ns" nil (do (create-ns 'doomed.ns) (remove-ns 'doomed.ns) (find-ns 'doomed.ns)))
+    (check "remove-ns returns it" 'doomed.two (do (create-ns 'doomed.two) (ns-name (remove-ns 'doomed.two))))
+    (check "remove-ns of none" nil (remove-ns 'never.made.ns))
+    (check "remove-ns of clojure.core" "Cannot remove clojure namespace"
+           (message #(remove-ns 'clojure.core)))
+    ;; requiring-resolve and loaded-libs
+    (check "requiring-resolve loaded" #'clojure.set/union (requiring-resolve 'clojure.set/union))
+    (check "requiring-resolve unqualified" "Not a qualified symbol: union"
+           (message #(requiring-resolve 'union)))
+    (check "loaded-libs has what is required" true (contains? (loaded-libs) 'clojure.set))
+    (check "loaded-libs is sorted" true (sorted? (loaded-libs)))
+    ;; destructure
+    (check "destructure symbols" '[x 1 y 2] (destructure '[x 1 y 2]))
+    (let [[v init a a-init b b-init] (destructure '[[a b] [1 2]])]
+      (check "destructure a vector: its value" '[1 2] init)
+      (check "destructure a vector: its names" '[a b] [a b])
+      (check "destructure a vector: nth" (list 'clojure.core/nth v 0 nil) a-init))
+    (let [bound (destructure '[{:keys [k] :or {k 9}} m])]
+      (check "destructure a map: binds k" 'k (some #{'k} bound))
+      (check "destructure a map: its default" (list 'clojure.core/get (nth bound 0) :k 9)
+             (second (drop-while #(not= 'k %) bound))))
+    (check "destructure an unsupported form" "Unsupported binding form: 1"
+           (message #(destructure '[1 2])))
+    (println "PASS namespace operations")))

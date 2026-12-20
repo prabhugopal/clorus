@@ -2182,12 +2182,19 @@
        (let [~x (first xs#)]
          ~@body))))
 
+(def ^:dynamic *assert*
+  "When false, assert expands to nothing: checks are compiled only while
+  it is true, as Clojure's."
+  true)
+
 (defmacro assert
   "Evaluates expr and throws an exception if it does not evaluate to
-  logical true."
-  ([x] `(when-not ~x (throw (__clorus_error :assertion (str "Assert failed: " (pr-str '~x))))))
+  logical true. Compiled only while *assert* is true."
+  ([x] (when *assert*
+         `(when-not ~x (throw (__clorus_error :assertion (str "Assert failed: " (pr-str '~x)))))))
   ([x message]
-   `(when-not ~x (throw (__clorus_error :assertion (str "Assert failed: " ~message "\n" (pr-str '~x)))))))
+   (when *assert*
+     `(when-not ~x (throw (__clorus_error :assertion (str "Assert failed: " ~message "\n" (pr-str '~x))))))))
 
 (defmacro ->
   "Threads the expr through the forms. Inserts x as the second item in the
@@ -2940,6 +2947,37 @@
   NO_SOURCE_PATH, as in Clojure."
   "NO_SOURCE_PATH")
 
+(def ^:dynamic *command-line-args*
+  "The arguments the program was run with, after its name, as a seq of
+  strings; nil when there are none."
+  nil)
+
+(def ^:dynamic *clojure-version*
+  "The Clojure version whose clojure.core Clorus follows, as Clojure's
+  map gives it."
+  {:major 1 :minor 12 :incremental 0 :qualifier nil})
+
+(defn clojure-version
+  "*clojure-version* as a string: major.minor.incremental, then
+  -qualifier when there is one."
+  []
+  (let [{:keys [major minor incremental qualifier]} *clojure-version*]
+    (str major "." minor (when incremental (str "." incremental))
+         (when qualifier (str "-" qualifier)))))
+
+(def ^:dynamic *read-eval*
+  "Whether the reader evaluates #=(...); Clorus's reader has no #=, so
+  setting it changes nothing."
+  true)
+
+(def ^:dynamic *suppress-read* "Unused, as in Clojure." nil)
+(def ^:dynamic *reader-resolver* "Resolves ::alias/kw when set; unused by Clorus's reader." nil)
+(def ^:dynamic *repl* "True while the REPL evaluates a form." false)
+(def ^:dynamic *1 "The REPL's most recent value." nil)
+(def ^:dynamic *2 "The REPL's second most recent value." nil)
+(def ^:dynamic *3 "The REPL's third most recent value." nil)
+(def ^:dynamic *e "The REPL's most recent exception." nil)
+
 (defn find-ns
   "The namespace named by the symbol, or nil."
   [sym]
@@ -3186,6 +3224,17 @@
   [s]
   (__clorus_load_string s))
 
+(defmacro definline
+  "Defines a function from a template, like a macro's body, whose
+  expansion is its body; the template is its :inline metadata, as
+  Clojure's (the compiler does not inline it)."
+  [name & decl]
+  (let [[pre-args [args expr]] (split-with (comp not vector?) decl)]
+    `(do
+       (defn ~name ~@pre-args ~args ~(apply (eval (list `fn args expr)) args))
+       (alter-meta! (var ~name) assoc :inline (fn ~name ~args ~expr))
+       (var ~name))))
+
 (defn rand
   "A random double in [0, n), n defaulting to 1."
   ([] (__clorus_rand))
@@ -3363,6 +3412,234 @@
   "The value of the var: this thread's binding of it, else its root."
   [v]
   (deref v))
+
+(defn var-set
+  "Makes val this thread's binding of the var, which this thread must
+  bind (binding, with-local-vars); returns val."
+  [v val]
+  (__clorus_var_set_bound v val))
+
+(defn intern
+  "The var named name in the namespace ns (or the namespace a symbol
+  names), made if there is none; with val, its root becomes val."
+  ([ns name] (__clorus_intern (the-ns ns) name false nil))
+  ([ns name val] (__clorus_intern (the-ns ns) name true val)))
+
+(defn bound?
+  "Whether every var has a value: a root, or this thread's binding."
+  [& vars]
+  (every? #(__clorus_var_bound %) vars))
+
+(defn thread-bound?
+  "Whether this thread binds every var."
+  [& vars]
+  (every? #(__clorus_var_thread_bound %) vars))
+
+(defn push-thread-bindings
+  "Binds each var of the map bindings (each dynamic) to the value it maps
+  to, on this thread, until the matching pop-thread-bindings. Use
+  binding, which pops on every exit."
+  [bindings]
+  (__clorus_push_thread_bindings bindings))
+
+(defn pop-thread-bindings
+  "Undoes this thread's innermost push-thread-bindings."
+  []
+  (__clorus_pop_thread_bindings))
+
+(defn get-thread-bindings
+  "A map of each var this thread binds to the value it binds it to."
+  []
+  (__clorus_get_thread_bindings))
+
+(defn with-bindings*
+  "Calls (apply f args) with the vars of binding-map bound to the values
+  they map to, on this thread."
+  [binding-map f & args]
+  (push-thread-bindings binding-map)
+  (try
+    (apply f args)
+    (finally
+      (pop-thread-bindings))))
+
+(defmacro with-bindings
+  "Evaluates body with the vars of binding-map bound to the values they
+  map to, on this thread."
+  [binding-map & body]
+  `(with-bindings* ~binding-map (fn [] ~@body)))
+
+(defn bound-fn*
+  "A function that calls f with the thread bindings in effect where
+  bound-fn* was called, wherever, on whichever thread, it is called."
+  [f]
+  (let [bindings (get-thread-bindings)]
+    (fn [& args]
+      (apply with-bindings* bindings f args))))
+
+(defmacro bound-fn
+  "As fn, with the thread bindings in effect where it is made, as
+  bound-fn* gives them."
+  [& fntail]
+  `(bound-fn* (fn ~@fntail)))
+
+(defmacro with-local-vars
+  "Evaluates body with each name bound to a new var with no name, which
+  this thread binds to the value after it: read them with var-get or @,
+  change them with var-set."
+  [name-vals-vec & body]
+  (when-not (and (vector? name-vals-vec) (even? (count name-vals-vec)))
+    (throw (__clorus_error :illegal-argument
+                           "with-local-vars requires a vector for its binding, with an even number of forms")))
+  `(let [~@(interleave (take-nth 2 name-vals-vec)
+                       (repeat '(__clorus_local_var)))]
+     (push-thread-bindings (hash-map ~@name-vals-vec))
+     (try
+       ~@body
+       (finally (pop-thread-bindings)))))
+
+(defn test
+  "Runs the function in v's :test metadata: :ok when it has one, else
+  :no-test."
+  [v]
+  (if-let [f (:test (meta v))]
+    (do (f) :ok)
+    :no-test))
+
+(def ^:private specials
+  '#{def loop* recur if case* let* letfn* do fn* quote var clojure.core/import* .
+     set! deftype* reify* try throw monitor-enter monitor-exit catch finally new &})
+
+(defn special-symbol?
+  "Whether s names one of Clojure's special forms."
+  [s]
+  (contains? specials s))
+
+(defn find-keyword
+  "The keyword named name (and namespace ns) if one has been made, else
+  nil; it makes none."
+  ([name] (__clorus_find_keyword name))
+  ([ns name] (__clorus_find_keyword (if ns (str ns "/" name) name))))
+
+;; ============================================================================
+;; Namespaces changed at run time
+;; ============================================================================
+;; What these change is the namespaces the runtime keeps (resolve, ns-map
+;; and the rest see it); code already compiled is not compiled again. A
+;; top-level (in-ns 'x) also changes the namespace the forms after it
+;; compile in, as Clojure's compiler reads *ns* for each form.
+
+(defn alias
+  "Makes alias (a symbol) name the namespace namespace-sym names, in *ns*."
+  [alias namespace-sym]
+  (__clorus_alias *ns* alias (the-ns namespace-sym)))
+
+(defn ns-unalias
+  "Removes the alias sym from the namespace ns."
+  [ns sym]
+  (__clorus_ns_unalias (the-ns ns) sym))
+
+(defn ns-unmap
+  "Removes what sym maps to in the namespace ns: a var interned there, one
+  it refers, or core's."
+  [ns sym]
+  (__clorus_ns_unmap (the-ns ns) sym))
+
+(defn ns-imports
+  "The classes the namespace ns imports: none, as Clorus has no classes."
+  [ns]
+  (the-ns ns)
+  {})
+
+(defn ns-map
+  "Every mapping of the namespace ns: the vars it refers, and those
+  interned in it, private ones too."
+  [ns]
+  (let [ns (the-ns ns)]
+    (merge (ns-imports ns) (ns-refers ns) (ns-interns ns))))
+
+(defn in-ns
+  "Makes *ns* the namespace name names, made if there is none; returns it."
+  [name]
+  (let [ns (create-ns name)]
+    (if (thread-bound? #'*ns*)
+      (var-set #'*ns* ns)
+      (__clorus_set_ns (str name)))
+    ns))
+
+(defn refer
+  "Refers to the public vars of the namespace ns-sym names in *ns*, each
+  by its name. Filters choose them: :exclude, a collection of names to
+  leave; :only (or :refer), the names to refer; :rename, a map from names
+  to the names to refer them by."
+  [ns-sym & filters]
+  (let [ns (or (find-ns ns-sym) (throw (ex-info (str "No namespace: " ns-sym) {})))
+        fs (apply hash-map filters)
+        nspublics (ns-publics ns)
+        rename (or (:rename fs) {})
+        exclude (set (:exclude fs))
+        to-do (if (= :all (:refer fs))
+                (keys nspublics)
+                (or (:refer fs) (:only fs) (keys nspublics)))]
+    (when (and to-do (not (sequential? to-do)))
+      (throw (ex-info ":only/:refer value must be a sequential collection of symbols" {})))
+    (doseq [sym to-do]
+      (when-not (exclude sym)
+        (when-not (nspublics sym)
+          (throw (__clorus_error :illegal-access
+                                 (if (get (ns-interns ns) sym)
+                                   (str sym " is not public")
+                                   (str sym " does not exist")))))
+        (__clorus_ns_add_refer (str (ns-name *ns*)) (or (rename sym) sym) (str (ns-name ns) "/" sym))))))
+
+(defmacro refer-clojure
+  "Refers to clojure.core's public vars in *ns*, chosen by filters as
+  refer's are: the names it leaves out no longer name core's."
+  [& filters]
+  `(do (__clorus_ns_choose_core *ns*)
+       (clojure.core/refer '~'clojure.core ~@filters)))
+
+(defn remove-ns
+  "Removes the namespace sym names; returns it, or nil when there is none.
+  clojure.core is not removed."
+  [sym]
+  (__clorus_remove_ns sym))
+
+(defn loaded-libs
+  "A sorted set of the names of the libs loaded so far."
+  []
+  (apply sorted-set (__clorus_loaded_libs)))
+
+(defn requiring-resolve
+  "The var the qualified symbol sym names, requiring its namespace first
+  when it does not resolve (which needs the compiler, as eval does)."
+  [sym]
+  (if (and (symbol? sym) (namespace sym))
+    (or (resolve sym)
+        (do (eval (list 'require (list 'quote (symbol (namespace sym)))))
+            (resolve sym)))
+    (throw (__clorus_error :illegal-argument (str "Not a qualified symbol: " sym)))))
+
+(defn load-file
+  "Loads the file at path as requiring a lib loads one: its forms
+  compiled and run in order; returns what the last evaluates to. Needs the
+  compiler, as eval does."
+  [path]
+  (__clorus_load_file path))
+
+(defn load
+  "Loads each lib at path, as load-file does: a path beginning with / is in
+  the source paths (\"/clojure/set\" is clojure.set's file); another is in
+  the directory of *ns*'s. Needs the compiler, as eval does."
+  [& paths]
+  (doseq [path paths]
+    (let [path (if (= \/ (first path))
+                 path
+                 ;; *ns*'s directory: a.b-c.d is in a/b_c.
+                 (let [dir (->> (str (ns-name *ns*)) reverse (drop-while #(not= \. %)) rest reverse
+                                (map #(case % \. \/ \- \_ %))
+                                (apply str))]
+                   (str "/" dir (when (seq dir) "/") path)))]
+      (__clorus_load_lib path))))
 
 (defn alter-var-root
   "Makes the var's root (apply f root args), atomically; returns it."
@@ -3717,6 +3994,104 @@
   item, a trailing map, conj'ed on), its one item, or the empty map."
   [s]
   (__clorus_seq_to_map s))
+
+(defn destructure
+  "The bindings vector bindings (as let takes) with every destructuring
+  form made plain bindings of symbols, as Clojure's destructure makes them;
+  for macros that bind as let does."
+  [bindings]
+  (let [bents (partition 2 bindings)
+        pb (fn pb [bvec b v]
+             (let [pvec
+                   (fn [bvec b val]
+                     (let [gvec (gensym "vec__")
+                           gseq (gensym "seq__")
+                           gfirst (gensym "first__")
+                           has-rest (some #{'&} b)]
+                       (loop [ret (let [ret (conj bvec gvec val)]
+                                    (if has-rest
+                                      (conj ret gseq (list `seq gvec))
+                                      ret))
+                              n 0
+                              bs b
+                              seen-rest? false]
+                         (if (seq bs)
+                           (let [firstb (first bs)]
+                             (cond
+                               (= firstb '&) (recur (pb ret (second bs) gseq)
+                                                    n
+                                                    (nnext bs)
+                                                    true)
+                               (= firstb :as) (pb ret (second bs) gvec)
+                               :else (if seen-rest?
+                                       (throw (ex-info "Unsupported binding form, only :as can follow & parameter" {}))
+                                       (recur (pb (if has-rest
+                                                    (conj ret
+                                                          gfirst `(first ~gseq)
+                                                          gseq `(next ~gseq))
+                                                    ret)
+                                                  firstb
+                                                  (if has-rest
+                                                    gfirst
+                                                    (list `nth gvec n nil)))
+                                              (inc n)
+                                              (next bs)
+                                              seen-rest?))))
+                           ret))))
+                   pmap
+                   (fn [bvec b v]
+                     (let [gmap (gensym "map__")
+                           defaults (:or b)]
+                       (loop [ret (-> bvec (conj gmap) (conj v)
+                                      (conj gmap) (conj `(if (seq? ~gmap)
+                                                           (seq-to-map-for-destructuring ~gmap)
+                                                           ~gmap))
+                                      ((fn [ret]
+                                         (if (:as b)
+                                           (conj ret (:as b) gmap)
+                                           ret))))
+                              bes (let [transforms
+                                        (reduce
+                                         (fn [transforms mk]
+                                           (if (keyword? mk)
+                                             (let [mkns (namespace mk)
+                                                   mkn (name mk)]
+                                               (cond (= mkn "keys") (assoc transforms mk #(keyword (or mkns (namespace %)) (name %)))
+                                                     (= mkn "syms") (assoc transforms mk #(list `quote (symbol (or mkns (namespace %)) (name %))))
+                                                     (= mkn "strs") (assoc transforms mk str)
+                                                     :else transforms))
+                                             transforms))
+                                         {}
+                                         (keys b))]
+                                    (reduce
+                                     (fn [bes entry]
+                                       (reduce #(assoc %1 %2 ((val entry) %2))
+                                               (dissoc bes (key entry))
+                                               ((key entry) bes)))
+                                     (dissoc b :as :or)
+                                     transforms))]
+                         (if (seq bes)
+                           (let [bb (key (first bes))
+                                 bk (val (first bes))
+                                 named? (or (symbol? bb) (keyword? bb))
+                                 local (if named? (with-meta (symbol nil (name bb)) (meta bb)) bb)
+                                 bv (if (contains? defaults local)
+                                      (list `get gmap bk (defaults local))
+                                      (list `get gmap bk))]
+                             (recur (if named?
+                                      (-> ret (conj local bv))
+                                      (pb ret bb bv))
+                                    (next bes)))
+                           ret))))]
+               (cond
+                 (symbol? b) (-> bvec (conj b) (conj v))
+                 (vector? b) (pvec bvec b v)
+                 (map? b) (pmap bvec b v)
+                 :else (throw (ex-info (str "Unsupported binding form: " b) {})))))
+        process-entry (fn [bvec b] (pb bvec (first b) (second b)))]
+    (if (every? symbol? (map first bents))
+      bindings
+      (reduce process-entry [] bents))))
 
 (defn replace
   "coll with each item that is a key of smap replaced by its value: a vector

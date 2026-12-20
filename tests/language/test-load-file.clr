@@ -1,0 +1,34 @@
+;; ENGINES: jit
+;; load-file, load and requiring-resolve, which compile what they load and
+;; so need the compiler: `clorus run` and the REPL have it (a program built
+;; ahead of time does not; see test-eval-aot.clr). Loading a file is as
+;; requiring it: its ns form, its forms in order, *file* while it loads;
+;; *ns* and *file* are as they were after, as in Clojure.
+
+(ns tests.language.test-load-file)
+
+(defn- check [label expected actual]
+  (when-not (= expected actual)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn- message [f]
+  (try (f) nil (catch Exception e (ex-message e))))
+
+(defn -main [& _]
+  (check "load-file returns the last value" 42 (load-file "tests/fixtures/loaded_by_load.clr"))
+  (check "its vars are defined" 42 @(resolve 'fixtures.loaded-by-load/answer))
+  (check "its functions can be called" 10 ((resolve 'fixtures.loaded-by-load/twice) 5))
+  (check "*ns* is as before" "user" (str *ns*))
+  (check "*file* is as before" "NO_SOURCE_PATH" *file*)
+  (check "it is a loaded lib" true (contains? (loaded-libs) 'fixtures.loaded-by-load))
+  (check "a file that is not there" "tests/fixtures/not_there.clr (No such file or directory)"
+         (message #(load-file "tests/fixtures/not_there.clr")))
+  (check "load from the source paths" nil (load "/fixtures/loaded_by_load"))
+  (check "load relative to *ns*" nil
+         (binding [*ns* (the-ns 'fixtures.loaded-by-load)] (load "loaded_by_load")))
+  (check "load what is not there"
+         "Could not locate fixtures/not_there.clr, fixtures/not_there.cljc or fixtures/not_there.clj in the source paths"
+         (message #(load "/fixtures/not_there")))
+  (check "requiring-resolve requires" 7 @(requiring-resolve 'fixtures.required-lazily/thing))
+  (check "requiring-resolve's namespace is loaded" true (contains? (loaded-libs) 'fixtures.required-lazily))
+  (println "PASS load-file, load and requiring-resolve"))

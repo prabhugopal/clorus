@@ -652,6 +652,24 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_ns_add_alias", "clorus_ns_add_alias", 3),
         ("__clorus_ns_add_refer", "clorus_ns_add_refer", 3),
         ("__clorus_ns_refer_all", "clorus_ns_refer_all", 2),
+        ("__clorus_intern", "clorus_intern", 4),
+        ("__clorus_var_bound", "clorus_var_bound", 1),
+        ("__clorus_var_thread_bound", "clorus_var_thread_bound", 1),
+        ("__clorus_var_set_bound", "clorus_var_set_bound", 2),
+        ("__clorus_local_var", "clorus_local_var", 0),
+        ("__clorus_push_thread_bindings", "clorus_push_thread_bindings", 1),
+        ("__clorus_pop_thread_bindings", "clorus_pop_thread_bindings", 0),
+        ("__clorus_get_thread_bindings", "clorus_get_thread_bindings", 0),
+        ("__clorus_find_keyword", "clorus_find_keyword", 1),
+        ("__clorus_ns_unmap", "clorus_ns_unmap", 2),
+        ("__clorus_ns_unalias", "clorus_ns_unalias", 2),
+        ("__clorus_alias", "clorus_alias", 3),
+        ("__clorus_ns_choose_core", "clorus_ns_choose_core", 1),
+        ("__clorus_remove_ns", "clorus_remove_ns", 1),
+        ("__clorus_lib_loaded", "clorus_lib_loaded", 1),
+        ("__clorus_loaded_libs", "clorus_loaded_libs", 0),
+        ("__clorus_load_file", "clorus_load_file", 1),
+        ("__clorus_load_lib", "clorus_load_lib", 1),
         // delay, promise, future, volatile! (see clorus_runtime::deferred)
         ("__clorus_delay_new", "clorus_delay_new", 1),
         ("__clorus_promise_new", "clorus_promise_new", 0),
@@ -3193,6 +3211,17 @@ impl<'ctx> CodeGen<'ctx> {
                     self.namespace.apply_require(spec)?;
                 }
                 self.record_requires(requires)?;
+                // *ns* is the namespace, as Clojure's ns does (in-ns 'name);
+                // and the lib is loaded, as its ns adds it to *loaded-libs*.
+                let mut calls = vec!["__clorus_set_ns"];
+                if name != Self::CORE_NAMESPACE {
+                    calls.push("__clorus_lib_loaded");
+                }
+                for func in calls {
+                    let call = Expr::Call { func: func.to_string(), args: vec![Expr::String(name.clone())], pos: Pos::NONE };
+                    let value = self.compile_expr(&call)?;
+                    self.release_value(value)?;
+                }
 
                 // Process rust imports - register aliases AND declare FFI functions
                 for rust_import in rust_imports {

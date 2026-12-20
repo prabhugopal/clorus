@@ -214,3 +214,21 @@ mod tests {
         }
     }
 }
+
+/// `(find-keyword name)`: the keyword named `name` (a string or symbol,
+/// borrowed) if one has been made, else nil; it makes none.
+#[no_mangle]
+pub extern "C" fn clorus_find_keyword(name: *mut Value) -> *mut Value {
+    unsafe {
+        let text = match (!name.is_null()).then(|| (*name).tag()) {
+            Some(ValueTag::String) => (*name).as_string().to_string(),
+            Some(ValueTag::Symbol) => (*name).as_symbol().to_string(),
+            _ => return crate::protocols::cast_error(name, "java.lang.String"),
+        };
+        let table = get_keyword_table();
+        match table.as_ref().and_then(|t| t.get(&text)) {
+            Some(&existing) => existing as *mut Value,
+            None => Value::nil(),
+        }
+    }
+}
