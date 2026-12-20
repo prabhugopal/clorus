@@ -448,6 +448,40 @@ struct Sorted {
     order: Arc<crate::tree::Order>,
 }
 
+/// A declared field's type: a primitive field holds only numbers of its
+/// type, as Clojure's primitive fields do; what is stored in it (by the
+/// constructor, `map->R` or `assoc`) is converted as `long` or `double`
+/// converts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldType {
+    Object,
+    Long,
+    Double,
+}
+
+impl TypeInfo {
+    /// `val` as the field `key` holds it: converted, owned, when `key` is a
+    /// primitive field; None when it is stored as it is.
+    pub(crate) unsafe fn convert_field(&self, key: *mut Value, val: *mut Value) -> Result<Option<*mut Value>, *mut Value> {
+        if key.is_null() || (*key).tag() != crate::value::ValueTag::Keyword {
+            return Ok(None);
+        }
+        let name = (*key).as_keyword();
+        let Some(at) = self.fields.iter().position(|field| field == name) else {
+            return Ok(None);
+        };
+        let converted = match self.field_types.get(at) {
+            Some(FieldType::Long) => crate::arithmetic::clorus_to_long(val),
+            Some(FieldType::Double) => crate::arithmetic::clorus_to_double(val),
+            _ => return Ok(None),
+        };
+        if (*converted).tag() == crate::value::ValueTag::Exception {
+            return Err(converted);
+        }
+        Ok(Some(converted))
+    }
+}
+
 /// What kind of user-defined type a typed map is an instance of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeKind {
@@ -466,6 +500,8 @@ pub struct TypeInfo {
     pub kind: TypeKind,
     /// Declared fields, as keyword names.
     pub fields: Vec<String>,
+    /// Each declared field's type, as hinted (`^double x`).
+    pub field_types: Vec<FieldType>,
     /// `reify` only: method key -> function (a map Value, retained).
     pub methods: *mut Value,
     /// The function calling an instance runs, with the instance as its
@@ -611,6 +647,11 @@ impl ClorusHashMap {
         if let Some(sorted) = &map_ref.sorted {
             let (root, added) = crate::tree::insert(&sorted.root, &sorted.order, key, val)?;
             return Ok(Self::sorted_map(root, sorted.order.clone(), map_ref.count + u64::from(added)));
+        }
+        if let Some(converted) = type_info.as_ref().map(|info| info.convert_field(key, val)).transpose()?.flatten() {
+            let assoced = Self::assoc_hashed(map_ref, key, converted, type_info);
+            crate::value::clorus_release(converted);
+            return Ok(assoced);
         }
         Ok(Self::assoc_hashed(map_ref, key, val, type_info))
     }

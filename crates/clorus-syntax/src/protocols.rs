@@ -15,7 +15,7 @@
 //!   `instance?` and `class`) and its constructors; see `define_type`.
 //!   `(T. a b)` is `(->T a b)` and `(.-f x)` is `(get x :f)`.
 
-use crate::ast::{Expr, FunctionArity, Pattern, ProtocolMethod, ProtocolMethodImpl};
+use crate::ast::{primitive_hint, Expr, FunctionArity, Hints, Pattern, ProtocolMethod, ProtocolMethodImpl};
 use crate::destructure::{pattern_from_form, pattern_names};
 
 /// Key under which a protocol value keeps its name.
@@ -179,9 +179,24 @@ pub fn defprotocol(name: &str, methods: &[ProtocolMethod]) -> Expr {
 /// The runtime's field read: a record's or type's field, by keyword.
 const FIELD: &str = "__clorus_field";
 
+/// A record's or type's fields, with their type hints, in order.
+#[derive(Clone, Copy)]
+pub struct Fields<'a> {
+    pub names: &'a [String],
+    pub hints: &'a [Option<String>],
+}
+
+impl Fields<'_> {
+    /// The primitive field `index` is (`long` or `double`), if it is one.
+    fn primitive(&self, index: usize) -> Option<&'static str> {
+        self.hints.get(index).and_then(Option::as_deref).and_then(primitive_hint)
+    }
+}
+
 /// An implementation as a function value. With `fields`, the method is
-/// an inline method of a record or type: its fields are locals.
-fn method_fn(method: &ProtocolMethodImpl, fields: Option<&[String]>) -> Expr {
+/// an inline method of a record or type: its fields are locals, a
+/// primitive field (`^double x`) a primitive local.
+fn method_fn(method: &ProtocolMethodImpl, fields: Option<Fields>) -> Expr {
     let (Some(fields), Some(receiver)) = (fields, method.params.first()) else {
         return Expr::Fn {
             params: method.params.clone(),
@@ -192,8 +207,14 @@ fn method_fn(method: &ProtocolMethodImpl, fields: Option<&[String]>) -> Expr {
     };
     let shadowed: Vec<String> = method.params.iter().flat_map(pattern_names).collect();
     let mut bindings = vec![(receiver.clone(), Box::new(Expr::Symbol(RECEIVER.to_string())))];
-    for field in fields.iter().filter(|f| !shadowed.contains(f)) {
+    for (index, field) in fields.names.iter().enumerate().filter(|(_, f)| !shadowed.contains(f)) {
         let read = call(FIELD, vec![Expr::Symbol(RECEIVER.to_string()), Expr::Keyword(field.clone())]);
+        // The field holds a number of its type: unboxing it makes the
+        // local primitive.
+        let read = match fields.primitive(index) {
+            Some(primitive) => call(primitive, vec![read]),
+            None => read,
+        };
         bindings.push((Pattern::Symbol(field.clone()), Box::new(read)));
     }
     let mut params = vec![Pattern::Symbol(RECEIVER.to_string())];
@@ -283,7 +304,7 @@ fn type_name_expr(type_name: &str) -> Expr {
 /// One function per method name, in the order the names first appear: the
 /// implementations of a name are its arities, written as separate forms
 /// (`(valAt [this k]) (valAt [this k nf])`) or one grouped form.
-fn method_fns(methods: &[ProtocolMethodImpl], fields: Option<&[String]>) -> Vec<(String, Expr)> {
+fn method_fns(methods: &[ProtocolMethodImpl], fields: Option<Fields>) -> Vec<(String, Expr)> {
     let mut names: Vec<&str> = Vec::new();
     for method in methods {
         if !names.contains(&method.name.as_str()) {
@@ -313,7 +334,7 @@ fn method_fns(methods: &[ProtocolMethodImpl], fields: Option<&[String]>) -> Vec<
 }
 
 /// Register `methods` of `protocol` for the type named `type_name`.
-pub fn extend(type_name: &str, protocol: &str, methods: &[ProtocolMethodImpl], fields: Option<&[String]>) -> Vec<Expr> {
+pub fn extend(type_name: &str, protocol: &str, methods: &[ProtocolMethodImpl], fields: Option<Fields>) -> Vec<Expr> {
     method_fns(methods, fields)
         .into_iter()
         .map(|(name, function)| {
@@ -333,7 +354,7 @@ fn is_ifn(protocol: &str) -> bool {
 /// `applyTo` among them.
 fn split_invoke(
     protocols: &[(String, Vec<ProtocolMethodImpl>)],
-    fields: Option<&[String]>,
+    fields: Option<Fields>,
 ) -> (Expr, Vec<(String, Vec<ProtocolMethodImpl>)>) {
     let mut invoke = Expr::Nil;
     let mut others = Vec::new();
@@ -362,8 +383,16 @@ pub fn define_type(
     kind: TypeKind,
     name: &str,
     fields: &[String],
+    field_hints: &[Option<String>],
     protocols: &[(String, Vec<ProtocolMethodImpl>)],
 ) -> Vec<Expr> {
+    let typed = Fields { names: fields, hints: field_hints };
+    // Each field's type, as the runtime converts what is stored in it.
+    let field_types = Expr::Vector(
+        (0..fields.len())
+            .map(|i| typed.primitive(i).map_or(Expr::Nil, |p| Expr::Keyword(p.to_string())))
+            .collect(),
+    );
     let prototype = Expr::Symbol(prototype_name(name));
     let kind_keyword = match kind {
         TypeKind::Record => "record",
@@ -373,7 +402,7 @@ pub fn define_type(
     let new_instance = |field_map: Expr| call("__clorus_new_instance", vec![prototype.clone(), field_map]);
     // Positional parameters with names no field can shadow.
     let params: Vec<String> = (0..fields.len()).map(|i| format!("__clorus_field{i}")).collect();
-    let (invoke, protocols) = split_invoke(protocols, Some(fields));
+    let (invoke, protocols) = split_invoke(protocols, Some(typed));
 
     let mut forms = vec![
         Expr::Def {
@@ -391,6 +420,7 @@ pub fn define_type(
                     Expr::Vector(field_keywords()),
                     Expr::Nil,
                     invoke,
+                    field_types,
                 ],
             )),
             metadata: None,
@@ -403,7 +433,8 @@ pub fn define_type(
                 field_keywords().into_iter().zip(params.iter().cloned().map(Expr::Symbol)).collect(),
             ))),
             metadata: None,
-            hints: Default::default(),
+            // A primitive field's argument is converted as the field holds it.
+            hints: Hints { params: field_hints.to_vec(), ret: None },
         },
     ];
     if kind == TypeKind::Record {
@@ -418,7 +449,7 @@ pub fn define_type(
         });
     }
     for (protocol, methods) in &protocols {
-        forms.extend(extend(name, protocol, methods, Some(fields)));
+        forms.extend(extend(name, protocol, methods, Some(typed)));
     }
     // The form's value, as `defrecord`'s is the class: the type.
     forms.push(Expr::Symbol(name.to_string()));
@@ -553,6 +584,7 @@ fn reify(args: &[Expr]) -> Result<Expr, String> {
             Expr::Vector(vec![]),
             Expr::Map(entries),
             invoke,
+            Expr::Nil,
         ],
     );
     Ok(call("__clorus_new_instance", vec![prototype, Expr::Nil]))

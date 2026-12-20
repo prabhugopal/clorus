@@ -1,0 +1,84 @@
+;; Primitive fields of records and types, as Clojure 1.12 compiles them: a
+;; ^double or ^long field holds only numbers of its type. The positional
+;; constructor and assoc convert what is stored in it as `double` or `long`
+;; converts it; map->R takes only a number of the field's type, as Clojure's
+;; casts it. An inline method reads a primitive field as a primitive local.
+;; Every expected value is what Clojure printed for the same expression,
+;; and this file runs unchanged on Clojure. (A nil stored in a primitive
+;; field fails in both; Clojure's message is the JVM's NullPointerException
+;; text, so that case is checked for failing, not for its message.)
+(ns tests.language.test-primitive-fields
+  (:require [clojure.string :as str]))
+
+(defn- message
+  "An exception's message, without the note the JVM adds to a cast error
+  naming the classes' modules."
+  [e]
+  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+
+(defprotocol Shape
+  (area [s])
+  (scaled [s k]))
+
+(defrecord V3 [^double x ^double y ^double z])
+(defrecord Rect [^double w ^double h label]
+  Shape
+  (area [_] (* w h))
+  (scaled [_ k] (->Rect (* w k) (* h k) label)))
+(deftype Counter [^long n ^double w]
+  Shape
+  (area [_] (* n w))
+  (scaled [_ k] (Counter. (* n k) w)))
+
+(def cases
+  [["record field" #(:x (->V3 1 2 3))]
+   ["record field access" #(.-y (->V3 1 2 3))]
+   ["record field nil fails" #(try (->V3 nil 2 3) :no-error (catch Throwable _ :failed))]
+   ["record field string" #(->V3 "a" 2 3)]
+   ["map->record" #(map->V3 {:x 1.0 :y 2.0 :z 3.0 :w 4})]
+   ["map->record long into double" #(map->V3 {:x 1 :y 2.0 :z 3.0})]
+   ["map->record string" #(map->V3 {:x "a" :y 2.0 :z 3.0})]
+   ["map->record missing fails" #(try (map->V3 {:x 1.0}) :no-error (catch Throwable _ :failed))]
+   ["assoc converts" #(:x (assoc (->V3 1 2 3) :x 5))]
+   ["assoc string" #(assoc (->V3 1 2 3) :x "s")]
+   ["assoc other key" #(:w (assoc (->V3 1 2 3) :w "s"))]
+   ["dissoc field" #(dissoc (->V3 1 2 3) :x)]
+   ["record print" #(->V3 1 2 3)]
+   ["object field kept" #(:label (->Rect 2 3 "r"))]
+   ["method reads fields" #(area (->Rect 2 3 "r"))]
+   ["method builds" #(scaled (->Rect 2 3 "r") 2)]
+   ["deftype long field" #(.-n (Counter. 2.9 3))]
+   ["deftype double field" #(.-w (Counter. 2 3))]
+   ["deftype method" #(area (Counter. 4 2.5))]
+   ["deftype method builds" #(.-n (scaled (Counter. 4 2.5) 3))]
+   ["deftype nil fails" #(try (Counter. nil 3) :no-error (catch Throwable _ :failed))]])
+
+(def expected
+  {"record field" "1.0"
+   "record field access" "2.0"
+   "record field nil fails" ":failed"
+   "record field string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "map->record" "#tests.language.test_primitive_fields.V3{:x 1.0, :y 2.0, :z 3.0, :w 4}"
+   "map->record long into double" "ERR class java.lang.Long cannot be cast to class java.lang.Double"
+   "map->record string" "ERR class java.lang.String cannot be cast to class java.lang.Double"
+   "map->record missing fails" ":failed"
+   "assoc converts" "5.0"
+   "assoc string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "assoc other key" "\"s\""
+   "dissoc field" "{:y 2.0, :z 3.0}"
+   "record print" "#tests.language.test_primitive_fields.V3{:x 1.0, :y 2.0, :z 3.0}"
+   "object field kept" "\"r\""
+   "method reads fields" "6.0"
+   "method builds" "#tests.language.test_primitive_fields.Rect{:w 4.0, :h 6.0, :label \"r\"}"
+   "deftype long field" "2"
+   "deftype double field" "3.0"
+   "deftype method" "10.0"
+   "deftype method builds" "12"
+   "deftype nil fails" ":failed"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

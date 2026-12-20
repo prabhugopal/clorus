@@ -452,11 +452,11 @@ pub fn lower(expr: Expr) -> Expr {
         }
         // Protocols become plain definitions and runtime calls.
         Expr::Defprotocol { name, methods } => lower(protocols::defprotocol(&name, &methods)),
-        Expr::Defrecord { name, fields, protocols: impls } => Expr::Do {
-            exprs: lower_all(protocols::define_type(protocols::TypeKind::Record, &name, &fields, &impls)),
+        Expr::Defrecord { name, fields, field_hints, protocols: impls } => Expr::Do {
+            exprs: lower_all(protocols::define_type(protocols::TypeKind::Record, &name, &fields, &field_hints, &impls)),
         },
-        Expr::Deftype { name, fields, protocols: impls } => Expr::Do {
-            exprs: lower_all(protocols::define_type(protocols::TypeKind::Type, &name, &fields, &impls)),
+        Expr::Deftype { name, fields, field_hints, protocols: impls } => Expr::Do {
+            exprs: lower_all(protocols::define_type(protocols::TypeKind::Type, &name, &fields, &field_hints, &impls)),
         },
         Expr::ExtendType { type_name, protocol_name, methods } => {
             lower(Expr::Do { exprs: protocols::extend(&type_name, &protocol_name, &methods, None) })

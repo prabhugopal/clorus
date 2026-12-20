@@ -29,7 +29,7 @@ fn registry() -> &'static RwLock<Registry> {
 }
 
 use crate::interfaces::{Counted, ILookup, Indexed, Raises, Seqable, ValueType};
-use crate::map::{ClorusHashMap, TypeInfo, TypeKind};
+use crate::map::{ClorusHashMap, FieldType, TypeInfo, TypeKind};
 use std::sync::Arc;
 
 unsafe fn string_of(val: *mut Value) -> Option<&'static str> {
@@ -209,6 +209,11 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
 pub(crate) unsafe fn simple_class_name(val: *mut Value) -> String {
     let name = class_name(val);
     name.rsplit(['.', '$']).next().unwrap_or(&name).to_string()
+}
+
+/// Whether `val` is a value tagged `tag`.
+unsafe fn is_tag(val: *mut Value, tag: ValueTag) -> bool {
+    !val.is_null() && (*val).tag() == tag
 }
 
 /// Clojure's error for `val` used as a `target` it is not (a class name:
@@ -581,8 +586,9 @@ pub extern "C" fn clorus_instance_of(type_name: *mut Value, val: *mut Value) -> 
 
 /// A new type, as an empty instance of it: `kind` is `:record`, `:type` or
 /// `:reify`, `name` its qualified name, `fields` a vector of keywords,
-/// `methods` (reify only) a map of method key to function, and `invoke`
-/// the function calling an instance runs, or nil. Constructors merge field
+/// `methods` (reify only) a map of method key to function, `invoke`
+/// the function calling an instance runs, or nil, and `field_types` each
+/// field's type (`:long`, `:double`, or nil for any value). Constructors merge field
 /// values into it. Borrows its arguments.
 #[no_mangle]
 pub extern "C" fn clorus_define_type(
@@ -591,6 +597,7 @@ pub extern "C" fn clorus_define_type(
     fields: *mut Value,
     methods: *mut Value,
     invoke: *mut Value,
+    field_types: *mut Value,
 ) -> *mut Value {
     unsafe {
         let kind_name = (!kind.is_null() && (*kind).tag() == ValueTag::Keyword).then(|| (*kind).as_keyword());
@@ -618,10 +625,26 @@ pub extern "C" fn clorus_define_type(
                 val
             }
         };
+        let mut hints = Vec::new();
+        for hint in items_of(field_types) {
+            hints.push((!hint.is_null() && (*hint).tag() == ValueTag::Keyword).then(|| (*hint).as_keyword().to_string()));
+            clorus_release(hint);
+        }
+        let mut types = Vec::new();
+        for hint in hints {
+            types.push(match hint.as_deref() {
+                Some("long") => FieldType::Long,
+                Some("double") => FieldType::Double,
+                None => FieldType::Object,
+                Some(other) => return runtime_error(&format!("define type: unknown field type :{other}"), Value::nil()),
+            });
+        }
+        types.resize(field_names.len(), FieldType::Object);
         let info = TypeInfo {
             name: name.to_string(),
             kind,
             fields: field_names,
+            field_types: types,
             methods: owned(methods),
             invoke: owned(invoke),
         };
@@ -644,9 +667,25 @@ pub extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut Value)
             .then(|| (*fields).as_ptr() as *mut ClorusHashMap);
         // The declared fields in order (nil when absent), then the rest.
         let mut entries: Vec<(*mut Value, *mut Value)> = Vec::new();
-        for field in &info.fields {
+        for (index, field) in info.fields.iter().enumerate() {
             let key = Value::keyword(field);
             let val = source.and_then(|m| (*m).get_entry(key)).unwrap_or(std::ptr::null_mut());
+            // A primitive field takes a number of its type as it is, as
+            // Clojure's constructor casts it (the positional constructor's
+            // hinted parameters have converted its arguments already).
+            let class = match info.field_types.get(index) {
+                Some(FieldType::Double) if !is_tag(val, ValueTag::Double) => Some("java.lang.Double"),
+                Some(FieldType::Long) if !is_tag(val, ValueTag::Long) => Some("java.lang.Long"),
+                _ => None,
+            };
+            if let Some(class) = class {
+                clorus_release(key);
+                for (key, val) in entries {
+                    clorus_release(key);
+                    clorus_release(val);
+                }
+                return cast_error(if val.is_null() { Value::nil() } else { val }, class);
+            }
             entries.push((key, if val.is_null() { Value::nil() } else { crate::value::clorus_retain(val); val }));
         }
         if let Some(source) = source {

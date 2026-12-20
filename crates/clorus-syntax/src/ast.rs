@@ -248,6 +248,8 @@ pub enum Expr {
     Defrecord {
         name: String,                           // Record type name, e.g., "Person"
         fields: Vec<String>,                    // Field names, e.g., ["name", "age", "email"]
+        /// Each field's type hint (`^double x`), as `fields` are ordered.
+        field_hints: Vec<Option<String>>,
         protocols: Vec<(String, Vec<ProtocolMethodImpl>)>, // Inline protocol implementations (optional)
     },
 
@@ -260,6 +262,8 @@ pub enum Expr {
     Deftype {
         name: String,                           // Type name, e.g., "Button"
         fields: Vec<String>,                    // Field names, e.g., ["props", "state"]
+        /// Each field's type hint (`^double x`), as `fields` are ordered.
+        field_hints: Vec<Option<String>>,
         protocols: Vec<(String, Vec<ProtocolMethodImpl>)>,  // (protocol_name, methods)
     },
 
@@ -349,6 +353,16 @@ pub struct Hints {
     /// One per fixed parameter, in order (empty when none is hinted).
     pub params: Vec<Option<String>>,
     pub ret: Option<String>,
+}
+
+/// The primitive type a type hint names, as Clojure compiles hints:
+/// `long` or `double`; any other hint is about an object's class.
+pub fn primitive_hint(tag: &str) -> Option<&'static str> {
+    match tag {
+        "long" => Some("long"),
+        "double" => Some("double"),
+        _ => None,
+    }
 }
 
 impl Hints {

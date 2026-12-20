@@ -676,31 +676,7 @@ impl Parser {
         };
         self.advance();
 
-        // Expect field vector: [field1 field2 field3]
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err("defrecord requires a field vector [...]".to_string());
-        }
-        self.advance(); // consume [
-
-        // Parse field names (all must be symbols)
-        let mut fields = Vec::new();
-
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed field vector in defrecord".to_string());
-            }
-
-            // Get field name (must be a symbol)
-            let field = match self.current_token() {
-                Token::Symbol(s, _) => s.clone(),
-                _ => return Err("Record field name must be a symbol".to_string()),
-            };
-            self.advance();
-
-            fields.push(field);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+        let (fields, field_hints) = self.parse_type_fields("defrecord")?;
 
         // Parse protocol implementations (optional, same as deftype)
         let mut protocols: Vec<(String, Vec<ProtocolMethodImpl>)> = Vec::new();
@@ -726,8 +702,34 @@ impl Parser {
         Ok(Expr::Defrecord {
             name,
             fields,
+            field_hints,
             protocols,
         })
+    }
+
+    /// The field vector of a `defrecord` or `deftype` (`form`): each field
+    /// a symbol, with its type hint if it has one (`^double x`).
+    fn parse_type_fields(&mut self, form: &str) -> Result<(Vec<String>, Vec<Option<String>>), String> {
+        if !matches!(self.current_token(), Token::LBracket(_)) {
+            return Err(format!("{form} requires a field vector [...]"));
+        }
+        self.advance();
+        let mut fields = Vec::new();
+        let mut hints = Vec::new();
+        while !matches!(self.current_token(), Token::RBracket(_)) {
+            if self.current_token() == &self.eof_token {
+                return Err(format!("Unclosed field vector in {form}"));
+            }
+            let hint = self.parse_tag()?;
+            let Token::Symbol(field, _) = self.current_token() else {
+                return Err(format!("{form} field name must be a symbol"));
+            };
+            fields.push(field.clone());
+            hints.push(hint);
+            self.advance();
+        }
+        self.expect(Token::RBracket(Span::dummy()))?;
+        Ok((fields, hints))
     }
 
     fn parse_deftype(&mut self) -> Result<Expr, String> {
@@ -750,30 +752,7 @@ impl Parser {
         };
         self.advance();
 
-        // Expect field vector: [field1 field2]
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err(format!(
-                "deftype requires a field vector [...], found {:?}",
-                self.current_token()
-            ));
-        }
-        self.advance(); // consume [
-
-        // Parse field names (all must be symbols)
-        let mut fields = Vec::new();
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed field vector in deftype".to_string());
-            }
-
-            let field = match self.current_token() {
-                Token::Symbol(s, _) => s.clone(),
-                _ => return Err("deftype field name must be a symbol".to_string()),
-            };
-            self.advance();
-            fields.push(field);
-        }
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+        let (fields, field_hints) = self.parse_type_fields("deftype")?;
 
         // Parse protocol implementations
         // Format: ProtocolName (method [params] body) (method [params] body) ...
@@ -800,6 +779,7 @@ impl Parser {
         Ok(Expr::Deftype {
             name,
             fields,
+            field_hints,
             protocols,
         })
     }

@@ -237,7 +237,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// The native type a tag (`^long`, `^double`) makes a parameter or a
     /// return; other tags leave it an object.
     pub(super) fn hinted_prim(tag: Option<&str>) -> Option<Prim> {
-        match tag {
+        match tag.and_then(clorus_syntax::ast::primitive_hint) {
             Some("long") => Some(Prim::Long),
             Some("double") => Some(Prim::Double),
             _ => None,

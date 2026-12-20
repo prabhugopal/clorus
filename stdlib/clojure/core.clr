@@ -2655,7 +2655,8 @@
     (throw (ex-info "defmulti :hierarchy is not supported yet: methods use the global hierarchy" {})))
   (__clorus_new_instance
    (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :state] nil
-                         (fn [mf & args] (__clorus-multi-invoke mf args)))
+                         (fn [mf & args] (__clorus-multi-invoke mf args))
+                         nil)
    {:name mm-name
     :dispatch-fn dispatch-fn
     :default default

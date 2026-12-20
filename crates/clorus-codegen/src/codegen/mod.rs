@@ -552,7 +552,7 @@ impl<'ctx> CodeGen<'ctx> {
         // Types: class, instance?
         ("__clorus_type_name", "clorus_type_name", 1),
         ("__clorus_instance_of", "clorus_instance_of", 2),
-        ("__clorus_define_type", "clorus_define_type", 5),
+        ("__clorus_define_type", "clorus_define_type", 6),
         ("__clorus_new_instance", "clorus_new_instance", 2),
         ("__clorus_field", "clorus_field", 2),
         // Atoms
