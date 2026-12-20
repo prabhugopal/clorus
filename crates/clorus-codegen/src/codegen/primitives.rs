@@ -559,7 +559,7 @@ impl<'ctx> CodeGen<'ctx> {
         match op {
             "alength" | "aget" | "aset" => self.compile_array_access(op, args),
             "+" | "*" | "-" | "/" | "unchecked-add" | "unchecked-subtract" | "unchecked-multiply" => {
-                let checked = !op.starts_with("unchecked");
+                let checked = !op.starts_with("unchecked") && !self.namespace.unchecked_math;
                 let operator = match op {
                     "+" | "unchecked-add" => '+',
                     "-" | "unchecked-subtract" => '-',
@@ -585,7 +585,7 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(acc)
             }
             "inc" | "dec" | "unchecked-inc" | "unchecked-dec" => {
-                let checked = !op.starts_with("unchecked");
+                let checked = !op.starts_with("unchecked") && !self.namespace.unchecked_math;
                 let operator = if op.ends_with("inc") { '+' } else { '-' };
                 let value = self.compile_number(&args[0], prim)?;
                 let one = self.prim_one(prim);
@@ -724,10 +724,14 @@ impl<'ctx> CodeGen<'ctx> {
     /// number, raising Clojure's error for anything else. Other operators,
     /// and operands with a double, go to the runtime function.
     pub(super) fn compile_binary_numeric(&mut self, runtime: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
-        let op = match runtime {
-            "clorus_add" => '+',
-            "clorus_sub" => '-',
-            "clorus_mul" => '*',
+        let unchecked = self.namespace.unchecked_math;
+        let (op, runtime) = match (runtime, unchecked) {
+            ("clorus_add", false) => ('+', runtime),
+            ("clorus_sub", false) => ('-', runtime),
+            ("clorus_mul", false) => ('*', runtime),
+            ("clorus_add", true) => ('+', "clorus_unchecked_add"),
+            ("clorus_sub", true) => ('-', "clorus_unchecked_subtract"),
+            ("clorus_mul", true) => ('*', "clorus_unchecked_multiply"),
             _ => return self.compile_binary_runtime_call(runtime, args),
         };
         let kinds: Vec<Option<Prim>> = args.iter().map(|arg| self.ty(arg).number()).collect();
@@ -770,7 +774,7 @@ impl<'ctx> CodeGen<'ctx> {
             .iter()
             .map(|(raw, value)| if *raw { *value } else { self.unbox(value.into_pointer_value(), Prim::Long) })
             .collect();
-        let result = self.arithmetic(op, longs[0], longs[1], Prim::Long, true)?;
+        let result = self.arithmetic(op, longs[0], longs[1], Prim::Long, !unchecked)?;
         let boxed = self.box_prim(result, Prim::Long)?;
         let fast_end = self.builder.get_insert_block().unwrap();
         self.builder.build_unconditional_branch(merge).unwrap();
@@ -808,6 +812,39 @@ impl<'ctx> CodeGen<'ctx> {
         phi.add_incoming(&[(&boxed, fast_end), (&computed, slow_end)]);
         self.release_arguments(mark)?;
         Ok(phi.as_basic_value().into_pointer_value())
+    }
+
+    /// What a top-level `(set! *unchecked-math* x)` sets the file's
+    /// unchecked arithmetic to, when `x` is a literal (Clojure takes any
+    /// true value, `:warn-on-boxed` too); None for any other form.
+    pub(super) fn unchecked_math_setting(&self, expr: &Expr) -> Option<bool> {
+        let Expr::SetBang { target, value } = expr else { return None };
+        if self.global_name(target) != Self::mangle_symbol(Self::CORE_NAMESPACE, "*unchecked-math*") {
+            return None;
+        }
+        match value.as_ref() {
+            Expr::Bool(on) => Some(*on),
+            Expr::Nil => Some(false),
+            Expr::Keyword(_) | Expr::Long(_) | Expr::Double(_) | Expr::String(_) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Clojure's rule for a `let` or `loop` local hinted as a primitive
+    /// (`^long x`): its value must not already be one.
+    pub(super) fn check_local_hints(&self, bindings: &[(Pattern, Box<Expr>)]) -> Result<(), String> {
+        let mut scope = Vec::new();
+        for (pattern, value) in bindings {
+            if let Expr::Hinted { tag, expr } = value.as_ref() {
+                if clorus_syntax::ast::is_primitive_type(tag) && self.infer(expr, &mut scope).number().is_some() {
+                    return Err("Can't type hint a local with a primitive initializer".to_string());
+                }
+            }
+            if let Some(name) = Self::pattern_symbol(pattern) {
+                scope.push((name.to_string(), None));
+            }
+        }
+        Ok(())
     }
 
     /// The type tag of the (non-nil) value `value`.

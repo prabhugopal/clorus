@@ -619,6 +619,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// the ones before it, as in `let`; the loop owns them, and `recur`
     /// replaces them.
     pub(super) fn compile_loop(&mut self, bindings: &[(Pattern, Box<Expr>)], body: &Expr) -> Result<PointerValue<'ctx>, String> {
+        self.check_local_hints(bindings)?;
         let ptr = self.context.ptr_type(AddressSpace::default());
         let function = self
             .builder

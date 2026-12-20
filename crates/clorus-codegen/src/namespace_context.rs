@@ -22,6 +22,12 @@ pub struct NamespaceContext {
 
     /// Imported symbols: local symbol -> source binding
     pub imports: HashMap<String, ImportBinding>,
+
+    /// Whether arithmetic compiles unchecked, as Clojure's
+    /// `*unchecked-math*`: a top-level `(set! *unchecked-math* true)` sets
+    /// it for the rest of its file (each file starts with it off).
+    #[serde(default)]
+    pub unchecked_math: bool,
 }
 
 impl NamespaceContext {
@@ -31,6 +37,7 @@ impl NamespaceContext {
             current: namespace.to_string(),
             aliases: HashMap::new(),
             imports: HashMap::new(),
+            unchecked_math: false,
         }
     }
 

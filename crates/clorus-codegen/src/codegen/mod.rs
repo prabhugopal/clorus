@@ -1676,25 +1676,9 @@ impl<'ctx> CodeGen<'ctx> {
                     return Ok(new_value);
                 }
 
-                // Resolve global target (qualified, imported, or current namespace).
-                let resolved_name = if Self::is_qualified_name(target) {
-                    let parts: Vec<&str> = target.split('/').collect();
-                    if parts.len() == 2 {
-                        let namespace_or_alias = parts[0];
-                        let var_name = parts[1];
-                        let resolved_namespace = self
-                            .namespace
-                            .aliases
-                            .get(namespace_or_alias)
-                            .map(|s| s.as_str())
-                            .unwrap_or(namespace_or_alias);
-                        Self::mangle_symbol(&resolved_namespace, &var_name)
-                    } else {
-                        target.clone()
-                    }
-                } else if let Some(binding) = self.namespace.imports.get(target) {
-                    Self::qualified_symbol(&binding.namespace, &binding.symbol)
-                } else { Self::mangle_symbol(&self.namespace.current, &target) };
+                // The var a symbol names (clojure.core's too, as
+                // `(set! *warn-on-reflection* true)` names it).
+                let resolved_name = self.global_name(target);
 
                 let global = self
                     .globals
@@ -1978,6 +1962,7 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Set(elements) => self.compile_collection("clorus_set_of", elements.iter(), elements.len()),
 
             Expr::Let { bindings, body } => {
+                self.check_local_hints(bindings)?;
                 let saved_vars = self.variables.clone();
                 let release_fn = self
                     .module

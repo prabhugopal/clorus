@@ -1,0 +1,77 @@
+;; *unchecked-math* as Clojure 1.12 has it: a top-level
+;; (set! *unchecked-math* true) compiles the rest of its file's + - * inc dec
+;; (primitive or not) to wrap on overflow; set back to false, they throw
+;; again. A primitive hint on a let or loop local whose value is already
+;; primitive is Clojure's compile error, checked in
+;; tests/compile_errors; on an object value the hint is accepted. Every
+;; expected value is what Clojure printed for the same expression, and this
+;; file runs unchanged on Clojure.
+(ns tests.language.test-unchecked-math)
+
+(set! *warn-on-reflection* true)
+
+(set! *unchecked-math* true)
+(defn add-u ^long [^long a ^long b] (+ a b))
+(defn inc-u ^long [^long a] (inc a))
+(defn dec-u ^long [^long a] (dec a))
+(defn mul-u ^long [^long a ^long b] (* a b))
+(defn neg-u ^long [^long a] (- a))
+(defn sum3-u ^long [^long a ^long b ^long c] (+ a b c))
+(defn add-obj-u [a b] (+ a b))
+(defn sub-obj-u [a b] (- a b))
+(defn inc-obj-u [a] (inc a))
+(defn neg-obj-u [a] (- a))
+(defn sum3-obj-u [a b c] (+ a b c))
+(defn double-u [a] (+ a 0.5))
+(set! *unchecked-math* false)
+
+(defn add-c ^long [^long a ^long b] (+ a b))
+(defn add-obj-c [a b] (+ a b))
+(defn hinted-object [y] (let [^long x (str y)] x))
+
+(def cases
+  [["prim add" #(add-u Long/MAX_VALUE 1)]
+   ["prim inc" #(inc-u Long/MAX_VALUE)]
+   ["prim dec" #(dec-u Long/MIN_VALUE)]
+   ["prim mul" #(mul-u 4611686018427387904 2)]
+   ["prim negate" #(neg-u Long/MIN_VALUE)]
+   ["prim three" #(sum3-u Long/MAX_VALUE 1 1)]
+   ["object add" #(add-obj-u Long/MAX_VALUE 1)]
+   ["object sub" #(sub-obj-u Long/MIN_VALUE 1)]
+   ["object inc" #(inc-obj-u Long/MAX_VALUE)]
+   ["object negate" #(neg-obj-u Long/MIN_VALUE)]
+   ["object negate double" #(neg-obj-u 0.0)]
+   ["object three" #(sum3-obj-u Long/MAX_VALUE 1 1)]
+   ["unchecked double" #(double-u 1)]
+   ["ordinary result" #(add-u 2 3)]
+   ["checked prim again" #(add-c Long/MAX_VALUE 1)]
+   ["checked object again" #(add-obj-c Long/MAX_VALUE 1)]
+   ["flag now" #(do *unchecked-math*)]
+   ["object hinted long" #(hinted-object 7)]])
+
+(def expected
+  {"prim add" "-9223372036854775808"
+   "prim inc" "-9223372036854775808"
+   "prim dec" "9223372036854775807"
+   "prim mul" "-9223372036854775808"
+   "prim negate" "-9223372036854775808"
+   "prim three" "-9223372036854775807"
+   "object add" "-9223372036854775808"
+   "object sub" "9223372036854775807"
+   "object inc" "-9223372036854775808"
+   "object negate" "-9223372036854775808"
+   "object negate double" "-0.0"
+   "object three" "-9223372036854775807"
+   "unchecked double" "1.5"
+   "ordinary result" "5"
+   "checked prim again" "ERR long overflow"
+   "checked object again" "ERR long overflow"
+   "flag now" "false"
+   "object hinted long" "\"7\""})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (ex-message e))))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

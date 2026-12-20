@@ -1,0 +1,5 @@
+;; Clojure rejects this when it compiles it, with this message.
+; EXPECT_COMPILE_ERROR: Can't type hint a local with a primitive initializer
+(ns tests.language.test-primitive-hint-local-let-long-error)
+(defn f [] (let [^long x 1] x))
+(defn -main [& _] (println (f)))

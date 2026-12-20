@@ -165,8 +165,9 @@ pub enum Expr {
 
     /// `^doubles (f)`, `(let [^longs a ...])`: an expression with a type
     /// hint the compiler uses (an array of longs or doubles, see
-    /// `array_hint`). Its value is `expr`'s; the hint tells the compiler
-    /// what it is, as Clojure's `:tag` metadata on a form does.
+    /// `array_hint`; or, on a `let` or `loop` local's value, a primitive
+    /// type, see `is_primitive_type`). Its value is `expr`'s; the hint tells
+    /// the compiler what it is, as Clojure's `:tag` metadata on a form does.
     Hinted {
         tag: String,
         expr: Box<Expr>,
@@ -372,6 +373,12 @@ pub fn primitive_hint(tag: &str) -> Option<&'static str> {
         "double" => Some("double"),
         _ => None,
     }
+}
+
+/// Whether a type hint names one of Java's primitive types, which Clojure
+/// refuses on a local whose initial value is already primitive.
+pub fn is_primitive_type(tag: &str) -> bool {
+    matches!(tag, "long" | "double" | "int" | "float" | "short" | "byte" | "char" | "boolean")
 }
 
 /// The element type of the array a type hint names, when the compiler

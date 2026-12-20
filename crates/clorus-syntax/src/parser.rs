@@ -1260,8 +1260,13 @@ impl Parser {
         let hint = self.parse_tag()?;
         let pattern = self.parse_pattern()?;
         let value = self.parse_expr()?;
-        let value = match pattern {
-            crate::ast::Pattern::Symbol(_) => Self::hinted(hint, value),
+        let value = match (pattern.clone(), hint) {
+            // A primitive hint is kept for the compiler's check that the
+            // value is not already primitive (see `is_primitive_type`).
+            (crate::ast::Pattern::Symbol(_), Some(tag)) if crate::ast::is_primitive_type(&tag) => {
+                Expr::Hinted { tag, expr: Box::new(value) }
+            }
+            (crate::ast::Pattern::Symbol(_), hint) => Self::hinted(hint, value),
             _ => value,
         };
         Ok((pattern, Box::new(value)))

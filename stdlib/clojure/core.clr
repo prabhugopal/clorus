@@ -3159,7 +3159,14 @@
 ;; Unchecked arithmetic: longs wrap around instead of throwing on overflow,
 ;; and the narrowing casts wrap instead of checking their range.
 
+;; Unchecked arithmetic, as Clojure's: a top-level
+;; (set! *unchecked-math* true) compiles the rest of its file's + - * inc dec
+;; to wrap on overflow instead of throwing.
 (def ^:dynamic *unchecked-math* false)
+
+;; Clojure warns where it compiles a reflective call; Clorus compiles none,
+;; so the flag is accepted (files set it) and has nothing to warn about.
+(def ^:dynamic *warn-on-reflection* false)
 
 (defn unchecked-add [x y] (__clorus_unchecked_add x y))
 (defn unchecked-subtract [x y] (__clorus_unchecked_subtract x y))

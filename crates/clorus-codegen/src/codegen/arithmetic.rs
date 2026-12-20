@@ -33,6 +33,19 @@ impl<'ctx> CodeGen<'ctx> {
         variadic: &str,
         args: &[Expr],
     ) -> Result<PointerValue<'ctx>, String> {
+        // Unchecked, `(- x)` is `(* -1 x)` and `(+ a b c)` is
+        // `(+ (+ a b) c)`, each an unchecked step, as Clojure inlines them.
+        if self.namespace.unchecked_math && matches!(binary, "clorus_add" | "clorus_sub" | "clorus_mul") {
+            if args.len() == 1 && binary == "clorus_sub" {
+                return self.compile_binary_numeric("clorus_mul", &[Expr::Long(-1), args[0].clone()]);
+            }
+            if args.len() > 2 {
+                let symbol = Self::NUMERIC_OPS.iter().find(|(_, b, _)| *b == binary).map(|(s, _, _)| *s).unwrap_or("+");
+                let step = |a: Expr, b: Expr| Expr::Call { func: format!("clojure.core/{symbol}"), args: vec![a, b] };
+                let nested = args[2..].iter().fold(step(args[0].clone(), args[1].clone()), |acc, arg| step(acc, arg.clone()));
+                return self.compile_expr(&nested);
+            }
+        }
         if args.len() == 2 {
             return self.compile_binary_numeric(binary, args);
         }

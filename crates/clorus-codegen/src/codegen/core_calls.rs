@@ -1466,6 +1466,9 @@ impl<'ctx> CodeGen<'ctx> {
         expr: &Expr,
         fn_name: &str,
     ) -> Result<FunctionValue<'ctx>, String> {
+        if let Some(on) = self.unchecked_math_setting(expr) {
+            self.namespace.unchecked_math = on;
+        }
         // Function returns Value* now
         let value_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = value_ptr_type.fn_type(&[], false);
@@ -1474,7 +1477,12 @@ impl<'ctx> CodeGen<'ctx> {
         let entry = self.context.append_basic_block(function, "entry");
         self.builder.position_at_end(entry);
 
-        let result = self.compile_expr(expr)?; // Returns Value*
+        // The form's value is the caller's (the loader releases it): a
+        // borrowed one (a `set!`'s) is retained for it.
+        let result = self.compile_expr(expr)?;
+        if self.builder.get_insert_block().and_then(|b| b.get_terminator()).is_none() {
+            self.retain_if_bare_symbol_alias(expr, result)?;
+        }
                                                // Ensure the entry block has a terminator. If compile_expr moved the builder,
                                                // link entry to the current block and return from there.
         let current_block = self.builder.get_insert_block();
