@@ -75,6 +75,7 @@ impl<'ctx> CodeGen<'ctx> {
                 params: Vec::new(),
                 rest_param: None,
                 body: Box::new(body),
+                hints: Default::default(),
             })?;
             let constructor = self
                 .module

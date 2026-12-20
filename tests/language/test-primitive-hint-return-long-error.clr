@@ -1,0 +1,5 @@
+;; Clojure rejects this when it compiles it, with this message.
+; EXPECT_COMPILE_ERROR: Mismatched primitive return, expected: long, had: double
+(ns tests.language.test-primitive-hint-return-long-error)
+(defn f ^long [^double x] (* x 2))
+(defn -main [& _] (println (f 1)))

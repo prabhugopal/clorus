@@ -48,6 +48,10 @@ fn with_rest_binding(body: Expr, pattern: Option<Pattern>) -> Expr {
     }
 }
 
+/// A parameter vector's fixed parameters, their tags, the rest parameter,
+/// and the pattern that destructures the rest when it is one.
+type Params = (Vec<Pattern>, Vec<Option<String>>, Option<String>, Option<Pattern>);
+
 pub struct Parser {
     tokens: Vec<Token>,
     position: usize,
@@ -316,6 +320,7 @@ impl Parser {
                         rest_param,
                         body,
                         metadata: existing,
+                        hints,
                     } => {
                         let merged = Self::merge_metadata(existing, metadata);
                         Ok(Expr::Defn {
@@ -324,6 +329,7 @@ impl Parser {
                             rest_param,
                             body,
                             metadata: Some(merged),
+                            hints,
                         })
                     }
                     Expr::DefnMulti {
@@ -546,101 +552,23 @@ impl Parser {
         // Check if this is single-arity or multi-arity
         // Single: (defn foo [x y] body) or (defn foo "doc" [x y] body)
         // Multi:  (defn foo ([] body1) ([x] body2)) or (defn foo "doc" ([] ...) ([x] ...))
-        if matches!(self.current_token(), Token::LBracket(_)) {
-            // Single arity
-            self.parse_single_arity_defn(
+        let metadata = if metadata.is_empty() { None } else { Some(metadata) };
+        if matches!(self.current_token(), Token::LBracket(_) | Token::Meta(_)) {
+            let arity = self.parse_arity("defn")?;
+            Ok(Expr::Defn {
                 name,
-                if metadata.is_empty() {
-                    None
-                } else {
-                    Some(metadata)
-                },
-            )
+                params: arity.params,
+                rest_param: arity.rest_param,
+                body: arity.body,
+                metadata,
+                hints: arity.hints,
+            })
         } else if matches!(self.current_token(), Token::LParen(_)) {
-            // Multi arity
-            self.parse_multi_arity_defn(
-                name,
-                if metadata.is_empty() {
-                    None
-                } else {
-                    Some(metadata)
-                },
-            )
+            let arities = self.parse_arity_clauses("defn")?;
+            Ok(Expr::DefnMulti { name, arities, metadata })
         } else {
             Err("defn requires either parameter vector [...] or arity clauses (...)".to_string())
         }
-    }
-
-    fn parse_single_arity_defn(
-        &mut self,
-        name: String,
-        metadata: Option<Vec<(Expr, Expr)>>,
-    ) -> Result<Expr, String> {
-        // Expect parameter vector: [x y z]
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err("defn requires a parameter vector [...]".to_string());
-        }
-        self.advance(); // consume [
-
-        // Parse parameters (now supports destructuring)
-        let (params, rest_param, rest_binding) = self.parse_params("defn")?;
-
-        // Body: any number of forms, evaluated as an implicit do.
-        let body = self.parse_body("defn")?; // consumes )
-        let body = with_rest_binding(body, rest_binding);
-
-        Ok(Expr::Defn {
-            name,
-            params,
-            rest_param,
-            body: Box::new(body),
-            metadata,
-        })
-    }
-
-    fn parse_multi_arity_defn(
-        &mut self,
-        name: String,
-        metadata: Option<Vec<(Expr, Expr)>>,
-    ) -> Result<Expr, String> {
-        use crate::ast::FunctionArity;
-
-        let mut arities = Vec::new();
-
-        // Parse each arity clause: ([] body) ([x] body) ([x y] body)
-        while matches!(self.current_token(), Token::LParen(_)) {
-            self.advance(); // consume (
-
-            // Parse parameter vector
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err("Each arity clause must start with parameter vector [...]".to_string());
-            }
-            self.advance(); // consume [
-
-            let (params, rest_param, rest_binding) = self.parse_params("arity clause")?;
-
-            // Body: any number of forms, evaluated as an implicit do.
-            let body = self.parse_body("defn arity")?; // consumes )
-            let body = with_rest_binding(body, rest_binding);
-
-            arities.push(FunctionArity {
-                params,
-                rest_param,
-                body: Box::new(body),
-            });
-        }
-
-        self.expect(Token::RParen(Span::dummy()))?; // consume ) closing defn
-
-        if arities.is_empty() {
-            return Err("Multi-arity defn must have at least one arity clause".to_string());
-        }
-
-        Ok(Expr::DefnMulti {
-            name,
-            arities,
-            metadata,
-        })
     }
 
     fn parse_defmacro(&mut self) -> Result<Expr, String> {
@@ -1118,7 +1046,9 @@ impl Parser {
     /// The arities of a parsed `fn`.
     fn fn_arities(function: Expr) -> Vec<crate::ast::FunctionArity> {
         match function {
-            Expr::Fn { params, rest_param, body } => vec![crate::ast::FunctionArity { params, rest_param, body }],
+            Expr::Fn { params, rest_param, body, hints } => {
+                vec![crate::ast::FunctionArity { params, rest_param, body, hints }]
+            }
             Expr::FnMulti { arities } => arities,
             _ => unreachable!("an fn tail parses to Fn or FnMulti"),
         }
@@ -1130,12 +1060,11 @@ impl Parser {
         // Check if this is single-arity or multi-arity
         // Single: (fn [x y] body)
         // Multi:  (fn ([] body1) ([x] body2))
-        if matches!(self.current_token(), Token::LBracket(_)) {
-            // Single arity
-            self.parse_single_arity_fn()
+        if matches!(self.current_token(), Token::LBracket(_) | Token::Meta(_)) {
+            let arity = self.parse_arity("fn")?;
+            Ok(Expr::Fn { params: arity.params, rest_param: arity.rest_param, body: arity.body, hints: arity.hints })
         } else if matches!(self.current_token(), Token::LParen(_)) {
-            // Multi arity
-            self.parse_multi_arity_fn()
+            Ok(Expr::FnMulti { arities: self.parse_arity_clauses("fn")? })
         } else {
             Err("fn requires either parameter vector [...] or arity clauses (...)".to_string())
         }
@@ -1146,9 +1075,9 @@ impl Parser {
     /// is a pattern (`& {:keys [a]}`, `& [x y]`) is bound to a fresh symbol,
     /// with the binding that destructures it before the body (see
     /// `with_rest_binding`), as Clojure's `fn` does.
-    #[allow(clippy::type_complexity)]
-    fn parse_params(&mut self, context: &str) -> Result<(Vec<Pattern>, Option<String>, Option<Pattern>), String> {
+    fn parse_params(&mut self, context: &str) -> Result<Params, String> {
         let mut params = Vec::new();
+        let mut tags = Vec::new();
         while !matches!(self.current_token(), Token::RBracket(_)) {
             if self.current_token() == &self.eof_token {
                 return Err(format!("Unclosed parameter vector in {context}"));
@@ -1163,70 +1092,72 @@ impl Parser {
                     return Err("Rest parameter must be the last parameter".to_string());
                 }
                 self.advance(); // consume ]
-                return Ok((params, Some(rest_param), rest_binding));
+                return Ok((params, tags, Some(rest_param), rest_binding));
             }
+            tags.push(self.parse_tag()?);
             params.push(self.parse_pattern()?);
         }
         self.advance(); // consume ]
-        Ok((params, None, None))
+        Ok((params, tags, None, None))
     }
 
-    fn parse_single_arity_fn(&mut self) -> Result<Expr, String> {
-        // Expect parameter vector: [x y z]
+    /// `^tag? [params] body...)`: one arity, through the paren that closes
+    /// it. A tag on the parameter vector is the return's, as Clojure reads
+    /// it.
+    fn parse_arity(&mut self, context: &str) -> Result<crate::ast::FunctionArity, String> {
+        let ret = self.parse_tag()?;
         if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err("fn requires a parameter vector [...]".to_string());
+            return Err(format!("{context} requires a parameter vector [...]"));
         }
         self.advance(); // consume [
-
-        // Parse parameters
-        let (params, rest_param, rest_binding) = self.parse_params("fn")?;
-
+        let (params, param_tags, rest_param, rest_binding) = self.parse_params(context)?;
         // Body: any number of forms, evaluated as an implicit do.
-        let body = self.parse_body("fn")?; // consumes )
+        let body = self.parse_body(context)?; // consumes )
         let body = with_rest_binding(body, rest_binding);
-
-        Ok(Expr::Fn {
-            params,
-            rest_param,
-            body: Box::new(body),
-        })
+        let hints = if ret.is_none() && param_tags.iter().all(Option::is_none) {
+            crate::ast::Hints::default()
+        } else {
+            crate::ast::Hints { params: param_tags, ret }
+        };
+        Ok(crate::ast::FunctionArity { params, rest_param, body: Box::new(body), hints })
     }
 
-    fn parse_multi_arity_fn(&mut self) -> Result<Expr, String> {
-        use crate::ast::FunctionArity;
-
+    /// Arity clauses, `([params] body...) ...`, through the paren that closes
+    /// the form.
+    fn parse_arity_clauses(&mut self, context: &str) -> Result<Vec<crate::ast::FunctionArity>, String> {
         let mut arities = Vec::new();
-
-        // Parse each arity clause: ([] body) ([x] body) ([x y] body)
         while matches!(self.current_token(), Token::LParen(_)) {
             self.advance(); // consume (
-
-            // Parse parameter vector
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err("Each arity clause must start with parameter vector [...]".to_string());
-            }
-            self.advance(); // consume [
-
-            let (params, rest_param, rest_binding) = self.parse_params("arity clause")?;
-
-            // Body: any number of forms, evaluated as an implicit do.
-            let body = self.parse_body("fn arity")?; // consumes )
-            let body = with_rest_binding(body, rest_binding);
-
-            arities.push(FunctionArity {
-                params,
-                rest_param,
-                body: Box::new(body),
-            });
+            arities.push(self.parse_arity(&format!("{context} arity"))?);
         }
-
-        self.expect(Token::RParen(Span::dummy()))?; // consume ) closing fn
-
+        self.expect(Token::RParen(Span::dummy()))?;
         if arities.is_empty() {
-            return Err("Multi-arity fn must have at least one arity clause".to_string());
+            return Err(format!("Multi-arity {context} must have at least one arity clause"));
         }
+        Ok(arities)
+    }
 
-        Ok(Expr::FnMulti { arities })
+    /// Leading metadata (`^long`, `^{:tag long}`, `^:private`): the tag it
+    /// gives, if any. Other keys describe a local and change nothing here.
+    fn parse_tag(&mut self) -> Result<Option<String>, String> {
+        let mut tag = None;
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            for (key, value) in self.parse_metadata_form()? {
+                if key == Expr::Keyword("tag".to_string()) {
+                    tag = Self::tag_name(&value);
+                }
+            }
+        }
+        Ok(tag)
+    }
+
+    fn tag_name(value: &Expr) -> Option<String> {
+        match value {
+            Expr::Quote { expr } => Self::tag_name(expr),
+            Expr::Symbol(name) | Expr::String(name) => Some(name.clone()),
+            _ => None,
+        }
     }
 
     fn parse_let(&mut self) -> Result<Expr, String> {
@@ -1358,10 +1289,7 @@ impl Parser {
 
         // A binding's metadata (a type hint, `^longs a`, `^{:tag long} x`)
         // describes the local; it does not change what is bound.
-        while matches!(self.current_token(), Token::Meta(_)) {
-            self.advance(); // consume ^
-            self.parse_metadata_form()?;
-        }
+        self.parse_tag()?;
 
         match self.current_token() {
             Token::Symbol(s, _) => {
@@ -2276,6 +2204,7 @@ impl Parser {
             params,
             rest_param,
             body: Box::new(body),
+            hints: Default::default(),
         })
     }
 

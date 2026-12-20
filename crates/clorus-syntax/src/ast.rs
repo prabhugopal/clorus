@@ -74,6 +74,7 @@ pub enum Expr {
         rest_param: Option<String>, // Parameter after &, collects remaining args
         body: Box<Expr>,
         metadata: Option<Vec<(Expr, Expr)>>,
+        hints: Hints,
     },
 
     /// Multi-arity function definition: (defn greet ([] "Hi") ([name] (str "Hi " name)))
@@ -99,6 +100,7 @@ pub enum Expr {
         params: Vec<Pattern>,
         rest_param: Option<String>, // Parameter after &, collects remaining args
         body: Box<Expr>,
+        hints: Hints,
     },
 
     /// Multi-arity anonymous function: (fn ([] 0) ([x] x) ([x y] (+ x y)))
@@ -335,6 +337,25 @@ pub struct FunctionArity {
     pub params: Vec<Pattern>,
     pub rest_param: Option<String>,
     pub body: Box<Expr>,
+    pub hints: Hints,
+}
+
+/// A function arity's type hints, as Clojure reads them: a tag on each
+/// fixed parameter (`^long x`) and one on the parameter vector, which is
+/// the return's (`^double [x]`). `long` and `double` make primitive
+/// parameters and returns; other tags are kept and not checked.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Hints {
+    /// One per fixed parameter, in order (empty when none is hinted).
+    pub params: Vec<Option<String>>,
+    pub ret: Option<String>,
+}
+
+impl Hints {
+    /// The tag of fixed parameter `index`.
+    pub fn param(&self, index: usize) -> Option<&str> {
+        self.params.get(index).and_then(Option::as_deref)
+    }
 }
 
 /// Single catch clause in a try expression

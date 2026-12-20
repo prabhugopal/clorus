@@ -121,7 +121,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.collect_free_vars(val, free_vars, seen, bound);
                 }
             }
-            Expr::Fn { params, rest_param, body } => {
+            Expr::Fn { params, rest_param, body, .. } => {
                 self.collect_arity_free_vars(params, rest_param.as_ref(), body, free_vars, seen, bound)
             }
             Expr::FnMulti { arities } => self.collect_arities_free_vars(arities, free_vars, seen, bound),

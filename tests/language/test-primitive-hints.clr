@@ -1,0 +1,83 @@
+;; Primitive type hints on function parameters and returns, as Clojure 1.12
+;; compiles them: a ^long or ^double parameter converts its argument on
+;; entry as `long` or `double` would, a ^long or ^double return converts an
+;; untyped body, and a hinted function is still an ordinary function value.
+;; Every expected value is what Clojure printed for the same expression, and
+;; this file runs unchanged on Clojure. The compile errors Clojure gives
+;; (a mismatched primitive return, a recur passing another type) are in
+;; test-primitive-hint-*-error.clr.
+(ns tests.language.test-primitive-hints
+  (:require [clojure.string :as str]))
+
+(defn- message
+  "An exception's message, without the note the JVM adds to a cast error
+  naming the classes' modules."
+  [e]
+  (str/replace (str (ex-message e)) #" \([^()]* (is|are) in (the )?(unnamed )?module[^()]*\)$" ""))
+
+(defn sq ^long [^long x] (* x x))
+(defn half ^double [^double x] (/ x 2))
+(defn dot ^double [^double ax ^double ay ^double bx ^double by] (+ (* ax bx) (* ay by)))
+(defn mixed [^long n ^double d] [n d])
+(defn sum-to ^long [^long n] (loop [i 0 acc 0] (if (< i n) (recur (inc i) (+ acc i)) acc)))
+(defn count-down [^long n acc] (if (zero? n) acc (recur (dec n) (+ acc n))))
+(defn as-long ^long [x] x)
+(defn as-double ^double [x] x)
+(defn fib ^long [^long n] (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+
+(def cases
+  [["sq" #(sq 5)]
+   ["sq double arg" #(sq 2.7)]
+   ["sq overflow" #(sq 4000000000)]
+   ["sq string" #(sq "x")]
+   ["half" #(half 3)]
+   ["dot" #(dot 1 2 3 4)]
+   ["mixed" #(mixed 1.9 2)]
+   ["sum-to" #(sum-to 10)]
+   ["recur to hinted param" #(count-down 10 0)]
+   ["fib" #(fib 20)]
+   ["return long from untyped" #(as-long 3.9)]
+   ["return long from string" #(as-long "a")]
+   ["return double from long" #(as-double 3)]
+   ["sq as value" #(map sq [1 2 3])]
+   ["apply sq" #(apply sq [4])]
+   ["sq arity" #(sq 1 2)]
+   ["hinted param used as object" #((fn [^long n] [n (str n) (vector n)]) 7)]
+   ["double param from long" #((fn [^double d] [d (* d 2)]) 3)]
+   ["multi-arity hints" #(let [f (fn (^long [^long a] (inc a)) (^double [^double a ^double b] (+ a b)))] [(f 1) (f 1 2)])]
+   ["closure over hinted param" #(((fn [^long n] (fn [] (* n 2))) 21))]
+   ["object hint" #((fn [^String s] (count s)) "abc")]
+   ["map-style hint" #((fn [^{:tag long} n] (* n 2)) 2.5)]
+   ["loop recur demotes" #(loop [i 0] (if (< i 3) (recur (+ i 1.5)) i))]])
+
+(def expected
+  {"sq" "25"
+   "sq double arg" "4"
+   "sq overflow" "ERR long overflow"
+   "sq string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "half" "1.5"
+   "dot" "11.0"
+   "mixed" "[1 2.0]"
+   "sum-to" "45"
+   "recur to hinted param" "55"
+   "fib" "6765"
+   "return long from untyped" "3"
+   "return long from string" "ERR class java.lang.String cannot be cast to class java.lang.Number"
+   "return double from long" "3.0"
+   "sq as value" "(1 4 9)"
+   "apply sq" "16"
+   "sq arity" "ERR Wrong number of args (2) passed to: tests.language.test-primitive-hints/sq"
+   "hinted param used as object" "[7 \"7\" [7]]"
+   "double param from long" "[3.0 6.0]"
+   "multi-arity hints" "[2 3.0]"
+   "closure over hinted param" "42"
+   "object hint" "3"
+   "map-style hint" "4"
+   "loop recur demotes" "3.0"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (try (pr-str (f)) (catch Throwable e (str "ERR " (message e))))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

@@ -17,7 +17,7 @@
 use super::*;
 use inkwell::intrinsics::Intrinsic;
 use inkwell::types::BasicTypeEnum;
-use inkwell::values::{BasicValueEnum, FloatValue, IntValue};
+use inkwell::values::{BasicValue, BasicValueEnum, FloatValue, IntValue};
 use inkwell::FloatPredicate;
 
 /// A native type a value can have unboxed.
@@ -26,6 +26,17 @@ pub(super) enum Prim {
     Long,
     Double,
     Boolean,
+}
+
+/// As Clojure names the type in its compiler's messages.
+impl std::fmt::Display for Prim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Prim::Long => "long",
+            Prim::Double => "double",
+            Prim::Boolean => "boolean",
+        })
+    }
 }
 
 /// What an expression's value statically is.
@@ -83,7 +94,10 @@ impl<'ctx> CodeGen<'ctx> {
             .get_insert_block()
             .and_then(|block| block.get_parent())
             .is_some_and(|function| {
-                matches!(function.get_type().get_return_type(), Some(BasicTypeEnum::PointerType(_)))
+                matches!(
+                    function.get_type().get_return_type(),
+                    Some(BasicTypeEnum::PointerType(_) | BasicTypeEnum::StructType(_))
+                )
             })
     }
 
@@ -132,9 +146,9 @@ impl<'ctx> CodeGen<'ctx> {
                 Some(Some(prim)) => Ty::Prim(prim),
                 _ => Ty::Object,
             },
-            Expr::Call { func, args } => match self.inlined(func, scope) {
-                Some(op) => self.infer_call(op, args, scope),
-                None => Ty::Object,
+            Expr::Call { func, args } => match self.inlined(func, scope).map(|op| self.infer_call(op, args, scope)) {
+                Some(ty) if ty != Ty::Object => ty,
+                _ => self.infer_function_call(func, args, scope),
             },
             Expr::If { then_branch, else_branch, .. } => {
                 self.infer(then_branch, scope).join(self.infer(else_branch, scope))
@@ -218,6 +232,27 @@ impl<'ctx> CodeGen<'ctx> {
         }
         let tys = [self.infer(&args[0], scope), self.infer(&args[1], scope)];
         tys.iter().any(|ty| ty.number().is_some()) && tys.contains(&Ty::Object)
+    }
+
+    /// The native type a tag (`^long`, `^double`) makes a parameter or a
+    /// return; other tags leave it an object.
+    pub(super) fn hinted_prim(tag: Option<&str>) -> Option<Prim> {
+        match tag {
+            Some("long") => Some(Prim::Long),
+            Some("double") => Some(Prim::Double),
+            _ => None,
+        }
+    }
+
+    /// The raw value of `value`, an object, as `prim` (a long or double),
+    /// converted as `long` or `double` converts it.
+    pub(super) fn coerce_object(&mut self, value: PointerValue<'ctx>, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        let convert = match prim {
+            Prim::Long => "clorus_to_long",
+            Prim::Double => "clorus_to_double",
+            Prim::Boolean => return Err("a boolean is not a hinted number".to_string()),
+        };
+        self.convert_boxed(convert, value, prim)
     }
 
     /// The native type of the `let` local `pattern` bound to `init`, if it
@@ -344,8 +379,15 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(self.builder.build_load(self.prim_type(prim), local.slot, name).unwrap())
             }
             Expr::Call { func, args } => {
-                let op = self.inlined(func, &Scope::new()).ok_or("not an inlined operator")?.to_string();
-                self.compile_prim_call(&op, args, prim)
+                let operator = self.inlined(func, &Scope::new()).map(str::to_string);
+                match operator {
+                    Some(op) if self.infer_call(&op, args, &mut Scope::new()) != Ty::Object => {
+                        self.compile_prim_call(&op, args, prim)
+                    }
+                    _ => self
+                        .compile_call_raw(func, args)?
+                        .ok_or_else(|| format!("{func} has no primitive result")),
+                }
             }
             Expr::If { condition, then_branch, else_branch } => {
                 let test = self.compile_condition(condition)?;
@@ -856,5 +898,258 @@ impl<'ctx> CodeGen<'ctx> {
             return Ok(self.prim_type(prim).const_zero());
         }
         self.compile_number(expr, prim)
+    }
+}
+
+/// The raw entry of a hinted `defn` arity, as Clojure's `invokePrim`: its
+/// `^long` and `^double` parameters arrive unboxed, and with a primitive
+/// return hint it returns the raw value with the exception it raised,
+/// `{value, exception}`, the exception null when none was.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RawSignature {
+    /// One per fixed parameter.
+    pub params: Vec<Option<Prim>>,
+    pub has_rest: bool,
+    pub ret: Option<Prim>,
+}
+
+impl<'ctx> CodeGen<'ctx> {
+    /// The raw entry `arity` has: when a fixed parameter or the return is
+    /// hinted `^long` or `^double`.
+    pub(super) fn raw_signature(arity: super::bodies::Arity<'_>) -> Option<RawSignature> {
+        let params: Vec<Option<Prim>> = arity
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, pattern)| match pattern {
+                Pattern::Symbol(_) => Self::hinted_prim(arity.hints.param(i)),
+                _ => None,
+            })
+            .collect();
+        let ret = Self::hinted_prim(arity.hints.ret.as_deref());
+        (ret.is_some() || params.iter().any(Option::is_some)).then(|| RawSignature {
+            params,
+            has_rest: arity.rest_param.is_some(),
+            ret,
+        })
+    }
+
+    /// The registered name of the raw entry of the function registered as
+    /// `name`.
+    pub(super) fn raw_entry_name(name: &str) -> String {
+        format!("{name}__raw")
+    }
+
+    /// The LLVM type of a raw entry: native or object parameters, the rest
+    /// seq, the environment; `{value, exception}` or an object returned.
+    pub(super) fn raw_function_type(&self, signature: &RawSignature) -> inkwell::types::FunctionType<'ctx> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let mut params: Vec<inkwell::types::BasicMetadataTypeEnum> = signature
+            .params
+            .iter()
+            .map(|prim| prim.map_or(ptr.into(), |prim| self.prim_type(prim)).into())
+            .collect();
+        if signature.has_rest {
+            params.push(ptr.into());
+        }
+        params.push(ptr.into());
+        match signature.ret {
+            Some(ret) => self.raw_return_type(ret).fn_type(&params, false),
+            None => ptr.fn_type(&params, false),
+        }
+    }
+
+    /// `{value, exception}`, what a raw entry returning `prim` returns.
+    pub(super) fn raw_return_type(&self, prim: Prim) -> inkwell::types::StructType<'ctx> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        self.context.struct_type(&[self.prim_type(prim), ptr.into()], false)
+    }
+
+    /// `{value, exception}` built from its two parts.
+    pub(super) fn raw_return(&self, prim: Prim, value: BasicValueEnum<'ctx>, exception: PointerValue<'ctx>) -> BasicValueEnum<'ctx> {
+        let pair = self.raw_return_type(prim).get_undef();
+        let pair = self.builder.build_insert_value(pair, value, 0, "raw_value").unwrap();
+        self.builder.build_insert_value(pair, exception, 1, "raw_exception").unwrap().as_basic_value_enum()
+    }
+
+    /// The raw entry a call `(func ...)` of `argc` arguments reaches, if
+    /// any: its var's name, its registered name and its signature.
+    fn raw_callee(&self, func: &str, argc: usize, scope: &Scope) -> Option<(String, String, RawSignature)> {
+        // A raw call raises into an exception target, which only a
+        // function returning a value has.
+        if !self.prims_enabled() || self.local_prim(func, scope).is_some() {
+            return None;
+        }
+        let (var_name, resolved) = self.static_callee(func, argc)?;
+        let signature = self.raw_signatures.get(&resolved)?.clone();
+        // A call with an argument count the arity does not take raises
+        // "Wrong number of args" through the ordinary path.
+        let fixed = signature.params.len();
+        let accepts = if signature.has_rest { argc >= fixed } else { argc == fixed };
+        accepts.then_some((var_name, resolved, signature))
+    }
+
+    /// The type of a call that is not an inlined operator: a hinted
+    /// function's return.
+    fn infer_function_call(&self, func: &str, args: &[Expr], scope: &Scope) -> Ty {
+        match self.raw_callee(func, args.len(), scope).and_then(|(_, _, signature)| signature.ret) {
+            Some(ret) => Ty::Prim(ret),
+            None => Ty::Object,
+        }
+    }
+
+    /// `(func args)` through its raw entry, when it has one: the value of
+    /// the call, raw when the function's return is hinted.
+    pub(super) fn compile_call_raw(&mut self, func: &str, args: &[Expr]) -> Result<Option<BasicValueEnum<'ctx>>, String> {
+        let Some((var_name, resolved, signature)) = self.raw_callee(func, args.len(), &Scope::new()) else {
+            return Ok(None);
+        };
+        self.compile_raw_call(&var_name, &resolved, &signature, args).map(Some)
+    }
+
+    /// A call of the raw entry of `resolved`. Arguments for primitive
+    /// parameters are compiled to their type, as `long` or `double`
+    /// converts them; the call goes through the var instead, with boxed
+    /// arguments, once the var has been replaced (redefinition,
+    /// `with-redefs`).
+    fn compile_raw_call(
+        &mut self,
+        var_name: &str,
+        resolved: &str,
+        signature: &RawSignature,
+        args: &[Expr],
+    ) -> Result<BasicValueEnum<'ctx>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let raw = self
+            .functions
+            .get(&Self::raw_entry_name(resolved), &self.module)
+            .ok_or_else(|| format!("no raw entry for {resolved}"))?;
+
+        // Arguments in order. Each object is pending until the call is
+        // done; raw values need no release.
+        let mark = self.temporaries.len();
+        let mut values: Vec<(BasicValueEnum<'ctx>, Option<Prim>)> = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            let prim = signature.params.get(i).copied().flatten();
+            values.push(match prim {
+                Some(prim) => (self.compile_as(arg, prim)?, Some(prim)),
+                None => (self.compile_argument(arg)?.into(), None),
+            });
+        }
+        let fixed = signature.params.len();
+        let rest = if signature.has_rest {
+            let rest: Vec<PointerValue<'ctx>> = values[fixed..].iter().map(|(v, _)| v.into_pointer_value()).collect();
+            let seq = self.build_rest_args(&rest)?;
+            self.hold_temporary(seq);
+            Some(seq)
+        } else {
+            None
+        };
+        let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = values[..fixed].iter().map(|(v, _)| (*v).into()).collect();
+        call_args.extend(rest.map(BasicMetadataValueEnum::from));
+        call_args.push(ptr.const_null().into());
+
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("call outside a function")?;
+        let flag = self.globals.get(&Self::direct_flag_name(var_name), &self.module);
+        let var = self.globals.get(var_name, &self.module);
+        let direct_block = self.context.append_basic_block(function, "raw_direct");
+        let merge = self.context.append_basic_block(function, "raw_done");
+        let mut incoming: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> = Vec::new();
+        match (flag, var) {
+            (Some(flag), Some(var)) => {
+                let through_var = self.context.append_basic_block(function, "raw_through_var");
+                let flag = self.builder.build_load(ptr, flag.as_pointer_value(), "direct_flag").unwrap();
+                if let Some(load) = flag.into_pointer_value().as_instruction() {
+                    load.set_alignment(8).map_err(|e| e.to_string())?;
+                    load.set_atomic_ordering(inkwell::AtomicOrdering::Monotonic).map_err(|e| e.to_string())?;
+                }
+                let is_direct = self.builder.build_is_null(flag.into_pointer_value(), "is_direct").unwrap();
+                self.builder.build_conditional_branch(is_direct, direct_block, through_var).unwrap();
+
+                // Replaced: call whatever the var holds, with objects.
+                self.builder.position_at_end(through_var);
+                let inner = self.temporaries.len();
+                let mut boxed = Vec::with_capacity(values.len());
+                for (value, prim) in &values {
+                    boxed.push(match prim {
+                        Some(prim) => {
+                            let object = self.box_prim(*value, *prim)?;
+                            self.hold_temporary(object);
+                            object
+                        }
+                        None => value.into_pointer_value(),
+                    });
+                }
+                let callee = self.builder.build_load(ptr, var.as_pointer_value(), "var").unwrap().into_pointer_value();
+                let result = self.call_value(callee, &boxed, "raw_var_call")?;
+                self.release_arguments(inner)?;
+                let value = match signature.ret {
+                    Some(ret) => {
+                        self.raise_if_exception(result);
+                        let held = self.temporaries.len();
+                        self.hold_temporary(result);
+                        let raw = self.coerce_object(result, ret)?;
+                        self.release_arguments(held)?;
+                        raw
+                    }
+                    None => result.into(),
+                };
+                incoming.push((value, self.builder.get_insert_block().unwrap()));
+                self.builder.build_unconditional_branch(merge).unwrap();
+            }
+            _ => {
+                self.builder.build_unconditional_branch(direct_block).unwrap();
+            }
+        }
+
+        self.builder.position_at_end(direct_block);
+        let returned = self.builder.build_call(raw, &call_args, "raw_call").unwrap().try_as_basic_value().left().ok_or("a raw entry returns a value")?;
+        let value = match signature.ret {
+            Some(_) => {
+                let pair = returned.into_struct_value();
+                let exception = self.builder.build_extract_value(pair, 1, "raised").unwrap().into_pointer_value();
+                let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).unwrap();
+                let raised = self.context.append_basic_block(function, "raw_raised");
+                let ok = self.context.append_basic_block(function, "raw_ok");
+                let none = self.builder.build_is_null(exception, "no_exception").unwrap();
+                self.builder.build_conditional_branch(none, ok, raised).unwrap();
+                self.builder.position_at_end(raised);
+                self.raise(exception)?;
+                self.builder.position_at_end(ok);
+                self.builder.build_extract_value(pair, 0, "raw_value").unwrap()
+            }
+            None => returned,
+        };
+        incoming.push((value, self.builder.get_insert_block().unwrap()));
+        self.builder.build_unconditional_branch(merge).unwrap();
+
+        self.builder.position_at_end(merge);
+        let phi = self.builder.build_phi(value.get_type(), "raw_result").unwrap();
+        for (value, block) in &incoming {
+            phi.add_incoming(&[(value, *block)]);
+        }
+        self.release_arguments(mark)?;
+        Ok(phi.as_basic_value())
+    }
+
+    /// The value of the raw call `(func args)` as an object: boxed when the
+    /// function's return is hinted.
+    pub(super) fn boxed_call_result(&mut self, func: &str, args: &[Expr], value: BasicValueEnum<'ctx>) -> Result<PointerValue<'ctx>, String> {
+        match self.infer_function_call(func, args, &Scope::new()) {
+            Ty::Prim(ret) => self.box_prim(value, ret),
+            _ => Ok(value.into_pointer_value()),
+        }
+    }
+
+    /// `expr` as `prim`, converted as `long` or `double` converts it.
+    pub(super) fn compile_as(&mut self, expr: &Expr, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        if self.ty(expr) == Ty::Never {
+            return self.compile_for_local(expr, prim);
+        }
+        match prim {
+            Prim::Long => self.compile_to_long(expr),
+            Prim::Double => self.compile_to_double(expr),
+            Prim::Boolean => Err("a boolean is not a hinted number".to_string()),
+        }
     }
 }

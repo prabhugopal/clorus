@@ -155,6 +155,7 @@ pub fn defprotocol(name: &str, methods: &[ProtocolMethod]) -> Expr {
                         "__clorus_protocol_invoke",
                         vec![key.clone(), Expr::Vector(params.into_iter().map(Expr::Symbol).collect())],
                     )),
+                    hints: Default::default(),
                 }
             })
             .collect();
@@ -166,6 +167,7 @@ pub fn defprotocol(name: &str, methods: &[ProtocolMethod]) -> Expr {
                 rest_param: None,
                 body: arity.body,
                 metadata: None,
+                hints: Default::default(),
             }
         } else {
             Expr::DefnMulti { name: method.name.clone(), arities, metadata: None }
@@ -181,7 +183,12 @@ const FIELD: &str = "__clorus_field";
 /// an inline method of a record or type: its fields are locals.
 fn method_fn(method: &ProtocolMethodImpl, fields: Option<&[String]>) -> Expr {
     let (Some(fields), Some(receiver)) = (fields, method.params.first()) else {
-        return Expr::Fn { params: method.params.clone(), rest_param: None, body: method.body.clone() };
+        return Expr::Fn {
+            params: method.params.clone(),
+            rest_param: None,
+            body: method.body.clone(),
+            hints: Default::default(),
+        };
     };
     let shadowed: Vec<String> = method.params.iter().flat_map(pattern_names).collect();
     let mut bindings = vec![(receiver.clone(), Box::new(Expr::Symbol(RECEIVER.to_string())))];
@@ -195,6 +202,7 @@ fn method_fn(method: &ProtocolMethodImpl, fields: Option<&[String]>) -> Expr {
         params,
         rest_param: None,
         body: Box::new(Expr::Let { bindings, body: method.body.clone() }),
+        hints: Default::default(),
     }
 }
 
@@ -289,13 +297,13 @@ fn method_fns(methods: &[ProtocolMethodImpl], fields: Option<&[String]>) -> Vec<
                 .iter()
                 .filter(|m| m.name == name)
                 .filter_map(|m| match method_fn(m, fields) {
-                    Expr::Fn { params, rest_param, body } => Some(FunctionArity { params, rest_param, body }),
+                    Expr::Fn { params, rest_param, body, hints } => Some(FunctionArity { params, rest_param, body, hints }),
                     _ => None,
                 })
                 .collect();
             let function = if arities.len() == 1 {
                 let arity = arities.pop().expect("one arity");
-                Expr::Fn { params: arity.params, rest_param: arity.rest_param, body: arity.body }
+                Expr::Fn { params: arity.params, rest_param: arity.rest_param, body: arity.body, hints: arity.hints }
             } else {
                 Expr::FnMulti { arities }
             };
@@ -395,6 +403,7 @@ pub fn define_type(
                 field_keywords().into_iter().zip(params.iter().cloned().map(Expr::Symbol)).collect(),
             ))),
             metadata: None,
+            hints: Default::default(),
         },
     ];
     if kind == TypeKind::Record {
@@ -405,6 +414,7 @@ pub fn define_type(
             rest_param: None,
             body: Box::new(new_instance(Expr::Symbol(m))),
             metadata: None,
+            hints: Default::default(),
         });
     }
     for (protocol, methods) in &protocols {

@@ -1,0 +1,5 @@
+;; Clojure rejects this when it compiles it, with this message.
+; EXPECT_COMPILE_ERROR: recur arg for primitive local: n is not matching primitive, had: double, needed: long
+(ns tests.language.test-primitive-hint-recur-double-error)
+(defn f [^long n] (if (> n 5) n (recur 9.5)))
+(defn -main [& _] (println (f 1)))

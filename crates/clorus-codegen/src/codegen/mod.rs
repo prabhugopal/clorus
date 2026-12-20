@@ -28,7 +28,7 @@ use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::values::{
-    BasicMetadataValueEnum, FloatValue, FunctionValue, GlobalValue, PhiValue, PointerValue,
+    BasicMetadataValueEnum, BasicValue, FloatValue, FunctionValue, GlobalValue, PhiValue, PointerValue,
 };
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
@@ -79,6 +79,10 @@ struct LoopContext<'ctx> {
     temporaries: usize,
     /// Set when some `recur` jumps here.
     recurred: std::rc::Rc<std::cell::Cell<bool>>,
+    /// A function's parameter names, when the target is a function. A
+    /// loop's unboxed locals are found from every `recur`; a function's
+    /// come from its hints, so a `recur` must pass each its own type.
+    function_params: Option<Vec<String>>,
 }
 
 /// Where a raised exception goes: store it in `slot`, branch to `block`.
@@ -106,6 +110,9 @@ pub struct CodeGen<'ctx> {
     /// Function signature metadata for direct-call argument shaping
     /// Maps function name -> (fixed_param_count, has_rest_param)
     function_signatures: HashMap<String, (usize, bool)>,
+    /// The raw entries of hinted functions, by the registered name of the
+    /// function (or arity) they belong to.
+    raw_signatures: HashMap<String, primitives::RawSignature>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -213,6 +220,7 @@ impl<'ctx> CodeGen<'ctx> {
             globals: Symbols::default(),
             functions: Symbols::default(),
             function_signatures: HashMap::new(),
+            raw_signatures: HashMap::new(),
             function_call_frames: Symbols::default(),
             rust_libraries: HashMap::new(),
             namespace: NamespaceContext::default_namespace(),
@@ -330,6 +338,49 @@ impl<'ctx> CodeGen<'ctx> {
             Some(f) => StaticTarget::Found(name.to_string(), f),
             None => StaticTarget::Missing,
         })
+    }
+
+    /// The compiled function a call `(func args)` of `argc` arguments
+    /// reaches statically, as the call paths resolve it: the var's name and
+    /// the registered name of the arity called. None for a local, a call
+    /// through a value, or no matching arity.
+    pub(super) fn static_callee(&self, func: &str, argc: usize) -> Option<(String, String)> {
+        if self.variables.contains_key(func) {
+            return None;
+        }
+        if let Some((namespace, name)) = func.split_once('/').filter(|(_, name)| !name.contains('/')) {
+            let namespace = self.namespace.aliases.get(namespace).map(String::as_str).unwrap_or(namespace);
+            if namespace == Self::CORE_NAMESPACE && self.is_core_function(name) {
+                return None;
+            }
+            let mangled = Self::mangle_symbol(namespace, name);
+            if self.functions.contains_key(&mangled) {
+                return match self.resolve_static_function(&mangled, argc).ok()? {
+                    StaticTarget::Found(resolved, _) => Some((mangled, resolved)),
+                    _ => None,
+                };
+            }
+        }
+        let own = Self::mangle_symbol(&self.namespace.current, func);
+        let lookup = if self.functions.contains_key(&own) {
+            own
+        } else if let Some(binding) = self.namespace.imports.get(func) {
+            Self::qualified_symbol(&binding.namespace, &binding.symbol)
+        } else {
+            own
+        };
+        let mut candidates = vec![lookup.clone()];
+        if lookup != func {
+            candidates.push(func.to_string());
+        }
+        for candidate in candidates {
+            match self.resolve_static_function(&candidate, argc).ok()? {
+                StaticTarget::Missing => continue,
+                StaticTarget::Found(resolved, _) => return Some((candidate, resolved)),
+                StaticTarget::WrongArity => return None,
+            }
+        }
+        None
     }
 
     /// A call of the var `var_name` (written `symbol`) with the arguments
@@ -1154,20 +1205,29 @@ impl<'ctx> CodeGen<'ctx> {
         if let Some(exit) = self.function_exception_exits.get(&function) {
             return Some(*exit);
         }
-        let returns_value = matches!(
-            function.get_type().get_return_type(),
-            Some(inkwell::types::BasicTypeEnum::PointerType(_))
-        );
-        if !returns_value {
-            return None;
-        }
+        // A function returns an exception as its value, or as the second
+        // half of `{value, exception}` (a raw entry with a hinted return).
+        let raw_return = match function.get_type().get_return_type() {
+            Some(inkwell::types::BasicTypeEnum::PointerType(_)) => None,
+            Some(inkwell::types::BasicTypeEnum::StructType(pair)) => Some(pair),
+            _ => return None,
+        };
         let saved = self.builder.get_insert_block();
         let slot = self.create_entry_block_alloca("__exception");
         let block = self.context.append_basic_block(function, "exc_return");
         self.builder.position_at_end(block);
         let ptr_type = self.context.ptr_type(AddressSpace::default());
         let raised = self.builder.build_load(ptr_type, slot, "exc_raised").unwrap();
-        self.builder.build_return(Some(&raised)).unwrap();
+        match raw_return {
+            None => self.builder.build_return(Some(&raised)).unwrap(),
+            Some(pair) => {
+                let zero = pair.get_field_type_at_index(0).expect("a raw return has a value").const_zero();
+                let value = pair.get_undef();
+                let value = self.builder.build_insert_value(value, zero, 0, "no_value").unwrap();
+                let value = self.builder.build_insert_value(value, raised, 1, "exc_pair").unwrap();
+                self.builder.build_return(Some(&value.as_basic_value_enum())).unwrap()
+            }
+        };
         if let Some(saved) = saved {
             self.builder.position_at_end(saved);
         }
@@ -2093,7 +2153,8 @@ impl<'ctx> CodeGen<'ctx> {
                 rest_param,
                 body,
                 metadata,
-            } => self.compile_defn_expr(name, params, rest_param, body, metadata),
+                hints,
+            } => self.compile_defn_expr(name, params, rest_param, body, metadata, hints),
 
             Expr::DefnMulti {
                 name,
@@ -2101,8 +2162,8 @@ impl<'ctx> CodeGen<'ctx> {
                 metadata,
             } => self.compile_defn_multi_expr(name, arities, metadata),
 
-            Expr::Fn { params, rest_param, body } => {
-                self.compile_closure(&[bodies::Arity { params, rest_param: rest_param.as_ref(), body }])
+            Expr::Fn { params, rest_param, body, hints } => {
+                self.compile_closure(&[bodies::Arity { params, rest_param: rest_param.as_ref(), body, hints }])
             }
 
             Expr::FnMulti { arities } => {
@@ -2631,6 +2692,9 @@ impl<'ctx> CodeGen<'ctx> {
                         let mangled_name = Self::mangle_symbol(resolved_namespace, func_name);
 
                         if self.functions.contains_key(&mangled_name) {
+                            if let Some(value) = self.compile_call_raw(func, args)? {
+                                return self.boxed_call_result(func, args, value);
+                            }
                             let mark = self.temporaries.len();
                             let arg_values = self.compile_arguments(args)?;
                             return match self.resolve_static_function(&mangled_name, arg_values.len())? {
@@ -2858,6 +2922,9 @@ impl<'ctx> CodeGen<'ctx> {
                 // Look up the function (clone to avoid borrow issues)
                 // Try the resolved name first, then fall back to simple name
                 // For multi-arity functions, try to find the specific arity variant
+                if let Some(value) = self.compile_call_raw(func, args)? {
+                    return self.boxed_call_result(func, args, value);
+                }
                 let mark = self.temporaries.len();
                 let function = {
                     // Compile arguments first to know the count

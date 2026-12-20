@@ -17,12 +17,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use clorus_syntax::ast::FunctionArity;
+use clorus_syntax::ast::Hints;
 use clorus_syntax::{Expr, Pattern};
 use inkwell::basic_block::BasicBlock;
 use inkwell::values::{BasicValueEnum, FunctionValue, PhiValue, PointerValue};
 use inkwell::AddressSpace;
 
-use super::{CodeGen, Local, LoopContext, Prim};
+use super::{CodeGen, Local, LoopContext, Prim, Ty};
 
 /// The compiler state that belongs to the function being compiled. Entering
 /// a nested function saves it and starts afresh; leaving restores it.
@@ -35,17 +36,27 @@ pub(super) struct FunctionScope<'ctx> {
     block: Option<BasicBlock<'ctx>>,
 }
 
+/// Which entry of a function a body is compiled for.
+#[derive(Clone, Copy, PartialEq)]
+enum Entry {
+    /// The ordinary entry, taking and returning objects.
+    Boxed,
+    /// A hinted arity's raw entry (see `RawSignature`).
+    Raw,
+}
+
 /// One arity of a function, as `compile_function_body` compiles it.
 #[derive(Clone, Copy)]
 pub(super) struct Arity<'e> {
     pub params: &'e [Pattern],
     pub rest_param: Option<&'e String>,
     pub body: &'e Expr,
+    pub hints: &'e Hints,
 }
 
 impl<'e> Arity<'e> {
     pub(super) fn of(arity: &'e FunctionArity) -> Self {
-        Arity { params: &arity.params, rest_param: arity.rest_param.as_ref(), body: &arity.body }
+        Arity { params: &arity.params, rest_param: arity.rest_param.as_ref(), body: &arity.body, hints: &arity.hints }
     }
 
     /// The locals the arity's parameters bind.
@@ -107,15 +118,83 @@ impl<'ctx> CodeGen<'ctx> {
         prologue: impl FnOnce(&mut Self, PointerValue<'ctx>) -> Result<Vec<PointerValue<'ctx>>, String>,
     ) -> Result<(), String> {
         let scope = self.enter_function_scope();
-        let compiled = self.compile_function_body_in_scope(function, arity, prologue);
+        let compiled = self.compile_function_body_in_scope(function, arity, Entry::Boxed, prologue);
         self.leave_function_scope(scope);
         compiled
+    }
+
+    /// Compile `arity` as the body of its raw entry `function` (see
+    /// `RawSignature`).
+    pub(super) fn compile_raw_function_body(&mut self, function: FunctionValue<'ctx>, arity: Arity<'_>) -> Result<(), String> {
+        let scope = self.enter_function_scope();
+        let compiled = self.compile_function_body_in_scope(function, arity, Entry::Raw, |_, _| Ok(Vec::new()));
+        self.leave_function_scope(scope);
+        compiled
+    }
+
+    /// Compile `function`, the ordinary entry of an arity whose body is in
+    /// its raw entry `raw`: it converts the arguments of primitive
+    /// parameters, as `long` and `double` do, calls `raw`, and returns its
+    /// value as an object.
+    pub(super) fn compile_raw_wrapper(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        raw: FunctionValue<'ctx>,
+        signature: &super::primitives::RawSignature,
+    ) -> Result<(), String> {
+        let scope = self.enter_function_scope();
+        let compiled = self.compile_raw_wrapper_in_scope(function, raw, signature);
+        self.leave_function_scope(scope);
+        compiled
+    }
+
+    fn compile_raw_wrapper_in_scope(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        raw: FunctionValue<'ctx>,
+        signature: &super::primitives::RawSignature,
+    ) -> Result<(), String> {
+        let entry = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(entry);
+        let mut call_args: Vec<inkwell::values::BasicMetadataValueEnum<'ctx>> = Vec::new();
+        for (i, parameter) in function.get_param_iter().enumerate() {
+            let prim = signature.params.get(i).copied().flatten();
+            call_args.push(match prim {
+                Some(prim) => self.coerce_object(parameter.into_pointer_value(), prim)?.into(),
+                None => parameter.into(),
+            });
+        }
+        let returned = self
+            .builder
+            .build_call(raw, &call_args, "raw")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or("a raw entry returns a value")?;
+        let Some(ret) = signature.ret else {
+            self.builder.build_return(Some(&returned)).unwrap();
+            return Ok(());
+        };
+        let pair = returned.into_struct_value();
+        let exception = self.builder.build_extract_value(pair, 1, "raised").unwrap().into_pointer_value();
+        let raised = self.context.append_basic_block(function, "raised");
+        let ok = self.context.append_basic_block(function, "returned");
+        let none = self.builder.build_is_null(exception, "no_exception").unwrap();
+        self.builder.build_conditional_branch(none, ok, raised).unwrap();
+        self.builder.position_at_end(raised);
+        self.builder.build_return(Some(&exception)).unwrap();
+        self.builder.position_at_end(ok);
+        let value = self.builder.build_extract_value(pair, 0, "value").unwrap();
+        let boxed = self.box_prim(value, ret)?;
+        self.builder.build_return(Some(&boxed)).unwrap();
+        Ok(())
     }
 
     fn compile_function_body_in_scope(
         &mut self,
         function: FunctionValue<'ctx>,
         arity: Arity<'_>,
+        entry_kind: Entry,
         prologue: impl FnOnce(&mut Self, PointerValue<'ctx>) -> Result<Vec<PointerValue<'ctx>>, String>,
     ) -> Result<(), String> {
         let ptr = self.context.ptr_type(AddressSpace::default());
@@ -127,10 +206,34 @@ impl<'ctx> CodeGen<'ctx> {
             .get_nth_param(bound as u32)
             .ok_or("a compiled function takes its environment last")?
             .into_pointer_value();
-        let created = prologue(self, env)?;
-        let arguments: Vec<PointerValue<'ctx>> = (0..bound)
-            .map(|i| function.get_nth_param(i as u32).unwrap().into_pointer_value())
+        let arguments: Vec<BasicValueEnum<'ctx>> = (0..bound).map(|i| function.get_nth_param(i as u32).unwrap()).collect();
+        let patterns: Vec<Pattern> = arity
+            .params
+            .iter()
+            .cloned()
+            .chain(arity.rest_param.map(|rest| Pattern::Symbol(rest.clone())))
             .collect();
+
+        // A parameter hinted `^long` or `^double` is a primitive local. The
+        // raw entry receives it unboxed; the ordinary entry converts its
+        // argument, as `long` or `double` converts it, before anything the
+        // function creates.
+        let prims: Vec<Option<Prim>> = patterns
+            .iter()
+            .enumerate()
+            .map(|(i, pattern)| match pattern {
+                Pattern::Symbol(_) => Self::hinted_prim(arity.hints.param(i)),
+                _ => None,
+            })
+            .collect();
+        let mut initial: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(bound);
+        for (argument, prim) in arguments.iter().zip(&prims) {
+            initial.push(match (prim, entry_kind) {
+                (Some(prim), Entry::Boxed) => self.coerce_object(argument.into_pointer_value(), *prim)?,
+                _ => *argument,
+            });
+        }
+        let created = prologue(self, env)?;
 
         // The recur target: one phi per parameter, the arguments on entry.
         let before_loop = self.builder.get_insert_block().unwrap();
@@ -138,38 +241,53 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.build_unconditional_branch(loop_start).unwrap();
         self.builder.position_at_end(loop_start);
         let mut phi_nodes = Vec::with_capacity(bound);
-        for (i, argument) in arguments.iter().enumerate() {
-            let phi = self.builder.build_phi(ptr, &format!("param_{i}")).unwrap();
-            phi.add_incoming(&[(argument, before_loop)]);
+        for (i, (value, prim)) in initial.iter().zip(&prims).enumerate() {
+            let ty = prim.map_or(ptr.into(), |prim| self.prim_type(prim));
+            let phi = self.builder.build_phi(ty, &format!("param_{i}")).unwrap();
+            phi.add_incoming(&[(value, before_loop)]);
             phi_nodes.push(phi);
         }
-        let current = Self::phi_values(&phi_nodes);
-        let names = arity
-            .params
-            .iter()
-            .cloned()
-            .chain(arity.rest_param.map(|rest| Pattern::Symbol(rest.clone())));
-        for (pattern, value) in names.zip(&current) {
-            self.destructure_pattern(&pattern, *value)?;
+        for ((pattern, phi), prim) in patterns.iter().zip(&phi_nodes).zip(&prims) {
+            self.bind_loop_local(pattern, phi.as_basic_value(), *prim)?;
+        }
+        let current = Self::object_values(&phi_nodes, &prims);
+
+        // As Clojure: a return hint converts an object body; a primitive
+        // body of the other type is an error.
+        let ret = Self::hinted_prim(arity.hints.ret.as_deref());
+        let body_ty = self.ty(arity.body);
+        if let (Some(ret), Ty::Prim(had)) = (ret, body_ty) {
+            if had != ret {
+                return Err(format!("Mismatched primitive return, expected: {ret}, had: {had}"));
+            }
         }
 
         let unwind = self.push_exception_handler("fn_unwind");
         let recurred = Rc::new(Cell::new(false));
-        let prims = vec![None; phi_nodes.len()];
+        let function_params = patterns
+            .iter()
+            .map(|pattern| match pattern {
+                Pattern::Symbol(name) => name.clone(),
+                _ => String::new(),
+            })
+            .collect();
         self.loop_context = Some(LoopContext {
             loop_start,
             phi_nodes,
-            prims,
+            prims: prims.clone(),
             owned_depth: 0,
             barrier_depth: 0,
             temporaries: 0,
             recurred: recurred.clone(),
+            function_params: Some(function_params),
         });
-        let body = self.compile_expr(arity.body);
+        let body = match (entry_kind, ret) {
+            (Entry::Raw, Some(ret)) => self.compile_raw_return(arity.body, ret, body_ty),
+            _ => self.compile_hinted_return(arity.body, ret, body_ty).map(BasicValueEnum::from),
+        };
         self.exception_handlers.pop();
         self.loop_context = None;
         let result = body?;
-        self.retain_if_bare_symbol_alias(arity.body, result)?;
 
         let recurred = recurred.get();
         let owned: Vec<PointerValue<'ctx>> = created
@@ -192,11 +310,53 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.build_unconditional_branch(exit.block).unwrap();
 
         if recurred {
+            // The values the function releases on exit are its own then.
+            let objects: Vec<PointerValue<'ctx>> = arguments
+                .iter()
+                .zip(&prims)
+                .filter(|(_, prim)| prim.is_none())
+                .map(|(argument, _)| argument.into_pointer_value())
+                .collect();
             let branch = before_loop.get_terminator().expect("the entry branches to the recur target");
             self.builder.position_before(&branch);
-            self.retain_all(&arguments)?;
+            self.retain_all(&objects)?;
         }
         Ok(())
+    }
+
+    /// Compile the body of a raw entry whose return is hinted `ret`, to the
+    /// raw value with no exception: `{value, null}`.
+    fn compile_raw_return(&mut self, body: &Expr, ret: Prim, body_ty: Ty) -> Result<BasicValueEnum<'ctx>, String> {
+        let value = match body_ty {
+            Ty::Object => {
+                let result = self.compile_expr(body)?;
+                self.retain_if_bare_symbol_alias(body, result)?;
+                let mark = self.temporaries.len();
+                self.hold_temporary(result);
+                let raw = self.coerce_object(result, ret)?;
+                self.release_arguments(mark)?;
+                raw
+            }
+            _ => self.compile_for_local(body, ret)?,
+        };
+        let none = self.context.ptr_type(AddressSpace::default()).const_null();
+        Ok(self.raw_return(ret, value, none))
+    }
+
+    /// Compile a function's `body`, the value it returns, as its return
+    /// hint `ret` asks: an object body (of type `body_ty`) is converted to
+    /// the hinted number, as Clojure's compiler converts it.
+    fn compile_hinted_return(&mut self, body: &Expr, ret: Option<Prim>, body_ty: Ty) -> Result<PointerValue<'ctx>, String> {
+        let result = self.compile_expr(body)?;
+        self.retain_if_bare_symbol_alias(body, result)?;
+        let Some(ret) = ret.filter(|_| body_ty == Ty::Object) else {
+            return Ok(result);
+        };
+        let mark = self.temporaries.len();
+        self.hold_temporary(result);
+        let raw = self.coerce_object(result, ret)?;
+        self.release_arguments(mark)?;
+        self.box_prim(raw, ret)
     }
 
     /// Bind each name in `names` to its value in the closure environment
@@ -517,6 +677,7 @@ impl<'ctx> CodeGen<'ctx> {
             barrier_depth: self.recur_barriers,
             temporaries: self.temporaries.len(),
             recurred: Rc::new(Cell::new(false)),
+            function_params: None,
         });
         let compiled = self.compile_expr(body);
         self.exception_handlers.pop();
@@ -582,6 +743,24 @@ impl<'ctx> CodeGen<'ctx> {
                 target.phi_nodes.len(),
                 args.len()
             ));
+        }
+
+        // As Clojure: a recur to a function's primitive parameter passes a
+        // value of its type; a loop's types already agree with every recur.
+        if let Some(names) = &target.function_params {
+            for ((arg, prim), name) in args.iter().zip(&target.prims).zip(names) {
+                let Some(needed) = prim else { continue };
+                let had = self.ty(arg);
+                if had != Ty::Prim(*needed) && had != Ty::Never {
+                    let had = match had {
+                        Ty::Prim(prim) => prim.to_string(),
+                        _ => "Object".to_string(),
+                    };
+                    return Err(format!(
+                        "recur arg for primitive local: {name} is not matching primitive, had: {had}, needed: {needed}"
+                    ));
+                }
+            }
         }
 
         // Every new value is computed before any binding changes.
@@ -710,10 +889,6 @@ impl<'ctx> CodeGen<'ctx> {
     /// their calls. They stay pending for the code that continues normally.
     pub(super) fn release_pending(&self, from: usize, to: usize) {
         self.release_all(&self.temporaries[from..to]).expect("clorus_release is declared");
-    }
-
-    fn phi_values(phi_nodes: &[PhiValue<'ctx>]) -> Vec<PointerValue<'ctx>> {
-        phi_nodes.iter().map(|phi| phi.as_basic_value().into_pointer_value()).collect()
     }
 
     /// The values of the bindings carried by `phi_nodes` that are objects

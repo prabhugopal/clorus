@@ -332,7 +332,7 @@ fn lower_params(params: Vec<Pattern>, body: Expr) -> (Vec<Pattern>, Box<Expr>) {
 
 fn lower_arity(arity: FunctionArity) -> FunctionArity {
     let (params, body) = lower_params(arity.params, *arity.body);
-    FunctionArity { params, rest_param: arity.rest_param, body }
+    FunctionArity { params, rest_param: arity.rest_param, body, hints: arity.hints }
 }
 
 fn lower_box(expr: Box<Expr>) -> Box<Expr> {
@@ -434,18 +434,18 @@ pub fn lower(expr: Expr) -> Expr {
         Expr::Def { name, value, metadata } => {
             Expr::Def { name, value: lower_box(value), metadata: lower_meta(metadata) }
         }
-        Expr::Defn { name, params, rest_param, body, metadata } => {
+        Expr::Defn { name, params, rest_param, body, metadata, hints } => {
             let (params, body) = lower_params(params, *body);
-            Expr::Defn { name, params, rest_param, body, metadata: lower_meta(metadata) }
+            Expr::Defn { name, params, rest_param, body, metadata: lower_meta(metadata), hints }
         }
         Expr::DefnMulti { name, arities, metadata } => Expr::DefnMulti {
             name,
             arities: arities.into_iter().map(lower_arity).collect(),
             metadata: lower_meta(metadata),
         },
-        Expr::Fn { params, rest_param, body } => {
+        Expr::Fn { params, rest_param, body, hints } => {
             let (params, body) = lower_params(params, *body);
-            Expr::Fn { params, rest_param, body }
+            Expr::Fn { params, rest_param, body, hints }
         }
         Expr::FnMulti { arities } => {
             Expr::FnMulti { arities: arities.into_iter().map(lower_arity).collect() }

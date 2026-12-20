@@ -113,6 +113,7 @@ impl<'ctx> CodeGen<'ctx> {
         rest_param: &Option<String>,
         body: &Expr,
         metadata: &Option<Vec<(Expr, Expr)>>,
+        hints: &clorus_syntax::ast::Hints,
     ) -> Result<PointerValue<'ctx>, String> {
         // Generate mangled name based on current namespace
         // math/add -> clorus_math_add
@@ -141,15 +142,13 @@ impl<'ctx> CodeGen<'ctx> {
         self.functions.insert(mangled_name.clone(), function);
         self.function_signatures
             .insert(mangled_name.clone(), (params.len(), rest_param.is_some()));
+        let arity = Arity { params, rest_param: rest_param.as_ref(), body, hints };
+        self.declare_raw_entry(&mangled_name, arity);
         let call_frame = self.create_call_frame_adapter(function, params.len(), rest_param.is_some())?;
         self.function_call_frames
             .insert(mangled_name.clone(), call_frame);
 
-        self.compile_function_body(
-            function,
-            Arity { params, rest_param: rest_param.as_ref(), body },
-            |_, _| Ok(Vec::new()),
-        )?;
+        self.compile_defined_arity(&mangled_name, function, arity)?;
 
         // Create a function Value and store it in a Var-backed global so
         // #'name and (meta #'name) work for defn as well.
@@ -196,6 +195,38 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(var)
     }
 
+    /// Declare the raw entry of `arity`, the function registered as `name`,
+    /// when its hints give it one (see `RawSignature`). A redefinition
+    /// without hints has none: later calls go through its ordinary entry.
+    fn declare_raw_entry(&mut self, name: &str, arity: Arity<'_>) {
+        match Self::raw_signature(arity) {
+            Some(signature) => {
+                let fn_type = self.raw_function_type(&signature);
+                let raw_name = Self::raw_entry_name(name);
+                let raw = self.add_defined_function(&Self::symbol_name(&raw_name), fn_type);
+                self.functions.insert(raw_name, raw);
+                self.raw_signatures.insert(name.to_string(), signature);
+            }
+            None => {
+                self.raw_signatures.remove(name);
+            }
+        }
+    }
+
+    /// Compile `arity` as `function`, registered as `name`: into its raw
+    /// entry when it has one, `function` then converting and calling it.
+    fn compile_defined_arity(&mut self, name: &str, function: FunctionValue<'ctx>, arity: Arity<'_>) -> Result<(), String> {
+        let Some(signature) = self.raw_signatures.get(name).cloned() else {
+            return self.compile_function_body(function, arity, |_, _| Ok(Vec::new()));
+        };
+        let raw = self
+            .functions
+            .get(&Self::raw_entry_name(name), &self.module)
+            .ok_or_else(|| format!("no raw entry declared for {name}"))?;
+        self.compile_raw_function_body(raw, arity)?;
+        self.compile_raw_wrapper(function, raw, &signature)
+    }
+
     pub(super) fn compile_defn_multi_expr(
         &mut self,
         name: &str,
@@ -234,9 +265,10 @@ impl<'ctx> CodeGen<'ctx> {
             // Register this arity function immediately so bodies can reference it
             self.functions.insert(arity_name.clone(), function);
             self.function_signatures.insert(
-                arity_name,
+                arity_name.clone(),
                 (arity.params.len(), arity.rest_param.is_some()),
             );
+            self.declare_raw_entry(&arity_name, Arity::of(arity));
         }
 
         // The global holding the function value exists before the bodies are
@@ -256,12 +288,8 @@ impl<'ctx> CodeGen<'ctx> {
         }
 
         // Now compile all function bodies (they can call any arity, including themselves)
-        for (arity, (_, function)) in arities.iter().zip(&arity_functions) {
-            self.compile_function_body(
-                *function,
-                Arity { params: &arity.params, rest_param: arity.rest_param.as_ref(), body: &arity.body },
-                |_, _| Ok(Vec::new()),
-            )?;
+        for (arity, (arity_name, function)) in arities.iter().zip(&arity_functions) {
+            self.compile_defined_arity(arity_name, *function, Arity::of(arity))?;
         }
 
         // Build a multi-arity function value and store it in Var-backed global.

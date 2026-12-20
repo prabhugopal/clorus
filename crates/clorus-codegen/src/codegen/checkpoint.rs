@@ -17,6 +17,7 @@ pub struct Checkpoint<'ctx> {
     globals: Symbols<GlobalValue<'ctx>>,
     functions: Symbols<FunctionValue<'ctx>>,
     function_signatures: HashMap<String, (usize, bool)>,
+    raw_signatures: HashMap<String, super::primitives::RawSignature>,
     function_call_frames: Symbols<FunctionValue<'ctx>>,
     namespace: NamespaceContext,
     forward_declarations: HashSet<String>,
@@ -39,6 +40,7 @@ impl<'ctx> CodeGen<'ctx> {
             globals: self.globals.clone(),
             functions: self.functions.clone(),
             function_signatures: self.function_signatures.clone(),
+            raw_signatures: self.raw_signatures.clone(),
             function_call_frames: self.function_call_frames.clone(),
             namespace: self.namespace.clone(),
             forward_declarations: self.forward_declarations.clone(),
@@ -67,6 +69,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.globals = checkpoint.globals;
         self.functions = checkpoint.functions;
         self.function_signatures = checkpoint.function_signatures;
+        self.raw_signatures = checkpoint.raw_signatures;
         self.function_call_frames = checkpoint.function_call_frames;
         self.namespace = checkpoint.namespace;
         self.forward_declarations = checkpoint.forward_declarations;
