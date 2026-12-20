@@ -20,6 +20,7 @@ use clorus_syntax::{Expr, Parser};
 use crate::forms;
 use crate::load::{Loader, Owned};
 use crate::macroexpand::{self, Macros};
+use crate::stdlib_cache;
 
 /// The namespace the startup stdlib loads into, and core vars live in.
 const CORE_NAMESPACE: &str = "clojure.core";
@@ -206,13 +207,92 @@ impl<'ctx> Program<'ctx> {
         names
     }
 
-    /// Load the startup stdlib into the core namespace.
+    /// Load the startup stdlib into the core namespace. What loading it
+    /// gives is cached (see `stdlib_cache`): a later run with the same
+    /// sources and the same compiler compiles the forms it recorded instead
+    /// of reading and expanding the sources again.
     pub fn load_stdlib(&mut self) -> Result<(), String> {
+        let mut sources = Vec::new();
         for relative in crate::toolchain::STARTUP_STDLIB {
             let path = crate::toolchain::stdlib_file(relative)?;
-            self.load_path(&path, Some(CORE_NAMESPACE)).map_err(LoadError::message)?;
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+            sources.push((path, text));
+        }
+        let cache = crate::toolchain::cache_dir().zip(stdlib_cache::key(&sources));
+        if let Some(stdlib) = cache.as_ref().and_then(|(dir, key)| stdlib_cache::read(dir, key)) {
+            return self.load_cached_stdlib(stdlib);
+        }
+
+        let first = self.forms.len();
+        for (relative, (path, _)) in crate::toolchain::STARTUP_STDLIB.iter().zip(&sources) {
+            self.load_path(path, Some(CORE_NAMESPACE)).map_err(LoadError::message)?;
             self.loaded.insert(crate::toolchain::namespace_of_stdlib_file(relative));
         }
+        if let Some((dir, key)) = &cache {
+            // A cache that cannot be written leaves every run to load the
+            // sources, as without one.
+            let _ = stdlib_cache::write(dir, key, &self.loaded_stdlib(first));
+        }
+        Ok(())
+    }
+
+    /// What loading the standard library gave, its forms from `first` on.
+    fn loaded_stdlib(&self, first: usize) -> stdlib_cache::LoadedStdlib {
+        let forms = &self.forms[first..];
+        let mut files: Vec<(PathBuf, String)> = Vec::new();
+        for form in forms {
+            if files.iter().all(|(path, _)| *path != form.origin) {
+                let text = std::fs::read_to_string(&form.origin).unwrap_or_default();
+                files.push((form.origin.clone(), stdlib_cache::content_hash(&text)));
+            }
+        }
+        let vars = self.vars.borrow();
+        stdlib_cache::LoadedStdlib {
+            forms: forms
+                .iter()
+                .map(|form| stdlib_cache::CachedForm {
+                    origin: form.origin.clone(),
+                    location: form.location.clone(),
+                    namespace: form.namespace.clone(),
+                    expr: form.expr.clone(),
+                })
+                .collect(),
+            macros: self.macros.clone(),
+            vars: vars.by_namespace.clone(),
+            private: vars.private.clone(),
+            loaded: self.loaded.clone(),
+            runtime_namespace: self.runtime_namespace.clone(),
+            files,
+        }
+    }
+
+    /// Load the standard library from what a run before recorded: each
+    /// form compiled in the namespace it was compiled in then.
+    fn load_cached_stdlib(&mut self, stdlib: stdlib_cache::LoadedStdlib) -> Result<(), String> {
+        let saved = self.codegen.get_namespace().clone();
+        for form in stdlib.forms {
+            self.codegen.set_namespace(form.namespace.clone());
+            if let Err(e) = self.loader.load(&mut self.codegen, &form.expr) {
+                self.codegen.set_namespace(saved);
+                return Err(LoadError::Here(e).compiling_at(&form.location).message());
+            }
+            self.forms.push(LoadedForm {
+                origin: form.origin,
+                location: form.location,
+                namespace: form.namespace,
+                expr: form.expr,
+            });
+        }
+        self.codegen.set_namespace(saved);
+        self.macros.extend(stdlib.macros);
+        let mut vars = self.vars.borrow_mut();
+        for (namespace, names) in stdlib.vars {
+            vars.by_namespace.entry(namespace).or_default().extend(names);
+        }
+        vars.private.extend(stdlib.private);
+        drop(vars);
+        self.loaded.extend(stdlib.loaded);
+        self.runtime_namespace = stdlib.runtime_namespace;
         Ok(())
     }
 

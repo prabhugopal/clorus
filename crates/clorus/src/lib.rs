@@ -4,7 +4,7 @@
 //!
 //! ## Architecture
 //!
-//! - `clorus-syntax` - Lexer, Parser, AST (no dependencies)
+//! - `clorus-syntax` - Lexer, Parser, AST
 //! - `clorus-codegen` - LLVM code generation
 //! - `clorus` - This crate (re-exports everything)
 
@@ -13,6 +13,7 @@ pub mod forms;
 pub mod load;
 pub mod macroexpand;
 pub mod program;
+mod stdlib_cache;
 
 pub mod toolchain;
 

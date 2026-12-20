@@ -99,6 +99,29 @@ pub fn project_target_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("target"))
 }
 
+/// Environment variable that relocates the compiler's cache.
+pub const CACHE_DIR_ENV: &str = "CLORUS_CACHE_DIR";
+
+/// Where the compiler keeps what it can reuse between runs (the loaded
+/// standard library): `$CLORUS_CACHE_DIR`, else the platform's cache
+/// directory (`~/Library/Caches/clorus`, `$XDG_CACHE_HOME/clorus` or
+/// `~/.cache/clorus`). None when there is no home to put it in.
+pub fn cache_dir() -> Option<PathBuf> {
+    let nonempty = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = nonempty(CACHE_DIR_ENV) {
+        return Some(dir);
+    }
+    if cfg!(target_os = "macos") {
+        return nonempty("HOME").map(|home| home.join("Library/Caches/clorus"));
+    }
+    if cfg!(windows) {
+        return nonempty("LOCALAPPDATA").map(|local| local.join("clorus/cache"));
+    }
+    nonempty("XDG_CACHE_HOME")
+        .map(|cache| cache.join("clorus"))
+        .or_else(|| nonempty("HOME").map(|home| home.join(".cache/clorus")))
+}
+
 /// Environment variable that names the stdlib root explicitly.
 pub const STDLIB_ENV: &str = "CLORUS_STDLIB";
 

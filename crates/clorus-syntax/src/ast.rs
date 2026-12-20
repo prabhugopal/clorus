@@ -1,7 +1,7 @@
 /// Abstract Syntax Tree definitions for Clorus
 /// Represents Clojure-like S-expressions
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     /// Long integers: 42, -100, 1000000
     Long(i64),
@@ -315,7 +315,7 @@ pub enum Expr {
 }
 
 /// Specification for requiring a module
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RequireSpec {
     pub module: String,            // e.g., "my.lib.math"
     pub alias: Option<String>,     // :as math
@@ -325,14 +325,14 @@ pub struct RequireSpec {
 }
 
 /// Specification for importing a Rust FFI library
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RustImport {
     pub library: String,           // e.g., "egui-hello"
     pub alias: Option<String>,     // :as gui
 }
 
 /// Single arity of a multi-arity function
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FunctionArity {
     pub params: Vec<Pattern>,
     pub rest_param: Option<String>,
@@ -344,7 +344,7 @@ pub struct FunctionArity {
 /// fixed parameter (`^long x`) and one on the parameter vector, which is
 /// the return's (`^double [x]`). `long` and `double` make primitive
 /// parameters and returns; other tags are kept and not checked.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Hints {
     /// One per fixed parameter, in order (empty when none is hinted).
     pub params: Vec<Option<String>>,
@@ -359,7 +359,7 @@ impl Hints {
 }
 
 /// Single catch clause in a try expression
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CatchClause {
     pub exception_type: Option<String>, // None = catch all
     pub binding: String,                 // Variable name to bind exception to
@@ -367,7 +367,7 @@ pub struct CatchClause {
 }
 
 /// Protocol method signature
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProtocolMethod {
     pub name: String,              // Method name, e.g., "draw"
     /// The parameter count of each arity declared, `this` included:
@@ -377,7 +377,7 @@ pub struct ProtocolMethod {
 }
 
 /// Protocol method implementation
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProtocolMethodImpl {
     pub name: String,              // Method name, e.g., "draw"
     pub params: Vec<Pattern>,      // Parameters with destructuring support
@@ -387,7 +387,7 @@ pub struct ProtocolMethodImpl {
 /// Destructuring patterns for let bindings and function parameters.
 /// Read by `destructure::pattern_from_form`; lowered to symbol bindings by
 /// `destructure::lower` before code generation.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Pattern {
     /// Simple binding: x
     Symbol(String),

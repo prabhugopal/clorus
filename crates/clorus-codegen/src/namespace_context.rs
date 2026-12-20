@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 /// Binding for an imported symbol from another namespace.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ImportBinding {
     /// Source namespace, e.g. clorus.set
     pub namespace: String,
@@ -12,7 +12,7 @@ pub struct ImportBinding {
 }
 
 /// Namespace context for code generation
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NamespaceContext {
     /// Current namespace
     pub current: String,
