@@ -13,6 +13,7 @@
 //! - `#?(...)` and `#?@(...)` select the `:clorus` (else `:default`) branch,
 //!   `#_` discards a form, `^meta` attaches metadata.
 
+use crate::pos::Pos;
 use crate::lexer::{Lexer, Span, Token};
 use std::collections::HashMap;
 
@@ -30,7 +31,8 @@ pub enum Form {
     Symbol(String),
     /// A keyword without its leading `:`; `::k` is already resolved.
     Keyword(String),
-    List(Vec<Form>),
+    /// A list and where it starts in its source.
+    List(Vec<Form>, crate::pos::Pos),
     Vector(Vec<Form>),
     Map(Vec<(Form, Form)>),
     Set(Vec<Form>),
@@ -38,6 +40,39 @@ pub enum Form {
     Meta { meta: Box<Form>, form: Box<Form> },
     /// `#tag form`, for a tag the reader has no data reader for.
     Tagged { tag: String, form: Box<Form> },
+}
+
+impl Form {
+    /// Where a list is in its source, through any metadata on it;
+    /// `Pos::NONE` for any other form.
+    pub fn pos(&self) -> Pos {
+        match self {
+            Form::List(_, pos) => *pos,
+            Form::Meta { form, .. } => form.pos(),
+            _ => Pos::NONE,
+        }
+    }
+
+    /// Place every list in `self` that has no position of its own at the
+    /// nearest list around it that has one, and at `outer` at the top: the
+    /// code a macro makes is where the macro was called, while the forms
+    /// of the call it passes through keep their own places.
+    pub fn inherit(&mut self, outer: Pos) {
+        match self {
+            Form::List(items, pos) => {
+                *pos = pos.or(outer);
+                let here = *pos;
+                items.iter_mut().for_each(|item| item.inherit(here));
+            }
+            Form::Vector(items) | Form::Set(items) => items.iter_mut().for_each(|item| item.inherit(outer)),
+            Form::Map(entries) => entries.iter_mut().for_each(|(k, v)| {
+                k.inherit(outer);
+                v.inherit(outer);
+            }),
+            Form::Meta { form, .. } | Form::Tagged { form, .. } => form.inherit(outer),
+            _ => {}
+        }
+    }
 }
 
 /// What the reader needs from the namespace being read.
@@ -92,7 +127,7 @@ impl FileNamespace {
     /// namespace, and its require specs and `(require '[m :as a :refer [x]])`
     /// add aliases and referred names.
     pub fn observe(&self, form: &Form) {
-        let Form::List(items) = form else { return };
+        let Form::List(items, ..) = form else { return };
         let mut state = self.state.borrow_mut();
         match items.as_slice() {
             [Form::Symbol(head), Form::Symbol(name), clauses @ ..] if head == "ns" => {
@@ -100,7 +135,7 @@ impl FileNamespace {
                 state.aliases.clear();
                 state.refers.clear();
                 for clause in clauses {
-                    if let Form::List(clause) = clause {
+                    if let Form::List(clause, ..) = clause {
                         if matches!(clause.first(), Some(Form::Keyword(k)) if k == "require") {
                             clause[1..].iter().for_each(|spec| state.add_spec(spec));
                         }
@@ -110,7 +145,7 @@ impl FileNamespace {
             [Form::Symbol(head), specs @ ..] if head == "require" => {
                 for spec in specs {
                     match spec {
-                        Form::List(quoted) if matches!(quoted.first(), Some(Form::Symbol(q)) if q == "quote") => {
+                        Form::List(quoted, ..) if matches!(quoted.first(), Some(Form::Symbol(q)) if q == "quote") => {
                             quoted[1..].iter().for_each(|spec| state.add_spec(spec))
                         }
                         other => state.add_spec(other),
@@ -358,7 +393,7 @@ impl<'r> Reader<'r> {
             Token::Regex(s, _) => Form::Regex(s),
             Token::Symbol(s, _) => self.symbol(s)?,
             Token::Keyword(k, _) => Form::Keyword(self.keyword(&k)?),
-            Token::LParen(_) => Form::List(self.read_until(|t| matches!(t, Token::RParen(_)), "a list")?),
+            Token::LParen(at) => Form::List(self.read_until(|t| matches!(t, Token::RParen(_)), "a list")?, at.into()),
             Token::LBracket(_) => Form::Vector(self.read_until(|t| matches!(t, Token::RBracket(_)), "a vector")?),
             Token::HashSetStart(_) => Form::Set(self.read_until(|t| matches!(t, Token::RBrace(_)), "a set")?),
             Token::LBrace(_) => {
@@ -376,9 +411,9 @@ impl<'r> Reader<'r> {
             Token::RParen(_) | Token::RBracket(_) | Token::RBrace(_) => {
                 return Err(format!("Unmatched delimiter: {}", delimiter(&token)))
             }
-            Token::Quote(_) => list(vec![sym("quote"), self.read()?]),
-            Token::Deref(_) => list(vec![sym(&format!("{CORE}/deref")), self.read()?]),
-            Token::VarQuote(_) => list(vec![sym("var"), self.read()?]),
+            Token::Quote(at) => Form::List(vec![sym("quote"), self.read()?], at.into()),
+            Token::Deref(at) => Form::List(vec![sym(&format!("{CORE}/deref")), self.read()?], at.into()),
+            Token::VarQuote(at) => Form::List(vec![sym("var"), self.read()?], at.into()),
             Token::Unquote(_) => list(vec![sym(&format!("{CORE}/unquote")), self.read()?]),
             Token::UnquoteSplicing(_) => list(vec![sym(&format!("{CORE}/unquote-splicing")), self.read()?]),
             Token::SyntaxQuote(_) => {
@@ -399,7 +434,7 @@ impl<'r> Reader<'r> {
                     form => Form::Meta { meta: Box::new(meta), form: Box::new(form) },
                 }
             }
-            Token::ShorthandFnStart(_) => self.shorthand_fn()?,
+            Token::ShorthandFnStart(at) => self.shorthand_fn(at.into())?,
             Token::ReaderDiscard(_) => {
                 self.unselected += 1;
                 let discarded = self.read();
@@ -458,7 +493,7 @@ impl<'r> Reader<'r> {
     }
 
     /// `#(...)`: `(fn* [p1 p2 & rest] (...))`, `%` being `%1`.
-    fn shorthand_fn(&mut self) -> Result<Form, String> {
+    fn shorthand_fn(&mut self, at: Pos) -> Result<Form, String> {
         if self.fn_params.is_some() {
             return Err("Nested #()s are not allowed".into());
         }
@@ -473,7 +508,7 @@ impl<'r> Reader<'r> {
             vector.push(sym("&"));
             vector.push(Form::Symbol(params.rest_name.expect("rest seen")));
         }
-        Ok(list(vec![sym("fn*"), Form::Vector(vector), Form::List(body)]))
+        Ok(Form::List(vec![sym("fn*"), Form::Vector(vector), Form::List(body, at)], at))
     }
 
     fn conditional(&mut self, splice: bool) -> Result<Read, String> {
@@ -505,7 +540,7 @@ impl<'r> Reader<'r> {
         Ok(match chosen {
             None => Read::Nothing,
             Some(form) if !splice => Read::Form(form),
-            Some(Form::List(items) | Form::Vector(items)) => Read::Splice(items),
+            Some(Form::List(items, ..) | Form::Vector(items)) => Read::Splice(items),
             Some(_) => return Err("Spliced form list in read-cond-splicing must implement java.util.List".into()),
         })
     }
@@ -514,12 +549,12 @@ impl<'r> Reader<'r> {
     fn syntax_quote(&self, form: &Form, gensyms: &mut HashMap<String, String>) -> Result<Form, String> {
         Ok(match form {
             Form::Symbol(s) => quote(Form::Symbol(self.qualify(s, gensyms))),
-            Form::List(items) if is_call(items, "unquote") => items[1].clone(),
-            Form::List(items) if is_call(items, "unquote-splicing") => {
+            Form::List(items, ..) if is_call(items, "unquote") => items[1].clone(),
+            Form::List(items, ..) if is_call(items, "unquote-splicing") => {
                 return Err("splice not in list".into());
             }
-            Form::List(items) if items.is_empty() => list(vec![core("list")]),
-            Form::List(items) => list(vec![core("seq"), self.concat(items, gensyms)?]),
+            Form::List(items, ..) if items.is_empty() => list(vec![core("list")]),
+            Form::List(items, ..) => list(vec![core("seq"), self.concat(items, gensyms)?]),
             Form::Vector(items) => {
                 list(vec![core("apply"), core("vector"), list(vec![core("seq"), self.concat(items, gensyms)?])])
             }
@@ -552,8 +587,8 @@ impl<'r> Reader<'r> {
         let mut parts = vec![core("concat")];
         for item in items {
             parts.push(match item {
-                Form::List(inner) if is_call(inner, "unquote") => list(vec![core("list"), inner[1].clone()]),
-                Form::List(inner) if is_call(inner, "unquote-splicing") => inner[1].clone(),
+                Form::List(inner, ..) if is_call(inner, "unquote") => list(vec![core("list"), inner[1].clone()]),
+                Form::List(inner, ..) if is_call(inner, "unquote-splicing") => inner[1].clone(),
                 other => list(vec![core("list"), self.syntax_quote(other, gensyms)?]),
             });
         }
@@ -642,8 +677,9 @@ fn core(name: &str) -> Form {
     Form::Symbol(format!("{CORE}/{name}"))
 }
 
+/// A list the reader makes (syntax-quote's), which has no place in the source.
 fn list(items: Vec<Form>) -> Form {
-    Form::List(items)
+    Form::List(items, Pos::NONE)
 }
 
 fn quote(form: Form) -> Form {
@@ -677,15 +713,15 @@ impl Form {
             Form::Regex(v) => out.push(Token::Regex(v.clone(), s)),
             Form::Symbol(v) => out.push(Token::Symbol(v.clone(), s)),
             Form::Keyword(v) => out.push(Token::Keyword(v.clone(), s)),
-            Form::List(items) => match items.as_slice() {
+            Form::List(items, pos) => match items.as_slice() {
                 _ if data => {
-                    out.push(Token::LParen(s));
+                    out.push(Token::LParen((*pos).into()));
                     items.iter().for_each(|f| f.tokens(out, true));
                     out.push(Token::RParen(s));
                 }
                 // A quoted form is data, whatever its lists begin with.
                 [Form::Symbol(head), target] if analyzed_head(head) == Some("quote") => {
-                    out.push(Token::LParen(s));
+                    out.push(Token::LParen((*pos).into()));
                     out.push(Token::Symbol("quote".to_string(), s));
                     target.tokens(out, true);
                     out.push(Token::RParen(s));
@@ -700,14 +736,14 @@ impl Form {
                     target.tokens(out, data);
                 }
                 [Form::Symbol(head), rest @ ..] => {
-                    out.push(Token::LParen(s));
+                    out.push(Token::LParen((*pos).into()));
                     let head = analyzed_head(head).unwrap_or(head);
                     out.push(Token::Symbol(head.to_string(), s));
                     rest.iter().for_each(|f| f.tokens(out, data));
                     out.push(Token::RParen(s));
                 }
                 _ => {
-                    out.push(Token::LParen(s));
+                    out.push(Token::LParen((*pos).into()));
                     items.iter().for_each(|f| f.tokens(out, data));
                     out.push(Token::RParen(s));
                 }
@@ -781,7 +817,7 @@ impl std::fmt::Display for Form {
             Form::Regex(s) => write!(f, "#\"{s}\""),
             Form::Symbol(s) => f.write_str(s),
             Form::Keyword(k) => write!(f, ":{k}"),
-            Form::List(items) => {
+            Form::List(items, ..) => {
                 f.write_str("(")?;
                 join(f, items)?;
                 f.write_str(")")
@@ -973,7 +1009,7 @@ mod tests {
     fn has_reader_rewrite(form: &Form) -> bool {
         match form {
             Form::Symbol(s) => s.contains("__auto__") || s.starts_with("clojure.core/"),
-            Form::List(items) | Form::Vector(items) | Form::Set(items) => items.iter().any(has_reader_rewrite),
+            Form::List(items, ..) | Form::Vector(items) | Form::Set(items) => items.iter().any(has_reader_rewrite),
             Form::Map(entries) => entries.iter().any(|(k, v)| has_reader_rewrite(k) || has_reader_rewrite(v)),
             Form::Meta { meta, form } => has_reader_rewrite(meta) || has_reader_rewrite(form),
             Form::Tagged { form, .. } => has_reader_rewrite(form),

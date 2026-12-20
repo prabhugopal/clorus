@@ -154,7 +154,7 @@ impl<'ctx> CodeGen<'ctx> {
                 Some(Some(prim)) => Ty::Prim(prim),
                 _ => Ty::Object,
             },
-            Expr::Call { func, args } => match self.inlined(func, scope).map(|op| self.infer_call(op, args, scope)) {
+            Expr::Call { func, args, .. } => match self.inlined(func, scope).map(|op| self.infer_call(op, args, scope)) {
                 Some(ty) if ty != Ty::Object => ty,
                 _ => self.infer_function_call(func, args, scope),
             },
@@ -260,7 +260,7 @@ impl<'ctx> CodeGen<'ctx> {
         match expr {
             Expr::Symbol(_) => self.array_local(expr, scope),
             Expr::Hinted { tag, .. } => Self::array_hint(Some(tag)),
-            Expr::Call { func, args } if !args.is_empty() => match self.inlined(func, scope)? {
+            Expr::Call { func, args, .. } if !args.is_empty() => match self.inlined(func, scope)? {
                 "long-array" | "longs" => Some(Prim::Long),
                 "double-array" | "doubles" => Some(Prim::Double),
                 _ => None,
@@ -428,13 +428,20 @@ impl<'ctx> CodeGen<'ctx> {
     /// Compile `expr`, whose type is `prim`, to its raw value.
     pub(super) fn compile_prim(&mut self, expr: &Expr, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
         match expr {
+            Expr::Call { pos, .. } if pos.is_known() => self.at(*pos, |this| this.compile_prim_here(expr, prim)),
+            _ => self.compile_prim_here(expr, prim),
+        }
+    }
+
+    fn compile_prim_here(&mut self, expr: &Expr, prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        match expr {
             Expr::Long(n) => Ok(self.context.i64_type().const_int(*n as u64, true).into()),
             Expr::Double(x) => Ok(self.context.f64_type().const_float(*x).into()),
             Expr::Symbol(name) => {
                 let local = *self.variables.get(name).ok_or_else(|| format!("primitive local not found: {name}"))?;
                 Ok(self.builder.build_load(self.prim_type(prim), local.slot, name).unwrap())
             }
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 let operator = self.inlined(func, &Scope::new()).map(str::to_string);
                 match operator {
                     Some(op) if self.infer_call(&op, args, &mut Scope::new()) != Ty::Object => {
@@ -832,11 +839,16 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Clojure's rule for a `let` or `loop` local hinted as a primitive
     /// (`^long x`): its value must not already be one.
-    pub(super) fn check_local_hints(&self, bindings: &[(Pattern, Box<Expr>)]) -> Result<(), String> {
+    pub(super) fn check_local_hints(&mut self, bindings: &[(Pattern, Box<Expr>)]) -> Result<(), String> {
         let mut scope = Vec::new();
         for (pattern, value) in bindings {
             if let Expr::Hinted { tag, expr } = value.as_ref() {
                 if clorus_syntax::ast::is_primitive_type(tag) && self.infer(expr, &mut scope).number().is_some() {
+                    self.error_subject = Self::pattern_symbol(pattern).map(|name| super::ErrorSubject {
+                        symbol: name.to_string(),
+                        label: Some(format!("hinted ^{tag}, but its value is already a primitive")),
+                        unresolved_among: None,
+                    });
                     return Err("Can't type hint a local with a primitive initializer".to_string());
                 }
             }

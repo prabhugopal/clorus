@@ -1,4 +1,5 @@
 /// Parser for S-expressions
+use crate::pos::Pos;
 use crate::ast::{Expr, Pattern, ProtocolMethodImpl};
 use crate::lexer::{Lexer, Span, Token};
 use std::cell::Cell;
@@ -170,6 +171,7 @@ impl Parser {
                 Ok(Expr::Call {
                     func: "re-pattern".to_string(),
                     args: vec![Expr::String(pattern)],
+                    pos: Pos::NONE,
                 })
             }
 
@@ -272,9 +274,10 @@ impl Parser {
                 })
             }
 
-            Token::ShorthandFnStart(_) => {
-                self.advance(); // CRITICAL: Consume the ShorthandFnStart token!
-                self.parse_shorthand_fn()
+            Token::ShorthandFnStart(span) => {
+                let at = (*span).into();
+                self.advance();
+                self.parse_shorthand_fn(at)
             }
 
             Token::VarQuote(_) => {
@@ -361,7 +364,7 @@ impl Parser {
                     // A collection literal or a fn keeps its metadata: the
                     // value it makes carries it, as Clojure's.
                     Expr::Vector(_) | Expr::Map(_) | Expr::Set(_) | Expr::Fn { .. } | Expr::FnMulti { .. } => {
-                        Ok(Expr::Call { func: "with-meta".to_string(), args: vec![target, Expr::Map(metadata)] })
+                        Ok(Expr::Call { func: "with-meta".to_string(), args: vec![target, Expr::Map(metadata)], pos: Pos::NONE })
                     }
                     // On other code (a call, a symbol), metadata is for the
                     // compiler: a type hint it uses, the value unchanged.
@@ -393,13 +396,14 @@ impl Parser {
     }
 
     fn parse_list_or_special(&mut self) -> Result<Expr, String> {
+        let at = self.current_token().span().into();
         self.expect(Token::LParen(Span::dummy()))?;
-        self.parse_list_contents()
+        self.parse_list_contents(at)
     }
 
     /// Parse a list form after its opening paren: a special form, a call or
     /// a data list. `#(...)` shares it, so its body is any list form.
-    fn parse_list_contents(&mut self) -> Result<Expr, String> {
+    fn parse_list_contents(&mut self, at: Pos) -> Result<Expr, String> {
 
         // Check for special forms: ns, require, let, def, defn, defmacro, fn, if, do, quote, use, loop, recur, try, throw, declare
         if let Token::Symbol(sym, _) = self.current_token() {
@@ -462,6 +466,7 @@ impl Parser {
             return Ok(Expr::Call {
                 func: func_name.clone(),
                 args: elements[1..].to_vec(),
+                pos: at,
             });
         }
 
@@ -484,6 +489,7 @@ impl Parser {
             value: Box::new(Expr::Call {
                 func: DEFONCE_VALUE.to_string(),
                 args: vec![Expr::Symbol(name), init],
+                pos: Pos::NONE,
             }),
             metadata: None,
         })
@@ -2158,10 +2164,10 @@ impl Parser {
         Ok(crate::ast::RustImport { library, alias })
     }
 
-    fn parse_shorthand_fn(&mut self) -> Result<Expr, String> {
+    fn parse_shorthand_fn(&mut self, at: Pos) -> Result<Expr, String> {
         // `#(` has been consumed. As in Clojure, the body is the list form
         // that `#(` opens: #(* % 2) is (fn [%] (* % 2)), and #(m) calls m.
-        let body = self.parse_list_contents()?;
+        let body = self.parse_list_contents(at)?;
 
         // Collect % parameters from the parsed body expression
         let param_set = self.collect_shorthand_params(&body)?;
@@ -2631,7 +2637,7 @@ impl Parser {
             None => Ok(Vec::new()),
             Some(form) if !splice => Ok(vec![form]),
             Some(Expr::Vector(items)) | Some(Expr::List(items)) => Ok(items),
-            Some(Expr::Call { func, args }) => {
+            Some(Expr::Call { func, args, .. }) => {
                 Ok(std::iter::once(Expr::Symbol(func)).chain(args).collect())
             }
             Some(_) => Err("Spliced form in a reader conditional must be a list or vector".to_string()),
@@ -2674,7 +2680,7 @@ mod tests {
         assert_eq!(exprs.len(), 1);
         assert_eq!(
             exprs[0],
-            Expr::Call { func: "+".to_string(), args: vec![Expr::Long(1), Expr::Long(2)] }
+            Expr::Call { func: "+".to_string(), args: vec![Expr::Long(1), Expr::Long(2)], pos: Pos::NONE }
         );
         // A list headed by something else stays a list.
         assert!(matches!(parse_str("(1 2)").unwrap()[0], Expr::List(_)));
@@ -3011,7 +3017,7 @@ mod tests {
                             || matches!(elements[2], Expr::Double(2.0))
                     );
                 }
-                Expr::Call { func, args } => {
+                Expr::Call { func, args, .. } => {
                     assert_eq!(func, "*");
                     assert_eq!(args.len(), 2);
                     assert_eq!(args[0], Expr::Symbol("%".to_string()));
@@ -3458,7 +3464,7 @@ mod tests {
         assert_eq!(exprs.len(), 1);
 
         match &exprs[0] {
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 assert_eq!(func, "with-meta");
                 assert_eq!(args.len(), 2);
                 match &args[1] {
@@ -3480,7 +3486,7 @@ mod tests {
         assert_eq!(exprs.len(), 1);
 
         match &exprs[0] {
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 assert_eq!(func, "with-meta");
                 assert_eq!(args.len(), 2);
                 match &args[1] {
@@ -3509,7 +3515,7 @@ mod tests {
         let exprs = parse_str("^:private (with-meta [1] {:doc \"d\"})").unwrap();
         assert_eq!(exprs.len(), 1);
         match &exprs[0] {
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 assert_eq!(func, "with-meta");
                 assert_eq!(args[1], Expr::Map(vec![(Expr::Keyword("doc".to_string()), Expr::String("d".to_string()))]));
             }
@@ -3682,7 +3688,7 @@ mod tests {
             exprs[0],
             Expr::Call {
                 func: "re-pattern".to_string(),
-                args: vec![Expr::String(r#"\d+\s\w"#.to_string())],
+                args: vec![Expr::String(r#"\d+\s\w"#.to_string())], pos: Pos::NONE
             }
         );
     }
@@ -3696,7 +3702,7 @@ mod tests {
             Expr::Vector(vec![
                 Expr::Call {
                     func: "re-pattern".to_string(),
-                    args: vec![Expr::String(r#"\d+"#.to_string())],
+                    args: vec![Expr::String(r#"\d+"#.to_string())], pos: Pos::NONE
                 },
                 Expr::Long(1),
             ])

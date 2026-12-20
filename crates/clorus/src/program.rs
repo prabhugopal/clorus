@@ -5,6 +5,7 @@
 //! `defmacro` like any other function, and it can use whatever was loaded
 //! before it.
 
+use clorus_syntax::pos::Pos;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ use clorus_syntax::lexer::{Lexer, Span, Token};
 use clorus_syntax::reader::{FileNamespace, Form, Reader, Resolve};
 use clorus_syntax::{Expr, Parser};
 
+use crate::diagnostic;
+use clorus_codegen::{ErrorPlace, ErrorSubject};
 use crate::forms;
 use crate::load::{Loader, Owned};
 use crate::macroexpand::{self, Macros};
@@ -51,6 +54,9 @@ pub struct Program<'ctx> {
     loading: Vec<String>,
     project_root: PathBuf,
     source_dirs: Vec<String>,
+    /// Where an error the program found itself (not the compiler) in the
+    /// form being loaded is, for `locate`.
+    error_place: Option<ErrorPlace>,
     /// Namespace prefixes of packages that are already compiled.
     precompiled: HashSet<String>,
     forms: Vec<LoadedForm>,
@@ -98,6 +104,7 @@ impl<'ctx> Program<'ctx> {
             loading: Vec::new(),
             project_root,
             source_dirs,
+            error_place: None,
             precompiled,
             forms: Vec::new(),
             repl: None,
@@ -113,7 +120,7 @@ impl<'ctx> Program<'ctx> {
         let mut lexer = Lexer::new(source);
         let tokens = lexer.tokenize().map_err(|e| {
             let (line, column) = lexer.location();
-            reading_error(&format!("REPL:{line}:{column}"), &e)
+            diagnostic::reading(&format!("REPL:{line}:{column}"), Some(source), &e, line)
         })?;
         let scope = self.repl.get_or_insert_with(|| ReplScope {
             file: Rc::new(FileNamespace::new(USER_NAMESPACE)),
@@ -127,9 +134,12 @@ impl<'ctx> Program<'ctx> {
             let form = match reader.read_top() {
                 Ok(Some(form)) => form,
                 Ok(None) => break Ok(()),
-                Err(e) => break Err(reading_error(&location("REPL", reader.location()), &e)),
+                Err(e) => {
+                    let form_line = reader.form_start().line;
+                    break Err(diagnostic::reading(&location("REPL", reader.location()), Some(source), &e, form_line));
+                }
             };
-            match self.eval_form(&form, &location("REPL", reader.form_start()), &file) {
+            match self.eval_form(&form, &location("REPL", reader.form_start()), source, &file) {
                 Ok(value) => each(&value),
                 Err(e) => break Err(e),
             }
@@ -146,7 +156,7 @@ impl<'ctx> Program<'ctx> {
     /// it began to load and the aliases it read are all forgotten, so the
     /// session goes on as before it. (A form that compiled and then threw
     /// has run, as in Clojure: what it did stays done.)
-    fn eval_form(&mut self, form: &Form, at: &str, file: &Rc<FileNamespace>) -> Result<Owned, String> {
+    fn eval_form(&mut self, form: &Form, at: &str, source: &str, file: &Rc<FileNamespace>) -> Result<Owned, String> {
         // Run what is pending first, so the form compiles into a module of
         // its own that a rollback can discard.
         self.loader.flush(&mut self.codegen)?;
@@ -160,7 +170,7 @@ impl<'ctx> Program<'ctx> {
         match self.load_form(Path::new("REPL"), at, form, file) {
             Ok(()) => self.loader.flush(&mut self.codegen),
             Err(e) => {
-                let e = e.compiling_at(at).message();
+                let e = self.locate(e, at, Some(source)).message();
                 self.codegen.rollback(checkpoint);
                 self.loader.discard_pending();
                 file.restore(&file_before);
@@ -178,6 +188,61 @@ impl<'ctx> Program<'ctx> {
     /// The namespace REPL input is evaluated in.
     pub fn repl_namespace(&self) -> String {
         self.repl.as_ref().map(|scope| scope.file.namespace()).unwrap_or_else(|| USER_NAMESPACE.to_string())
+    }
+
+    /// An error the top-level form at `form_at` (in `source`, or its file)
+    /// raised, as a diagnostic: placed where the compiler found it, with
+    /// the name likely meant when it is about a misspelt one.
+    fn locate(&mut self, error: LoadError, form_at: &str, source: Option<&str>) -> LoadError {
+        let found = self.codegen.take_error_place();
+        let place = self.error_place.take().or(found);
+        match error {
+            LoadError::Here(message) => {
+                let subject = place.as_ref().and_then(|p| p.subject.as_ref());
+                let help = subject.and_then(|s| self.suggestion(s)).into_iter().collect();
+                LoadError::At(diagnostic::compiling(form_at, source, &message, place, help))
+            }
+            located => located,
+        }
+    }
+
+    /// What `subject`'s unresolved symbol likely meant: a local in scope or
+    /// a var of the namespace or of clojure.core with a close name; for
+    /// `a/x`, a var of `a`'s namespace, or the namespace `a` abbreviates
+    /// when no alias `a` is required.
+    fn suggestion(&self, subject: &ErrorSubject) -> Option<String> {
+        let locals = subject.unresolved_among.as_ref()?;
+        let vars = self.vars.borrow();
+        let namespace = self.codegen.get_namespace();
+        let public = |ns: &str| -> Vec<String> {
+            vars.by_namespace
+                .get(ns)
+                .into_iter()
+                .flatten()
+                .filter(|name| !name.starts_with("__") && !vars.private.contains(&format!("{ns}/{name}")))
+                .cloned()
+                .collect()
+        };
+        if let Some((alias, name)) = subject.symbol.split_once('/').filter(|(a, n)| !a.is_empty() && !n.is_empty()) {
+            let target = namespace.aliases.get(alias).map(String::as_str).unwrap_or(alias);
+            if vars.by_namespace.contains_key(target) {
+                let names = public(target);
+                return diagnostic::similar(name, names.iter().map(String::as_str))
+                    .map(|found| format!("`{alias}/{found}` exists"));
+            }
+            return crate::toolchain::available_namespaces(&self.project_root, &self.source_dirs)
+                .into_iter()
+                .find(|ns| ns.rsplit('.').next().is_some_and(|last| last.starts_with(alias)))
+                .map(|ns| format!("no namespace is required as `{alias}` here: add `(:require [{ns} :as {alias}])` to the ns form"));
+        }
+        let symbol = subject.symbol.as_str();
+        if let Some(local) = diagnostic::similar(symbol, locals.iter().map(String::as_str)) {
+            return Some(format!("a local with a similar name exists: `{local}`"));
+        }
+        let mut names = public(&namespace.current);
+        names.extend(public(CORE_NAMESPACE));
+        diagnostic::similar(symbol, names.iter().map(String::as_str))
+            .map(|var| format!("a var with a similar name exists: `{var}`"))
     }
 
     /// Start the REPL in `namespace` (a loaded program's), as if by
@@ -274,7 +339,8 @@ impl<'ctx> Program<'ctx> {
             self.codegen.set_namespace(form.namespace.clone());
             if let Err(e) = self.loader.load(&mut self.codegen, &form.expr) {
                 self.codegen.set_namespace(saved);
-                return Err(LoadError::Here(e).compiling_at(&form.location).message());
+                let e = self.locate(LoadError::Here(e), &form.location, None).message();
+                return Err(e);
             }
             self.forms.push(LoadedForm {
                 origin: form.origin,
@@ -314,6 +380,7 @@ impl<'ctx> Program<'ctx> {
         let expr = Expr::Call {
             func: "__clorus_set_ns".to_string(),
             args: vec![Expr::String(namespace.to_string())],
+            pos: Pos::NONE,
         };
         let saved = self.codegen.get_namespace().clone();
         self.codegen.set_namespace(NamespaceContext::new(CORE_NAMESPACE));
@@ -344,7 +411,7 @@ impl<'ctx> Program<'ctx> {
         let mut lexer = Lexer::new(&source);
         let tokens = lexer.tokenize().map_err(|e| {
             let (line, column) = lexer.location();
-            LoadError::At(reading_error(&format!("{shown}:{line}:{column}"), &e))
+            LoadError::At(diagnostic::reading(&format!("{shown}:{line}:{column}"), Some(&source), &e, line))
         })?;
 
         let saved = self.codegen.get_namespace().clone();
@@ -358,7 +425,11 @@ impl<'ctx> Program<'ctx> {
             let form = match reader.read_top() {
                 Ok(Some(form)) => form,
                 Ok(None) => break Ok(file.namespace()),
-                Err(e) => break Err(LoadError::At(reading_error(&location(&shown, reader.location()), &e))),
+                Err(e) => {
+                    let form_line = reader.form_start().line;
+                    let at = location(&shown, reader.location());
+                    break Err(LoadError::At(diagnostic::reading(&at, Some(&source), &e, form_line)));
+                }
             };
             if namespace.is_some() && is_ns_form(&form) {
                 continue;
@@ -366,7 +437,7 @@ impl<'ctx> Program<'ctx> {
             file.observe(&form);
             let at = location(&shown, reader.form_start());
             if let Err(e) = self.load_form(path, &at, &form, &file) {
-                break Err(e.compiling_at(&at));
+                break Err(self.locate(e, &at, Some(&source)));
             }
         };
         self.codegen.set_namespace(saved);
@@ -382,7 +453,10 @@ impl<'ctx> Program<'ctx> {
         };
         let expanded = macroexpand::expand_all(form, &mut host)?;
         let (expanded, defined_macro) = defmacro_as_function(expanded, &file.namespace());
-        self.check_private_access(&expanded, file)?;
+        if let Err((message, place)) = self.check_private_access(&expanded, Pos::NONE, file) {
+            self.error_place = Some(place);
+            return Err(LoadError::Here(message));
+        }
 
         let mut tokens = Vec::new();
         expanded.to_tokens(&mut tokens);
@@ -422,7 +496,9 @@ impl<'ctx> Program<'ctx> {
     /// Clojure's rule that code reaches another namespace's private var
     /// only through the var itself (`#'ns/name`): a qualified symbol naming
     /// one anywhere else in `form` (fully expanded) is an error.
-    fn check_private_access(&self, form: &Form, file: &FileNamespace) -> Result<(), String> {
+    /// `at` is the position of the list `form` is in, where an error
+    /// about a symbol in it is placed.
+    fn check_private_access(&self, form: &Form, at: Pos, file: &FileNamespace) -> Result<(), (String, ErrorPlace)> {
         match form {
             Form::Symbol(symbol) => {
                 let Some((prefix, name)) = symbol.split_once('/').filter(|(p, n)| !p.is_empty() && !n.is_empty()) else {
@@ -430,20 +506,28 @@ impl<'ctx> Program<'ctx> {
                 };
                 let namespace = file.alias(prefix).unwrap_or_else(|| clorus_syntax::parser::canonical_namespace(prefix));
                 if namespace != file.namespace() && self.vars.borrow().private.contains(&format!("{namespace}/{name}")) {
-                    return Err(format!("var: #'{namespace}/{name} is not public"));
+                    let subject = ErrorSubject {
+                        symbol: symbol.clone(),
+                        label: Some("private to its namespace".to_string()),
+                        unresolved_among: None,
+                    };
+                    let place = ErrorPlace { pos: at, subject: Some(subject) };
+                    return Err((format!("var: #'{namespace}/{name} is not public"), place));
                 }
                 Ok(())
             }
-            Form::List(items) => match items.first() {
+            Form::List(items, pos) => match items.first() {
                 Some(Form::Symbol(head)) if matches!(head.rsplit('/').next(), Some("quote" | "var")) => Ok(()),
-                _ => items.iter().try_for_each(|item| self.check_private_access(item, file)),
+                _ => items.iter().try_for_each(|item| self.check_private_access(item, pos.or(at), file)),
             },
-            Form::Vector(items) | Form::Set(items) => items.iter().try_for_each(|item| self.check_private_access(item, file)),
+            Form::Vector(items) | Form::Set(items) => {
+                items.iter().try_for_each(|item| self.check_private_access(item, at, file))
+            }
             Form::Map(entries) => entries.iter().try_for_each(|(key, value)| {
-                self.check_private_access(key, file)?;
-                self.check_private_access(value, file)
+                self.check_private_access(key, at, file)?;
+                self.check_private_access(value, at, file)
             }),
-            Form::Meta { form, .. } => self.check_private_access(form, file),
+            Form::Meta { form, .. } => self.check_private_access(form, at, file),
             _ => Ok(()),
         }
     }
@@ -614,7 +698,8 @@ impl Resolve for Qualifier {
 /// call's form and the locals at the call (`&form`, `&env`) before its own
 /// arguments. Returns the qualified name of the macro it defines.
 fn defmacro_as_function(form: Form, namespace: &str) -> (Form, Option<String>) {
-    let Form::List(items) = &form else { return (form, None) };
+    let Form::List(items, pos) = &form else { return (form, None) };
+    let pos = *pos;
     let is_defmacro = matches!(items.first(), Some(Form::Symbol(h)) if h == "defmacro" || h.ends_with("/defmacro"));
     let mut name_form = items.get(1);
     while let Some(Form::Meta { form: inner, .. }) = name_form {
@@ -642,19 +727,19 @@ fn defmacro_as_function(form: Form, namespace: &str) -> (Form, Option<String>) {
     for item in &items[2..] {
         match item {
             Form::Vector(_) => out.push(implicit(item)),
-            Form::List(arity) if matches!(arity.first(), Some(Form::Vector(_))) => {
+            Form::List(arity, at) if matches!(arity.first(), Some(Form::Vector(_))) => {
                 let mut arity = arity.clone();
                 arity[0] = implicit(&arity[0]);
-                out.push(Form::List(arity));
+                out.push(Form::List(arity, *at));
             }
             other => out.push(other.clone()),
         }
     }
-    (Form::List(out), Some(format!("{namespace}/{name}")))
+    (Form::List(out, pos), Some(format!("{namespace}/{name}")))
 }
 
 fn is_ns_form(form: &Form) -> bool {
-    matches!(form, Form::List(items) if matches!(items.first(), Some(Form::Symbol(s)) if s == "ns"))
+    matches!(form, Form::List(items, ..) if matches!(items.first(), Some(Form::Symbol(s)) if s == "ns"))
 }
 
 /// The namespaces an `ns` or `require` form requires.
@@ -699,13 +784,6 @@ impl From<String> for LoadError {
 }
 
 impl LoadError {
-    /// Locate an error the form at `location` caused.
-    fn compiling_at(self, location: &str) -> Self {
-        match self {
-            LoadError::Here(message) => LoadError::At(compiling_error(location, &message)),
-            located => located,
-        }
-    }
 
     fn message(self) -> String {
         match self {
@@ -714,16 +792,6 @@ impl LoadError {
     }
 }
 
-/// An error compiling the form at `location` (`path:line:column`), as
-/// Clojure reports one.
-pub fn compiling_error(location: &str, message: &str) -> String {
-    format!("Syntax error compiling at ({location}).\n{message}")
-}
-
-/// An error reading source at `location`, as Clojure reports one.
-fn reading_error(location: &str, message: &str) -> String {
-    format!("Syntax error reading source at ({location}).\n{message}")
-}
 
 fn location(shown: &str, at: Span) -> String {
     format!("{shown}:{}:{}", at.line, at.column)

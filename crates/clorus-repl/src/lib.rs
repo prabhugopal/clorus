@@ -68,7 +68,7 @@ fn eval(program: &mut Program, input: &str, transform: Option<Transform>) {
     };
     let result = program.eval(&input, |value: &Owned| println!("{}", printed(value.as_ptr())));
     if let Err(e) = result {
-        eprintln!("Error: {e}");
+        eprintln!("{}", clorus::diagnostic::shown(&e.to_string()));
     }
     let _ = io::stdout().flush();
 }

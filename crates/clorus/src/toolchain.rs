@@ -193,6 +193,36 @@ pub fn namespace_of_stdlib_file(relative: &str) -> String {
     relative.trim_end_matches(".clr").replace('/', ".")
 }
 
+/// Every namespace a program can require: the stdlib's and those of the
+/// project's source directories, sorted.
+pub fn available_namespaces(project_root: &Path, source_dirs: &[String]) -> Vec<String> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else if let (Some(ext), Ok(relative)) = (path.extension(), path.strip_prefix(base)) {
+                if ext == "clr" || ext == "clrs" {
+                    let name = relative.with_extension("").to_string_lossy().replace(std::path::MAIN_SEPARATOR, ".");
+                    out.push(name.replace('_', "-"));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for dir in stdlib_dirs() {
+        walk(&dir, &dir, &mut out);
+    }
+    for dir in source_dirs {
+        let root = project_root.join(dir);
+        walk(&root, &root, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The project source directories when the manifest names none.
 pub const DEFAULT_SOURCE_DIRS: &[&str] = &["src"];
 

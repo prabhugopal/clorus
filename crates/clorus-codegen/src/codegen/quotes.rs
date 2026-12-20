@@ -64,7 +64,7 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(map)
             }
             // A call read as data is the list it was written as.
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 let items: Vec<Expr> = std::iter::once(symbol(func)).chain(args.iter().cloned()).collect();
                 self.quoted_collection("clorus_list_of", &items, quoting)
             }

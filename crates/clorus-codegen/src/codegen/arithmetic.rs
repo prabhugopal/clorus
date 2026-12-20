@@ -1,3 +1,4 @@
+use clorus_syntax::pos::Pos;
 use super::*;
 
 impl<'ctx> CodeGen<'ctx> {
@@ -41,7 +42,7 @@ impl<'ctx> CodeGen<'ctx> {
             }
             if args.len() > 2 {
                 let symbol = Self::NUMERIC_OPS.iter().find(|(_, b, _)| *b == binary).map(|(s, _, _)| *s).unwrap_or("+");
-                let step = |a: Expr, b: Expr| Expr::Call { func: format!("clojure.core/{symbol}"), args: vec![a, b] };
+                let step = |a: Expr, b: Expr| Expr::Call { func: format!("clojure.core/{symbol}"), args: vec![a, b], pos: Pos::NONE };
                 let nested = args[2..].iter().fold(step(args[0].clone(), args[1].clone()), |acc, arg| step(acc, arg.clone()));
                 return self.compile_expr(&nested);
             }

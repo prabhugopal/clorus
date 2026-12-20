@@ -80,6 +80,12 @@ impl<'ctx, V: Linkable<'ctx>> Symbols<V> {
         self.entries.contains_key(name)
     }
 
+    /// Whether any name starts with `prefix`: a namespace's mangled prefix
+    /// names one with a var defined.
+    pub(super) fn has_namespace(&self, prefix: &str) -> bool {
+        self.entries.keys().any(|name| name.starts_with(prefix))
+    }
+
     /// The LLVM symbol `name` is defined under.
     pub(super) fn symbol(&self, name: &str) -> Option<String>
     where

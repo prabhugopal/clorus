@@ -4,6 +4,7 @@
 use std::ffi::CString;
 
 use clorus_runtime::value::{clorus_release, Value, ValueTag};
+use clorus_syntax::pos::Pos;
 use clorus_syntax::reader::Form;
 
 /// The runtime value of `form`, as quoting it would give. The caller owns
@@ -26,10 +27,25 @@ pub fn to_value(form: &Form) -> *mut Value {
             let name = CString::new(name.as_str()).expect("keyword names hold no NUL");
             clorus_runtime::keyword::clorus_keyword(name.as_ptr())
         }
-        // Built back to front: cons adds at the front.
-        Form::List(items) => items.iter().rev().fold(list::clorus_list_empty(), |list, item| {
-            conj(list, to_value(item), list::clorus_list_cons)
-        }),
+        // Built back to front: cons adds at the front. Its place in the
+        // source is its :line and :column metadata, as Clojure's reader
+        // gives a list.
+        Form::List(items, pos) => {
+            let list = items.iter().rev().fold(list::clorus_list_empty(), |list, item| {
+                conj(list, to_value(item), list::clorus_list_cons)
+            });
+            if !pos.is_known() {
+                return list;
+            }
+            let at = Form::Map(vec![
+                (Form::Keyword("line".into()), Form::Long(pos.line as i64)),
+                (Form::Keyword("column".into()), Form::Long(pos.column as i64)),
+            ]);
+            let meta = to_value(&at);
+            let with = clorus_runtime::var::clorus_with_meta(list, meta);
+            [list, meta].into_iter().for_each(|v| clorus_release(v));
+            with
+        }
         Form::Vector(items) => items
             .iter()
             .fold(vector::clorus_vector_empty(), |vec, item| conj(vec, to_value(item), vector::clorus_vector_conj)),
@@ -105,7 +121,7 @@ pub fn from_value(value: *mut Value) -> Result<Form, String> {
             ),
             // Lists and every other seq (concat, map, a lazy seq) are lists of code.
             ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
-                Form::List(elements(value)?)
+                Form::List(elements(value)?, Pos::NONE)
             }
             other => {
                 return Err(format!(
@@ -149,8 +165,35 @@ fn with_meta(value: *mut Value, form: Form) -> Result<Form, String> {
     let result = if unsafe { (*meta).tag() } == ValueTag::Nil {
         Ok(form)
     } else {
-        from_value(meta).map(|meta| Form::Meta { meta: Box::new(meta), form: Box::new(form) })
+        from_value(meta).map(|meta| placed(form, meta))
     };
     clorus_release(meta);
     result
+}
+
+/// `form` with metadata `meta`: a list's `:line` and `:column` are its
+/// position, and any other metadata stays metadata.
+fn placed(form: Form, meta: Form) -> Form {
+    let (mut form, Form::Map(entries)) = (form, meta) else { unreachable!("metadata is a map") };
+    let number = |key: &str| {
+        entries.iter().find_map(|(k, v)| match (k, v) {
+            (Form::Keyword(k), Form::Long(n)) if k == key && *n > 0 => Some(*n as usize),
+            _ => None,
+        })
+    };
+    let rest: Vec<(Form, Form)> = match (&mut form, number("line"), number("column")) {
+        (Form::List(_, pos), Some(line), Some(column)) => {
+            *pos = Pos::new(line, column);
+            entries
+                .into_iter()
+                .filter(|(k, _)| !matches!(k, Form::Keyword(k) if k == "line" || k == "column"))
+                .collect()
+        }
+        _ => entries,
+    };
+    if rest.is_empty() {
+        form
+    } else {
+        Form::Meta { meta: Box::new(Form::Map(rest)), form: Box::new(form) }
+    }
 }

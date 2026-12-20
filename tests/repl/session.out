@@ -6,16 +6,22 @@
 5
 #'user/x
 100
-Error: Syntax error compiling at (REPL:1:1).
-Unable to resolve symbol: undefined-thing in this context
+error: Unable to resolve symbol: undefined-thing in this context
+ --> REPL:1:19
+  |
+1 | (defn broken [x] (undefined-thing x))
+  |                   ^^^^^^^^^^^^^^^ not found in this scope
 #'user/broken
 42
 nil
 "OK"
 nil
 #{1 2}
-Error: Syntax error compiling at (src/repl/broken.clr:7:1).
-Unable to resolve symbol: no-such-function in this context
+error: Unable to resolve symbol: no-such-function in this context
+ --> src/repl/broken.clr:7:15
+  |
+7 | (defn bad [] (no-such-function))
+  |               ^^^^^^^^^^^^^^^^ not found in this scope
 nil
 "hello repl"
 "1,2"
@@ -25,8 +31,11 @@ nil
 #'my.lib/shown
 nil
 1
-Error: Syntax error compiling at (REPL:1:1).
-var: #'my.lib/hidden is not public
+error: var: #'my.lib/hidden is not public
+ --> REPL:1:2
+  |
+1 | (m/hidden)
+  |  ^^^^^^^^ private to its namespace
 1
 (if a b)
 :nil-env

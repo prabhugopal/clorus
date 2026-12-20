@@ -9,6 +9,7 @@
 //! - `clorus` - This crate (re-exports everything)
 
 // Code as data, and macros that run as code
+pub mod diagnostic;
 pub mod forms;
 pub mod load;
 pub mod macroexpand;

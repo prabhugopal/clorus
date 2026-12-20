@@ -21,6 +21,7 @@ mod symbols;
 #[cfg(test)]
 mod tests;
 
+use clorus_syntax::pos::Pos;
 use clorus_syntax::{Expr, Pattern};
 use primitives::{Local, Prim, Ty};
 use inkwell::basic_block::BasicBlock;
@@ -133,6 +134,13 @@ pub struct CodeGen<'ctx> {
     /// How many forms that `recur` may not cross (`try`, `binding`,
     /// `dosync`) enclose the code being compiled, in this function.
     recur_barriers: usize,
+    /// The position of the innermost call being compiled that has one.
+    position: Pos,
+    /// Where the current form's first compile error is (see `ErrorPlace`).
+    error_place: Option<ErrorPlace>,
+    /// What an error being raised is about, before a position is found for
+    /// it on the way out (see `ErrorPlace`).
+    error_subject: Option<ErrorSubject>,
     /// Owned argument values awaiting the call that borrows them, innermost
     /// last (see `compile_argument`).
     temporaries: Vec<PointerValue<'ctx>>,
@@ -229,6 +237,9 @@ impl<'ctx> CodeGen<'ctx> {
             loop_context: None,
             owned_locals: Vec::new(),
             recur_barriers: 0,
+            position: Pos::NONE,
+            error_place: None,
+            error_subject: None,
             temporaries: Vec::new(),
             forward_declarations: HashSet::new(),
             exception_handlers: Vec::new(),
@@ -1065,6 +1076,55 @@ impl<'ctx> CodeGen<'ctx> {
     /// is followed by a check that transfers control to the innermost
     /// handler, so an exception never flows onward as an ordinary argument.
     pub fn compile_expr(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
+        match expr {
+            Expr::Call { pos, .. } if pos.is_known() => self.at(*pos, |this| this.compile_expr_here(expr)),
+            _ => self.compile_expr_here(expr),
+        }
+    }
+
+    /// Compile what `f` compiles as code at `pos`: the position of any
+    /// compile error raised inside it that has none yet (see `ErrorPlace`).
+    pub(super) fn at<T>(&mut self, pos: Pos, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        let outer = std::mem::replace(&mut self.position, pos);
+        let result = f(self);
+        self.position = outer;
+        if result.is_err() && self.error_place.is_none() {
+            let subject = self.error_subject.take();
+            self.error_place = Some(ErrorPlace { pos, subject });
+        }
+        result
+    }
+
+    /// Where the last compile error was raised, taken: the innermost call
+    /// with a position around it, and what in that call it is about.
+    pub fn take_error_place(&mut self) -> Option<ErrorPlace> {
+        let subject = self.error_subject.take();
+        self.error_place.take().or(subject.map(|subject| ErrorPlace { pos: Pos::NONE, subject: Some(subject) }))
+    }
+
+    /// The error for a symbol that names no local or var, as Clojure's
+    /// (`a/x` names no namespace, or no var of it), noting the symbol for
+    /// the error's place and the locals in scope for suggestions.
+    pub(super) fn unresolved(&mut self, symbol: &str) -> String {
+        self.error_subject = Some(ErrorSubject {
+            symbol: symbol.to_string(),
+            label: Some("not found in this scope".to_string()),
+            unresolved_among: Some(self.variables.keys().cloned().collect()),
+        });
+        match symbol.split_once('/').filter(|(ns, name)| !ns.is_empty() && !name.is_empty()) {
+            Some((alias, name)) => {
+                let namespace = self.namespace.aliases.get(alias).map_or(alias, String::as_str);
+                if self.globals.has_namespace(&Self::mangle_symbol(namespace, "")) {
+                    format!("No such var: {namespace}/{name}")
+                } else {
+                    format!("No such namespace: {alias}")
+                }
+            }
+            None => format!("Unable to resolve symbol: {symbol} in this context"),
+        }
+    }
+
+    fn compile_expr_here(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
         // As in Clojure, `recur` may not jump out of a form that must run
         // code on the way out (see `compile_recur`).
         let barrier = usize::from(matches!(expr, Expr::Try { .. } | Expr::Binding { .. } | Expr::Dosync { .. }));
@@ -1646,7 +1706,7 @@ impl<'ctx> CodeGen<'ctx> {
                         // `String` is `'String`.
                         self.quoted_symbol(&class)
                     } else {
-                        Err(unresolved_symbol(name))
+                        Err(self.unresolved(name))
                     }
                 }
             }
@@ -2649,7 +2709,7 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 // `lazy-seq` delays its body, so it has to be handled before
                 // the ordinary call path would compile every argument.
                 if self.variables.contains_key(func.as_str()) {
@@ -2814,14 +2874,8 @@ impl<'ctx> CodeGen<'ctx> {
                     // MultiFn, a function stored with def, a callable
                     // collection -- is called through the value.
                     let mark = self.temporaries.len();
-                    if let Ok(value) = self.compile_argument(&Expr::Symbol(func.clone())) {
-                        return self.compile_function_value_call(mark, value, args, "qualified_value_call");
-                    }
-                    return Err(format!(
-                        "Unknown function: {}. Did you (use rust.{})?",
-                        func,
-                        func.split('/').next().unwrap()
-                    ));
+                    let value = self.compile_argument(&Expr::Symbol(func.clone()))?;
+                    return self.compile_function_value_call(mark, value, args, "qualified_value_call");
                 }
 
                 // Check if this is a core intrinsic call
@@ -2952,7 +3006,9 @@ impl<'ctx> CodeGen<'ctx> {
                             }
                         }
                     }
-                    let (var_name, target) = found.ok_or_else(|| unresolved_symbol(func))?;
+                    let Some((var_name, target)) = found else {
+                        return Err(self.unresolved(func));
+                    };
                     (var_name, target, arg_values)
                 };
 
@@ -3147,7 +3203,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                 // A symbol at the head is a call (the reader makes it one).
                 if let Expr::Symbol(func) = &list[0] {
-                    self.compile_expr(&Expr::Call { func: func.clone(), args: list[1..].to_vec() })
+                    self.compile_expr(&Expr::Call { func: func.clone(), args: list[1..].to_vec(), pos: Pos::NONE })
                 } else {
                     let mark = self.temporaries.len();
                     let function_value = self.compile_argument(&list[0])?;
@@ -3257,6 +3313,7 @@ impl<'ctx> CodeGen<'ctx> {
         let call = |func: &str, args: [&str; 3]| Expr::Call {
             func: func.to_string(),
             args: args.iter().filter(|a| !a.is_empty()).map(|a| Expr::String(a.to_string())).collect(),
+            pos: Pos::NONE,
         };
         let mut calls = Vec::new();
         for spec in specs {
@@ -3495,7 +3552,22 @@ impl<'ctx> CodeGen<'ctx> {
     }
 }
 
-/// Clojure's error for a symbol that names no local or var.
-fn unresolved_symbol(symbol: &str) -> String {
-    format!("Unable to resolve symbol: {symbol} in this context")
+/// Where a compile error is: the innermost call with a position around the
+/// expression that raised it (an error outside any such call has none, and
+/// is placed at its top-level form), and what in that call it is about.
+#[derive(Debug, Clone)]
+pub struct ErrorPlace {
+    pub pos: Pos,
+    pub subject: Option<ErrorSubject>,
+}
+
+/// A symbol an error is about, to point at inside the call it is in, and
+/// what to say there.
+#[derive(Debug, Clone)]
+pub struct ErrorSubject {
+    pub symbol: String,
+    pub label: Option<String>,
+    /// When the error is that the symbol names nothing: the locals in scope
+    /// where it is, to suggest the name likely meant.
+    pub unresolved_among: Option<Vec<String>>,
 }

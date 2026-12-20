@@ -113,6 +113,8 @@ pub enum Expr {
     Call {
         func: String,
         args: Vec<Expr>,
+        /// Where the call is in its source, for errors.
+        pos: crate::pos::Pos,
     },
 
     /// If expression: (if condition then-expr else-expr)
@@ -372,6 +374,17 @@ pub fn primitive_hint(tag: &str) -> Option<&'static str> {
         "long" => Some("long"),
         "double" => Some("double"),
         _ => None,
+    }
+}
+
+impl Expr {
+    /// `self` placed at `pos`: a call with no position of its own takes it
+    /// (one the compiler rewrote from the call written there).
+    pub fn at(self, pos: crate::pos::Pos) -> Expr {
+        match self {
+            Expr::Call { func, args, pos: own } => Expr::Call { func, args, pos: own.or(pos) },
+            other => other,
+        }
     }
 }
 

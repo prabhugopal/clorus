@@ -14,8 +14,10 @@ impl Span {
         Span { start, end, line, column }
     }
 
+    /// The span of a token that has no place in a source (one made from a
+    /// form): line and column 0, as positions count from 1.
     pub fn dummy() -> Self {
-        Span { start: 0, end: 0, line: 1, column: 1 }
+        Span { start: 0, end: 0, line: 0, column: 0 }
     }
 }
 

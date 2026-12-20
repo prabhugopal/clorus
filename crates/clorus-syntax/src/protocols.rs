@@ -15,6 +15,7 @@
 //!   `instance?` and `class`) and its constructors; see `define_type`.
 //!   `(T. a b)` is `(->T a b)` and `(.-f x)` is `(get x :f)`.
 
+use crate::pos::Pos;
 use crate::ast::{primitive_hint, Expr, FunctionArity, Hints, Pattern, ProtocolMethod, ProtocolMethodImpl};
 use crate::destructure::{pattern_from_form, pattern_names};
 
@@ -25,7 +26,7 @@ pub const PROTOCOL_KEY: &str = "__protocol__";
 const RECEIVER: &str = "__clorus_receiver";
 
 fn call(func: &str, args: Vec<Expr>) -> Expr {
-    Expr::Call { func: func.to_string(), args }
+    Expr::Call { func: func.to_string(), args, pos: Pos::NONE }
 }
 
 /// The compile-time primitives naming the namespace being compiled:
@@ -491,7 +492,7 @@ pub fn defmethod(name: &str, dispatch_value: Expr, method: Expr) -> Expr {
 /// per arity.
 pub(crate) fn method_impls(form: &Expr) -> Result<Vec<ProtocolMethodImpl>, String> {
     let (name, rest): (String, Vec<Expr>) = match form {
-        Expr::Call { func, args } => (func.clone(), args.clone()),
+        Expr::Call { func, args, .. } => (func.clone(), args.clone()),
         Expr::List(items) => match items.split_first() {
             Some((Expr::Symbol(name), rest)) => (name.clone(), rest.to_vec()),
             _ => return Err(format!("expected a method implementation, got {form:?}")),

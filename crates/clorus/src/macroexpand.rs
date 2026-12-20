@@ -4,6 +4,7 @@
 //! name shadows a macro, and positions that are not evaluated (`quote`,
 //! `case` test constants, protocol signatures, `ns`) are left as they are.
 
+use clorus_syntax::pos::Pos;
 use std::collections::HashSet;
 
 use clorus_syntax::reader::Form;
@@ -72,7 +73,7 @@ struct Expander<'m> {
 impl Expander<'_> {
     /// The expansion of `form` if it is a macro call, one step.
     fn once(&mut self, form: &Form, locals: &Locals) -> Result<Option<Form>, String> {
-        let Form::List(items) = strip_meta(form) else { return Ok(None) };
+        let Form::List(items, ..) = strip_meta(form) else { return Ok(None) };
         let Some(Form::Symbol(head)) = items.first() else { return Ok(None) };
         if locals.contains(head) {
             return Ok(None);
@@ -85,11 +86,12 @@ impl Expander<'_> {
 
     fn form(&mut self, form: &Form, locals: &Locals) -> Result<Form, String> {
         let mut form = form.clone();
-        while let Some(expanded) = self.once(&form, locals)? {
+        while let Some(mut expanded) = self.once(&form, locals)? {
+            expanded.inherit(form.pos());
             form = expanded;
         }
         match form {
-            Form::List(items) => self.list(items, locals),
+            Form::List(items, pos) => self.list(items, pos, locals),
             Form::Vector(items) => Ok(Form::Vector(self.all(&items, locals)?)),
             Form::Set(items) => Ok(Form::Set(self.all(&items, locals)?)),
             Form::Map(entries) => Ok(Form::Map(
@@ -111,10 +113,10 @@ impl Expander<'_> {
 
     /// A list that is not a macro call: a special form, or a call whose
     /// arguments are expanded.
-    fn list(&mut self, items: Vec<Form>, locals: &Locals) -> Result<Form, String> {
+    fn list(&mut self, items: Vec<Form>, pos: Pos, locals: &Locals) -> Result<Form, String> {
         let head = match items.first() {
             Some(Form::Symbol(s)) if !locals.contains(s) => bare(s).to_string(),
-            _ => return Ok(Form::List(self.all(&items, locals)?)),
+            _ => return Ok(Form::List(self.all(&items, locals)?, pos)),
         };
         let expanded = match head.as_str() {
             "quote" | "ns" | "require" | "import" | "defprotocol" | "definterface" => items,
@@ -150,7 +152,7 @@ impl Expander<'_> {
             }
             _ => self.all(&items, locals)?,
         };
-        Ok(Form::List(expanded))
+        Ok(Form::List(expanded, pos))
     }
 
     /// `(macroexpand '(m ...))` and `(macroexpand-1 '(m ...))`: the
@@ -158,9 +160,9 @@ impl Expander<'_> {
     /// expands one step; `macroexpand` until the form calls no macro. A
     /// form that calls none is its own expansion.
     fn macroexpand_call(&mut self, head: &str, items: Vec<Form>) -> Result<Vec<Form>, String> {
-        let quote = |form: Form| Form::List(vec![Form::Symbol("quote".into()), form]);
+        let quote = |form: Form| Form::List(vec![Form::Symbol("quote".into()), form], Pos::NONE);
         let mut expansion = match items.get(1).map(strip_meta) {
-            Some(Form::List(quoted)) if items.len() == 2 && quoted.len() == 2 && quoted[0] == Form::Symbol("quote".into()) => {
+            Some(Form::List(quoted, ..)) if items.len() == 2 && quoted.len() == 2 && quoted[0] == Form::Symbol("quote".into()) => {
                 quoted[1].clone()
             }
             _ => return Err(format!("{head} takes one quoted form, as (macroexpand '(when x y))")),
@@ -193,8 +195,8 @@ impl Expander<'_> {
                     out.extend(self.all(&items[i + 1..], &inner)?);
                     return Ok(out);
                 }
-                Form::List(arity) if matches!(arity.first().map(strip_meta), Some(Form::Vector(_))) => {
-                    out.push(Form::List(self.arity(arity, &locals)?));
+                Form::List(arity, pos) if matches!(arity.first().map(strip_meta), Some(Form::Vector(_))) => {
+                    out.push(Form::List(self.arity(arity, &locals)?, *pos));
                 }
                 // The name, a docstring, an attribute map.
                 _ => out.push(item.clone()),
@@ -215,21 +217,21 @@ impl Expander<'_> {
     /// type or protocol name.
     fn method(&mut self, item: &Form, locals: &Locals) -> Result<Form, String> {
         match item {
-            Form::List(method) if method.len() >= 2 && matches!(strip_meta(&method[1]), Form::Vector(_)) => {
+            Form::List(method, pos) if method.len() >= 2 && matches!(strip_meta(&method[1]), Form::Vector(_)) => {
                 let mut out = vec![method[0].clone()];
                 out.extend(self.arity(&method[1..], locals)?);
-                Ok(Form::List(out))
+                Ok(Form::List(out, *pos))
             }
-            Form::List(arities) if arities.len() >= 2 && matches!(arities[1], Form::List(_)) => {
+            Form::List(arities, pos) if arities.len() >= 2 && matches!(arities[1], Form::List(..)) => {
                 // (name ([params] body) ([params] body))
                 let mut out = vec![arities[0].clone()];
                 for arity in &arities[1..] {
                     match arity {
-                        Form::List(arity) if !arity.is_empty() => out.push(Form::List(self.arity(arity, locals)?)),
+                        Form::List(arity, at) if !arity.is_empty() => out.push(Form::List(self.arity(arity, locals)?, *at)),
                         other => out.push(other.clone()),
                     }
                 }
-                Ok(Form::List(out))
+                Ok(Form::List(out, *pos))
             }
             other => Ok(other.clone()),
         }
@@ -260,7 +262,7 @@ impl Expander<'_> {
     fn letfn(&mut self, items: &[Form], locals: &Locals) -> Result<Vec<Form>, String> {
         let Some(Form::Vector(fns)) = items.get(1) else { return self.all(items, locals) };
         let names = fns.iter().filter_map(|f| match f {
-            Form::List(parts) => match parts.first() {
+            Form::List(parts, ..) => match parts.first() {
                 Some(Form::Symbol(name)) => Some(name.clone()),
                 _ => None,
             },
@@ -270,12 +272,12 @@ impl Expander<'_> {
         let mut out_fns = Vec::with_capacity(fns.len());
         for f in fns {
             match f {
-                Form::List(parts) => {
+                Form::List(parts, pos) => {
                     let mut with_head = vec![Form::Symbol("fn".into())];
                     with_head.extend(parts.iter().cloned());
                     let mut expanded = self.function(&with_head, 2, &scope)?;
                     expanded.remove(0);
-                    out_fns.push(Form::List(expanded));
+                    out_fns.push(Form::List(expanded, *pos));
                 }
                 other => out_fns.push(other.clone()),
             }
@@ -292,13 +294,13 @@ impl Expander<'_> {
         let mut out = vec![items[0].clone()];
         for item in &items[1..] {
             match item {
-                Form::List(parts) if matches!(parts.first(), Some(Form::Symbol(s)) if s == "catch") => {
+                Form::List(parts, pos) if matches!(parts.first(), Some(Form::Symbol(s)) if s == "catch") => {
                     let typed = parts.len() > 3 && matches!((&parts[1], &parts[2]), (Form::Symbol(_), Form::Symbol(_)));
                     let body_at = if typed { 3 } else { 2 };
                     let binding = parts.get(body_at - 1).map(symbols_of).unwrap_or_default();
                     let mut catch = parts[..body_at.min(parts.len())].to_vec();
                     catch.extend(self.all(parts.get(body_at..).unwrap_or(&[]), &locals.with(binding))?);
-                    out.push(Form::List(catch));
+                    out.push(Form::List(catch, *pos));
                 }
                 other => out.push(self.form(other, locals)?),
             }
@@ -360,8 +362,8 @@ mod tests {
         fn expand(&mut self, name: &str, _form: &Form, args: &[Form], _locals: Option<&[String]>) -> Result<Form, String> {
             let s = |n: &str| Form::Symbol(n.into());
             Ok(match name {
-                "user/unless" => Form::List(vec![s("if"), args[0].clone(), Form::Nil, args[1].clone()]),
-                _ => Form::List(vec![s("do"), args[0].clone(), args[0].clone()]),
+                "user/unless" => Form::List(vec![s("if"), args[0].clone(), Form::Nil, args[1].clone()], Pos::NONE),
+                _ => Form::List(vec![s("do"), args[0].clone(), args[0].clone()], Pos::NONE),
             })
         }
     }
@@ -408,5 +410,17 @@ mod tests {
         let mut macros = Test;
         let form = read_all("(unless a (twice b))", &FileNamespace::default()).unwrap().remove(0);
         assert_eq!(expand_once(&form, &mut macros).unwrap().to_string(), "(if a nil (twice b))");
+    }
+
+    #[test]
+    fn an_expansion_is_placed_at_its_call_and_its_arguments_keep_theirs() {
+        let s = |n: &str| Form::Symbol(n.into());
+        let argument = Form::List(vec![s("f"), s("b")], Pos::new(5, 15));
+        let call = Form::List(vec![s("unless"), s("a"), argument], Pos::new(5, 3));
+        let expanded = expand_all(&call, &mut Test).unwrap();
+        let Form::List(items, pos) = &expanded else { panic!("{expanded:?}") };
+        assert_eq!((pos.line, pos.column), (5, 3));
+        let kept = items[3].pos();
+        assert_eq!((kept.line, kept.column), (5, 15));
     }
 }

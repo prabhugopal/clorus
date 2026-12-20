@@ -82,7 +82,7 @@ impl<'ctx> CodeGen<'ctx> {
                 }
                 self.collect_free_vars(body, free_vars, seen, &new_bound);
             }
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 // func is a String (function name) - check if it's a free variable
                 if !bound.contains(func)
                     && !seen.contains(func)

@@ -205,7 +205,7 @@ fn main() -> ExitCode {
     };
 
     if let Err(e) = result {
-        eprintln!("Error: {}", e);
+        eprintln!("{}", clorus::diagnostic::shown(&e.to_string()));
         return ExitCode::FAILURE;
     }
 

@@ -7,6 +7,7 @@
 //! protocol methods into plain symbol bindings over `nth`, `nthnext` and
 //! `get`, so the code generator only ever binds symbols.
 
+use crate::pos::Pos;
 use crate::protocols;
 use crate::ast::{CatchClause, Expr, FunctionArity, Pattern};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -236,7 +237,7 @@ fn fresh(prefix: &str) -> String {
 }
 
 fn core_call(name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Call { func: format!("clojure.core/{name}"), args }
+    Expr::Call { func: format!("clojure.core/{name}"), args, pos: Pos::NONE }
 }
 
 /// Plain bindings that destructure `value` (already a local or a value
@@ -271,7 +272,7 @@ fn expand_pattern(pattern: &Pattern, value: Expr, out: &mut Vec<(Pattern, Box<Ex
             let local = fresh("map");
             out.push((
                 Pattern::Symbol(local.clone()),
-                Box::new(Expr::Call { func: "__clorus_destructuring_map".to_string(), args: vec![value] }),
+                Box::new(Expr::Call { func: "__clorus_destructuring_map".to_string(), args: vec![value], pos: Pos::NONE }),
             ));
             if let Some(name) = as_binding {
                 out.push((Pattern::Symbol(name.clone()), Box::new(Expr::Symbol(local.clone()))));
@@ -464,10 +465,10 @@ pub fn lower(expr: Expr) -> Expr {
         // Macro bodies run in the expander, which has finished by now.
         Expr::Defmacro { .. } => expr,
 
-        Expr::Call { func, args } => match protocols::lower_call(&func, args) {
-            Ok(Expr::Call { func: same, args }) if same == func => Expr::Call { func, args: lower_all(args) },
-            Ok(rewritten) => lower(rewritten),
-            Err(message) => Expr::Call { func: "throw".to_string(), args: vec![Expr::String(message)] },
+        Expr::Call { func, args, pos } => match protocols::lower_call(&func, args) {
+            Ok(Expr::Call { func: same, args, .. }) if same == func => Expr::Call { func, args: lower_all(args), pos },
+            Ok(rewritten) => lower(rewritten.at(pos)),
+            Err(message) => Expr::Call { func: "throw".to_string(), args: vec![Expr::String(message)], pos },
         },
         Expr::If { condition, then_branch, else_branch } => Expr::If {
             condition: lower_box(condition),

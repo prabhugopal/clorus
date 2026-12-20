@@ -342,7 +342,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         codegen.set_namespace(form.namespace.clone());
         codegen
             .wrap_in_function(&form.expr, &fn_name)
-            .map_err(|e| clorus::program::compiling_error(&form.location, &e))?;
+            .map_err(|e| clorus::diagnostic::compiling(&form.location, None, &e, codegen.take_error_place(), Vec::new()))?;
         function_names.push(fn_name);
     }
     // `-main` is the entry file's.

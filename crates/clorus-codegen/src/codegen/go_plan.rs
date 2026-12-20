@@ -2,6 +2,7 @@
 //! Slots identify lexical values; recur updates loop parameters simultaneously.
 //! This module is independent of LLVM, the scheduler, JIT, and AOT.
 
+use clorus_syntax::pos::Pos;
 use clorus_syntax::{Expr, Pattern};
 use std::collections::BTreeMap;
 
@@ -278,7 +279,7 @@ impl GoPlan {
                 }
                 Ok(entry)
             }
-            Expr::Call { func, args } if ParkingOperation::named(func).is_some() => {
+            Expr::Call { func, args, .. } if ParkingOperation::named(func).is_some() => {
                 let operation = ParkingOperation::named(func).unwrap();
                 if args.len() != operation.arity() {
                     return Err(format!(
@@ -306,12 +307,13 @@ impl GoPlan {
             Expr::Call { func, .. } if func == "go" || func == "lazy-seq" => {
                 self.eval(expression.clone(), scope.clone(), result, next)
             }
-            Expr::Call { func, args } if args.iter().any(needs_lowering) => {
+            Expr::Call { func, args, pos } if args.iter().any(needs_lowering) => {
                 let (lowered, extended, operands) = self.operands(args, scope, Some(func));
                 let end = self.eval(
                     Expr::Call {
                         func: func.clone(),
                         args: lowered,
+                        pos: *pos,
                     },
                     extended,
                     result,
@@ -327,6 +329,7 @@ impl GoPlan {
                         &Expr::Call {
                             func: func.clone(),
                             args: items[1..].to_vec(),
+                            pos: Pos::NONE,
                         },
                         scope,
                         result,
@@ -349,6 +352,7 @@ impl GoPlan {
                     Expr::Call {
                         func,
                         args: lowered,
+                        pos: Pos::NONE,
                     },
                     extended,
                     result,
@@ -499,7 +503,7 @@ fn needs_lowering(expr: &Expr) -> bool {
         | Expr::Do { .. }
         | Expr::Recur { .. }
         | Expr::SetBang { .. } => true,
-        Expr::Call { func, args } => {
+        Expr::Call { func, args, .. } => {
             func != "go"
                 && func != "lazy-seq"
                 && (ParkingOperation::named(func).is_some() || args.iter().any(needs_lowering))
@@ -518,7 +522,7 @@ fn needs_lowering(expr: &Expr) -> bool {
 /// Suspension in this execution boundary, excluding data and delayed bodies.
 pub(super) fn contains_parking(expr: &Expr) -> bool {
     match expr {
-        Expr::Call { func, args } => {
+        Expr::Call { func, args, .. } => {
             if func == "go" || func == "lazy-seq" {
                 false
             } else {

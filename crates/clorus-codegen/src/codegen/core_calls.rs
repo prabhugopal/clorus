@@ -1,3 +1,4 @@
+use clorus_syntax::pos::Pos;
 use super::*;
 
 impl<'ctx> CodeGen<'ctx> {
@@ -181,6 +182,7 @@ impl<'ctx> CodeGen<'ctx> {
                     [namespace, name] => Expr::Call {
                         func: "str".to_string(),
                         args: vec![namespace.clone(), Expr::String("/".to_string()), name.clone()],
+                        pos: Pos::NONE,
                     },
                     _ => {
                         return Err("keyword requires 1 or 2 arguments: [namespace] name".to_string())
@@ -206,6 +208,7 @@ impl<'ctx> CodeGen<'ctx> {
                     [namespace, name] => Expr::Call {
                         func: "str".to_string(),
                         args: vec![namespace.clone(), Expr::String("/".to_string()), name.clone()],
+                        pos: Pos::NONE,
                     },
                     _ => {
                         return Err("symbol requires 1 or 2 arguments: [namespace] name".to_string())
@@ -1535,6 +1538,7 @@ impl<'ctx> CodeGen<'ctx> {
         let call = Expr::Call {
             func: Self::APPLY_PRIMITIVE.to_string(),
             args: vec![Expr::Symbol("-main".to_string()), Expr::Symbol(ARGS.to_string())],
+            pos: Pos::NONE,
         };
         let result = self.compile_expr(&call);
         self.variables = saved_vars;
@@ -1722,6 +1726,7 @@ fn raise(message: String) -> Expr {
         expr: Box::new(Expr::Call {
             func: "ex-info".to_string(),
             args: vec![Expr::String(message), Expr::Map(Vec::new())],
+            pos: Pos::NONE,
         }),
     }
 }
