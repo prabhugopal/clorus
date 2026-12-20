@@ -1,0 +1,169 @@
+;; read-string and clojure.edn/read-string, as Clojure 1.12 reads: code
+;; read as data in *ns* (::k, aliases, syntax-quote) without :line
+;; metadata, #? only when :read-cond allows it, duplicate keys rejected,
+;; tagged literals through *data-readers*, :readers and :default; edn as
+;; data only. Every expected value is what Clojure printed; this file runs
+;; unchanged on Clojure. (What Clorus has no type for yet, ratios, BigInt,
+;; #inst and #uuid, is in test-read-not-yet.)
+(ns tests.language.test-read-string
+  (:require [clojure.string :as str]
+            [clojure.edn]))
+
+(def cases
+  [["rs list" #(read-string "(+ 1 2)")]
+   ["rs list is a list" #(list? (read-string "(+ 1 2)"))]
+   ["rs first only" #(read-string "1 2")]
+   ["rs vector" #(read-string "[1 :a \"s\" \\c nil true 1.5]")]
+   ["rs map" #(read-string "{:a 1}")]
+   ["rs set" #(read-string "#{1}")]
+   ["rs symbol" #(read-string "foo/bar")]
+   ["rs ns kw" #(read-string "::k")]
+   ["rs alias kw" #(read-string "::str/k")]
+   ["rs syntax quote" #(read-string "`x")]
+   ["rs syntax quote core" #(read-string "`map")]
+   ["rs quote" #(read-string "'x")]
+   ["rs deref" #(read-string "@a")]
+   ["rs fn lit" #(first (read-string "#(inc %)"))]
+   ["rs meta" #(meta (read-string "^:k [1]"))]
+   ["rs meta tag" #(meta (read-string "^String x"))]
+   ["rs regex" #(str (read-string "#\"a+\""))]
+   ["rs regex type" #(= (type (read-string "#\"a+\"")) (type #"b"))]
+   ["rs char" #(read-string "\\newline")]
+   ["rs hex" #(read-string "0xff")]
+   ["rs nan" #(read-string "##NaN")]
+   ["rs comment" #(read-string ";c\n5")]
+   ["rs discard" #(read-string "#_1 2")]
+   ["rs empty" #(read-string "")]
+   ["rs blank" #(read-string "   ")]
+   ["rs unbalanced" #(read-string "(1 2")]
+   ["rs extra close" #(read-string ")")]
+   ["rs nil arg" #(read-string nil)]
+   ["rs reader cond" #(read-string "#?(:clj 1 :default 2)")]
+   ["rs reader cond allow" #(read-string {:read-cond :allow} "#?(:cljs 1 :default 2)")]
+   ["rs reader cond features" #(read-string {:read-cond :allow :features #{:cljs}} "#?(:cljs 1 :default 2)")]
+   ["rs eof opt" #(read-string {:eof :done} "")]
+   ["rs eof throw" #(read-string {:eof :eofthrow} "")]
+   ["rs unknown tag" #(read-string "#foo 1")]
+   ["rs pos meta" #(dissoc (meta (read-string "(a b)")) :file)]
+   ["rs nested" #(read-string "{:a [1 {:b #{2}}]}")]
+   ["rs string escapes" #(read-string "\"a\\nb\\t\\\"\"")]
+   ["rs keyword" #(read-string ":a/b")]
+   ["rs number arg" #(read-string 5)]
+   ["edn map" #(clojure.edn/read-string "{:a 1}")]
+   ["edn nil" #(clojure.edn/read-string nil)]
+   ["edn empty" #(clojure.edn/read-string "")]
+   ["edn eof opt" #(clojure.edn/read-string {:eof :e} "")]
+   ["edn syntax quote" #(clojure.edn/read-string "`x")]
+   ["edn fn lit" #(clojure.edn/read-string "#(inc %)")]
+   ["edn ns kw" #(clojure.edn/read-string "::k")]
+   ["edn deref" #(clojure.edn/read-string "@a")]
+   ["edn quote" #(clojure.edn/read-string "'x")]
+   ["edn meta" #(clojure.edn/read-string "^:k [1]")]
+   ["edn reader cond" #(clojure.edn/read-string "#?(:clj 1)")]
+   ["edn readers" #(clojure.edn/read-string {:readers {'p (fn [x] [:p x])}} "#p 1")]
+   ["edn default" #(clojure.edn/read-string {:default (fn [t v] [t v])} "#q 1")]
+   ["edn unknown tag" #(clojure.edn/read-string "#q 1")]
+   ["edn regex" #(clojure.edn/read-string "#\"a\"")]
+   ["edn discard" #(clojure.edn/read-string "#_ 1 2")]
+   ["edn symbol" #(clojure.edn/read-string "a/b")]
+   ["edn first only" #(clojure.edn/read-string "1 2")]
+   ["edn set dup" #(clojure.edn/read-string "#{1 1}")]
+   ["rs set dup" #(read-string "#{1 1}")]
+   ["rs map dup" #(read-string "{:a 1 :a 2}")]
+   ["rs data-readers" #(binding [*data-readers* {'p (fn [x] [:p x])}] (read-string "#p 1"))]
+   ["rs default reader fn" #(binding [*default-data-reader-fn* (fn [t v] [t v])] (read-string "#q [1]"))]
+   ["rs reader throws" #(binding [*data-readers* {'p (fn [x] (throw (ex-info "bad tag" {})))}] (read-string "#p 1"))]
+   ["rs tag inside" #(binding [*data-readers* {'p inc}] (read-string "[1 #p 1 {:a #p 2}]"))]
+   ["edn tag inside" #(clojure.edn/read-string {:readers {'p inc}} "(#p 1 #p 2)")]])
+
+(def expected
+  {"rs list" "(+ 1 2)"
+   "rs list is a list" "true"
+   "rs first only" "1"
+   "rs vector" "[1 :a \"s\" \\c nil true 1.5]"
+   "rs map" "{:a 1}"
+   "rs set" "#{1}"
+   "rs symbol" "foo/bar"
+   "rs ns kw" ":user/k"
+   "rs alias kw" "ERR :read"
+   "rs syntax quote" "(quote user/x)"
+   "rs syntax quote core" "(quote clojure.core/map)"
+   "rs quote" "(quote x)"
+   "rs deref" "(clojure.core/deref a)"
+   "rs fn lit" "fn*"
+   "rs meta" "{:k true}"
+   "rs meta tag" "{:tag String}"
+   "rs regex" "\"a+\""
+   "rs regex type" "true"
+   "rs char" "\\newline"
+   "rs hex" "255"
+   "rs nan" "##NaN"
+   "rs comment" "5"
+   "rs discard" "2"
+   "rs empty" "ERR :read"
+   "rs blank" "ERR :read"
+   "rs unbalanced" "ERR :read"
+   "rs extra close" "ERR :read"
+   "rs nil arg" "ERR :nil"
+   "rs reader cond" "ERR :read"
+   "rs reader cond allow" "2"
+   "rs reader cond features" "1"
+   "rs eof opt" ":done"
+   "rs eof throw" "ERR :read"
+   "rs unknown tag" "ERR :read"
+   "rs pos meta" "nil"
+   "rs nested" "{:a [1 {:b #{2}}]}"
+   "rs string escapes" "\"a\\nb\\t\\\"\""
+   "rs keyword" ":a/b"
+   "rs number arg" "ERR :cast"
+   "edn map" "{:a 1}"
+   "edn nil" "nil"
+   "edn empty" "nil"
+   "edn eof opt" ":e"
+   "edn syntax quote" "ERR :read"
+   "edn fn lit" "ERR :read"
+   "edn ns kw" "ERR :read"
+   "edn deref" "ERR :read"
+   "edn quote" "'x"
+   "edn meta" "[1]"
+   "edn reader cond" "ERR :read"
+   "edn readers" "[:p 1]"
+   "edn default" "[q 1]"
+   "edn unknown tag" "ERR :read"
+   "edn regex" "ERR :read"
+   "edn discard" "2"
+   "edn symbol" "a/b"
+   "edn first only" "1"
+   "edn set dup" "ERR :illegal-argument"
+   "rs set dup" "ERR :illegal-argument"
+   "rs map dup" "ERR :illegal-argument"
+   "rs data-readers" "[:p 1]"
+   "rs default reader fn" "[q [1]]"
+   "rs reader throws" "ERR bad tag"
+   "rs tag inside" "[1 2 {:a 3}]"
+   "edn tag inside" "(2 3)"})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch RuntimeException _ "ERR :read")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (outcome f)]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

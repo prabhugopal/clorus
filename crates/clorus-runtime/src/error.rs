@@ -36,10 +36,13 @@ pub enum Kind {
     Io,
     /// An `assert` failed (AssertionError, an Error).
     Assertion,
+    /// Text the reader can't read (Clojure's reader throws a plain
+    /// RuntimeException).
+    Read,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Cast,
         Kind::Nil,
         Kind::Arithmetic,
@@ -51,6 +54,7 @@ impl Kind {
         Kind::IllegalAccess,
         Kind::Io,
         Kind::Assertion,
+        Kind::Read,
     ];
 
     /// The kind's name, as `ex-kind` returns it (a keyword without `:`).
@@ -67,6 +71,7 @@ impl Kind {
             Kind::IllegalAccess => "illegal-access",
             Kind::Io => "io",
             Kind::Assertion => "assertion",
+            Kind::Read => "read",
         }
     }
 
@@ -304,12 +309,14 @@ const CLASSES: &[(&str, Catches)] = &[
     ("Error", Catches::Kinds(&[Kind::Assertion, Kind::IllegalAccess])),
     ("AssertionError", Catches::Kinds(&[Kind::Assertion])),
     ("IllegalAccessError", Catches::Kinds(&[Kind::IllegalAccess])),
+    ("ReaderException", Catches::Kinds(&[Kind::Read])),
 ];
 
 /// The number the compiled code passes to `clorus_catches` for a `catch`
 /// of `class`, or None when no exception class has that name.
 pub fn catch_class(class: &str) -> Option<u32> {
-    let simple = class.rsplit(['.', '/']).next().unwrap_or(class);
+    // `clojure.lang.LispReader$ReaderException` is `ReaderException`.
+    let simple = class.rsplit(['.', '/', '$']).next().unwrap_or(class);
     CLASSES.iter().position(|(name, _)| *name == simple).map(|i| i as u32)
 }
 

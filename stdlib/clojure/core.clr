@@ -3120,6 +3120,29 @@
   [s]
   (__clorus_parse_boolean s))
 
+;; Reading text as data, with the reader code is read with.
+
+(def ^:dynamic *data-readers*
+  "Tag symbol -> function, for the tagged literals read-string reads."
+  {})
+
+(def ^:dynamic *default-data-reader-fn*
+  "Called with the tag and the value for a tagged literal *data-readers*
+  has no function for; nil makes such a literal an error."
+  nil)
+
+(defn read-string
+  "The first form of the string s, as data, read in the namespace *ns*
+  names. opts: :eof (what reading no form gives, else an error),
+  :read-cond :allow (else #? is an error) and :features (keywords #?
+  selects besides :clorus and :default). Tagged literals are read by
+  *data-readers*, else *default-data-reader-fn*."
+  ([s] (read-string {} s))
+  ([opts s]
+   (__clorus_read_string
+    (assoc opts :readers *data-readers* :default *default-data-reader-fn*)
+    s)))
+
 (defn rand
   "A random double in [0, n), n defaulting to 1."
   ([] (__clorus_rand))

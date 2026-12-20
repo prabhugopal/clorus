@@ -627,6 +627,8 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_string_writer", "clorus_string_writer", 0),
         ("__clorus_parse_long", "clorus_parse_long", 1),
         ("__clorus_parse_boolean", "clorus_parse_boolean", 1),
+        ("__clorus_read_string", "clorus_read_string", 2),
+        ("__clorus_read_edn", "clorus_read_edn", 2),
         ("__clorus_parse_double", "clorus_parse_double", 1),
         ("__clorus_class_name", "clorus_class_name", 1),
         ("__clorus_cast_error", "clorus_cast_error", 2),

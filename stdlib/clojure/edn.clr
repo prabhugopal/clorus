@@ -1,0 +1,14 @@
+;; clojure.edn: edn data read as Clojure's clojure.edn reads it. edn is
+;; Clojure's data notation without its code: no syntax-quote, deref, #(),
+;; #', ::k, #? or regex literals. Reading it runs no code but the tag
+;; readers given.
+
+(ns clojure.edn)
+
+(defn read-string
+  "The first form of the string s, as edn data; nil for nil or for text
+  with no form. opts: :eof (what reading no form gives), :readers (tag
+  symbol -> function) and :default (called with the tag and the value for
+  a tag :readers has no function for; else such a tag is an error)."
+  ([s] (read-string {} s))
+  ([opts s] (__clorus_read_edn opts s)))

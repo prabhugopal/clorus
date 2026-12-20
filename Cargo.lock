@@ -480,6 +480,7 @@ dependencies = [
 name = "clorus-runtime"
 version = "0.1.0"
 dependencies = [
+ "clorus-syntax",
  "regex-lite",
 ]
 

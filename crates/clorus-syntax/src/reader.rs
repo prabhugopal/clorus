@@ -218,6 +218,60 @@ pub const SPECIAL_FORMS: &[&str] = &[
 /// The features `#?` selects, in order of preference after `:default`.
 pub const READER_FEATURES: &[&str] = &["clorus"];
 
+/// What `#?` does where it is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadCond {
+    /// Select the first branch whose feature is known (source files, and
+    /// `read-string` with `{:read-cond :allow}`).
+    Allow,
+    /// Reject it, as `read-string` does by default.
+    Disallow,
+}
+
+/// How a reader reads: Clojure code, or edn data (`clojure.edn`), which has
+/// no reader macros for code (`` ` `` `@` `#(` `#'` `::k` `#?` `#"..."`).
+#[derive(Debug, Clone)]
+pub struct ReadOptions {
+    pub edn: bool,
+    pub read_cond: ReadCond,
+    /// The features `#?` selects; `:default` is always selected.
+    pub features: Vec<String>,
+    /// Whether `#tag form` reads as a tagged form, for the runtime to give
+    /// the value its data reader makes (`read-string`, edn). Code has no
+    /// data readers, so there a tag is an error, as an unknown one is in
+    /// Clojure.
+    pub tagged_literals: bool,
+}
+
+impl ReadOptions {
+    /// How source code is read.
+    pub fn code() -> Self {
+        ReadOptions {
+            edn: false,
+            read_cond: ReadCond::Allow,
+            features: READER_FEATURES.iter().map(|f| f.to_string()).collect(),
+            tagged_literals: false,
+        }
+    }
+
+    /// How `read-string` reads code as data: `#?` only when its options
+    /// allow it, and tagged literals for the runtime's data readers.
+    pub fn data() -> Self {
+        ReadOptions { read_cond: ReadCond::Disallow, tagged_literals: true, ..ReadOptions::code() }
+    }
+
+    /// How `clojure.edn` reads.
+    pub fn edn() -> Self {
+        ReadOptions { edn: true, read_cond: ReadCond::Disallow, features: Vec::new(), tagged_literals: true }
+    }
+}
+
+impl Default for ReadOptions {
+    fn default() -> Self {
+        ReadOptions::code()
+    }
+}
+
 const CORE: &str = "clojure.core";
 
 /// Forms the analyzer knows by their bare name: the special forms. A list headed by one of them qualified
@@ -254,6 +308,10 @@ fn analyzed_head(symbol: &str) -> Option<&str> {
 /// Read every top-level form of `source`.
 /// How the reader's errors for input that ends inside a form begin.
 pub const EOF_WHILE_READING: &str = "EOF while reading";
+
+/// How the reader's error for a map or set literal with a key twice begins
+/// (Clojure's IllegalArgumentException, where its other errors are not).
+pub const DUPLICATE_KEY: &str = "Duplicate key: ";
 
 /// Whether `source` ends inside an unfinished form (an open list, vector,
 /// map or set, a string, or a reader macro waiting for its form), so a REPL
@@ -295,6 +353,7 @@ pub struct Reader<'r> {
     form_start: Span,
     /// Inside `#(...)`: the `%` parameters seen.
     fn_params: Option<FnParams>,
+    options: ReadOptions,
 }
 
 #[derive(Default)]
@@ -307,7 +366,11 @@ struct FnParams {
 
 impl<'r> Reader<'r> {
     pub fn new(tokens: Vec<Token>, resolver: &'r dyn Resolve) -> Self {
-        Reader { tokens, position: 0, resolver, unselected: 0, form_start: Span::dummy(), fn_params: None }
+        Reader::with_options(tokens, resolver, ReadOptions::code())
+    }
+
+    pub fn with_options(tokens: Vec<Token>, resolver: &'r dyn Resolve, options: ReadOptions) -> Self {
+        Reader { tokens, position: 0, resolver, unselected: 0, form_start: Span::dummy(), fn_params: None, options }
     }
 
     /// Where the last form `read_top` returned starts in the source.
@@ -383,6 +446,11 @@ impl<'r> Reader<'r> {
 
     fn read_one(&mut self) -> Result<Read, String> {
         let token = self.next()?;
+        if self.options.edn {
+            if let Some(error) = not_edn(&token) {
+                return Err(error);
+            }
+        }
         let form = match token {
             Token::Nil(_) => Form::Nil,
             Token::Bool(b, _) => Form::Bool(b),
@@ -395,12 +463,17 @@ impl<'r> Reader<'r> {
             Token::Keyword(k, _) => Form::Keyword(self.keyword(&k)?),
             Token::LParen(at) => Form::List(self.read_until(|t| matches!(t, Token::RParen(_)), "a list")?, at.into()),
             Token::LBracket(_) => Form::Vector(self.read_until(|t| matches!(t, Token::RBracket(_)), "a vector")?),
-            Token::HashSetStart(_) => Form::Set(self.read_until(|t| matches!(t, Token::RBrace(_)), "a set")?),
+            Token::HashSetStart(_) => {
+                let items = self.read_until(|t| matches!(t, Token::RBrace(_)), "a set")?;
+                check_distinct(items.iter())?;
+                Form::Set(items)
+            }
             Token::LBrace(_) => {
                 let items = self.read_until(|t| matches!(t, Token::RBrace(_)), "a map")?;
                 if items.len() % 2 != 0 {
                     return Err("Map literal must contain an even number of forms".into());
                 }
+                check_distinct(items.iter().step_by(2))?;
                 let mut entries = Vec::with_capacity(items.len() / 2);
                 let mut items = items.into_iter();
                 while let (Some(k), Some(v)) = (items.next(), items.next()) {
@@ -411,6 +484,12 @@ impl<'r> Reader<'r> {
             Token::RParen(_) | Token::RBracket(_) | Token::RBrace(_) => {
                 return Err(format!("Unmatched delimiter: {}", delimiter(&token)))
             }
+            // edn has no quote: `'x` is the symbol named 'x, as Clojure's
+            // EdnReader reads it.
+            Token::Quote(_) if self.options.edn => match self.read()? {
+                Form::Symbol(name) => Form::Symbol(format!("'{name}")),
+                _ => return Err("Invalid leading character: '".into()),
+            },
             Token::Quote(at) => Form::List(vec![sym("quote"), self.read()?], at.into()),
             Token::Deref(at) => Form::List(vec![sym(&format!("{CORE}/deref")), self.read()?], at.into()),
             Token::VarQuote(at) => Form::List(vec![sym("var"), self.read()?], at.into()),
@@ -448,8 +527,10 @@ impl<'r> Reader<'r> {
                 let form = self.read()?;
                 if self.unselected > 0 {
                     Form::Nil
-                } else {
+                } else if self.options.tagged_literals {
                     Form::Tagged { tag, form: Box::new(form) }
+                } else {
+                    return Err(format!("No reader function for tag {tag}"));
                 }
             }
             Token::Eof(_) => return Err(EOF_WHILE_READING.into()),
@@ -480,6 +561,9 @@ impl<'r> Reader<'r> {
         let Some(auto) = text.strip_prefix(':') else {
             return Ok(text.to_string());
         };
+        if self.options.edn {
+            return Err(format!("Invalid token: ::{auto}"));
+        }
         if self.unselected > 0 {
             return Ok(auto.to_string());
         }
@@ -512,6 +596,9 @@ impl<'r> Reader<'r> {
     }
 
     fn conditional(&mut self, splice: bool) -> Result<Read, String> {
+        if self.options.read_cond == ReadCond::Disallow {
+            return Err("Conditional read not allowed".into());
+        }
         if !matches!(self.next()?, Token::LParen(_)) {
             return Err("read-cond body must be a list".into());
         }
@@ -520,8 +607,7 @@ impl<'r> Reader<'r> {
             match self.next()? {
                 Token::RParen(_) => break,
                 Token::Keyword(feature, _) => {
-                    let take = chosen.is_none()
-                        && (feature == "default" || READER_FEATURES.contains(&feature.as_str()));
+                    let take = chosen.is_none() && (feature == "default" || self.options.features.contains(&feature));
                     if matches!(self.peek(), Some(Token::RParen(_)) | None) {
                         return Err("read-cond requires an even number of forms".into());
                     }
@@ -796,6 +882,63 @@ impl Form {
 }
 
 /// A form printed as the reader reads it.
+/// Why edn has no `token`, as Clojure's EdnReader says it, or None when
+/// edn reads it.
+fn not_edn(token: &Token) -> Option<String> {
+    let message = match token {
+        Token::SyntaxQuote(_) => "Invalid leading character: `",
+        Token::Deref(_) => "Invalid leading character: @",
+        Token::Unquote(_) | Token::UnquoteSplicing(_) => "Invalid leading character: ~",
+        Token::ShorthandFnStart(_) => "No dispatch macro for: (",
+        Token::VarQuote(_) => "No dispatch macro for: '",
+        Token::ReaderCond(_) | Token::ReaderCondSplice(_) => "No dispatch macro for: ?",
+        Token::Regex(..) => "No dispatch macro for: \"",
+        _ => return None,
+    };
+    Some(message.to_string())
+}
+
+/// An error for the first key of `keys` that equals one before it, as a
+/// map or set literal may not have.
+fn check_distinct<'f>(keys: impl Iterator<Item = &'f Form>) -> Result<(), String> {
+    let mut seen: Vec<&Form> = Vec::new();
+    for key in keys {
+        if seen.iter().any(|earlier| same_value(earlier, key)) {
+            return Err(format!("{DUPLICATE_KEY}{key}"));
+        }
+        seen.push(key);
+    }
+    Ok(())
+}
+
+/// Whether two forms read as equal values (Clojure's `=`): their places
+/// and metadata aside, and a list equal to a vector of the same items.
+fn same_value(a: &Form, b: &Form) -> bool {
+    let (a, b) = (without_meta(a), without_meta(b));
+    let all = |x: &[Form], y: &[Form]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_value(x, y));
+    let unordered = |x: &[Form], y: &[Form]| x.len() == y.len() && x.iter().all(|x| y.iter().any(|y| same_value(x, y)));
+    match (a, b) {
+        (Form::List(x, _) | Form::Vector(x), Form::List(y, _) | Form::Vector(y)) => all(x, y),
+        (Form::Set(x), Form::Set(y)) => unordered(x, y),
+        (Form::Map(x), Form::Map(y)) => {
+            x.len() == y.len()
+                && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| same_value(k, k2) && same_value(v, v2)))
+        }
+        (Form::Double(x), Form::Double(y)) => x == y,
+        (Form::Tagged { tag: t, form: f }, Form::Tagged { tag: t2, form: f2 }) => t == t2 && same_value(f, f2),
+        (Form::Meta { .. }, _) | (_, Form::Meta { .. }) => unreachable!("metadata is unwrapped"),
+        _ => a == b,
+    }
+}
+
+/// `form` without the metadata around it.
+fn without_meta(mut form: &Form) -> &Form {
+    while let Form::Meta { form: inner, .. } = form {
+        form = inner;
+    }
+    form
+}
+
 impl std::fmt::Display for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         fn join(f: &mut std::fmt::Formatter<'_>, items: &[Form]) -> std::fmt::Result {

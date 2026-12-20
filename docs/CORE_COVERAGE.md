@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 469 |
-| Missing, to implement | 130 |
+| Present in Clorus | 472 |
+| Missing, to implement | 127 |
 | Missing, JVM-only (excluded) | 78 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -38,17 +38,17 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 
 `add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*` `seque`
 
-### Vars, namespaces and evaluation (47)
+### Vars, namespaces and evaluation (45)
 
-`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*data-readers*` `*default-data-reader-fn*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `eval` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version` `destructure`
+`*1` `*2` `*3` `*e` `*file*` `*command-line-args*` `*assert*` `*clojure-version*` `*read-eval*` `*reader-resolver*` `*repl*` `*suppress-read*` `alias` `bound-fn` `bound-fn*` `bound?` `definline` `eval` `find-keyword` `get-thread-bindings` `in-ns` `intern` `load` `load-file` `load-string` `loaded-libs` `ns-imports` `ns-map` `ns-unalias` `ns-unmap` `pop-thread-bindings` `push-thread-bindings` `refer` `refer-clojure` `remove-ns` `requiring-resolve` `special-symbol?` `test` `thread-bound?` `var-set` `with-bindings` `with-bindings*` `with-local-vars` `clojure-version` `destructure`
 
 ### Identity, types and keywords (20)
 
 `ident?` `qualified-ident?` `qualified-keyword?` `qualified-symbol?` `simple-ident?` `simple-keyword?` `simple-symbol?` `uuid?` `parse-uuid` `random-uuid` `uri?` `inst?` `inst-ms` `inst-ms*` `Inst` `default-data-readers` `tagged-literal` `tagged-literal?` `reader-conditional` `reader-conditional?`
 
-### Reader and evaluation strings (5)
+### Reader and evaluation strings (4)
 
-`read` `read-string` `read+string` `unquote` `unquote-splicing`
+`read` `read+string` `unquote` `unquote-splicing`
 
 ### Functions and control (5)
 
@@ -71,7 +71,10 @@ qualified symbols.
   replacement (`$1`) rules (`stdlib/clojure/string.clr`,
   `tests/stdlib/test-clojure-string.clr`).
 - `clojure.set`, `clojure.walk`: present, not yet audited var by var.
-- `clojure.test`, `clojure.edn`, `clojure.pprint`, `clojure.data`: missing.
+- `clojure.edn`: `read-string`, with `:eof`, `:readers` and `:default`
+  (`stdlib/clojure/edn.clr`, `tests/language/test-read-string.clr`);
+  `read`, which reads from a reader, is missing with core's `read`.
+- `clojure.test`, `clojure.pprint`, `clojure.data`: missing.
 
 ## Excluded: JVM-only
 
@@ -88,7 +91,12 @@ they are listed above, backed by native buffers.
 ## Known defects in present vars
 
 - `/` of two longs that do not divide evenly gives a double; Clojure gives
-  a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet.
+  a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet; the reader
+  rejects a ratio literal that is not a whole number (`1/2`), and a BigInt
+  (`1N`, or beyond a long) or BigDecimal (`1.5M`) literal.
+- `read-string` has no `#inst` or `#uuid` reader (no date or UUID type
+  yet), no `{:read-cond :preserve}` (no reader-conditional values), and
+  no `#=`; its platform feature is `:clorus`, not `:clj`.
 - Recursion deeper than the native stack aborts the process; Clojure
   throws a catchable `StackOverflowError`.
 - `defmulti :hierarchy` is rejected: there is one global hierarchy and no

@@ -10,7 +10,7 @@
 
 // Code as data, and macros that run as code
 pub mod diagnostic;
-pub mod forms;
+pub use clorus_runtime::forms;
 pub mod load;
 pub mod macroexpand;
 mod object_cache;

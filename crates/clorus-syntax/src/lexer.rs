@@ -280,96 +280,15 @@ impl Lexer {
         Err(format!("{UNTERMINATED} regex literal"))
     }
 
-    fn read_number(&mut self) -> Token {
-        let start_pos = self.position;
-        let start_line = self.line;
-        let start_col = self.column;
-
-        let mut num_str = String::new();
-        let mut has_decimal = false;
-
-        // Handle negative numbers
-        if self.current_char() == Some('-') {
-            num_str.push('-');
-            self.advance();
-        }
-
-        // Check for hexadecimal (0x...)
-        if self.current_char() == Some('0') && self.peek_char(1) == Some('x') {
-            self.advance(); // skip '0'
-            self.advance(); // skip 'x'
-
-            let mut hex_str = String::new();
-            while let Some(ch) = self.current_char() {
-                if ch.is_ascii_hexdigit() {
-                    hex_str.push(ch);
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-
-            let span = self.make_span(start_pos, start_line, start_col);
-
-            if hex_str.is_empty() {
-                return Token::Long(0, span);
-            }
-
-            // Parse hex string to i64
-            if let Ok(value) = i64::from_str_radix(&hex_str, 16) {
-                return Token::Long(value, span);
-            } else {
-                return Token::Long(0, span); // Fallback on overflow
-            }
-        }
-
-        // Read digits and decimal point
-        while let Some(ch) = self.current_char() {
-            if ch.is_ascii_digit() {
-                num_str.push(ch);
-                self.advance();
-            } else if ch == '.' {
-                has_decimal = true;
-                num_str.push(ch);
-                self.advance();
-            } else {
-                break;
-            }
-        }
-
-        // Check for scientific notation (e.g., 1e6, 3.14e-2)
-        if let Some('e') | Some('E') = self.current_char() {
-            has_decimal = true;  // Scientific notation is always a double
-            num_str.push('e');
-            self.advance();
-
-            // Handle optional +/- after 'e'
-            if let Some('+') | Some('-') = self.current_char() {
-                num_str.push(self.current_char().unwrap());
-                self.advance();
-            }
-
-            // Read exponent digits
-            while let Some(ch) = self.current_char() {
-                if ch.is_ascii_digit() {
-                    num_str.push(ch);
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-        }
-
+    /// A number: the whole token, read as Clojure reads it (`number`).
+    fn read_number(&mut self) -> Result<Token, String> {
+        let (start_pos, start_line, start_col) = (self.position, self.line, self.column);
+        let text = self.read_symbol();
         let span = self.make_span(start_pos, start_line, start_col);
-
-        // Parse as Long or Double based on presence of decimal point/exponent
-        if has_decimal {
-            let value = num_str.parse().unwrap_or(0.0);
-            Token::Double(value, span)
-        } else {
-            let value = num_str.parse().unwrap_or(0);
-            Token::Long(value, span)
-        }
+        Ok(match number(&text)? {
+            Number::Long(n) => Token::Long(n, span),
+            Number::Double(d) => Token::Double(d, span),
+        })
     }
 
     /// A symbol or keyword's characters, as Clojure reads a token: up to
@@ -529,7 +448,11 @@ impl Lexer {
                     let span = self.make_span(start_pos, start_line, start_col);
                     Ok(Token::Tag(tag, span))
                 } else {
-                    return Err(format!("Unsupported reader macro: #{:?}", self.peek_char(1)));
+                    return Err(match self.peek_char(1) {
+                        Some('=') => "#= (read-eval) is not supported: read the form, then eval it".to_string(),
+                        Some(ch) => format!("No dispatch macro for: {ch}"),
+                        None => "EOF while reading a dispatch macro".to_string(),
+                    });
                 }
             }
 
@@ -605,8 +528,11 @@ impl Lexer {
                 Ok(Token::Keyword(keyword, span))
             }
 
-            Some(ch) if ch.is_ascii_digit() || (ch == '-' && self.peek_char(1).map_or(false, |c| c.is_ascii_digit())) => {
-                Ok(self.read_number())
+            Some(ch)
+                if ch.is_ascii_digit()
+                    || (matches!(ch, '-' | '+') && self.peek_char(1).map_or(false, |c| c.is_ascii_digit())) =>
+            {
+                self.read_number()
             }
 
             Some(ch) => {
@@ -658,9 +584,127 @@ impl Lexer {
     }
 }
 
+/// A number as the reader reads it.
+#[derive(Debug, PartialEq)]
+pub enum Number {
+    Long(i64),
+    Double(f64),
+}
+
+/// The number the token `text` is, as Clojure's reader matches a number:
+/// decimal, `0x` hex, `0` octal and `NrDIGITS` radix integers, floats with
+/// an optional exponent, and ratios. A ratio that is a whole number reads
+/// as it, as Clojure normalizes it. What Clorus has no type for yet (an
+/// integer beyond a long or with `N`, a float with `M`, a fractional ratio)
+/// is an error, never a different number.
+pub fn number(text: &str) -> Result<Number, String> {
+    let invalid = || format!("Invalid number: {text}");
+    let (negative, body) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let integer = |magnitude: i128| {
+        let value = if negative { -magnitude } else { magnitude };
+        i64::try_from(value)
+            .map(Number::Long)
+            .map_err(|_| format!("{text}: integers beyond a long (BigInt) are not supported yet"))
+    };
+    let radix = |digits: &str, radix: u32| {
+        if digits.is_empty() {
+            return Err(invalid());
+        }
+        match i128::from_str_radix(digits, radix) {
+            Ok(magnitude) => integer(magnitude),
+            Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => integer(i128::MAX),
+            Err(_) => Err(invalid()),
+        }
+    };
+    if let Some(whole) = body.strip_suffix('N') {
+        return match radix(whole, 10) {
+            Ok(_) => Err(format!("{text}: BigInt literals are not supported yet")),
+            Err(e) => Err(e),
+        };
+    }
+    if let Some((numerator, denominator)) = body.split_once('/') {
+        if !digits(numerator) || !digits(denominator) {
+            return Err(invalid());
+        }
+        let (Ok(n), Ok(d)) = (numerator.parse::<i128>(), denominator.parse::<i128>()) else {
+            return integer(i128::MAX);
+        };
+        return match (d, n % d.max(1)) {
+            (0, _) => Err(format!("{text}: Divide by zero")),
+            (_, 0) => integer(n / d),
+            _ => Err(format!("{text}: ratios are not supported yet")),
+        };
+    }
+    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        return radix(hex, 16);
+    }
+    if let Some((base, rest)) = body.split_once(['r', 'R']) {
+        return match base.parse::<u32>() {
+            Ok(base_number @ 2..=36) if digits(base) && !base.starts_with('0') => radix(rest, base_number),
+            _ => Err(invalid()),
+        };
+    }
+    if digits(body) {
+        if body.len() > 1 && body.starts_with('0') {
+            return radix(&body[1..], 8);
+        }
+        return radix(body, 10);
+    }
+    let float = body.strip_suffix('M').unwrap_or(body);
+    let (mantissa, exponent) = match float.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e)),
+        None => (float, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let exponent_ok = exponent.map_or(true, |e| digits(e.strip_prefix(['-', '+']).unwrap_or(e)));
+    if !digits(whole) || !(fraction.is_empty() || digits(fraction)) || !exponent_ok {
+        return Err(invalid());
+    }
+    if float.len() != body.len() {
+        return Err(format!("{text}: BigDecimal literals are not supported yet"));
+    }
+    text.parse::<f64>().map(Number::Double).map_err(|_| invalid())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_numbers_as_clojure_does() {
+        let long = |n| Ok(Number::Long(n));
+        assert_eq!(number("42"), long(42));
+        assert_eq!(number("-42"), long(-42));
+        assert_eq!(number("+42"), long(42));
+        assert_eq!(number("0x1F"), long(31));
+        assert_eq!(number("-0xff"), long(-255));
+        assert_eq!(number("017"), long(15));
+        assert_eq!(number("2r101"), long(5));
+        assert_eq!(number("36rZZ"), long(1295));
+        assert_eq!(number("4/2"), long(2));
+        assert_eq!(number("-9223372036854775808"), long(i64::MIN));
+        assert_eq!(number("1.5"), Ok(Number::Double(1.5)));
+        assert_eq!(number("1."), Ok(Number::Double(1.0)));
+        assert_eq!(number("1e3"), Ok(Number::Double(1000.0)));
+        assert_eq!(number("-2.5E-1"), Ok(Number::Double(-0.25)));
+    }
+
+    #[test]
+    fn rejects_what_is_not_a_number_or_has_no_type_yet() {
+        for invalid in ["1abc", "08", "0x", "1r5", "37r1", "1.2.3", "1e", "1/x"] {
+            assert_eq!(number(invalid), Err(format!("Invalid number: {invalid}")), "{invalid}");
+        }
+        assert!(number("1/2").unwrap_err().contains("ratios"));
+        assert!(number("1/0").unwrap_err().contains("Divide by zero"));
+        assert!(number("1N").unwrap_err().contains("BigInt"));
+        assert!(number("9223372036854775808").unwrap_err().contains("BigInt"));
+        assert!(number("1.5M").unwrap_err().contains("BigDecimal"));
+    }
 
     #[test]
     fn test_simple_tokens() {

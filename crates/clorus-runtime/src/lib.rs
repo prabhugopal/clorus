@@ -34,6 +34,8 @@ pub mod text;  // clojure.string operations
 pub mod namespace;  // Namespaces at run time: resolve, ns-publics, *ns*
 pub mod format;  // format, as Java's Formatter
 pub mod error;  // errors' kinds and messages, and what a catch catches
+pub mod forms;  // reader forms as values and back: macros, read-string
+pub mod read;   // read-string and clojure.edn
 pub mod diagnostic;  // errors as shown: message, place, source, notes, help
 pub mod trace;  // where an exception passed, and the report of an uncaught one
 pub mod writer;  // *out* and *err*: where printing goes

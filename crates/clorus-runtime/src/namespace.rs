@@ -72,6 +72,38 @@ impl Namespace {
     }
 }
 
+/// The namespace `*ns*` is: this thread's binding of it, else its root;
+/// `user` before core defines `*ns*`.
+pub(crate) fn current() -> Arc<Namespace> {
+    let name = find_var("clojure.core/*ns*").and_then(|var| unsafe {
+        let value = crate::var::clorus_var_get((*var).as_var());
+        let name = namespace_of(value).map(|ns| ns.name.clone());
+        if !value.is_null() {
+            crate::value::clorus_release(value);
+        }
+        name
+    });
+    find_or_create(name.as_deref().unwrap_or("user"))
+}
+
+/// How the reader resolves names while the program runs: `::k` and
+/// `alias/x` through the namespace's aliases, and the symbols syntax-quote
+/// qualifies through the vars it can see, as Clojure's reader does with
+/// `*ns*`.
+pub struct ReadingIn(pub Arc<Namespace>);
+
+impl clorus_syntax::reader::Resolve for ReadingIn {
+    fn namespace(&self) -> String {
+        self.0.name.clone()
+    }
+    fn alias(&self, alias: &str) -> Option<String> {
+        self.0.mappings().aliases.get(alias).cloned()
+    }
+    fn resolve(&self, symbol: &str) -> Option<String> {
+        self.0.resolve(symbol).map(|var| unsafe { (*(*var).as_var()).name.clone() })
+    }
+}
+
 /// `ns/name` as (Some(ns), name); `name` (or `/`) as (None, name).
 fn split(symbol: &str) -> (Option<&str>, &str) {
     match symbol.find('/') {
