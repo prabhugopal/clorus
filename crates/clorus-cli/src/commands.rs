@@ -130,11 +130,11 @@ pub fn check() -> Result<(), String> {
     let manifest = Manifest::find_in_current_dir()?;
 
     // Determine entry point: explicit entry, src/lib.clrs, lib.clrs, src/lib.clr, lib.clr, or skip
-    let entry = match &manifest.build.entry {
-        Some(e) => e,
+    let entry: String = match &manifest.build.entry {
+        Some(e) => e.clone(),
         None => {
             // No explicit entry - check for library entry points
-            if Path::new("src/lib.clrs").exists() {
+            (if Path::new("src/lib.clrs").exists() {
                 "src/lib.clrs"
             } else if Path::new("lib.clrs").exists() {
                 "lib.clrs"
@@ -148,11 +148,12 @@ pub fn check() -> Result<(), String> {
                     manifest.package.name, manifest.package.version);
                 println!("   (No entry point or src/lib.clrs found)");
                 return Ok(());
-            }
+            })
+            .to_string()
         }
     };
 
-    let entry_path = Path::new(entry);
+    let entry_path = Path::new(&entry);
 
     if !entry_path.exists() {
         return Err(format!("Entry file '{}' not found", entry));
@@ -162,10 +163,11 @@ pub fn check() -> Result<(), String> {
 
     // Check it by loading it, as Clojure compiles code: macros run and every
     // form is analyzed and compiled.
+    let mut manifest = manifest;
+    let dependency_dirs = crate::deps::resolve(&mut manifest)?;
     let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, false)?;
-    let clip_packages = crate::pack::load_clip_dependencies(&manifest)?;
     let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &clip_packages, Some(&rust_ffi), false)?;
+    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), false)?;
     session.program.load_file(entry_path)?;
     session.program.flush()?;
 
@@ -283,26 +285,17 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         return Err(format!("Entry file '{}' not found", entry));
     }
 
-    // Process Rust dependencies (auto-generate FFI and compile)
+    // Clorus dependencies, then Rust ones (theirs included).
+    let mut manifest = manifest;
+    let dependency_dirs = crate::deps::resolve(&mut manifest)?;
     let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, true)?;
-
-    // Load .clip dependencies automatically (Phase 3)
-    println!("   Resolving dependencies...");
-    let clip_packages = crate::pack::load_clip_dependencies(&manifest)?;
-
-    if !clip_packages.is_empty() {
-        println!("   Loaded {} .clip package(s)", clip_packages.len());
-        for package in &clip_packages {
-            println!("      ✓ {} v{}", package.name, package.version);
-        }
-    }
 
     println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
 
     // Load the program as Clojure compiles a namespace: in a JIT session, so
     // its macros run and its top-level forms take effect.
     let session_context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&session_context, Some(&manifest), &clip_packages, Some(&rust_ffi), debug)?;
+    let session = crate::session::Session::start(&session_context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), debug)?;
     let entry_namespace = session.program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
     session.program.flush()?;
@@ -322,9 +315,6 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
 
     let context = Context::create();
     let mut codegen = CodeGen::new(&context, &manifest.package.name);
-    for package in &clip_packages {
-        codegen.register_clip_namespace(&package.name);
-    }
     crate::session::register_rust_libraries(&mut codegen, &rust_ffi, debug);
 
     let mut function_names = Vec::new();
@@ -388,27 +378,6 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     let builder = codegen.get_builder();
     builder.position_at_end(entry_block);
 
-    // First, call initialization functions of all loaded .clip packages
-    // This ensures protocol registrations and other top-level code executes
-    for package in &clip_packages {
-        let init_fn_name = format!("clorus_{}_init", package.name.replace('-', "_"));
-
-        // Declare the init function (it's external from the .clip package)
-        let value_ptr_type = context.ptr_type(inkwell::AddressSpace::default());
-        let init_fn_type = value_ptr_type.fn_type(&[], false);
-
-        if codegen.get_module().get_function(&init_fn_name).is_none() {
-            codegen.get_module().add_function(&init_fn_name, init_fn_type, None);
-        }
-
-        // Call the init function
-        if let Some(init_fn) = codegen.get_module().get_function(&init_fn_name) {
-            if debug {
-                println!("   [DEBUG] Calling {} init function", package.name);
-            }
-            builder.build_call(init_fn, &[], "init_clip").unwrap();
-        }
-    }
 
     let is_exception_fn = codegen.get_module()
         .get_function("clorus_is_exception_i32")
@@ -462,14 +431,14 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         last_result = main_result.try_as_basic_value().left().map(|v| v.into_pointer_value());
     }
 
-    // Print the final result if we have one (from -main or last expression).
-    // An uncaught exception (nothing in the whole call chain had a matching
-    // try/catch) must abort with a non-zero exit code instead of being
-    // printed as if it were an ordinary successful value.
+    // As clojure.main: the result of -main (or of the last form) is not
+    // printed; *out* is flushed as the program ends. An uncaught exception
+    // (nothing in the whole call chain had a matching try/catch) is
+    // reported and exits with a non-zero code.
+    let flush_fn = codegen.get_module()
+        .get_function("clorus_flush")
+        .expect("clorus_flush should be declared by runtime");
     if let Some(result_ptr) = last_result {
-        let print_value_fn = codegen.get_module()
-            .get_function("clorus_print_value")
-            .expect("clorus_print_value should be declared by runtime");
 
         let is_exception = builder
             .build_call(is_exception_fn, &[result_ptr.into()], "main_is_exception")
@@ -495,6 +464,7 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
             .unwrap();
 
         builder.position_at_end(exception_bb);
+        builder.build_call(flush_fn, &[], "flush_out").unwrap();
         let exit_code = builder
             .build_call(report_exception_fn, &[result_ptr.into()], "report_uncaught")
             .unwrap()
@@ -505,11 +475,11 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
         builder.build_return(Some(&exit_code)).unwrap();
 
         builder.position_at_end(normal_bb);
-        builder.build_call(print_value_fn, &[result_ptr.into()], "print_result").unwrap();
+        builder.build_call(flush_fn, &[], "flush_out").unwrap();
         let zero = context.i32_type().const_int(0, false);
         builder.build_return(Some(&zero)).unwrap();
     } else {
-        // Return 0 (success)
+        builder.build_call(flush_fn, &[], "flush_out").unwrap();
         let zero = context.i32_type().const_int(0, false);
         builder.build_return(Some(&zero)).unwrap();
     }
@@ -592,17 +562,6 @@ fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String
     // Add Rust FFI libraries
     for lib_path in rust_ffi.get_static_lib_paths() {
         link_cmd.arg(lib_path);
-    }
-
-    // Add .clip library object files (Phase 3: automatic linking)
-    for package in &clip_packages {
-        if let Some(ref object_path) = package.object_path {
-            println!("      Linking {} v{}", package.name, package.version);
-            link_cmd.arg(object_path);
-        } else if let Some(ref bitcode_path) = package.bitcode_path {
-            println!("      Linking {} v{} (bitcode)", package.name, package.version);
-            link_cmd.arg(bitcode_path);
-        }
     }
 
     // Add output path
@@ -773,6 +732,9 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         return Err(format!("Entry file '{}' not found", entry));
     }
 
+    // Clorus dependencies, then Rust ones (theirs included).
+    let mut manifest = manifest;
+    let dependency_dirs = crate::deps::resolve(&mut manifest)?;
     // Process Rust dependencies (auto-generate FFI and compile)
     let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, debug)?;
 
@@ -790,19 +752,6 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         println!();
     }
 
-    // Load .clip dependencies automatically (Phase 3)
-    if debug {
-        println!("   Resolving dependencies...");
-    }
-    let clip_packages = crate::pack::load_clip_dependencies(&manifest)?;
-
-    if !clip_packages.is_empty() && debug {
-        println!("   Loaded {} .clip package(s)", clip_packages.len());
-        for package in &clip_packages {
-            println!("      ✓ {} v{}", package.name, package.version);
-        }
-    }
-
     println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
 
     print_finished("parsing", started);
@@ -810,10 +759,19 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     println!();
 
     let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &clip_packages, Some(&rust_ffi), debug)?;
+    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), debug)?;
     let program = &session.program;
     let entry_namespace = program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
+
+    // As clojure.main: *out* is flushed as the program ends, however it ends.
+    struct FlushOut;
+    impl Drop for FlushOut {
+        fn drop(&mut self) {
+            clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_flush());
+        }
+    }
+    let _flush_out = FlushOut;
 
     let mut result = program.flush()?;
 
@@ -852,11 +810,8 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         eprintln!("         Define (defn -main [& args] ...) to accept arguments");
     }
 
-    // The result is printed readably, as by the compiled program's `main`.
-    if !result.as_ptr().is_null() {
-        clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_print_value(result.as_ptr()));
-    }
-
+    // As clojure.main, the result of -main (or of the last form) is not printed.
+    drop(result);
     Ok(())
 }
 
@@ -865,17 +820,17 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
 /// as `lein repl` starts in the main namespace. The REPL runs on the main
 /// thread, so code it runs can open GUI windows on macOS.
 fn with_repl_session(run: impl FnOnce(&clorus::program::Program) -> Result<(), String>) -> Result<(), String> {
-    let manifest = Manifest::find_in_current_dir().ok();
-    let (clip_packages, rust_ffi) = match &manifest {
-        Some(manifest) => (
-            crate::pack::load_clip_dependencies(manifest)?,
-            Some(crate::rust_ffi::RustFfiProcessor::process_dependencies(manifest, false)?),
-        ),
+    let mut manifest = Manifest::find_in_current_dir().ok();
+    let (dependency_dirs, rust_ffi) = match &mut manifest {
+        Some(manifest) => {
+            let dirs = crate::deps::resolve(manifest)?;
+            (dirs, Some(crate::rust_ffi::RustFfiProcessor::process_dependencies(manifest, false)?))
+        }
         None => (Vec::new(), None),
     };
     let context = inkwell::context::Context::create();
     let session =
-        crate::session::Session::start(&context, manifest.as_ref(), &clip_packages, rust_ffi.as_ref(), false)?;
+        crate::session::Session::start(&context, manifest.as_ref(), &dependency_dirs, rust_ffi.as_ref(), false)?;
     let auto_load = std::env::var("CLORUS_REPL_NO_AUTO_LOAD").map_or(true, |v| matches!(v.as_str(), "" | "0" | "false"));
     if let Some(entry) = manifest.as_ref().and_then(|m| m.build.entry.clone()).filter(|_| auto_load) {
         let program = &session.program;

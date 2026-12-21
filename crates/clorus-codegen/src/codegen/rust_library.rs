@@ -62,20 +62,6 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
-    /// Register a namespace as coming from a .clip package (Phase 4)
-    /// This prevents the compiler from looking for source files for this namespace
-    pub fn register_clip_namespace(&mut self, namespace: &str) {
-        self.clip_namespaces.insert(namespace.to_string());
-    }
-
-    /// Check if a namespace is provided by a .clip package
-    pub fn is_clip_namespace(&self, namespace: &str) -> bool {
-        // Check if namespace starts with any registered .clip package name
-        self.clip_namespaces
-            .iter()
-            .any(|clip_ns| namespace.starts_with(clip_ns))
-    }
-
     /// Declare all functions from a Rust FFI library based on metadata
     pub fn declare_rust_library_functions(&mut self, lib: &RustLibrary) -> Result<(), String> {
         let f32_type = self.context.f32_type();

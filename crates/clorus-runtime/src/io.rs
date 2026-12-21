@@ -3,7 +3,6 @@
 /// Provides print, println, and other I/O functions
 
 use crate::value::Value;
-use std::io::{self, Write};
 
 /// Write the items of `args` (any sequential collection, or nil) separated
 /// by spaces, each in `mode`, as Clojure's `pr` and `print` do.
@@ -152,18 +151,6 @@ pub extern "C" fn clorus_eprintln(val: *mut Value) -> *mut Value {
             }
             Err(exception) => exception,
         }
-    }
-}
-
-/// Print a program's result, readably as a REPL does: `=> ` and its `pr`
-/// form. Borrows `val`.
-#[no_mangle]
-pub extern "C" fn clorus_print_value(val: *mut Value) -> *mut Value {
-    unsafe {
-        let mut stdout = io::stdout().lock();
-        let _ = writeln!(stdout, "=> {}", crate::string::print_value(val, crate::string::PrintMode::Readable));
-        let _ = stdout.flush();
-        Value::nil()
     }
 }
 

@@ -7,6 +7,7 @@ pub mod modern_ffi;
 pub mod commands;
 pub mod interface;
 pub mod pack;
+pub mod deps;
 pub mod session;
 
 #[cfg(test)]

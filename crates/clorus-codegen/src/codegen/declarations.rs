@@ -374,7 +374,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_bit_not", 1);
 
         // ===== I/O Operations =====
-        self.declare_value_fn("clorus_print_value", 1);
 
         // ===== Truthiness =====
         self.declare_value_to_bool_fn("clorus_value_as_bool"); // Extract bool from a Bool-tagged Value

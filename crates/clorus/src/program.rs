@@ -101,8 +101,6 @@ pub struct Program<'ctx> {
     error_place: RefCell<Option<ErrorPlace>>,
     /// The file whose forms are being compiled, as errors show it.
     codegen_source_file: RefCell<String>,
-    /// Namespace prefixes of packages that are already compiled.
-    precompiled: HashSet<String>,
     forms: RefCell<Vec<LoadedForm>>,
     /// Where REPL input is read and evaluated, kept from one input to the
     /// next; made by the first `eval`.
@@ -140,7 +138,6 @@ impl<'ctx> Program<'ctx> {
         mut codegen: CodeGen<'ctx>,
         project_root: PathBuf,
         source_dirs: Vec<String>,
-        precompiled: HashSet<String>,
     ) -> Result<Self, String> {
         let loader = Loader::new(&mut codegen)?;
         let vars = Vars { intrinsics: CodeGen::intrinsic_names().collect(), ..Vars::default() };
@@ -155,7 +152,6 @@ impl<'ctx> Program<'ctx> {
             source_dirs,
             error_place: RefCell::default(),
             codegen_source_file: RefCell::default(),
-            precompiled,
             forms: RefCell::default(),
             repl: RefCell::default(),
             runtime_namespace: RefCell::default(),
@@ -943,11 +939,9 @@ impl<'ctx> Program<'ctx> {
     }
 
     /// Load the namespace `namespace`, unless it is loaded, being loaded, or
-    /// provided already compiled.
     fn require(&self, namespace: &str) -> Result<(), LoadError> {
         if self.loaded.borrow().contains(namespace)
             || self.loading.borrow().iter().any(|n| n == namespace)
-            || self.precompiled.iter().any(|prefix| namespace.starts_with(prefix.as_str()))
         {
             return Ok(());
         }
@@ -956,11 +950,17 @@ impl<'ctx> Program<'ctx> {
         let result = self.load_path(&path, None);
         self.loading.borrow_mut().pop();
         let loaded_as = result?;
+        // As Clojure's: the file a namespace is found at must define it, or
+        // the namespace does not exist (and an alias of it names nothing).
         if loaded_as != namespace {
-            eprintln!(
-                "Warning: {} is loaded as namespace {namespace} but declares (ns {loaded_as})",
-                path.display()
-            );
+            let declared_path = loaded_as.replace('.', "/").replace('-', "_");
+            return Err(LoadError::Here(format!(
+                "No namespace: {namespace} found: {} declares (ns {loaded_as}). A file declares the \
+                 namespace its path names: declare (ns {namespace}) in it, or move it to \
+                 {declared_path}.{} under a source directory and require {loaded_as}",
+                self.shown_path(&path),
+                path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "clr".into()),
+            )));
         }
         self.loaded.borrow_mut().insert(namespace.to_string());
         Ok(())

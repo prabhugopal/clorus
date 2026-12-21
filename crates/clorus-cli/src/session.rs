@@ -3,16 +3,13 @@
 //! a namespace by loading it, so macros run and top-level forms take effect
 //! before the program is compiled ahead of time.
 
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clorus::program::Program;
 use clorus_codegen::CodeGen;
 use inkwell::context::Context;
 
 use crate::manifest::Manifest;
-use crate::pack::ClipPackage;
 use crate::rust_ffi::RustFfiProcessor;
 
 /// A project's program in a JIT session, with the native libraries its code
@@ -23,15 +20,16 @@ pub struct Session<'ctx> {
 }
 
 impl<'ctx> Session<'ctx> {
-    /// A session with the project's dependencies loaded and initialized:
-    /// Rust libraries, `.clip` packages (linked from their bitcode, then
-    /// their init functions run), and the startup stdlib unless the manifest
-    /// turns it off. Without a manifest (outside a project): the stdlib, and
+    /// A session with the project's dependencies loaded: its Rust
+    /// libraries, and its Clorus dependencies' sources on the source path
+    /// (`dependency_dirs`, absolute; see `deps`), after its own source
+    /// directories. The stdlib is loaded, as `clojure.core` always is in
+    /// Clojure. Without a manifest (outside a project): the stdlib, and
     /// sources under the default source directory.
     pub fn start(
         context: &'ctx Context,
         manifest: Option<&Manifest>,
-        clip_packages: &[ClipPackage],
+        dependency_dirs: &[String],
         rust_ffi: Option<&RustFfiProcessor>,
         debug: bool,
     ) -> Result<Self, String> {
@@ -50,76 +48,24 @@ impl<'ctx> Session<'ctx> {
 
         let name = manifest.map(|m| m.package.name.as_str()).unwrap_or("user");
         let mut codegen = CodeGen::new(context, name);
-        link_clip_bitcode(context, &mut codegen, clip_packages, debug)?;
         if let Some(rust_ffi) = rust_ffi {
             register_rust_libraries(&mut codegen, rust_ffi, debug);
         }
 
         let project_root = std::env::current_dir()
             .map_err(|e| format!("Failed to get current directory: {e}"))?;
-        let precompiled: HashSet<String> = clip_packages.iter().map(|package| package.name.clone()).collect();
-        let source_dirs = match manifest {
-            Some(manifest) => manifest.source_dirs(),
+        let mut source_dirs = match manifest {
+            Some(manifest) => {
+                crate::deps::warn_if_no_stdlib(manifest, Path::new("Clorus.toml"));
+                manifest.source_dirs()
+            }
             None => clorus::toolchain::DEFAULT_SOURCE_DIRS.iter().map(|d| d.to_string()).collect(),
         };
-        let program = Program::new(codegen, project_root, source_dirs, precompiled)?;
-
-        // Packages' top-level forms (protocol registrations and the like) run
-        // before the program's.
-        for package in clip_packages {
-            let init = clip_init_function(&package.name);
-            type InitFunc = unsafe extern "C" fn() -> *mut u8;
-            let result = program
-                .run(&init, |init: InitFunc| unsafe { init() })
-                .map_err(|e| format!("Failed to initialize package {}: {e}", package.name))?;
-            clorus::load::Owned::new(result as *mut clorus_runtime::value::Value)
-                .into_result()
-                .map_err(|e| format!("Failed to initialize package {}: {e}", package.name))?;
-        }
-
-        if manifest.map_or(true, |m| m.build.stdlib) {
-            program.load_stdlib()?;
-        } else if debug {
-            println!("   [DEBUG] Stdlib loading disabled (build.stdlib = false)");
-        }
+        source_dirs.extend(dependency_dirs.iter().cloned());
+        let program = Program::new(codegen, project_root, source_dirs)?;
+        program.load_stdlib()?;
         Ok(Self { program, _libraries: libraries })
     }
-}
-
-/// The function that runs a `.clip` package's top-level forms.
-pub fn clip_init_function(package: &str) -> String {
-    format!("clorus_{}_init", package.replace('-', "_"))
-}
-
-/// Mark each package's namespaces as compiled already and link its bitcode
-/// into the session's module, so the JIT can run its code.
-fn link_clip_bitcode<'ctx>(
-    context: &'ctx Context,
-    codegen: &mut CodeGen<'ctx>,
-    clip_packages: &[ClipPackage],
-    debug: bool,
-) -> Result<(), String> {
-    for package in clip_packages {
-        codegen.register_clip_namespace(&package.name);
-        let bitcode: &PathBuf = package.bitcode_path.as_ref().ok_or_else(|| {
-            format!(
-                "Package {} v{} has no bitcode (lib/{}.bc); rebuild it with `clorus build` and `clorus pack`",
-                package.name, package.version, package.name
-            )
-        })?;
-        let bytes = fs::read(bitcode).map_err(|e| format!("Failed to read {}: {e}", bitcode.display()))?;
-        let buffer = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range(&bytes, "clip_bitcode");
-        let module = inkwell::module::Module::parse_bitcode_from_buffer(&buffer, context)
-            .map_err(|e| format!("Failed to parse the bitcode of package {}: {e}", package.name))?;
-        codegen
-            .get_module()
-            .link_in_module(module)
-            .map_err(|e| format!("Failed to link package {}: {e}", package.name))?;
-        if debug {
-            println!("   [DEBUG] Linked {} v{} from {}", package.name, package.version, bitcode.display());
-        }
-    }
-    Ok(())
 }
 
 /// Tell the compiler the functions each Rust library exports.

@@ -262,7 +262,6 @@ Arguments: ["hello" "world"]
 | Feature | JIT (--jit) | AOT (default) |
 |---------|-------------|---------------|
 | Speed | Faster compilation | Slower compilation |
-| .clip dependencies | ❌ Not supported | ✅ Fully supported |
 | Executable | None (memory only) | target/project-name |
 | Best for | Quick iteration | Production, libraries |
 
@@ -340,7 +339,8 @@ $ clorus clean --workspace
 
 ### `clorus pack`
 
-Package project as a .clip library.
+Package the library as a `.clip`: its source, for programs that depend on
+it to compile (see [Dependencies and packages](PACKAGES.md)).
 
 **Usage:**
 ```bash
@@ -351,68 +351,17 @@ clorus pack [OPTIONS]
 - `--workspace` - Package all workspace libraries
 - `--output <file>` - Output filename (single) or directory (workspace)
 
-**Examples:**
-
-**Package single library:**
+**Example:**
 ```bash
 $ clorus pack
-📦 Packaging Clorus library...
-   📝 Package: json-lib v0.1.0
-   📄 Output: json-lib-0.1.0.clip
-   🔨 Building project...
-   Compiling json-lib v0.1.0
-    Generated object file: target/json-lib.o
-    Generated bitcode file: target/json-lib.bc
-   📋 Creating metadata...
-   📦 Packaging compiled artifacts...
-      ✓ Packaged json-lib.o
-      ✓ Packaged json-lib.bc
-   🗜️  Creating .clip archive...
-✅ Successfully created json-lib-0.1.0.clip
+📦 Packaging json-lib v0.1.0 as json-lib-0.1.0.clip
+   Checking json-lib v0.1.0
+✅ Created json-lib-0.1.0.clip (5 files)
 ```
 
-**Custom output:**
-```bash
-$ clorus pack --output libs/mylib.clip
-   📄 Output: libs/mylib.clip
-```
-
-**Package workspace:**
-```bash
-$ clorus pack --workspace
-📦 Packaging workspace to dist/
-
-   Packaging coral-gfx...
-   Packaging coral-ui...
-
-✅ Packaged 2 member(s):
-   📦 coral-gfx-1.0.0.clip
-   📦 coral-ui-1.0.0.clip
-
-Output directory: /path/to/workspace/dist
-```
-
-**Custom output directory:**
-```bash
-$ clorus pack --workspace --output release/
-📦 Packaging workspace to release/
-   ...
-```
-
-**What it creates:**
-
-**.clip File Structure:**
-```
-json-lib-0.1.0.clip (ZIP archive)
-├── clip.toml           # Package metadata
-├── lib/
-│   ├── json-lib.o      # Native object file
-│   └── json-lib.bc     # LLVM bitcode (for JIT)
-├── api/
-│   └── exports.json    # Exported functions
-└── docs/
-    └── README.md       # Optional documentation
-```
+**What it creates:** a ZIP archive of `Clorus.toml`, the source
+directories, README and license files, and Rust crates the library depends
+on by a path inside it.
 
 **Workspace behavior:**
 - Only packages libraries (packages without entry point)
@@ -1108,7 +1057,7 @@ $ tar czf my-libs-v1.0.0.tar.gz release/
 
 ## See Also
 
-- [CLIP User Guide](CLIP_USER_GUIDE.md) - Package management details
+- [Dependencies and packages](PACKAGES.md) - Depending on and packaging libraries
 - [Workspace Guide](../WORKSPACE_DEPENDENCY_RESOLUTION.md) - Workspace dependency resolution
 - [Rust FFI Guide](RUST_FFI_GUIDE.md) - Rust interop
 - [REPL Guide](../features/repl/REPL_FEATURES.md) - REPL features

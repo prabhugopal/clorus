@@ -61,11 +61,11 @@ cd hello-world
 
 ```bash
 clorus run     # JIT-compile and execute — fast, for development
-# => 120
+# prints 120
 
 clorus build   # ahead-of-time compile to a standalone native executable
 ./target/hello-world
-# => 120
+# prints 120
 ```
 
 ### REPL

@@ -236,25 +236,17 @@ impl ClorusDependency {
                         dep_name
                     ))?;
 
-                // Recursively resolve in case workspace dep also needs resolution
-                ws_dep.resolve_with_workspace(dep_name, workspace_manifest, workspace_root)
-            }
-            ClorusDependency::Path { path } => {
-                // If path is relative and we have workspace root, make it absolute from workspace root
-                if let Some(ws_root) = workspace_root {
-                    let path_buf = PathBuf::from(path);
-                    if path_buf.is_relative() {
-                        let absolute = ws_root.join(&path_buf);
-                        Ok(ClorusDependency::Path {
-                            path: absolute.to_string_lossy().to_string(),
-                        })
-                    } else {
-                        Ok(self.clone())
+                // A path in the workspace manifest is relative to the workspace root.
+                match (ws_dep, workspace_root) {
+                    (ClorusDependency::Path { path }, Some(root)) if Path::new(path).is_relative() => {
+                        Ok(ClorusDependency::Path { path: root.join(path).to_string_lossy().into_owned() })
                     }
-                } else {
-                    Ok(self.clone())
+                    _ => ws_dep.resolve_with_workspace(dep_name, workspace_manifest, workspace_root),
                 }
             }
+            // A path is relative to the manifest that declares it, as in
+            // Cargo: a member's own dependencies to the member.
+            ClorusDependency::Path { .. } => Ok(self.clone()),
             _ => Ok(self.clone()),
         }
     }
@@ -383,9 +375,10 @@ pub struct Build {
     /// Multiple source directories (like deps.edn src = ["src" "resources"])
     #[serde(default)]
     pub src: Vec<String>,
-    /// Whether to auto-load stdlib (core.clr) during compile
-    #[serde(default = "default_true")]
-    pub stdlib: bool,
+    /// No longer has an effect: clojure.core is always loaded, as in
+    /// Clojure (see `deps::warn_if_no_stdlib`).
+    #[serde(default)]
+    pub stdlib: Option<bool>,
 }
 
 impl Default for Build {
@@ -393,13 +386,9 @@ impl Default for Build {
         Build {
             entry: None,  // Applications: use entry, Libraries: use src/lib.clrs
             src: Vec::new(),
-            stdlib: true,
+            stdlib: None,
         }
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl Manifest {
