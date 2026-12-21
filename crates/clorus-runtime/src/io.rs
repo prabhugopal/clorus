@@ -41,14 +41,14 @@ fn printed_string(text: Result<String, *mut Value>) -> *mut Value {
     }
 }
 
-/// Write `text` (and a newline) to `*out*`.
+/// Write `text` (and a newline) to `*out*`: nil, or the exception its
+/// writer threw.
 fn write_stdout(text: &str, newline: bool) -> *mut Value {
     if newline {
-        crate::writer::write_out(&format!("{text}\n"));
+        crate::writer::write_out(&format!("{text}\n"))
     } else {
-        crate::writer::write_out(text);
+        crate::writer::write_out(text)
     }
-    Value::nil()
 }
 
 /// `(print x)`: x in display form, no newline.
@@ -136,8 +136,7 @@ pub extern "C" fn clorus_print_str_args(args: *mut Value) -> *mut Value {
 /// Flush stdout
 #[no_mangle]
 pub extern "C" fn clorus_flush() -> *mut Value {
-    crate::writer::flush_out();
-    Value::nil()
+    crate::writer::flush_out()
 }
 
 /// Print to stderr with newline
@@ -145,10 +144,7 @@ pub extern "C" fn clorus_flush() -> *mut Value {
 pub extern "C" fn clorus_eprintln(val: *mut Value) -> *mut Value {
     unsafe {
         match crate::printer::print(val, crate::string::PrintMode::Display) {
-            Ok(s) => {
-                crate::writer::write_err(&format!("{s}\n"));
-                Value::nil()
-            }
+            Ok(s) => crate::writer::write_err(&format!("{s}\n")),
             Err(exception) => exception,
         }
     }

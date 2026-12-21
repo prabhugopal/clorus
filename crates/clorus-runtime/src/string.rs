@@ -81,6 +81,20 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
         }
         return Ok(text);
     }
+    // A type's own toString (Object's, as a deftype, reify or proxy
+    // overrides it), as Java calls it.
+    if crate::protocols::type_info(val).is_some() {
+        if let Some(method) = crate::protocols::method_named(val, "toString") {
+            let result = crate::function::clorus_function_call(method, [val].as_ptr(), 1);
+            crate::value::clorus_release(method);
+            if crate::value::clorus_is_exception(result) {
+                return Err(result);
+            }
+            let text = str_of(result);
+            crate::value::clorus_release(result);
+            return text;
+        }
+    }
     // As Java's Object.toString: a record, type or reify instance, and the
     // references (atoms, refs, agents, delays, promises, futures).
     if crate::protocols::type_info(val).is_some()

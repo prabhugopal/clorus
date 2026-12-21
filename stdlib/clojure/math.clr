@@ -1,0 +1,63 @@
+;; clojure.math, as Clojure's (1.11): Java's Math functions as Clojure
+;; functions of doubles. The functions are the runtime's (see math.rs).
+(ns clojure.math
+  "Clojure wrapper functions for java.lang.Math static methods.
+
+  Function calls are inlined for performance, and type hinted for primitive
+  long or double parameters where appropriate. In general, Math static methods
+  are only included if there is a primitive equivalent in Math.")
+
+(def E
+  "Constant for e, the base for natural logarithms."
+  2.718281828459045)
+
+(def PI
+  "Constant for pi, the ratio of the circumference of a circle to its diameter."
+  3.141592653589793)
+
+(defn sin "Returns the sine of an angle." [a] (__clorus_math1 :sin a))
+(defn cos "Returns the cosine of an angle." [a] (__clorus_math1 :cos a))
+(defn tan "Returns the tangent of an angle." [a] (__clorus_math1 :tan a))
+(defn asin "Returns the arc sine of an angle, in the range -pi/2 to pi/2." [a] (__clorus_math1 :asin a))
+(defn acos "Returns the arc cosine of a, in the range 0.0 to pi." [a] (__clorus_math1 :acos a))
+(defn atan "Returns the arc tangent of a, in the range of -pi/2 to pi/2." [a] (__clorus_math1 :atan a))
+(defn to-radians "Converts an angle in degrees to an approximate equivalent angle in radians." [deg] (__clorus_math1 :to-radians deg))
+(defn to-degrees "Converts an angle in radians to an approximate equivalent angle in degrees." [r] (__clorus_math1 :to-degrees r))
+(defn exp "Returns Euler's number e raised to the power of a." [a] (__clorus_math1 :exp a))
+(defn log "Returns the natural logarithm (base e) of a." [a] (__clorus_math1 :log a))
+(defn log10 "Returns the logarithm (base 10) of a." [a] (__clorus_math1 :log10 a))
+(defn sqrt "Returns the positive square root of a." [a] (__clorus_math1 :sqrt a))
+(defn cbrt "Returns the cube root of a." [a] (__clorus_math1 :cbrt a))
+(defn IEEE-remainder "Returns the remainder per IEEE 754 such that remainder = dividend - divisor * n where n is the integer closest to the exact value of dividend / divisor." [dividend divisor] (__clorus_math2 :IEEE-remainder dividend divisor))
+(defn ceil "Returns the smallest double greater than or equal to a, and equal to a mathematical integer." [a] (__clorus_math1 :ceil a))
+(defn floor "Returns the largest double less than or equal to a, and equal to a mathematical integer." [a] (__clorus_math1 :floor a))
+(defn rint "Returns the double closest to a and equal to a mathematical integer. If two values are equally close, return the even one." [a] (__clorus_math1 :rint a))
+(defn atan2 "Returns the angle theta from the conversion of rectangular coordinates (x, y) to polar coordinates (r, theta)." [y x] (__clorus_math2 :atan2 y x))
+(defn pow "Returns the value of a raised to the power of b." [a b] (__clorus_math2 :pow a b))
+(defn round "Returns the closest long to a. If equally close to two values, return the one closer to ##Inf." [a] (__clorus_math1 :round a))
+(defn random "Returns a positive double between 0.0 and 1.0, chosen pseudorandomly with approximately random distribution." [] (rand))
+(defn add-exact "Returns the sum of x and y, throws ArithmeticException on overflow." [x y] (+ (long x) (long y)))
+(defn subtract-exact "Returns the difference of x and y, throws ArithmeticException on overflow." [x y] (- (long x) (long y)))
+(defn multiply-exact "Returns the product of x and y, throws ArithmeticException on overflow." [x y] (* (long x) (long y)))
+(defn increment-exact "Returns a incremented by 1, throws ArithmeticException on overflow." [a] (inc (long a)))
+(defn decrement-exact "Returns a decremented by 1, throws ArithmeticException on overflow." [a] (dec (long a)))
+(defn negate-exact "Returns the negation of a, throws ArithmeticException on overflow." [a] (- (long a)))
+(defn floor-div "Integer division that rounds to negative infinity (as opposed to zero)." [x y]
+  (let [x (long x) y (long y) q (quot x y)]
+    (if (and (not (zero? (rem x y))) (neg? (bit-xor x y))) (dec q) q)))
+(defn floor-mod "Integer modulus x - (floorDiv(x, y) * y). Sign matches y and is in the range -|y| < r < |y|." [x y]
+  (- (long x) (* (floor-div x y) (long y))))
+(defn ulp "Returns the size of an ulp (unit in last place) for d." [d] (__clorus_math1 :ulp d))
+(defn signum "Returns the signum function of d - zero for zero, 1.0 if >0, -1.0 if <0." [d] (__clorus_math1 :signum d))
+(defn sinh "Returns the hyperbolic sine of x, (e^x - e^-x)/2." [x] (__clorus_math1 :sinh x))
+(defn cosh "Returns the hyperbolic cosine of x, (e^x + e^-x)/2." [x] (__clorus_math1 :cosh x))
+(defn tanh "Returns the hyperbolic tangent of x, sinh(x)/cosh(x)." [x] (__clorus_math1 :tanh x))
+(defn hypot "Returns sqrt(x^2 + y^2) without intermediate underflow or overflow." [x y] (__clorus_math2 :hypot x y))
+(defn expm1 "Returns e^x - 1. Near 0, expm1(x)+1 is more accurate to e^x than exp(x)." [x] (__clorus_math1 :expm1 x))
+(defn log1p "Returns ln(1+x). For small values of x, log1p(x) is more accurate than log(1.0+x)." [x] (__clorus_math1 :log1p x))
+(defn copy-sign "Returns a double with the magnitude of the first argument and the sign of the second." [magnitude sign] (__clorus_math2 :copy-sign magnitude sign))
+(defn get-exponent "Returns the exponent of d." [d] (__clorus_math1 :get-exponent d))
+(defn next-after "Returns the adjacent floating point number to start in the direction of the second argument." [start direction] (__clorus_math2 :next-after start direction))
+(defn next-up "Returns the adjacent double of d in the direction of ##Inf." [d] (__clorus_math1 :next-up d))
+(defn next-down "Returns the adjacent double of d in the direction of ##-Inf." [d] (__clorus_math1 :next-down d))
+(defn scalb "Returns d * 2^scaleFactor, scaling by a factor of 2." [d scaleFactor] (__clorus_math2 :scalb d scaleFactor))

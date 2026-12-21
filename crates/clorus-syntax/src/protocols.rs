@@ -43,6 +43,27 @@ pub const NS_CLASS_PREFIX: &str = "__clorus_ns_class_prefix";
 /// methods are keyed by the interface's class name, not a protocol var.
 const HOST_INTERFACES: &[&str] = &["IDeref", "IPending", "ILookup", "Counted", "Seqable", "Indexed", "IFn"];
 
+/// The methods of each host interface, for `proxy`, whose methods are not
+/// grouped by interface: each goes to the interface that has it.
+fn host_interface_has(interface: &str, method: &str) -> bool {
+    matches!(
+        (interface, method),
+        ("IDeref", "deref")
+            | ("IPending", "isRealized")
+            | ("ILookup", "valAt")
+            | ("Counted", "count")
+            | ("Seqable", "seq")
+            | ("Indexed", "nth")
+            | ("IFn", "invoke" | "applyTo")
+    )
+}
+
+/// The names a type was declared with, for the runtime to record the host
+/// classes among them (`instance?` of a declared interface is true).
+fn declared_names(protocols: &[(String, Vec<ProtocolMethodImpl>)]) -> Expr {
+    Expr::Vector(protocols.iter().map(|(name, _)| Expr::String(name.clone())).collect())
+}
+
 /// Packages whose classes Clojure code names without the package, as
 /// `java.lang` is imported into every namespace: Clorus names these
 /// classes by their simple names (`String`, `Counted`).
@@ -80,8 +101,15 @@ pub fn class_name(symbol: &str) -> Option<String> {
 /// `make-array` and `into-array` take). `None` for any other symbol.
 pub fn host_static_field(symbol: &str) -> Option<Expr> {
     let (class, field) = symbol.split_once('/')?;
-    let class = class.strip_prefix("java.lang.").unwrap_or(class);
     let primitive = |name: &str| Some(Expr::Quote { expr: Box::new(Expr::Symbol(name.to_string())) });
+    // Clojure 1.12's array classes: `String/1`, `long/2`, the element class
+    // and the dimensions, named as the runtime names array classes.
+    if !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit()) {
+        const PRIMITIVES: &[&str] = &["boolean", "byte", "char", "short", "int", "long", "float", "double"];
+        let element = if PRIMITIVES.contains(&class) { Some(class) } else { crate::classes::find(class).map(|c| c.name) };
+        return element.map(|element| Expr::Quote { expr: Box::new(Expr::Symbol(format!("{element}/{field}"))) });
+    }
+    let class = class.strip_prefix("java.lang.").unwrap_or(class);
     match (class, field) {
         ("Long", "TYPE") => primitive("long"),
         ("Integer", "TYPE") => primitive("int"),
@@ -115,19 +143,37 @@ pub fn host_static_field(symbol: &str) -> Option<Expr> {
     }
 }
 
-/// The core function a static method of a `java.lang` class that Clojure
-/// code calls stands for, as `Thread/sleep`, `System/nanoTime`: Clorus has
-/// no classes, so `(Thread/sleep 10)` calls `clojure.core/__clorus-sleep`.
-/// `None` for any other symbol.
-pub fn host_static_method(symbol: &str) -> Option<&'static str> {
+/// The `java.lang` classes whose static methods Clojure code calls
+/// (`Math/floor`, `Character/isDigit`, `Integer/parseInt`).
+const STATIC_CLASSES: &[&str] = &["Math", "StrictMath", "Character", "Integer", "Long", "Double", "Boolean", "String", "System", "Thread"];
+
+/// The prefix of the core functions that stand for static methods.
+pub const STATIC_PREFIX: &str = "__clorus-static-";
+
+/// The core function a static method of a `java.lang` class stands for:
+/// Clorus has no classes, so `(Math/floor x)` calls
+/// `clojure.core/__clorus-static-Math-floor`, which core defines for each
+/// method it has (and a call to one it lacks is an error naming the
+/// method). `StrictMath` is `Math`. `None` for any other symbol.
+pub fn host_static_method(symbol: &str) -> Option<String> {
     let (class, method) = symbol.split_once('/')?;
     let class = class.strip_prefix("java.lang.").unwrap_or(class);
-    match (class, method) {
-        ("Thread", "sleep") => Some("clojure.core/__clorus-sleep"),
-        ("System", "nanoTime") => Some("clojure.core/__clorus-nano-time"),
-        ("System", "currentTimeMillis") => Some("clojure.core/__clorus-current-time-millis"),
-        _ => None,
+    if !STATIC_CLASSES.contains(&class) || method.is_empty() || method.contains('/') {
+        return None;
     }
+    if host_static_field(symbol).is_some() {
+        return None;
+    }
+    let class = if class == "StrictMath" { "Math" } else { class };
+    Some(format!("clojure.core/{STATIC_PREFIX}{class}-{method}"))
+}
+
+/// The `Class/member` a core function name made by `host_static_method`
+/// stands for (`Math/floor`), for errors naming what the program wrote.
+pub fn static_member_named(core_name: &str) -> Option<String> {
+    let rest = core_name.strip_prefix("clojure.core/").unwrap_or(core_name).strip_prefix(STATIC_PREFIX)?;
+    let (class, member) = rest.split_once('-')?;
+    Some(format!("{class}/{member}"))
 }
 
 fn host_interface(protocol: &str) -> Option<&str> {
@@ -427,6 +473,7 @@ pub fn define_type(
         TypeKind::Type => "type",
     };
     let field_keywords = || fields.iter().map(|f| Expr::Keyword(f.clone())).collect::<Vec<_>>();
+    let declared = declared_names(protocols);
     let new_instance = |field_map: Expr| call("__clorus_new_instance", vec![prototype.clone(), field_map]);
     // Positional parameters with names no field can shadow.
     let params: Vec<String> = (0..fields.len()).map(|i| format!("__clorus_field{i}")).collect();
@@ -449,6 +496,7 @@ pub fn define_type(
                     Expr::Nil,
                     invoke,
                     field_types,
+                    declared,
                 ],
             ))),
             metadata: None,
@@ -528,7 +576,9 @@ pub(crate) fn method_impls(form: &Expr) -> Result<Vec<ProtocolMethodImpl>, Strin
     };
     let arity = |params: &[Expr], body: &[Expr]| -> Result<ProtocolMethodImpl, String> {
         let params = params.iter().map(pattern_from_form).collect::<Result<Vec<_>, _>>()?;
+        // An empty body returns nil, as an empty fn body does.
         let body = match body {
+            [] => Expr::Nil,
             [single] => single.clone(),
             many => Expr::Do { exprs: many.to_vec() },
         };
@@ -597,6 +647,42 @@ fn reify(args: &[Expr]) -> Result<Expr, String> {
     for (protocol_form, methods) in groups(args, |e| matches!(e, Expr::Symbol(_)))? {
         protocols.push((type_name_of(&protocol_form)?, methods));
     }
+    reified(protocols)
+}
+
+/// `(proxy [Class Interface*] [args*] (method [params*] body*)*)`, as
+/// Clojure's: an instance of a new type extending the class and
+/// implementing the interfaces, each method's body seeing the instance as
+/// `this`. The constructor arguments are evaluated and unused: the host
+/// classes Clorus has take none. A method may have several arities
+/// (`(write ([x] ...) ([buf off len] ...))`); it belongs to the declared
+/// interface that has it (`deref` to IDeref), else to the class.
+fn proxy(args: &[Expr]) -> Result<Expr, String> {
+    let (Some(Expr::Vector(classes)), Some(Expr::Vector(constructor_args))) = (args.first(), args.get(1)) else {
+        return Err("proxy needs a vector of a class and interfaces, then a vector of constructor arguments".to_string());
+    };
+    let names: Vec<String> = classes.iter().map(type_name_of).collect::<Result<_, _>>()?;
+    if names.is_empty() {
+        return Err("proxy needs a class or interface to extend".to_string());
+    }
+    let mut protocols: Vec<(String, Vec<ProtocolMethodImpl>)> = names.iter().map(|n| (n.clone(), Vec::new())).collect();
+    for form in &args[2..] {
+        for mut method in method_impls(form)? {
+            method.params.insert(0, Pattern::Symbol("this".to_string()));
+            let owner = names
+                .iter()
+                .position(|n| host_interface(n).is_some_and(|i| host_interface_has(i, &method.name)))
+                .unwrap_or(0);
+            protocols[owner].1.push(method);
+        }
+    }
+    let instance = reified(protocols)?;
+    Ok(Expr::Do { exprs: constructor_args.iter().cloned().chain([instance]).collect() })
+}
+
+/// A reify of `protocols`, each with its methods.
+fn reified(protocols: Vec<(String, Vec<ProtocolMethodImpl>)>) -> Result<Expr, String> {
+    let declared = declared_names(&protocols);
     let (invoke, protocols) = split_invoke(&protocols, None);
     let mut entries = Vec::new();
     for (protocol, methods) in &protocols {
@@ -613,6 +699,7 @@ fn reify(args: &[Expr]) -> Result<Expr, String> {
             Expr::Map(entries),
             invoke,
             Expr::Nil,
+            declared,
         ],
     );
     Ok(call("__clorus_new_instance", vec![prototype, Expr::Nil]))
@@ -623,17 +710,16 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
     match func {
         "extend-protocol" => extend_protocol(&args),
         "reify" => reify(&args),
+        "proxy" => proxy(&args),
         // (.-field x) reads a field.
         _ if func.starts_with(".-") && func.len() > 2 => match args.as_slice() {
             [target] => Ok(call(FIELD, vec![target.clone(), Expr::Keyword(func[2..].to_string())])),
             _ => Err(format!("({func} x) takes exactly one argument")),
         },
-        // (T. a b) constructs a T; (Object.) a value with an identity of
-        // its own, as for `locking`.
+        // (T. a b) constructs a T, a record or type.
         _ if func.len() > 1 && func.ends_with('.') && !func.starts_with('.') => {
             let class = &func[..func.len() - 1];
             match crate::classes::find(class) {
-                Some(c) if c.name == "Object" && args.is_empty() => Ok(call("clojure.core/__clorus-new-object", args)),
                 // (IllegalArgumentException. "message" cause) is an exception
                 // of that class.
                 Some(c) if c.is_throwable() || c.name == "ExceptionInfo" => {
@@ -641,6 +727,11 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
                     args.insert(0, Expr::String(c.name.to_string()));
                     Ok(call("clojure.core/__clorus-new-exception", args))
                 }
+                // A host class's constructor is a core function, as its static
+                // methods are: (StringWriter.) calls
+                // clojure.core/__clorus-new-StringWriter, (Object.) a value
+                // with an identity of its own.
+                Some(c) if c.kind.is_none() => Ok(call(&format!("clojure.core/__clorus-new-{}", c.name), args)),
                 _ => Ok(call(&format!("->{class}"), args)),
             }
         }

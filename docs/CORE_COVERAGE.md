@@ -9,9 +9,9 @@ counts below.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 605 |
+| Present in Clorus | 613 |
 | Missing, to implement | 0 |
-| Missing, JVM-only (excluded) | 74 |
+| Missing, JVM-only (excluded) | 66 |
 
 Present does not yet mean correct: each present var still needs parity
 cases run against JVM Clojure (see `tests/parity/`). Known defects in
@@ -53,7 +53,37 @@ qualified symbols.
   defined; fixtures are kept by `clojure.test`, not in the namespace's
   metadata.
 - `clojure.template`: `apply-template`, `do-template`.
+- `clojure.math`: all its public vars, as Clojure 1.11's: Java's `Math`
+  functions on doubles (`stdlib/clojure/math.clr`,
+  `tests/language/test-host-methods.clr`).
 - `clojure.pprint`, `clojure.data`: missing.
+
+## Host classes
+
+Clorus has no Java classes, but Clojure code calls some of their methods,
+so these behave as Java's (`tests/language/test-host-methods.clr`):
+
+- `String`'s methods on strings (`.indexOf`, `.substring`, `.split`,
+  `.replaceAll`, ...). Indexes and lengths count characters, where Java
+  counts UTF-16 units: they differ only for characters outside the Basic
+  Multilingual Plane.
+- Static methods of `Math`, `Character`, `Integer`, `Long`, `Double`,
+  `Boolean`, `String`, `System` and `Thread`: each `Class/method` is a core
+  function (`clojure.core/__clorus-static-Math-floor`), so it can be passed
+  as a value, as Clojure 1.12's method values can; one Clorus lacks is the
+  compile error "No such static field or method".
+- Constructors of host classes are core functions too:
+  `(java.io.StringWriter.)`, `(Object.)`.
+- `Class`'s methods on classes: `getName`, `getSimpleName`, `isArray`,
+  `isInterface`, `isInstance`. Array classes are named as Clojure 1.12
+  writes them, `String/1` and `long/2`, with Clorus's class names.
+- `proxy` of a host class or interface, whose methods see the instance
+  as `this`; a type, `reify` or `proxy` is an `instance?` of the host
+  classes it declares, and its `toString` is what `str` gives. `*out*` and
+  `*err*` may be bound to a `proxy` of `Writer`.
+- Structmaps (`defstruct`, `struct`, `struct-map`, `accessor`) are array
+  maps holding the basis keys first. Unlike Clojure's, dissoc of a basis
+  key removes it instead of throwing.
 
 ## Excluded: JVM-only
 
@@ -61,7 +91,7 @@ These name Java classes, JVM compilation or JVM-specific machinery, and
 have no meaning in a native language. Typed arrays are *not* excluded:
 they are listed above, backed by native buffers.
 
-- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `accessor` `add-classpath` `bean` `cast` `construct-proxy` `create-struct` `defstruct` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `import` `init-proxy` `iterator-seq` `memfn` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `struct` `struct-map` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
+- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `add-classpath` `bean` `construct-proxy` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `import` `init-proxy` `iterator-seq` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
 - **JVM compilation and class loading:** `*allow-unresolved-vars*` `*compile-files*` `*compile-path*` `*compiler-options*` `*fn-loader*` `*source-path*` `*use-context-classloader*` `*verbose-defrecords*` `compile` `with-loading-context` `load-reader`
 - **Chunked sequences (a JVM performance detail):** `chunk` `chunk-append` `chunk-buffer` `chunk-cons` `chunk-first` `chunk-next` `chunk-rest` `chunked-seq?`
 - **Java streams and executors:** `stream-into!` `stream-reduce!` `stream-seq!` `stream-transduce!` `set-agent-send-executor!` `set-agent-send-off-executor!` `send-via`

@@ -55,6 +55,10 @@ pub mod transient;  // transient vectors, maps and sets
 pub mod array;  // Java-style arrays, primitive elements unboxed
 mod interfaces;  // Clojure's collection interfaces, as traits, and RT's operations on them
 pub mod deferred;  // delay, promise, future, volatile!
+pub mod string_methods;  // (.indexOf s "x"): String's methods on strings
+pub mod statics;  // Character/isDigit, Integer/parseInt, ...: java.lang statics
+pub mod math;  // Math and clojure.math: Java's Math functions
+pub mod system;  // System/getenv, System/getProperty, System/exit
 pub(crate) mod once;  // Run-once cached thunks (lazy seqs, delays)
 pub(crate) mod lazy_seq;  // Native lazy sequence realization cell (not public surface yet)
 pub(crate) mod seq_node;  // General immutable sequence step for lazy tails

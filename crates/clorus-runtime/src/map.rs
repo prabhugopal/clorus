@@ -511,6 +511,9 @@ pub struct TypeInfo {
     /// first argument (`IFn`'s `invoke`; retained), or null when instances
     /// are not callable.
     pub invoke: *mut Value,
+    /// The host classes and interfaces it was declared to extend or
+    /// implement (`(deftype T [] Sequential)`, `(proxy [Writer] [])`).
+    pub declared: Vec<&'static str>,
 }
 
 unsafe impl Send for TypeInfo {}

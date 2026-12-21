@@ -571,7 +571,7 @@ impl<'ctx> CodeGen<'ctx> {
         // Types: class, instance?
         ("__clorus_type_name", "clorus_type_name", 1),
         ("__clorus_instance_of", "clorus_instance_of", 2),
-        ("__clorus_define_type", "clorus_define_type", 6),
+        ("__clorus_define_type", "clorus_define_type", 7),
         ("__clorus_new_instance", "clorus_new_instance", 2),
         ("__clorus_field", "clorus_field", 2),
         // Atoms
@@ -581,6 +581,18 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_hash", "clorus_hash_value", 1),
         ("__clorus_nano_time", "clorus_nano_time", 0),
         ("__clorus_sleep", "clorus_sleep", 1),
+        ("__clorus_math1", "clorus_math1", 2),
+        ("__clorus_math2", "clorus_math2", 3),
+        ("__clorus_character", "clorus_character", 2),
+        ("__clorus_character_digit", "clorus_character_digit", 2),
+        ("__clorus_character_for_digit", "clorus_character_for_digit", 2),
+        ("__clorus_parse_integer", "clorus_parse_integer", 3),
+        ("__clorus_integer_string", "clorus_integer_string", 4),
+        ("__clorus_number_format", "clorus_number_format", 1),
+        ("__clorus_getenv", "clorus_getenv", 1),
+        ("__clorus_system_property", "clorus_system_property", 1),
+        ("__clorus_exit", "clorus_exit", 1),
+        ("__clorus_identity_hash_code", "clorus_identity_hash_code", 1),
         ("__clorus_current_time_millis", "clorus_current_time_millis", 0),
         ("__clorus_reset_meta", "clorus_reset_meta", 2),
         ("__clorus_var_q", "clorus_var_q", 1),
@@ -1299,7 +1311,9 @@ impl<'ctx> CodeGen<'ctx> {
         match symbol.split_once('/').filter(|(ns, name)| !ns.is_empty() && !name.is_empty()) {
             Some((alias, name)) => {
                 let namespace = self.namespace.aliases.get(alias).map_or(alias, String::as_str);
-                if self.globals.has_namespace(&Self::mangle_symbol(namespace, "")) {
+                if let Some(member) = clorus_syntax::protocols::static_member_named(symbol) {
+                    format!("No such static field or method: {member}")
+                } else if self.globals.has_namespace(&Self::mangle_symbol(namespace, "")) {
                     format!("No such var: {namespace}/{name}")
                 } else {
                     format!("No such namespace: {alias}")

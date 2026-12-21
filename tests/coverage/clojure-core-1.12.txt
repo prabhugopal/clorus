@@ -70,7 +70,7 @@ PrintWriter-on	excluded
 StackTraceElement->vec	excluded
 Throwable->map	core
 abs	core
-accessor	excluded
+accessor	core
 aclone	core
 add-classpath	excluded
 add-tap	core
@@ -142,7 +142,7 @@ byte-array	core
 bytes	core
 bytes?	core
 case	core
-cast	excluded
+cast	core
 cat	core
 char	core
 char-array	core
@@ -186,7 +186,7 @@ contains?	core
 count	core
 counted?	core
 create-ns	core
-create-struct	excluded
+create-struct	core
 cycle	core
 dec	core
 dec'	core
@@ -204,7 +204,7 @@ defn-	form
 defonce	form
 defprotocol	form
 defrecord	form
-defstruct	excluded
+defstruct	core
 deftype	form
 delay	core
 delay?	core
@@ -374,7 +374,7 @@ mapcat	core
 mapv	core
 max	core
 max-key	core
-memfn	excluded
+memfn	core
 memoize	core
 merge	core
 merge-with	core
@@ -459,7 +459,7 @@ println-str	core
 prn	core
 prn-str	core
 promise	core
-proxy	excluded
+proxy	form
 proxy-call-with-super	excluded
 proxy-mappings	excluded
 proxy-name	excluded
@@ -584,8 +584,8 @@ stream-reduce!	excluded
 stream-seq!	excluded
 stream-transduce!	excluded
 string?	core
-struct	excluded
-struct-map	excluded
+struct	core
+struct-map	core
 subs	core
 subseq	core
 subvec	core

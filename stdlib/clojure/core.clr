@@ -2932,7 +2932,7 @@
   (__clorus_new_instance
    (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :hierarchy :state] nil
                          (fn [mf & args] (__clorus-multi-invoke mf args))
-                         nil)
+                         nil nil)
    {:name mm-name
     :dispatch-fn dispatch-fn
     :default default
@@ -4313,28 +4313,34 @@
   []
   nil)
 
-(defn __clorus-sleep
+(defn __clorus-static-Thread-sleep
   "(Thread/sleep ms): this thread waits ms milliseconds."
   [ms]
   (__clorus_sleep ms))
 
-(defn __clorus-nano-time
+(defn __clorus-static-System-nanoTime
   "(System/nanoTime): a nanosecond clock, for measuring elapsed time."
   []
   (__clorus_nano_time))
 
-(defn __clorus-current-time-millis
+(defn __clorus-static-System-currentTimeMillis
   "(System/currentTimeMillis): milliseconds since the Unix epoch."
   []
   (__clorus_current_time_millis))
 
 (deftype HostObject [])
 
-(defn __clorus-new-object
+(defn __clorus-new-Object
   "(Object.): a value with an identity of its own and nothing else, as a
   lock for locking."
   []
   (HostObject.))
+
+(defn __clorus-new-StringWriter
+  "(StringWriter.): a writer collecting what is written to it; str of it is
+  the text."
+  []
+  (__clorus_string_writer))
 
 (defmacro locking
   "Runs body holding the monitor of x, which one thread at a time may hold
@@ -5315,3 +5321,187 @@
        (if (< ~idx l#)
          (recur (unchecked-inc ~idx) ~expr)
          ~ret))))
+
+;; Static methods of java.lang classes that Clojure code calls, as Java's:
+;; the parser reads `Math/floor` as `clojure.core/__clorus-static-Math-floor`
+;; (see clorus_syntax::protocols::host_static_method), a function here, so
+;; it can be called or passed as a value (Clojure 1.12's method values).
+
+(defn __clorus-static-Math-abs [a] (abs a))
+(defn __clorus-static-Math-max [a b] (max a b))
+(defn __clorus-static-Math-min [a b] (min a b))
+(defn __clorus-static-Math-floor [a] (__clorus_math1 :floor a))
+(defn __clorus-static-Math-ceil [a] (__clorus_math1 :ceil a))
+(defn __clorus-static-Math-rint [a] (__clorus_math1 :rint a))
+(defn __clorus-static-Math-round [a] (__clorus_math1 :round a))
+(defn __clorus-static-Math-sqrt [a] (__clorus_math1 :sqrt a))
+(defn __clorus-static-Math-cbrt [a] (__clorus_math1 :cbrt a))
+(defn __clorus-static-Math-exp [a] (__clorus_math1 :exp a))
+(defn __clorus-static-Math-expm1 [a] (__clorus_math1 :expm1 a))
+(defn __clorus-static-Math-log [a] (__clorus_math1 :log a))
+(defn __clorus-static-Math-log10 [a] (__clorus_math1 :log10 a))
+(defn __clorus-static-Math-log1p [a] (__clorus_math1 :log1p a))
+(defn __clorus-static-Math-sin [a] (__clorus_math1 :sin a))
+(defn __clorus-static-Math-cos [a] (__clorus_math1 :cos a))
+(defn __clorus-static-Math-tan [a] (__clorus_math1 :tan a))
+(defn __clorus-static-Math-asin [a] (__clorus_math1 :asin a))
+(defn __clorus-static-Math-acos [a] (__clorus_math1 :acos a))
+(defn __clorus-static-Math-atan [a] (__clorus_math1 :atan a))
+(defn __clorus-static-Math-sinh [a] (__clorus_math1 :sinh a))
+(defn __clorus-static-Math-cosh [a] (__clorus_math1 :cosh a))
+(defn __clorus-static-Math-tanh [a] (__clorus_math1 :tanh a))
+(defn __clorus-static-Math-signum [a] (__clorus_math1 :signum a))
+(defn __clorus-static-Math-ulp [a] (__clorus_math1 :ulp a))
+(defn __clorus-static-Math-toRadians [a] (__clorus_math1 :to-radians a))
+(defn __clorus-static-Math-toDegrees [a] (__clorus_math1 :to-degrees a))
+(defn __clorus-static-Math-nextUp [a] (__clorus_math1 :next-up a))
+(defn __clorus-static-Math-nextDown [a] (__clorus_math1 :next-down a))
+(defn __clorus-static-Math-getExponent [a] (__clorus_math1 :get-exponent a))
+(defn __clorus-static-Math-pow [a b] (__clorus_math2 :pow a b))
+(defn __clorus-static-Math-atan2 [y x] (__clorus_math2 :atan2 y x))
+(defn __clorus-static-Math-hypot [x y] (__clorus_math2 :hypot x y))
+(defn __clorus-static-Math-copySign [m s] (__clorus_math2 :copy-sign m s))
+(defn __clorus-static-Math-nextAfter [a b] (__clorus_math2 :next-after a b))
+(defn __clorus-static-Math-IEEEremainder [a b] (__clorus_math2 :IEEE-remainder a b))
+(defn __clorus-static-Math-scalb [d n] (__clorus_math2 :scalb d n))
+(defn __clorus-static-Math-random [] (rand))
+(defn __clorus-static-Math-floorDiv [x y]
+  (let [x (long x) y (long y) q (quot x y)]
+    (if (and (not (zero? (rem x y))) (neg? (bit-xor x y))) (dec q) q)))
+(defn __clorus-static-Math-floorMod [x y]
+  (- (long x) (* (__clorus-static-Math-floorDiv x y) (long y))))
+(defn __clorus-static-Math-addExact [x y] (+ (long x) (long y)))
+(defn __clorus-static-Math-subtractExact [x y] (- (long x) (long y)))
+(defn __clorus-static-Math-multiplyExact [x y] (* (long x) (long y)))
+(defn __clorus-static-Math-negateExact [a] (- (long a)))
+(defn __clorus-static-Math-incrementExact [a] (inc (long a)))
+(defn __clorus-static-Math-decrementExact [a] (dec (long a)))
+
+(defn __clorus-static-Character-isDigit [c] (__clorus_character :isDigit c))
+(defn __clorus-static-Character-isLetter [c] (__clorus_character :isLetter c))
+(defn __clorus-static-Character-isAlphabetic [c] (__clorus_character :isAlphabetic c))
+(defn __clorus-static-Character-isLetterOrDigit [c] (__clorus_character :isLetterOrDigit c))
+(defn __clorus-static-Character-isWhitespace [c] (__clorus_character :isWhitespace c))
+(defn __clorus-static-Character-isSpaceChar [c] (__clorus_character :isSpaceChar c))
+(defn __clorus-static-Character-isUpperCase [c] (__clorus_character :isUpperCase c))
+(defn __clorus-static-Character-isLowerCase [c] (__clorus_character :isLowerCase c))
+(defn __clorus-static-Character-isISOControl [c] (__clorus_character :isISOControl c))
+(defn __clorus-static-Character-toUpperCase [c] (__clorus_character :toUpperCase c))
+(defn __clorus-static-Character-toLowerCase [c] (__clorus_character :toLowerCase c))
+(defn __clorus-static-Character-toString [c] (__clorus_character :toString c))
+(defn __clorus-static-Character-valueOf [c] (__clorus_character :valueOf c))
+(defn __clorus-static-Character-getNumericValue [c] (__clorus_character :getNumericValue c))
+(defn __clorus-static-Character-digit [c radix] (__clorus_character_digit c radix))
+(defn __clorus-static-Character-forDigit [d radix] (__clorus_character_for_digit d radix))
+
+(defn __clorus-static-Integer-parseInt
+  ([s] (__clorus_parse_integer s 10 32))
+  ([s radix] (__clorus_parse_integer s radix 32)))
+(defn __clorus-static-Integer-valueOf
+  ([x] (if (string? x) (__clorus_parse_integer x 10 32) (int x)))
+  ([s radix] (__clorus_parse_integer s radix 32)))
+(defn __clorus-static-Integer-toString
+  ([n] (__clorus_integer_string n 10 32 true))
+  ([n radix] (__clorus_integer_string n radix 32 true)))
+(defn __clorus-static-Integer-toBinaryString [n] (__clorus_integer_string n 2 32 false))
+(defn __clorus-static-Integer-toOctalString [n] (__clorus_integer_string n 8 32 false))
+(defn __clorus-static-Integer-toHexString [n] (__clorus_integer_string n 16 32 false))
+(defn __clorus-static-Long-parseLong
+  ([s] (__clorus_parse_integer s 10 64))
+  ([s radix] (__clorus_parse_integer s radix 64)))
+(defn __clorus-static-Long-valueOf
+  ([x] (if (string? x) (__clorus_parse_integer x 10 64) (long x)))
+  ([s radix] (__clorus_parse_integer s radix 64)))
+(defn __clorus-static-Long-toString
+  ([n] (__clorus_integer_string n 10 64 true))
+  ([n radix] (__clorus_integer_string n radix 64 true)))
+(defn __clorus-static-Long-toBinaryString [n] (__clorus_integer_string n 2 64 false))
+(defn __clorus-static-Long-toOctalString [n] (__clorus_integer_string n 8 64 false))
+(defn __clorus-static-Long-toHexString [n] (__clorus_integer_string n 16 64 false))
+(defn __clorus-static-Double-parseDouble [s]
+  (or (parse-double s)
+      (throw (__clorus_number_format (str "can't read " (pr-str s) " as a double")))))
+(defn __clorus-static-Double-valueOf [x] (if (string? x) (__clorus-static-Double-parseDouble x) (double x)))
+(defn __clorus-static-Double-isNaN [d] (NaN? d))
+(defn __clorus-static-Double-isInfinite [d] (infinite? d))
+(defn __clorus-static-Double-isFinite [d] (not (or (NaN? d) (infinite? d))))
+(defn __clorus-static-Double-toString [d] (str (double d)))
+(defn __clorus-static-Boolean-parseBoolean [s] (and (string? s) (= "true" (.toLowerCase s))))
+(defn __clorus-static-Boolean-valueOf [x] (if (string? x) (__clorus-static-Boolean-parseBoolean x) (boolean x)))
+(defn __clorus-static-String-valueOf [x] (if (nil? x) "null" (str x)))
+(defn __clorus-static-String-join [sep coll] (apply str (interpose sep coll)))
+(defn __clorus-static-String-format [fmt & args] (apply format fmt (if (and (= 1 (count args)) (.isArray (class (first args)))) (seq (first args)) args)))
+(defn __clorus-static-System-lineSeparator [] "\n")
+(defn __clorus-static-System-getenv
+  ([] (__clorus_getenv nil))
+  ([name] (__clorus_getenv name)))
+(defn __clorus-static-System-getProperty
+  ([key] (__clorus_system_property key))
+  ([key default] (or (__clorus_system_property key) default)))
+(defn __clorus-static-System-exit [status] (__clorus_exit status))
+(defn __clorus-static-System-identityHashCode [x] (__clorus_identity_hash_code x))
+
+;; Structmaps, as Clojure's: a basis is a sequence of keys, and a struct
+;; map a map holding those keys first, in order (superseded by records).
+
+(def __clorus-struct-def
+  (__clorus_define_type :type "clojure.lang.PersistentStructMap$Def" [:keys] nil nil nil nil))
+
+(defn create-struct
+  "Returns a structure basis object."
+  [& keys]
+  (__clorus_new_instance __clorus-struct-def {:keys (vec keys)}))
+
+(defmacro defstruct
+  "Same as (def name (create-struct keys...))"
+  [name & keys]
+  `(def ~name (create-struct ~@keys)))
+
+(defn struct-map
+  "Returns a new structmap instance with the keys of the
+  structure-basis. keyvals may contain all, some or none of the basis
+  keys - where values are not supplied they will default to nil.
+  keyvals can also contain keys not in the basis."
+  [s & inits]
+  (let [base (reduce (fn [m k] (assoc m k nil)) (array-map) (.-keys s))]
+    (reduce (fn [m [k v]] (assoc m k v)) base (partition 2 inits))))
+
+(defn struct
+  "Returns a new structmap instance with the keys of the
+  structure-basis. vals must be supplied for basis keys in order -
+  where values are not supplied they will default to nil."
+  [s & vals]
+  (let [ks (.-keys s)]
+    (when (> (count vals) (count ks))
+      (throw (__clorus_error :illegal-argument "Too many arguments to struct constructor")))
+    (reduce (fn [m [k v]] (assoc m k v))
+            (reduce (fn [m k] (assoc m k nil)) (array-map) ks)
+            (map vector ks (concat vals (repeat nil))))))
+
+(defn accessor
+  "Returns a fn that, given an instance of a structmap with the basis,
+  returns the value at the key.  The key must be in the basis. The
+  returned function should be (slightly) more efficient than using
+  get, but such use of accessors should be limited to known
+  performance-critical areas."
+  [s key]
+  (when-not (some #{key} (.-keys s))
+    (throw (__clorus_error :illegal-argument "Not a key of struct")))
+  (fn [m] (get m key)))
+
+(defmacro memfn
+  "Expands into code that creates a fn that expects to be passed an
+  object and any args and calls the named instance method on the
+  object passing the args. Use when you want to treat a Java method as
+  a first-class fn. name may be type-hinted with the method receiver's
+  type in order to avoid reflective calls."
+  [name & args]
+  (let [t (gensym "target")]
+    `(fn [~t ~@args] (. ~t (~name ~@args)))))
+
+(defn cast
+  "Throws a ClassCastException if x is not a c, else returns x."
+  [c x]
+  (if (or (nil? x) (instance? c x))
+    x
+    (__clorus_cast_error x (str c))))

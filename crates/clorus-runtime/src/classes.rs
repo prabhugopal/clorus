@@ -42,6 +42,35 @@ unsafe fn class_named(c: *mut Value) -> Option<(Vec<&'static str>, Vec<&'static 
     defined.get(name).map(|d| (d.bases.clone(), d.ancestors.clone()))
 }
 
+/// `(.name c args…)` on the class the symbol `c` names, as Java's
+/// Class methods: its name (Clorus's: `Long`, `user.Point`, `long/1`),
+/// whether it is an array or interface class, and whether a value is an
+/// instance of it. None when `c` names no class, or for other methods.
+pub(crate) unsafe fn method(c: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
+    if c.is_null() || (*c).tag() != ValueTag::Symbol {
+        return None;
+    }
+    let class = (*c).as_string();
+    let is_array = class.rsplit_once('/').is_some_and(|(_, dims)| !dims.is_empty() && dims.bytes().all(|b| b.is_ascii_digit()));
+    if !is_array {
+        class_named(c)?;
+    }
+    let simple = class.rsplit('.').next().unwrap_or(class);
+    Some(match (name, args) {
+        ("getName" | "getCanonicalName" | "getTypeName", []) => Value::string(class),
+        ("getSimpleName", []) => Value::string(simple),
+        ("isArray", []) => Value::boolean(is_array),
+        ("isInterface", []) => Value::boolean(classes::find(class).is_some_and(|c| c.interface)),
+        ("isInstance", [x]) => {
+            let name = Value::string(class);
+            let result = crate::protocols::clorus_instance_of(name, *x);
+            clorus_release(name);
+            result
+        }
+        _ => return None,
+    })
+}
+
 /// Symbols of `names`, conj'd onto `coll` (taken).
 fn conj_symbols(mut coll: *mut Value, names: &[&str], conj: extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
     for name in names {

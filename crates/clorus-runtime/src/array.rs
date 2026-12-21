@@ -247,8 +247,8 @@ impl Array {
         }
     }
 
-    /// The class as Clojure 1.12 names it: the element class and the
-    /// dimensions, `long/1`, `java.lang.String/1`, `long/2`.
+    /// The class as Clojure 1.12 names it, with Clorus's class names: the
+    /// element class and the dimensions, `long/1`, `String/1`, `long/2`.
     pub(crate) fn class_symbol(&self) -> &'static str {
         let name = self.class_name();
         let element = name.trim_start_matches('[');
@@ -266,6 +266,7 @@ impl Array {
                 _ => "double",
             },
         };
+        let element = clorus_syntax::classes::find(element).map_or(element, |class| class.name);
         crate::protocols::interned(format!("{element}/{dimensions}"))
     }
 
@@ -455,6 +456,11 @@ pub(crate) unsafe fn array_of<'a>(val: *mut Value) -> Option<&'a Array> {
 
 pub(crate) unsafe fn release_array_value(val: *mut Value) {
     drop(Box::from_raw((*val).as_ptr() as *mut Array));
+}
+
+/// A char array of `chars`, as String's toCharArray.
+pub(crate) fn char_array(chars: Vec<char>) -> *mut Value {
+    new_value(Array::with(Elements::Char(chars.into()), None))
 }
 
 /// An array of `values` (owned), of objects of `element_class`.

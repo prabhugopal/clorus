@@ -26,7 +26,7 @@ pub fn canonical_namespace(name: &str) -> String {
 /// `clojure.lang.IFn`, are unchanged.
 pub fn canonical_symbol(symbol: &str) -> String {
     if let Some(core) = crate::protocols::host_static_method(symbol) {
-        return core.to_string();
+        return core;
     }
     match symbol.split_once('/') {
         Some((ns, name)) if !ns.is_empty() && !name.is_empty() => {

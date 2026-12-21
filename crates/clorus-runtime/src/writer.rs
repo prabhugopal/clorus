@@ -119,39 +119,61 @@ fn core_var(cache: &OnceLock<usize>, name: &str) -> Option<*mut crate::var::Var>
     (!var.is_null()).then(|| *cache.get_or_init(|| var as usize) as *mut crate::var::Var)
 }
 
-/// The writer `*out*` (or `*err*`) is on this thread; stdout (stderr)
-/// until core defines it.
-fn current(cache: &OnceLock<usize>, name: &str, default: &'static Writer, f: impl FnOnce(&Writer)) {
+/// Do `f` to the writer `*out*` (or `*err*`) is on this thread (stdout,
+/// stderr until core defines it). When it is bound to a writer of the
+/// program's own instead, a type or proxy with `write` and `flush`
+/// methods (as Clojure's are Java Writers), call its `method` with
+/// `text`. Nil, or the exception the method threw.
+fn current(
+    cache: &OnceLock<usize>,
+    name: &str,
+    default: &'static Writer,
+    f: impl FnOnce(&Writer),
+    method: &str,
+    text: Option<&str>,
+) -> *mut Value {
     if let Some(var) = core_var(cache, name) {
         let value = crate::var::clorus_var_get(var);
         if let Some(writer) = unsafe { writer_of(value) } {
             f(writer);
             crate::value::clorus_release(value);
-            return;
+            return Value::nil();
+        }
+        if unsafe { crate::protocols::type_info(value) }.is_some() {
+            let args: Vec<*mut Value> = text.map(Value::string).into_iter().collect();
+            let result = unsafe { crate::method::call(value, method, &args) };
+            args.into_iter().for_each(|arg| crate::value::clorus_release(arg));
+            crate::value::clorus_release(value);
+            if crate::value::clorus_is_exception(result) {
+                return result;
+            }
+            crate::value::clorus_release(result);
+            return Value::nil();
         }
         if !value.is_null() {
             crate::value::clorus_release(value);
         }
     }
-    f(default)
+    f(default);
+    Value::nil()
 }
 
 static OUT: OnceLock<usize> = OnceLock::new();
 static ERR: OnceLock<usize> = OnceLock::new();
 
-/// Write `text` to `*out*`.
-pub(crate) fn write_out(text: &str) {
-    current(&OUT, "*out*", &Writer::Stdout, |w| w.write(text));
+/// Write `text` to `*out*`: nil, or the exception its writer threw.
+pub(crate) fn write_out(text: &str) -> *mut Value {
+    current(&OUT, "*out*", &Writer::Stdout, |w| w.write(text), "write", Some(text))
 }
 
-/// Write `text` to `*err*`.
-pub(crate) fn write_err(text: &str) {
-    current(&ERR, "*err*", &Writer::Stderr, |w| w.write(text));
+/// Write `text` to `*err*`: nil, or the exception its writer threw.
+pub(crate) fn write_err(text: &str) -> *mut Value {
+    current(&ERR, "*err*", &Writer::Stderr, |w| w.write(text), "write", Some(text))
 }
 
-/// Flush `*out*`.
-pub(crate) fn flush_out() {
-    current(&OUT, "*out*", &Writer::Stdout, Writer::flush);
+/// Flush `*out*`: nil, or the exception its writer threw.
+pub(crate) fn flush_out() -> *mut Value {
+    current(&OUT, "*out*", &Writer::Stdout, Writer::flush, "flush", None)
 }
 
 /// A writer to stdout.

@@ -23,7 +23,8 @@ pub extern "C" fn clorus_method_call(target: *mut Value, name: *mut Value, args:
     }
 }
 
-unsafe fn call(target: *mut Value, name: &str, args: &[*mut Value]) -> *mut Value {
+/// `(.name target args…)`, the arguments borrowed; the result owned.
+pub(crate) unsafe fn call(target: *mut Value, name: &str, args: &[*mut Value]) -> *mut Value {
     if target.is_null() || (*target).tag() == ValueTag::Nil {
         return error::raise(Kind::Nil, &format!("can't call .{name} on nil"));
     }
@@ -102,6 +103,17 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
                 return Some(Value::nil());
             }
             _ => {}
+        }
+    }
+    if (*target).tag() == ValueTag::Symbol {
+        if let Some(result) = crate::classes::method(target, name, args) {
+            return Some(result);
+        }
+    }
+    if (*target).tag() == ValueTag::String {
+        let text = (*target).as_string().to_string();
+        if let Some(result) = crate::string_methods::call(&text, name, args) {
+            return Some(result);
         }
     }
     if error::is_exception_payload(target) {

@@ -411,6 +411,11 @@ impl TypeInfo {
     unsafe fn interfaces(&self) -> Vec<&'static str> {
         let mut out: Vec<&'static str> =
             HOST_METHODS.iter().filter(|(_, key)| self.implements(key)).map(|(name, _)| *name).collect();
+        for class in &self.declared {
+            if !out.contains(class) {
+                out.push(class);
+            }
+        }
         if out.contains(&"Indexed") && !out.contains(&"Counted") {
             out.push("Counted");
         }
@@ -677,6 +682,7 @@ pub extern "C" fn clorus_define_type(
     methods: *mut Value,
     invoke: *mut Value,
     field_types: *mut Value,
+    declared: *mut Value,
 ) -> *mut Value {
     unsafe {
         let kind_name = (!kind.is_null() && (*kind).tag() == ValueTag::Keyword).then(|| (*kind).as_keyword());
@@ -719,7 +725,19 @@ pub extern "C" fn clorus_define_type(
             });
         }
         types.resize(field_names.len(), FieldType::Object);
+        // The host classes among the names it was declared with (the others
+        // are protocols).
+        let mut classes = Vec::new();
+        for name in items_of(declared) {
+            if let Some(class) = string_of(name).and_then(clorus_syntax::classes::find) {
+                if !classes.contains(&class.name) {
+                    classes.push(class.name);
+                }
+            }
+            clorus_release(name);
+        }
         let info = TypeInfo {
+            declared: classes,
             name: name.to_string(),
             kind,
             fields: field_names,

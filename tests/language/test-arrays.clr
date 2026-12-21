@@ -55,7 +55,7 @@
    ["to-array string" #(vec (to-array "ab"))] ["to-array map" #(vec (to-array {:a 1}))] ["to-array set" #(vec (to-array #{1}))]
    ["ints" #(vec (ints (int-array 1)))] ["booleans" #(vec (booleans (boolean-array 1)))]
    ["longs of doubles" #(longs (double-array 1))] ["doubles of vector" #(doubles [1])]
-   ["class long array" #(class (long-array 1))] ["class string array" #(class (into-array ["a"]))]
+   ["class long array" #(class (long-array 1))] ["class string array" #(= String/1 (class (into-array ["a"])))]
    ["class 2d" #(class (make-array Long/TYPE 2 2))] ["make-array String" #(vec (make-array String 2))]
    ["seq object array" #(seq (object-array [nil 1]))] ["reduce init" #(reduce + 10 (int-array [1 2]))]
    ["into vector" #(into [] (double-array [1 2]))] ["seqable?" #(seqable? (long-array 1))] ["ifn?" #(ifn? (long-array 1))]
@@ -158,7 +158,7 @@
    "longs of doubles" "ERR :cast"
    "doubles of vector" "ERR :cast"
    "class long array" "long/1"
-   "class string array" "java.lang.String/1"
+   "class string array" "true"
    "class 2d" "long/2"
    "make-array String" "[nil nil]"
    "seq object array" "(nil 1)"

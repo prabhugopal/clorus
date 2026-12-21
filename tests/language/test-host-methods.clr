@@ -1,0 +1,140 @@
+;; The host methods Clojure code calls, as Clojure 1.12 has them: String's
+;; methods on strings, the statics of Character, Integer, Long, Double,
+;; Boolean, String and Math, clojure.math, Class's methods, structmaps,
+;; StringWriter, proxy (with *out* bound to one), and declared interfaces
+;; counting for instance?. Every expected value is Clojure's; the file
+;; runs unchanged on Clojure.
+(ns tests.language.test-host-methods
+  (:require [clojure.math :as m]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defmacro throws-kind [label expr class]
+  `(assert-eq ~label (try ~expr :no-throw (catch ~class _# :thrown)) :thrown))
+
+(defstruct point :x :y)
+
+(defn -main [& _]
+  ;; String methods.
+  (assert-eq "length" (.length "héllo") 5)
+  (assert-eq "charAt" (.charAt "abc" 1) \b)
+  (throws-kind "charAt out of bounds" (.charAt "abc" 5) IndexOutOfBoundsException)
+  (assert-eq "indexOf" [(.indexOf "banana" "an") (.indexOf "banana" (int \n)) (.indexOf "banana" "an" 2) (.indexOf "banana" "x")]
+             [1 2 3 -1])
+  (assert-eq "lastIndexOf" [(.lastIndexOf "banana" "an") (.lastIndexOf "banana" (int \a))] [3 5])
+  (assert-eq "substring" [(.substring "hello" 2) (.substring "hello" 1 3)] ["llo" "el"])
+  (throws-kind "substring out of bounds" (.substring "hello" 3 9) IndexOutOfBoundsException)
+  (assert-eq "case" [(.toUpperCase "abC") (.toLowerCase "AbC")] ["ABC" "abc"])
+  (assert-eq "trim strip" [(.trim "  a b  ") (.strip " x ")] ["a b" "x"])
+  (assert-eq "starts ends" [(.startsWith "hello" "he") (.startsWith "hello" "ll" 2) (.endsWith "hello" "lo")] [true true true])
+  (assert-eq "contains empty blank" [(.contains "hello" "ell") (.isEmpty "") (.isBlank "  ")] [true true true])
+  (assert-eq "replace" [(.replace "a.b.c" \. \-) (.replace "a.b.c" "." "--")] ["a-b-c" "a--b--c"])
+  (assert-eq "replaceAll" [(.replaceAll "a1b22c" "[0-9]+" "#") (.replaceFirst "a1b22c" "[0-9]+" "#")] ["a#b#c" "a#b22c"])
+  (assert-eq "replaceAll groups" (.replaceAll "ab-cd" "(\\w)(\\w)" "$2$1") "ba-dc")
+  (assert-eq "split" (vec (.split "a,b,,c,," ",")) ["a" "b" "" "c"])
+  (assert-eq "split -1" (vec (.split "a,b,,c,," "," -1)) ["a" "b" "" "c" "" ""])
+  (assert-eq "split ws" (vec (.split " a  b " "\\s+")) ["" "a" "b"])
+  (assert-eq "matches" [(.matches "abc123" "[a-z]+[0-9]+") (.matches "abc123" "[a-z]+")] [true false])
+  (assert-eq "compare" [(.equalsIgnoreCase "AbC" "abc") (.compareTo "apple" "banana")] [true -1])
+  (assert-eq "concat repeat" [(.concat "ab" "cd") (.repeat "ab" 3)] ["abcd" "ababab"])
+  (assert-eq "hashCode" (.hashCode "abc") 96354)
+  (assert-eq "toCharArray" (vec (.toCharArray "ab")) [\a \b])
+  (assert-eq "codePointAt intern" [(.codePointAt "abc" 1) (.intern "x")] [98 "x"])
+
+  ;; String, Character, Integer, Long, Double and Boolean statics.
+  (assert-eq "String statics" [(String/valueOf 42) (String/format "%d-%s" (to-array [1 "a"])) (String/join "," ["a" "b"])]
+             ["42" "1-a" "a,b"])
+  (assert-eq "Character predicates"
+             [(Character/isDigit \5) (Character/isLetter \x) (Character/isWhitespace \tab)
+              (Character/isUpperCase \A) (Character/isLowerCase \A) (Character/isLetterOrDigit \_)]
+             [true true true true false false])
+  (assert-eq "Character conversions"
+             [(Character/toUpperCase \a) (Character/toLowerCase \A) (Character/digit \f 16)
+              (Character/toString \a) (Character/forDigit 11 16)]
+             [\A \a 15 "a" \b])
+  (assert-eq "parse" [(Integer/parseInt "42") (Integer/parseInt "ff" 16) (Integer/valueOf "7")
+                      (Long/parseLong "-9") (Long/valueOf 3) (Double/parseDouble "2.5")]
+             [42 255 7 -9 3 2.5])
+  (throws-kind "parseInt bad" (Integer/parseInt "x") NumberFormatException)
+  (throws-kind "parseInt too big" (Integer/parseInt "3000000000") NumberFormatException)
+  (assert-eq "to strings" [(Integer/toString 255 16) (Long/toString 42) (Integer/toBinaryString 10)
+                           (Long/toHexString 255) (Integer/toOctalString 8) (Integer/toHexString -1)]
+             ["ff" "42" "1010" "ff" "10" "ffffffff"])
+  (assert-eq "Boolean Double" [(Boolean/parseBoolean "TRUE") (Double/isNaN ##NaN) (Double/isInfinite ##Inf)]
+             [true true true])
+
+  ;; Math statics.
+  (assert-eq "Math" [(Math/abs -3) (Math/abs -2.5) (Math/floor 2.7) (Math/ceil 2.1) (Math/sqrt 16)
+                     (Math/pow 2 10) (Math/round 2.5) (Math/round -2.5) (Math/max 3 7) (Math/min 1.5 0.5)]
+             [3 2.5 2.0 3.0 4.0 1024.0 3 -2 7 0.5])
+  (assert-eq "Math more" [(Math/sin 0) (Math/log Math/E) (Math/log10 1000) (Math/exp 0) (Math/signum -4.0)
+                          (Math/atan2 1 1) (Math/hypot 3 4) (Math/floorDiv -7 2) (Math/floorMod -7 2)
+                          (Math/toRadians 180) (Math/cbrt 27)]
+             [0.0 1.0 3.0 1.0 -1.0 0.7853981633974483 5.0 -4 1 3.141592653589793 3.0])
+  (assert-eq "Math/random" (< 0 (Math/random) 1) true)
+  (assert-eq "Math value" (map #(Math/abs %) [-1 2]) [1 2])
+
+  ;; clojure.math.
+  (assert-eq "m rounding" [(m/floor 2.7) (m/ceil -2.1) (m/round 2.5) (m/rint 2.5) (m/round 1e20)]
+             [2.0 -2.0 3 2.0 9223372036854775807])
+  (assert-eq "m powers" [(m/pow 2 0.5) (m/sqrt 2) (m/cbrt 8) (m/exp 1) (m/log 10) (m/log10 100) (m/log1p 0) (m/expm1 0)]
+             [1.4142135623730951 1.4142135623730951 2.0 2.718281828459045 2.302585092994046 2.0 0.0 0.0])
+  (assert-eq "m trig" [(m/sin m/PI) (m/cos 0) (m/tan 0) (m/asin 1) (m/acos 1) (m/atan 1) (m/atan2 1 2)
+                       (m/sinh 0) (m/cosh 0) (m/tanh 0) (m/hypot 3 4) (m/to-radians 90) (m/to-degrees m/PI)]
+             [1.2246467991473532E-16 1.0 0.0 1.5707963267948966 0.0 0.7853981633974483 0.4636476090008061
+              0.0 1.0 0.0 5.0 1.5707963267948966 180.0])
+  (assert-eq "m floating" [(m/signum -0.0) (m/copy-sign 2.0 -1.0) (m/ulp 1.0) (m/IEEE-remainder 10 3)
+                           (m/get-exponent 8.0) (m/next-up 1.0) (m/next-down 1.0) (m/next-after 1.0 2.0) (m/scalb 1.0 3)]
+             [-0.0 -2.0 2.220446049250313E-16 1.0 3 1.0000000000000002 0.9999999999999999 1.0000000000000002 8.0])
+  (assert-eq "m exact" [(m/floor-div -7 2) (m/floor-mod -7 2) (m/multiply-exact 3 4) (m/subtract-exact 3 4)
+                        (m/negate-exact 5) (m/increment-exact 1) (m/decrement-exact 1)]
+             [-4 1 12 -1 -5 2 0])
+  (throws-kind "m add-exact overflow" (m/add-exact Long/MAX_VALUE 1) ArithmeticException)
+  (throws-kind "m pow string" (m/pow "2" 2) ClassCastException)
+  (assert-eq "m constants" [m/E m/PI (< 0 (m/random) 1)] [2.718281828459045 3.141592653589793 true])
+  (assert-eq "m sqrt negative" (Double/isNaN (m/sqrt -1)) true)
+  (assert-eq "m no abs" (resolve 'clojure.math/abs) nil)
+
+  ;; Class methods. A class's name is Clorus's own (Long, not java.lang.Long).
+  (assert-eq "getSimpleName" (.getSimpleName (class "s")) "String")
+  (assert-eq "isArray" [(.isArray (class (long-array 1))) (.isArray (class [1]))] [true false])
+  (assert-eq "isInstance" [(.isInstance Number 1) (.isInstance String 1)] [true false])
+
+  ;; Structmaps.
+  (assert-eq "struct" (struct point 1 2) {:x 1 :y 2})
+  (assert-eq "struct-map" (struct-map point :y 5 :z 6) {:x nil :y 5 :z 6})
+  (assert-eq "struct partial" (struct point 1) {:x 1 :y nil})
+  (assert-eq "struct order" (keys (struct-map point :z 1 :y 2)) [:x :y :z])
+  (assert-eq "accessor" ((accessor point :y) (struct point 1 2)) 2)
+  (assert-eq "create-struct" (struct (create-struct :a :b) 1 2) {:a 1 :b 2})
+  (assert-eq "struct dissoc" (dissoc (struct point 1 2) :z) {:x 1 :y 2})
+
+  ;; StringWriter, and *out* bound to a writer of the program's own.
+  (assert-eq "StringWriter" (let [w (java.io.StringWriter.)] (.write w "hi") (.append w \!) (str w)) "hi!")
+  (assert-eq "proxy writer"
+             (let [b (atom [])]
+               (binding [*out* (proxy [java.io.Writer] []
+                                 (write ([x] (swap! b conj (if (integer? x) (str (char x)) (str x))))
+                                        ([c o l] nil))
+                                 (flush [])
+                                 (close []))]
+                 (print "a" 1)
+                 (pr :k))
+               (apply str @b))
+             "a 1:k")
+  (assert-eq "proxy instance?" (instance? java.io.Writer (proxy [java.io.Writer] [] (write [x]) (flush []) (close [])))
+             true)
+  (assert-eq "proxy IDeref" (let [p (proxy [clojure.lang.IDeref] [] (deref [] 42))] [@p (instance? clojure.lang.IDeref p)])
+             [42 true])
+  (assert-eq "proxy this" (.startsWith (str (proxy [Object] [] (toString [] (str "me:" (some? this))))) "me:true") true)
+  (assert-eq "proxy toString" (str (proxy [Object] [] (toString [] "custom"))) "custom")
+  (assert-eq "deftype toString" (str (reify Object (toString [_] "mine"))) "mine")
+  (assert-eq "reify marker" (instance? clojure.lang.Sequential (reify clojure.lang.Sequential)) true)
+  ;; memfn and cast.
+  (assert-eq "memfn" (map (memfn toUpperCase) ["a" "b"]) ["A" "B"])
+  (assert-eq "memfn args" ((memfn substring s e) "hello" 1 3) "el")
+  (assert-eq "cast" [(cast Number 1) (cast String nil)] [1 nil])
+  (throws-kind "cast bad" (cast String 1) ClassCastException)
+  (println "PASS host methods"))

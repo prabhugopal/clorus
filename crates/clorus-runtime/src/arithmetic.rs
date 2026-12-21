@@ -28,7 +28,7 @@ use num_traits::{Signed, ToPrimitive, Zero};
 
 /// A number read out of a Value, in one of Clojure's kinds.
 #[derive(Clone)]
-enum Num {
+pub(crate) enum Num {
     Long(i64),
     Big(BigInt),
     Ratio(BigRational),
@@ -46,7 +46,7 @@ impl Num {
         }
     }
 
-    fn as_f64(&self) -> f64 {
+    pub(crate) fn as_f64(&self) -> f64 {
         match self {
             Num::Long(n) => *n as f64,
             Num::Big(n) => n.to_f64().unwrap_or(f64::NAN),
@@ -87,7 +87,7 @@ fn not_a_number(val: *mut Value) -> *mut Value {
     crate::protocols::cast_error(val, "java.lang.Number")
 }
 
-unsafe fn num(val: *mut Value) -> Result<Num, *mut Value> {
+pub(crate) unsafe fn num(val: *mut Value) -> Result<Num, *mut Value> {
     if val.is_null() {
         return Err(not_a_number(val));
     }
