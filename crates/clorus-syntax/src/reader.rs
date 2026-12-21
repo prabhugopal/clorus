@@ -24,6 +24,8 @@ pub enum Form {
     Bool(bool),
     Long(i64),
     Double(f64),
+    /// A BigInt or ratio, as its canonical printed text (`12N`, `1/2`).
+    BigNum(String),
     String(String),
     Char(char),
     /// `#"..."`, a regex pattern.
@@ -460,6 +462,7 @@ impl<'r> Reader<'r> {
             Token::Bool(b, _) => Form::Bool(b),
             Token::Long(n, _) => Form::Long(n),
             Token::Double(d, _) => Form::Double(d),
+            Token::BigNum(text, _) => Form::BigNum(text),
             Token::String(s, _) => Form::String(s),
             Token::Char(c, _) => Form::Char(c),
             Token::Regex(s, _) => Form::Regex(s),
@@ -666,6 +669,7 @@ impl<'r> Reader<'r> {
             | Form::Bool(_)
             | Form::Long(_)
             | Form::Double(_)
+            | Form::BigNum(_)
             | Form::String(_)
             | Form::Char(_)
             | Form::Regex(_)
@@ -800,6 +804,7 @@ impl Form {
             Form::Bool(b) => out.push(Token::Bool(*b, s)),
             Form::Long(n) => out.push(Token::Long(*n, s)),
             Form::Double(d) => out.push(Token::Double(*d, s)),
+            Form::BigNum(text) => out.push(Token::BigNum(text.clone(), s)),
             Form::String(v) => out.push(Token::String(v.clone(), s)),
             Form::Char(c) => out.push(Token::Char(*c, s)),
             Form::Regex(v) => out.push(Token::Regex(v.clone(), s)),
@@ -961,6 +966,7 @@ impl std::fmt::Display for Form {
             Form::Bool(b) => write!(f, "{b}"),
             Form::Long(n) => write!(f, "{n}"),
             Form::Double(d) => write!(f, "{d:?}"),
+            Form::BigNum(text) => write!(f, "{text}"),
             Form::String(s) => write!(f, "{s:?}"),
             Form::Char(c) => write!(f, "\\{c}"),
             Form::Regex(s) => write!(f, "#\"{s}\""),

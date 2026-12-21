@@ -277,6 +277,7 @@ impl<'ctx> CodeGen<'ctx> {
             // Compile-time-only / no embedded runtime expressions: nothing to capture.
             Expr::Long(_)
             | Expr::Double(_)
+            | Expr::BigNum(_)
             | Expr::String(_)
             | Expr::Regex(_)
             | Expr::Tagged { .. }

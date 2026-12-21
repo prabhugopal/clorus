@@ -1032,11 +1032,12 @@
 (defn neg? [x]
   (< x 0))
 
-;; even? - Check if number is even
+;; even? and odd? - As Clojure: only of an integer.
 (defn even? [x]
-  (= (mod x 2) 0))
+  (if (or (__clorus_instance_of "Long" x) (__clorus_instance_of "BigInt" x))
+    (zero? (mod x 2))
+    (throw (__clorus_error :illegal-argument (str "Argument must be an integer: " x)))))
 
-;; odd? - Check if number is odd
 (defn odd? [x]
   (not (even? x)))
 
@@ -3608,9 +3609,72 @@
   (__clorus_instance_of "Long" x))
 
 (defn integer?
-  "Whether x is an integer."
+  "Whether x is an integer: a long or a BigInt."
   [x]
-  (__clorus_instance_of "Long" x))
+  (or (__clorus_instance_of "Long" x) (__clorus_instance_of "BigInt" x)))
+
+(defn ratio?
+  "Whether x is a ratio."
+  [x]
+  (__clorus_instance_of "Ratio" x))
+
+(defn rational?
+  "Whether x is a rational number: an integer or a ratio."
+  [x]
+  (or (integer? x) (ratio? x)))
+
+(defn numerator
+  "The numerator of the ratio r: a long when it fits, else a BigInt."
+  [r]
+  (__clorus_numerator r))
+
+(defn denominator
+  "The denominator of the ratio r: a long when it fits, else a BigInt."
+  [r]
+  (__clorus_denominator r))
+
+(defn bigint
+  "x as a BigInt: a number truncated toward zero, or a string read as a
+  decimal integer."
+  [x]
+  (__clorus_bigint x))
+
+(defn rationalize
+  "x as an exact number: a double as the ratio of its decimal (0.1 is
+  1/10); an integer or ratio as it is."
+  [x]
+  (__clorus_rationalize x))
+
+(defn +'
+  "The sum of the numbers; (+') is 0. Long overflow gives a BigInt."
+  ([] 0)
+  ([x] (num x))
+  ([x y] (__clorus_add_promoting x y))
+  ([x y & more] (reduce +' (+' x y) more)))
+
+(defn -'
+  "x negated, or the numbers subtracted from the first in turn. Long
+  overflow gives a BigInt."
+  ([x] (__clorus_sub_promoting 0 x))
+  ([x y] (__clorus_sub_promoting x y))
+  ([x y & more] (reduce -' (-' x y) more)))
+
+(defn *'
+  "The product of the numbers; (*') is 1. Long overflow gives a BigInt."
+  ([] 1)
+  ([x] (num x))
+  ([x y] (__clorus_mul_promoting x y))
+  ([x y & more] (reduce *' (*' x y) more)))
+
+(defn inc'
+  "x plus one. Long overflow gives a BigInt."
+  [x]
+  (__clorus_add_promoting x 1))
+
+(defn dec'
+  "x minus one. Long overflow gives a BigInt."
+  [x]
+  (__clorus_sub_promoting x 1))
 
 (defn double?
   "Whether x is a double."

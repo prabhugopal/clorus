@@ -42,6 +42,8 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Nil => "nil",
         ValueTag::Long => "long",
         ValueTag::Double => "double",
+        ValueTag::BigInt => "BigInt",
+        ValueTag::Ratio => "ratio",
         ValueTag::Bool => "boolean",
         ValueTag::String => "string",
         ValueTag::Char => "char",
@@ -193,6 +195,10 @@ pub enum ValueTag {
     Inst = 32,
     /// A reader: stdin, or a string reader (see crate::input).
     Reader = 33,
+    /// An integer of any size, Clojure's BigInt (see crate::bignum).
+    BigInt = 34,
+    /// An exact fraction, Clojure's Ratio (see crate::bignum).
+    Ratio = 35,
 }
 
 /// Header for all heap-allocated values
@@ -953,6 +959,12 @@ pub extern "C" fn clorus_value_as_number(val: *mut Value) -> f64 {
         match (*val).header.tag() {
             ValueTag::Long => (*val).as_long() as f64,
             ValueTag::Double => (*val).as_double(),
+            ValueTag::BigInt | ValueTag::Ratio => {
+                let d = crate::arithmetic::clorus_to_double(val);
+                let out = (*d).as_double();
+                clorus_release(d);
+                out
+            }
             _ => 0.0,
         }
     }
@@ -1253,6 +1265,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             drop(Box::from_raw((*val).as_ptr() as *mut u128));
             drop(Box::from_raw(val));
         }
+        ValueTag::BigInt | ValueTag::Ratio => {
+            crate::bignum::release(val);
+            drop(Box::from_raw(val));
+        }
         ValueTag::Reader => {
             crate::input::release_reader_value(val);
             drop(Box::from_raw(val));
@@ -1323,7 +1339,7 @@ pub extern "C" fn clorus_is_double(val: *mut Value) -> bool {
     }
 }
 
-/// Check if value is a number (Long or Double)
+/// Check if value is a number (a long, double, BigInt or ratio)
 #[no_mangle]
 pub extern "C" fn clorus_is_number(val: *mut Value) -> bool {
     if val.is_null() {
@@ -1331,7 +1347,7 @@ pub extern "C" fn clorus_is_number(val: *mut Value) -> bool {
     }
     unsafe {
         let tag = (*val).header().tag();
-        tag == ValueTag::Long || tag == ValueTag::Double
+        matches!(tag, ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio)
     }
 }
 
@@ -1598,6 +1614,10 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
                 _ if is_sequential_tag(left_tag) && is_sequential_tag(right_tag) => {
                     return sequential_equals(left, right);
                 }
+                // As Clojure, a long and a BigInt are one kind of number.
+                (ValueTag::Long, ValueTag::BigInt) | (ValueTag::BigInt, ValueTag::Long) => {
+                    return crate::bignum::integers_equal(left, right);
+                }
                 _ => return false,
             }
         }
@@ -1635,6 +1655,9 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             }
 
             ValueTag::Char => (*left).as_char() == (*right).as_char(),
+
+            ValueTag::BigInt => crate::bignum::as_bigint(left) == crate::bignum::as_bigint(right),
+            ValueTag::Ratio => crate::bignum::as_ratio(left) == crate::bignum::as_ratio(right),
 
             ValueTag::Symbol => {
                 let left_sym = (*left).as_symbol();

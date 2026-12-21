@@ -26,6 +26,7 @@ pub mod io;
 mod rc_debug;  // Reference-count debugging, only with the `debug-rc` feature
 pub mod var;  // Var support for dynamic bindings
 pub mod arithmetic;  // Type-aware arithmetic operations
+pub mod bignum; // BigInt and Ratio
 pub mod protocols;  // Protocol dispatch for deftype/defrecord
 pub mod hash;  // Structural hashing helpers
 pub mod net;  // TCP socket primitives

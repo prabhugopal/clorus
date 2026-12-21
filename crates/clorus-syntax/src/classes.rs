@@ -50,6 +50,8 @@ pub static CLASSES: &[Class] = &[
     class(LANG, "Long", &["Number", "Comparable"]),
     class(LANG, "Integer", &["Number", "Comparable"]),
     class(LANG, "Double", &["Number", "Comparable"]),
+    class(CLJ, "BigInt", &["Number"]),
+    class(CLJ, "Ratio", &["Number", "Comparable"]),
     class(LANG, "Boolean", &["Comparable"]),
     class(LANG, "String", &["CharSequence", "Comparable"]),
     class(LANG, "Character", &["Comparable"]),

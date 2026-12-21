@@ -141,6 +141,7 @@ pub fn hasheq(val: *mut Value) -> i32 {
                 }
             }
             ValueTag::Long => hash_long((*val).as_long()),
+            ValueTag::BigInt | ValueTag::Ratio => crate::bignum::hasheq(val),
             // `Double.hashCode`; -0.0 hashes as 0.0, to which it is equal.
             ValueTag::Double => {
                 let d = (*val).as_double();
@@ -226,6 +227,7 @@ unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32> {
             }
         }
         ValueTag::Long => folded((*val).as_long() as u64),
+        ValueTag::BigInt | ValueTag::Ratio => crate::bignum::java_hash(val),
         ValueTag::Double => {
             let d = (*val).as_double();
             folded(if d.is_nan() { 0x7ff8_0000_0000_0000 } else { d.to_bits() })

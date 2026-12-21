@@ -1,12 +1,19 @@
-//! Numbers, as Clojure: longs and doubles.
+//! Numbers, as Clojure's: longs, doubles, BigInts and ratios.
 //!
-//! - Long op Long stays Long; any Double makes the result Double.
+//! - An operation works in the widest kind of its operands, ranked as
+//!   Clojure's `Numbers.ops`: long < BigInt < ratio < double. So long op
+//!   long stays a long, a BigInt makes the result a BigInt (`(+ 1N 2)` is
+//!   `3N`), a ratio a ratio (a whole one a BigInt), a double a double.
 //! - Long `+ - *` (and `inc`, `dec`, negation) throw "long overflow"
-//!   instead of wrapping, as Clojure's default (checked) arithmetic does.
-//! - Comparisons are exact between longs and otherwise compare as doubles,
-//!   so NaN compares false with everything.
-//! - Anything that is not a number raises (nil included), and integer
+//!   instead of wrapping, as Clojure's default (checked) arithmetic does;
+//!   the promoting forms (`+'` and the rest) give a BigInt instead.
+//! - `/` of longs that do not divide evenly is a ratio (`(/ 1 3)`).
+//! - Comparisons are exact except against a double, where both compare as
+//!   doubles, so NaN compares false with everything.
+//! - Anything that is not a number raises (nil included), and exact
 //!   division by zero raises; nothing here prints and returns nil.
+//!
+//! Longs and doubles take a fast path that reads no BigInt or ratio.
 //!
 //! Ownership: every binary function borrows its arguments and returns an
 //! owned value (a number, a boolean or an exception). The variadic forms
@@ -15,25 +22,61 @@
 
 use crate::error::{raise, Kind};
 use crate::value::{Value, ValueTag};
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::{Signed, ToPrimitive, Zero};
 
-/// A number read out of a Value.
-#[derive(Clone, Copy)]
+/// A number read out of a Value, in one of Clojure's kinds.
+#[derive(Clone)]
 enum Num {
     Long(i64),
+    Big(BigInt),
+    Ratio(BigRational),
     Double(f64),
 }
 
 impl Num {
-    fn as_f64(self) -> f64 {
+    /// Clojure's ranking of kinds: an operation works in the widest.
+    fn rank(&self) -> u8 {
         match self {
-            Num::Long(n) => n as f64,
-            Num::Double(d) => d,
+            Num::Long(_) => 0,
+            Num::Big(_) => 1,
+            Num::Ratio(_) => 2,
+            Num::Double(_) => 3,
+        }
+    }
+
+    fn as_f64(&self) -> f64 {
+        match self {
+            Num::Long(n) => *n as f64,
+            Num::Big(n) => n.to_f64().unwrap_or(f64::NAN),
+            Num::Ratio(r) => r.to_f64().unwrap_or(f64::NAN),
+            Num::Double(d) => *d,
+        }
+    }
+
+    /// As a BigInt (the number is a long or a BigInt).
+    fn as_big(&self) -> BigInt {
+        match self {
+            Num::Long(n) => BigInt::from(*n),
+            Num::Big(n) => n.clone(),
+            _ => unreachable!("only integers widen to a BigInt"),
+        }
+    }
+
+    /// As a ratio (the number is a long, BigInt or ratio).
+    fn as_ratio(&self) -> BigRational {
+        match self {
+            Num::Ratio(r) => r.clone(),
+            integer => BigRational::from_integer(integer.as_big()),
         }
     }
 
     fn boxed(self) -> *mut Value {
         match self {
             Num::Long(n) => Value::long(n),
+            Num::Big(n) => crate::bignum::bigint(n),
+            Num::Ratio(r) => crate::bignum::rational(r),
             Num::Double(d) => Value::double(d),
         }
     }
@@ -51,12 +94,18 @@ unsafe fn num(val: *mut Value) -> Result<Num, *mut Value> {
     match (*val).tag() {
         ValueTag::Long => Ok(Num::Long((*val).as_long())),
         ValueTag::Double => Ok(Num::Double((*val).as_double())),
+        ValueTag::BigInt => Ok(Num::Big(crate::bignum::as_bigint(val).clone())),
+        ValueTag::Ratio => Ok(Num::Ratio(crate::bignum::as_ratio(val).clone())),
         _ => Err(not_a_number(val)),
     }
 }
 
 fn overflow() -> *mut Value {
     raise(Kind::Arithmetic, "long overflow")
+}
+
+fn divide_by_zero() -> *mut Value {
+    raise(Kind::Arithmetic, "Divide by zero")
 }
 
 /// The exception primitive long arithmetic in compiled code raises when it
@@ -66,147 +115,233 @@ pub extern "C" fn clorus_long_overflow() -> *mut Value {
     overflow()
 }
 
-/// Apply a binary operation: `on_longs` when both are longs (None means
-/// overflow), `on_doubles` otherwise.
-unsafe fn binary(
-    a: *mut Value,
-    b: *mut Value,
-    on_longs: impl Fn(i64, i64) -> Result<Num, *mut Value>,
-    on_doubles: impl Fn(f64, f64) -> Result<Num, *mut Value>,
-) -> *mut Value {
-    let (x, y) = match (num(a), num(b)) {
-        (Ok(x), Ok(y)) => (x, y),
-        (Err(e), _) | (_, Err(e)) => return e,
-    };
-    let result = match (x, y) {
-        (Num::Long(x), Num::Long(y)) => on_longs(x, y),
-        _ => on_doubles(x.as_f64(), y.as_f64()),
-    };
-    match result {
+type Raises<T> = Result<T, *mut Value>;
+
+/// A binary operation in each kind of number: its operands are first
+/// widened to the wider of their two kinds.
+struct Ops {
+    long: fn(i64, i64) -> Raises<Num>,
+    big: fn(&BigInt, &BigInt) -> Raises<Num>,
+    ratio: fn(&BigRational, &BigRational) -> Raises<Num>,
+    double: fn(f64, f64) -> Raises<Num>,
+}
+
+/// `ops` applied to `a` and `b`, borrowed.
+unsafe fn binary(a: *mut Value, b: *mut Value, ops: &Ops) -> *mut Value {
+    match apply(a, b, ops) {
         Ok(n) => n.boxed(),
         Err(e) => e,
     }
 }
 
-fn checked(n: Option<i64>) -> Result<Num, *mut Value> {
+unsafe fn apply(a: *mut Value, b: *mut Value, ops: &Ops) -> Raises<Num> {
+    // Longs and doubles, the common case, read nothing else.
+    if !a.is_null() && !b.is_null() {
+        match ((*a).tag(), (*b).tag()) {
+            (ValueTag::Long, ValueTag::Long) => return (ops.long)((*a).as_long(), (*b).as_long()),
+            (ValueTag::Double, ValueTag::Double) => return (ops.double)((*a).as_double(), (*b).as_double()),
+            (ValueTag::Long, ValueTag::Double) => return (ops.double)((*a).as_long() as f64, (*b).as_double()),
+            (ValueTag::Double, ValueTag::Long) => return (ops.double)((*a).as_double(), (*b).as_long() as f64),
+            _ => {}
+        }
+    }
+    let (x, y) = (num(a)?, num(b)?);
+    match x.rank().max(y.rank()) {
+        0 => match (x, y) {
+            (Num::Long(x), Num::Long(y)) => (ops.long)(x, y),
+            _ => unreachable!("rank 0 is two longs"),
+        },
+        1 => (ops.big)(&x.as_big(), &y.as_big()),
+        2 => (ops.ratio)(&x.as_ratio(), &y.as_ratio()),
+        _ => (ops.double)(x.as_f64(), y.as_f64()),
+    }
+}
+
+fn checked(n: Option<i64>) -> Raises<Num> {
     n.map(Num::Long).ok_or_else(overflow)
+}
+
+/// A long result, or the exact one as a BigInt when it overflows: the
+/// promoting operators' (`+'`) long arithmetic.
+fn promoted(n: Option<i64>, exact: impl FnOnce() -> BigInt) -> Raises<Num> {
+    Ok(n.map_or_else(|| Num::Big(exact()), Num::Long))
+}
+
+fn big(n: BigInt) -> Raises<Num> {
+    Ok(Num::Big(n))
+}
+
+fn ratio(r: BigRational) -> Raises<Num> {
+    Ok(Num::Ratio(r))
+}
+
+fn double(d: f64) -> Raises<Num> {
+    Ok(Num::Double(d))
 }
 
 // ============================================================================
 // Arithmetic
 // ============================================================================
 
+const ADD: Ops = Ops {
+    long: |x, y| checked(x.checked_add(y)),
+    big: |x, y| big(x + y),
+    ratio: |x, y| ratio(x + y),
+    double: |x, y| double(x + y),
+};
+
+const SUB: Ops = Ops {
+    long: |x, y| checked(x.checked_sub(y)),
+    big: |x, y| big(x - y),
+    ratio: |x, y| ratio(x - y),
+    double: |x, y| double(x - y),
+};
+
+const MUL: Ops = Ops {
+    long: |x, y| checked(x.checked_mul(y)),
+    big: |x, y| big(x * y),
+    ratio: |x, y| ratio(x * y),
+    double: |x, y| double(x * y),
+};
+
 #[no_mangle]
 pub extern "C" fn clorus_add(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe { binary(a, b, |x, y| checked(x.checked_add(y)), |x, y| Ok(Num::Double(x + y))) }
+    unsafe { binary(a, b, &ADD) }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_sub(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe { binary(a, b, |x, y| checked(x.checked_sub(y)), |x, y| Ok(Num::Double(x - y))) }
+    unsafe { binary(a, b, &SUB) }
 }
 
 #[no_mangle]
 pub extern "C" fn clorus_mul(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe { binary(a, b, |x, y| checked(x.checked_mul(y)), |x, y| Ok(Num::Double(x * y))) }
+    unsafe { binary(a, b, &MUL) }
 }
 
-/// `/`. Long by long is exact when it divides evenly; otherwise the
-/// quotient is a double (Clojure gives a ratio; Clorus has no ratios yet,
-/// see docs/CORE_COVERAGE.md). Long division by zero raises; double
-/// division follows IEEE (`(/ 1.0 0)` is ##Inf).
+/// `+'`: as `+`, but long overflow gives a BigInt.
+#[no_mangle]
+pub extern "C" fn clorus_add_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
+    const OPS: Ops = Ops { long: |x, y| promoted(x.checked_add(y), || BigInt::from(x) + y), ..ADD };
+    unsafe { binary(a, b, &OPS) }
+}
+
+/// `-'`: as `-`, but long overflow gives a BigInt.
+#[no_mangle]
+pub extern "C" fn clorus_sub_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
+    const OPS: Ops = Ops { long: |x, y| promoted(x.checked_sub(y), || BigInt::from(x) - y), ..SUB };
+    unsafe { binary(a, b, &OPS) }
+}
+
+/// `*'`: as `*`, but long overflow gives a BigInt.
+#[no_mangle]
+pub extern "C" fn clorus_mul_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
+    const OPS: Ops = Ops { long: |x, y| promoted(x.checked_mul(y), || BigInt::from(x) * y), ..MUL };
+    unsafe { binary(a, b, &OPS) }
+}
+
+/// `/`. Exact for longs, BigInts and ratios: a whole quotient of longs is
+/// a long, any other whole quotient a BigInt, and a fraction a ratio. Exact
+/// division by zero raises; double division follows IEEE (`(/ 1.0 0)` is
+/// ##Inf).
 #[no_mangle]
 pub extern "C" fn clorus_div(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe {
-        binary(
-            a,
-            b,
-            |x, y| {
-                if y == 0 {
-                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
-                }
-                match x.checked_rem(y) {
-                    Some(0) => checked(x.checked_div(y)),
-                    Some(_) => Ok(Num::Double(x as f64 / y as f64)),
-                    None => Err(overflow()),
-                }
-            },
-            |x, y| Ok(Num::Double(x / y)),
-        )
-    }
+    const OPS: Ops = Ops {
+        long: |x, y| match (y, x.checked_rem(y)) {
+            (0, _) => Err(divide_by_zero()),
+            (_, Some(0)) => promoted(x.checked_div(y), || BigInt::from(x) / y),
+            _ => ratio(BigRational::new(x.into(), y.into())),
+        },
+        big: |x, y| match y.is_zero() {
+            true => Err(divide_by_zero()),
+            false => ratio(BigRational::new(x.clone(), y.clone())),
+        },
+        ratio: |x, y| match y.is_zero() {
+            true => Err(divide_by_zero()),
+            false => ratio(x / y),
+        },
+        double: |x, y| double(x / y),
+    };
+    unsafe { binary(a, b, &OPS) }
 }
 
-/// `quot`: the quotient rounded toward zero.
+/// `quot`: the quotient rounded toward zero. A ratio's quotient is a
+/// BigInt, as Clojure's.
 #[no_mangle]
 pub extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe {
-        binary(
-            a,
-            b,
-            |x, y| {
-                if y == 0 {
-                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
-                }
-                checked(x.checked_div(y))
-            },
-            |x, y| {
-                if y == 0.0 {
-                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
-                }
-                Ok(Num::Double((x / y).trunc()))
-            },
-        )
-    }
+    const OPS: Ops = Ops {
+        long: |x, y| match y {
+            0 => Err(divide_by_zero()),
+            _ => checked(x.checked_div(y)),
+        },
+        big: |x, y| match y.is_zero() {
+            true => Err(divide_by_zero()),
+            false => big(x / y),
+        },
+        ratio: |x, y| match y.is_zero() {
+            true => Err(divide_by_zero()),
+            false => big((x / y).trunc().to_integer()),
+        },
+        double: |x, y| match y == 0.0 {
+            true => Err(divide_by_zero()),
+            false => double((x / y).trunc()),
+        },
+    };
+    unsafe { binary(a, b, &OPS) }
 }
 
 /// `rem`: the remainder of `quot`; its sign follows the dividend.
 #[no_mangle]
 pub extern "C" fn clorus_rem(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe {
-        binary(
-            a,
-            b,
-            |x, y| {
-                if y == 0 {
-                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
-                }
-                // i64::MIN rem -1 is 0, not an overflow.
-                Ok(Num::Long(x.wrapping_rem(y)))
-            },
-            |x, y| {
-                if y == 0.0 {
-                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
-                }
-                Ok(Num::Double(x % y))
-            },
-        )
-    }
+    unsafe { binary(a, b, &REM) }
 }
+
+const REM: Ops = Ops {
+    long: |x, y| match y {
+        0 => Err(divide_by_zero()),
+        // i64::MIN rem -1 is 0, not an overflow.
+        _ => Ok(Num::Long(x.wrapping_rem(y))),
+    },
+    big: |x, y| match y.is_zero() {
+        true => Err(divide_by_zero()),
+        false => big(x % y),
+    },
+    ratio: |x, y| match y.is_zero() {
+        true => Err(divide_by_zero()),
+        false => ratio(x - (x / y).trunc() * y),
+    },
+    double: |x, y| match y == 0.0 {
+        true => Err(divide_by_zero()),
+        false => double(x % y),
+    },
+};
 
 /// `mod`: floored remainder; its sign follows the divisor
 /// (`(mod -7 3)` is 2, `(mod 7 -3)` is -2).
 #[no_mangle]
 pub extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe {
-        binary(
-            a,
-            b,
-            |x, y| {
-                if y == 0 {
-                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
-                }
-                let r = x.wrapping_rem(y);
-                Ok(Num::Long(if r != 0 && (r < 0) != (y < 0) { r + y } else { r }))
-            },
-            |x, y| {
-                if y == 0.0 {
-                    return Err(raise(Kind::Arithmetic, "Divide by zero"));
-                }
-                let r = x % y;
-                Ok(Num::Double(if r != 0.0 && (r < 0.0) != (y < 0.0) { r + y } else { r }))
-            },
-        )
-    }
+    const OPS: Ops = Ops {
+        long: |x, y| {
+            let r = (REM.long)(x, y)?;
+            match r {
+                Num::Long(r) if r != 0 && (r < 0) != (y < 0) => Ok(Num::Long(r + y)),
+                r => Ok(r),
+            }
+        },
+        big: |x, y| {
+            let Num::Big(r) = (REM.big)(x, y)? else { unreachable!() };
+            big(if !r.is_zero() && r.is_negative() != y.is_negative() { r + y } else { r })
+        },
+        ratio: |x, y| {
+            let Num::Ratio(r) = (REM.ratio)(x, y)? else { unreachable!() };
+            ratio(if !r.is_zero() && r.is_negative() != y.is_negative() { r + y } else { r })
+        },
+        double: |x, y| {
+            let Num::Double(r) = (REM.double)(x, y)? else { unreachable!() };
+            double(if r != 0.0 && (r < 0.0) != (y < 0.0) { r + y } else { r })
+        },
+    };
+    unsafe { binary(a, b, &OPS) }
 }
 
 /// `abs`. As Clojure, the absolute value of the smallest long is itself.
@@ -215,6 +350,8 @@ pub extern "C" fn clorus_abs(a: *mut Value) -> *mut Value {
     unsafe {
         match num(a) {
             Ok(Num::Long(n)) => Value::long(n.wrapping_abs()),
+            Ok(Num::Big(n)) => crate::bignum::bigint(n.abs()),
+            Ok(Num::Ratio(r)) => crate::bignum::rational(r.abs()),
             Ok(Num::Double(d)) => Value::double(d.abs()),
             Err(e) => e,
         }
@@ -225,12 +362,21 @@ pub extern "C" fn clorus_abs(a: *mut Value) -> *mut Value {
 // Comparison
 // ============================================================================
 
-/// Compare two numbers: exactly when both are longs, as doubles otherwise.
-/// `None` when unordered (a NaN is involved).
-unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<Option<std::cmp::Ordering>, *mut Value> {
-    match (num(a)?, num(b)?) {
-        (Num::Long(x), Num::Long(y)) => Ok(Some(x.cmp(&y))),
-        (x, y) => Ok(x.as_f64().partial_cmp(&y.as_f64())),
+/// Compare two numbers: exactly, unless either is a double, when both
+/// compare as doubles. `None` when unordered (a NaN is involved).
+pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Raises<Option<std::cmp::Ordering>> {
+    const OPS: Ops = Ops {
+        long: |x, y| Ok(Num::Long(x.cmp(&y) as i64)),
+        big: |x, y| Ok(Num::Long(x.cmp(y) as i64)),
+        ratio: |x, y| Ok(Num::Long(x.cmp(y) as i64)),
+        // NaN is unordered: 2 stands for it.
+        double: |x, y| Ok(Num::Long(x.partial_cmp(&y).map_or(2, |o| o as i64))),
+    };
+    match apply(a, b, &OPS)? {
+        Num::Long(-1) => Ok(Some(std::cmp::Ordering::Less)),
+        Num::Long(0) => Ok(Some(std::cmp::Ordering::Equal)),
+        Num::Long(1) => Ok(Some(std::cmp::Ordering::Greater)),
+        _ => Ok(None),
     }
 }
 
@@ -323,10 +469,11 @@ unsafe fn fold(
 
 /// A number unchanged (but checked), as `(+ x)` and `(* x)`.
 unsafe fn checked_identity(x: *mut Value) -> *mut Value {
-    match num(x) {
-        Ok(n) => n.boxed(),
-        Err(e) => e,
+    if crate::value::clorus_is_number(x) {
+        crate::value::clorus_retain(x);
+        return x;
     }
+    not_a_number(x)
 }
 
 #[no_mangle]
@@ -607,10 +754,27 @@ mod tests {
 
 /// `val` as an integer of the type `type_name`, within [min, max]: a long as
 /// it is, a double truncated toward zero (NaN is 0, as Java casts it), a
-/// character as its code. Out of range is Clojure's error.
+/// BigInt as the long it holds, a ratio truncated toward zero, a character
+/// as its code. Out of range is Clojure's error.
 unsafe fn integral(val: *mut Value, type_name: &str, min: i64, max: i64) -> Result<i64, *mut Value> {
     let out_of_range = |shown: String| raise(Kind::IllegalArgument, &format!("Value out of range for {type_name}: {shown}"));
     let tag = if val.is_null() { ValueTag::Nil } else { (*val).tag() };
+    let whole = match tag {
+        ValueTag::BigInt => Some(crate::bignum::as_bigint(val).clone()),
+        ValueTag::Ratio => Some(crate::bignum::as_ratio(val).trunc().to_integer()),
+        _ => None,
+    };
+    if let Some(whole) = whole {
+        // Clojure casts a BigInt to a long first: beyond one, the error
+        // names long whatever the type.
+        let Some(n) = whole.to_i64() else {
+            return Err(raise(Kind::IllegalArgument, &format!("Value out of range for long: {whole}")));
+        };
+        let long = Value::long(n);
+        let result = integral(long, type_name, min, max);
+        crate::value::clorus_release(long);
+        return result;
+    }
     match tag {
         ValueTag::Long => {
             let n = (*val).as_long();
@@ -697,7 +861,8 @@ pub extern "C" fn clorus_to_double(x: *mut Value) -> *mut Value {
 }
 
 /// `(unchecked-long x)`: truncated, saturating at long's bounds, NaN as 0,
-/// as Java's cast. Borrows `x`.
+/// as Java's cast; a BigInt or ratio's low 64 bits, as Java's `longValue`.
+/// Borrows `x`.
 #[no_mangle]
 pub extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
     unsafe {
@@ -706,6 +871,8 @@ pub extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
             ValueTag::Long => Value::long((*x).as_long()),
             ValueTag::Double => Value::long((*x).as_double() as i64),
             ValueTag::Char => Value::long((*x).as_char() as i64),
+            ValueTag::BigInt => Value::long(crate::bignum::low_bits(crate::bignum::as_bigint(x))),
+            ValueTag::Ratio => Value::long(crate::bignum::low_bits(&crate::bignum::as_ratio(x).trunc().to_integer())),
             _ => not_a_number(x),
         }
     }
@@ -730,19 +897,22 @@ pub extern "C" fn clorus_unchecked_narrow(x: *mut Value, bits: *mut Value) -> *m
 /// `(unchecked-add a b)`: longs wrap instead of overflowing.
 #[no_mangle]
 pub extern "C" fn clorus_unchecked_add(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe { binary(a, b, |x, y| Ok(Num::Long(x.wrapping_add(y))), |x, y| Ok(Num::Double(x + y))) }
+    const OPS: Ops = Ops { long: |x, y| Ok(Num::Long(x.wrapping_add(y))), ..ADD };
+    unsafe { binary(a, b, &OPS) }
 }
 
 /// `(unchecked-subtract a b)`: longs wrap instead of overflowing.
 #[no_mangle]
 pub extern "C" fn clorus_unchecked_subtract(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe { binary(a, b, |x, y| Ok(Num::Long(x.wrapping_sub(y))), |x, y| Ok(Num::Double(x - y))) }
+    const OPS: Ops = Ops { long: |x, y| Ok(Num::Long(x.wrapping_sub(y))), ..SUB };
+    unsafe { binary(a, b, &OPS) }
 }
 
 /// `(unchecked-multiply a b)`: longs wrap instead of overflowing.
 #[no_mangle]
 pub extern "C" fn clorus_unchecked_multiply(a: *mut Value, b: *mut Value) -> *mut Value {
-    unsafe { binary(a, b, |x, y| Ok(Num::Long(x.wrapping_mul(y))), |x, y| Ok(Num::Double(x * y))) }
+    const OPS: Ops = Ops { long: |x, y| Ok(Num::Long(x.wrapping_mul(y))), ..MUL };
+    unsafe { binary(a, b, &OPS) }
 }
 
 /// 64 random bits, from a per-thread xorshift generator seeded from the

@@ -1,5 +1,9 @@
 /// Lexer/Tokenizer for Clojure-like syntax
 
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::{One, Signed, ToPrimitive, Zero};
+
 /// Source code span tracking line, column, and position
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Span {
@@ -53,6 +57,9 @@ pub enum Token {
     // Literals
     Long(i64, Span),
     Double(f64, Span),
+    /// A BigInt or ratio literal, as its canonical printed text (`12N`,
+    /// `1/2`).
+    BigNum(String, Span),
     String(String, Span),
     Char(char, Span),
     Regex(String, Span),      // #"pattern"
@@ -74,7 +81,7 @@ impl Token {
             | Token::ReaderCondSplice(s) | Token::VarQuote(s) | Token::Meta(s) | Token::Quote(s)
             | Token::SyntaxQuote(s) | Token::Unquote(s) | Token::UnquoteSplicing(s)
             | Token::Deref(s) | Token::Nil(s) | Token::Eof(s) => *s,
-            Token::Long(_, s) | Token::Double(_, s) | Token::String(_, s) | Token::Char(_, s)
+            Token::Long(_, s) | Token::Double(_, s) | Token::BigNum(_, s) | Token::String(_, s) | Token::Char(_, s)
             | Token::Regex(_, s) | Token::Symbol(_, s) | Token::Keyword(_, s) | Token::Bool(_, s)
             | Token::Tag(_, s) => *s,
         }
@@ -288,6 +295,7 @@ impl Lexer {
         Ok(match number(&text)? {
             Number::Long(n) => Token::Long(n, span),
             Number::Double(d) => Token::Double(d, span),
+            Number::Big(text) => Token::BigNum(text, span),
         })
     }
 
@@ -589,14 +597,17 @@ impl Lexer {
 pub enum Number {
     Long(i64),
     Double(f64),
+    /// A BigInt or a ratio, as its canonical printed text (`12N`, `1/2`).
+    Big(String),
 }
 
 /// The number the token `text` is, as Clojure's reader matches a number:
-/// decimal, `0x` hex, `0` octal and `NrDIGITS` radix integers, floats with
-/// an optional exponent, and ratios. A ratio that is a whole number reads
-/// as it, as Clojure normalizes it. What Clorus has no type for yet (an
-/// integer beyond a long or with `N`, a float with `M`, a fractional ratio)
-/// is an error, never a different number.
+/// decimal, `0x` hex, `0` octal and `NrDIGITS` radix integers, each with an
+/// optional `N`; floats with an optional exponent; and ratios. An integer
+/// with `N`, or beyond a long, is a BigInt; a ratio is reduced, and is a
+/// long when its parts are longs and it divides evenly (`4/2`), a BigInt
+/// when it is whole otherwise. A float with `M` (a BigDecimal) is an error,
+/// never a different number.
 pub fn number(text: &str) -> Result<Number, String> {
     let invalid = || format!("Invalid number: {text}");
     let (negative, body) = match text.as_bytes().first() {
@@ -605,55 +616,44 @@ pub fn number(text: &str) -> Result<Number, String> {
         _ => (false, text),
     };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let integer = |magnitude: i128| {
-        let value = if negative { -magnitude } else { magnitude };
-        i64::try_from(value)
-            .map(Number::Long)
-            .map_err(|_| format!("{text}: integers beyond a long (BigInt) are not supported yet"))
-    };
-    let radix = |digits: &str, radix: u32| {
-        if digits.is_empty() {
+    // The integer whose magnitude is `digits` in `radix`; a BigInt when
+    // `big` (an `N` literal) or when it does not fit a long.
+    let integer = |digits: &str, radix: u32, big: bool| {
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
             return Err(invalid());
         }
-        match i128::from_str_radix(digits, radix) {
-            Ok(magnitude) => integer(magnitude),
-            Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => integer(i128::MAX),
-            Err(_) => Err(invalid()),
-        }
+        let magnitude = BigInt::parse_bytes(digits.as_bytes(), radix).ok_or_else(invalid)?;
+        Ok(integral(if negative { -magnitude } else { magnitude }, big))
     };
-    if let Some(whole) = body.strip_suffix('N') {
-        return match radix(whole, 10) {
-            Ok(_) => Err(format!("{text}: BigInt literals are not supported yet")),
-            Err(e) => Err(e),
-        };
-    }
     if let Some((numerator, denominator)) = body.split_once('/') {
         if !digits(numerator) || !digits(denominator) {
             return Err(invalid());
         }
-        let (Ok(n), Ok(d)) = (numerator.parse::<i128>(), denominator.parse::<i128>()) else {
-            return integer(i128::MAX);
-        };
-        return match (d, n % d.max(1)) {
-            (0, _) => Err(format!("{text}: Divide by zero")),
-            (_, 0) => integer(n / d),
-            _ => Err(format!("{text}: ratios are not supported yet")),
-        };
+        let n = BigInt::parse_bytes(numerator.as_bytes(), 10).ok_or_else(invalid)?;
+        let d = BigInt::parse_bytes(denominator.as_bytes(), 10).ok_or_else(invalid)?;
+        return ratio(if negative { -n } else { n }, d).ok_or_else(|| format!("{text}: Divide by zero"));
     }
+    let (body, big) = match body.strip_suffix('N') {
+        Some(whole) => (whole, true),
+        None => (body, false),
+    };
     if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        return radix(hex, 16);
+        return integer(hex, 16, big);
     }
     if let Some((base, rest)) = body.split_once(['r', 'R']) {
         return match base.parse::<u32>() {
-            Ok(base_number @ 2..=36) if digits(base) && !base.starts_with('0') => radix(rest, base_number),
+            Ok(base_number @ 2..=36) if digits(base) && !base.starts_with('0') => integer(rest, base_number, big),
             _ => Err(invalid()),
         };
     }
     if digits(body) {
         if body.len() > 1 && body.starts_with('0') {
-            return radix(&body[1..], 8);
+            return integer(&body[1..], 8, big);
         }
-        return radix(body, 10);
+        return integer(body, 10, big);
+    }
+    if big {
+        return Err(invalid());
     }
     let float = body.strip_suffix('M').unwrap_or(body);
     let (mantissa, exponent) = match float.split_once(['e', 'E']) {
@@ -669,6 +669,32 @@ pub fn number(text: &str) -> Result<Number, String> {
         return Err(format!("{text}: BigDecimal literals are not supported yet"));
     }
     text.parse::<f64>().map(Number::Double).map_err(|_| invalid())
+}
+
+/// `n` as a number: a long when it fits and is not marked `big`, else a
+/// BigInt.
+fn integral(n: BigInt, big: bool) -> Number {
+    match n.to_i64() {
+        Some(long) if !big => Number::Long(long),
+        _ => Number::Big(format!("{n}N")),
+    }
+}
+
+/// `n/d` as Clojure's reader gives it (`Numbers.divide` of the parts):
+/// None when `d` is zero. Parts that are both longs divide as longs, so a
+/// whole quotient is a long; otherwise a whole quotient is a BigInt. A
+/// fraction is reduced, its sign on the numerator.
+fn ratio(n: BigInt, d: BigInt) -> Option<Number> {
+    if d.is_zero() {
+        return None;
+    }
+    let longs = n.to_i64().is_some() && d.to_i64().is_some();
+    let gcd = n.gcd(&d);
+    let (mut n, mut d) = (n / &gcd, d / &gcd);
+    if d.is_negative() {
+        (n, d) = (-n, -d);
+    }
+    Some(if d.is_one() { integral(n, !longs) } else { Number::Big(format!("{n}/{d}")) })
 }
 
 #[cfg(test)]
@@ -695,15 +721,37 @@ mod tests {
     }
 
     #[test]
+    fn reads_bigints_and_ratios_as_clojure_does() {
+        let big = |t: &str| Ok(Number::Big(t.to_string()));
+        assert_eq!(number("1N"), big("1N"));
+        assert_eq!(number("-0N"), big("0N"));
+        assert_eq!(number("0x10N"), big("16N"));
+        assert_eq!(number("2r101N"), big("5N"));
+        assert_eq!(number("017N"), big("15N"));
+        assert_eq!(number("9223372036854775808"), big("9223372036854775808N"));
+        assert_eq!(number("-9223372036854775809"), big("-9223372036854775809N"));
+        assert_eq!(number("0x10000000000000000"), big("18446744073709551616N"));
+        assert_eq!(number("1/2"), big("1/2"));
+        assert_eq!(number("-3/6"), big("-1/2"));
+        assert_eq!(number("+2/4"), big("1/2"));
+        assert_eq!(number("6/3"), Ok(Number::Long(2)));
+        assert_eq!(number("-0/5"), Ok(Number::Long(0)));
+        assert_eq!(number("99999999999999999998/2"), big("49999999999999999999N"));
+        assert_eq!(number("20000000000000000000/10000000000000000000"), big("2N"));
+        assert_eq!(number("3/99999999999999999999"), big("1/33333333333333333333"));
+        assert_eq!(number("007/2"), big("7/2"));
+    }
+
+    #[test]
     fn rejects_what_is_not_a_number_or_has_no_type_yet() {
         for invalid in ["1abc", "08", "0x", "1r5", "37r1", "1.2.3", "1e", "1/x"] {
             assert_eq!(number(invalid), Err(format!("Invalid number: {invalid}")), "{invalid}");
         }
-        assert!(number("1/2").unwrap_err().contains("ratios"));
         assert!(number("1/0").unwrap_err().contains("Divide by zero"));
-        assert!(number("1N").unwrap_err().contains("BigInt"));
-        assert!(number("9223372036854775808").unwrap_err().contains("BigInt"));
         assert!(number("1.5M").unwrap_err().contains("BigDecimal"));
+        for invalid in ["1.5N", "0x1G", "2r2", "1N/2"] {
+            assert_eq!(number(invalid), Err(format!("Invalid number: {invalid}")), "{invalid}");
+        }
     }
 
     #[test]

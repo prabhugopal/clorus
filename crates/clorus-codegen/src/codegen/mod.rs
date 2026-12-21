@@ -632,6 +632,13 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_is_class", "clorus_is_class", 1),
         ("__clorus_class_supers", "clorus_class_supers", 1),
         ("__clorus_class_bases", "clorus_class_bases", 1),
+        ("__clorus_bigint", "clorus_bigint", 1),
+        ("__clorus_rationalize", "clorus_rationalize", 1),
+        ("__clorus_numerator", "clorus_numerator", 1),
+        ("__clorus_denominator", "clorus_denominator", 1),
+        ("__clorus_add_promoting", "clorus_add_promoting", 2),
+        ("__clorus_sub_promoting", "clorus_sub_promoting", 2),
+        ("__clorus_mul_promoting", "clorus_mul_promoting", 2),
         ("__clorus_protocol_extenders", "clorus_protocol_extenders", 1),
         ("__clorus_is_exception_payload", "clorus_is_exception_payload", 1),
         ("__clorus_ex_info", "clorus_ex_info", 3),
@@ -2156,6 +2163,23 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             Expr::Char(ch) => self.box_char(*ch),
+
+            // A BigInt or ratio: made from its canonical text.
+            Expr::BigNum(text) => {
+                let c_str = self.builder.build_global_string_ptr(text, "bignum").unwrap();
+                let literal = self
+                    .module
+                    .get_function("clorus_number_literal")
+                    .ok_or("clorus_number_literal not declared")?;
+                Ok(self
+                    .builder
+                    .build_call(literal, &[c_str.as_pointer_value().into()], "bignum")
+                    .unwrap()
+                    .try_as_basic_value()
+                    .left()
+                    .ok_or("clorus_number_literal returns no value")?
+                    .into_pointer_value())
+            }
 
             Expr::Keyword(k) => {
                 // Keywords use interning for fast equality

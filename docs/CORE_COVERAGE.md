@@ -1,15 +1,16 @@
 # clojure.core coverage
 
-Measured on 2026-12-13 by compiling a call to each of the 679 public vars of
-Clojure 1.12's `clojure.core` with the Clorus compiler (both engines share
-the front end). A name counts as present when the compiler resolves it.
-Counts updated as vars are implemented.
+Measured by `scripts/core-coverage.sh`: every public var of Clojure 1.12's
+`clojure.core` is listed in `tests/coverage/clojure-core-1.12.txt` as a var
+Clorus defines, a form its compiler handles, or excluded (JVM-only), and
+the script resolves each var in a Clorus program. Run it to update the
+counts below.
 
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 586 |
-| Missing, to implement | 19 |
+| Present in Clorus | 592 |
+| Missing, to implement | 13 |
 | Missing, JVM-only (excluded) | 74 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -20,11 +21,6 @@ present vars are listed at the end.
 
 Implement in Clorus (`stdlib/clojure/core.clr`) unless the operation needs the
 runtime kernel (allocation, printing, numeric primitives, concurrency).
-
-### Numbers and coercion (6)
-
-`numerator` `denominator` `ratio?` `rational?` `rationalize` `bigint`
-
 
 ### Typed arrays (the engine data path) (1)
 
@@ -76,7 +72,7 @@ they are listed above, backed by native buffers.
 - **JVM compilation and class loading:** `*allow-unresolved-vars*` `*compile-files*` `*compile-path*` `*compiler-options*` `*fn-loader*` `*source-path*` `*use-context-classloader*` `*verbose-defrecords*` `compile` `with-loading-context` `load-reader`
 - **Chunked sequences (a JVM performance detail):** `chunk` `chunk-append` `chunk-buffer` `chunk-cons` `chunk-first` `chunk-next` `chunk-rest` `chunked-seq?`
 - **Java streams and executors:** `stream-into!` `stream-reduce!` `stream-seq!` `stream-transduce!` `set-agent-send-executor!` `set-agent-send-off-executor!` `send-via`
-- **Java numeric tower (BigDecimal, MathContext, Ratio):** `*math-context*` `bigdec` `biginteger` `decimal?` `with-precision`
+- **Java numeric tower (BigDecimal, MathContext):** `*math-context*` `bigdec` `biginteger` `decimal?` `with-precision`
 
 ## Known defects in present vars
 
@@ -95,10 +91,14 @@ they are listed above, backed by native buffers.
   Clojure code uses them; other static methods and constructors of
   `java.lang` classes do not.
 
-- `/` of two longs that do not divide evenly gives a double; Clojure gives
-  a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet; the reader
-  rejects a ratio literal that is not a whole number (`1/2`), and a BigInt
-  (`1N`, or beyond a long) or BigDecimal (`1.5M`) literal.
+- Numbers are Clojure's longs, doubles, BigInts (`1N`) and ratios (`1/2`),
+  with Clojure's result kinds and promotion (`tests/language/test-numbers-exact.clr`).
+  There is no BigDecimal (`1.5M` is a read error; `bigdec`, `decimal?`
+  are excluded), no `Integer` or `Float` (an `int` or `float` is a long or
+  a double), and no `BigInteger`: `numerator` and `denominator` give a
+  long when it fits, else a BigInt, where Clojure's give a BigInteger
+  (printed without `N`). Reading a ratio with a zero denominator (`1/0`)
+  is a read error; Clojure's reader throws the ArithmeticException.
 - `read-string` has no `{:read-cond :preserve}` yet (it comes with `read`
   and `read+string`), and no `#=`; its platform feature is `:clorus`, not
   `:clj`.

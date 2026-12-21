@@ -151,6 +151,7 @@ fn pattern_or_data(form: &Expr) -> Option<String> {
     Some(match form {
         Expr::Long(n) => n.to_string(),
         Expr::Double(d) => d.to_string(),
+        Expr::BigNum(text) => text.clone(),
         Expr::String(s) => format!("{s:?}"),
         Expr::Regex(s) => format!("#\"{s}\""),
         Expr::Tagged { tag, text } => format!("#{tag} {text:?}"),
@@ -358,6 +359,7 @@ pub fn lower(expr: Expr) -> Expr {
     match expr {
         Expr::Long(_)
         | Expr::Double(_)
+        | Expr::BigNum(_)
         | Expr::String(_)
         | Expr::Regex(_)
         | Expr::Tagged { .. }

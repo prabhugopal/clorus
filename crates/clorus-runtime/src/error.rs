@@ -148,6 +148,17 @@ pub fn raise_with(kind: Kind, message: &str, data: *mut Value) -> *mut Value {
     thrown(exception_of(kind.class(), Value::string(message), data, Value::nil()))
 }
 
+/// An error of the throwable class named `class` (its kind is the
+/// nearest kind of its class or superclasses), for an error Clojure code
+/// catches by a class more specific than its kind's
+/// (`NumberFormatException`, an `:illegal-argument`).
+pub fn raise_class(class: &str, message: &str) -> *mut Value {
+    let class = clorus_syntax::classes::find(class)
+        .filter(|class| class.is_throwable())
+        .unwrap_or_else(|| panic!("raise_class: {class} is not a throwable class"));
+    thrown(exception_of(class, Value::string(message), Value::nil(), Value::nil()))
+}
+
 /// The exception value thrown with `payload` (taken).
 fn thrown(payload: *mut Value) -> *mut Value {
     let exception = Value::exception(payload);
@@ -221,7 +232,7 @@ pub fn payload_class(payload: *mut Value) -> Option<&'static Class> {
 
 /// The field `key` of the exception `payload` (borrowed), retained, or
 /// nil.
-fn field(payload: *mut Value, key: &str) -> *mut Value {
+pub fn field(payload: *mut Value, key: &str) -> *mut Value {
     let key = Value::keyword(key);
     let value = crate::map::clorus_map_get(payload, key);
     clorus_release(key);

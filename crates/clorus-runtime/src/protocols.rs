@@ -78,6 +78,8 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
     let class = match (*val).tag() {
         ValueTag::Nil => return vec!["nil"],
         ValueTag::Long => "Long",
+        ValueTag::BigInt => "BigInt",
+        ValueTag::Ratio => "Ratio",
         ValueTag::Double => "Double",
         ValueTag::Bool => "Boolean",
         ValueTag::String => "String",
@@ -203,6 +205,8 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
     }
     let name = match (*val).tag() {
         ValueTag::Long => "java.lang.Long",
+        ValueTag::BigInt => "clojure.lang.BigInt",
+        ValueTag::Ratio => "clojure.lang.Ratio",
         ValueTag::Double => "java.lang.Double",
         ValueTag::Bool => "java.lang.Boolean",
         ValueTag::String => "java.lang.String",

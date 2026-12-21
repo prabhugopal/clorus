@@ -12,13 +12,11 @@
   (try (f) :no-error (catch Throwable e [(ex-kind e) (ex-message e)])))
 
 (defn -main [& _]
-  ;; No ratio or BigInt type yet (Clojure reads 1/2 as a Ratio, 1N as a BigInt).
-  (assert-eq "ratio" (error-of #(read-string "1/2")) [:read "1/2: ratios are not supported yet"])
-  (assert-eq "whole ratio reads as its long" (read-string "6/3") 2)
-  (assert-eq "BigInt" (first (error-of #(read-string "1N"))) :read)
-  (assert-eq "beyond a long" (first (error-of #(read-string "99999999999999999999"))) :read)
+  ;; No BigDecimal type (Clojure reads 1.5M as one).
   (assert-eq "BigDecimal" (first (error-of #(read-string "1.5M"))) :read)
-  (assert-eq "edn ratio" (first (error-of #(clojure.edn/read-string "1/3"))) :read)
+  ;; A ratio with a zero denominator is a read error; Clojure's reader
+  ;; throws the ArithmeticException of dividing by it.
+  (assert-eq "divide by zero" (error-of #(read-string "1/0")) [:read "1/0: Divide by zero"])
     ;; No reader-conditional values: :preserve is not supported.
   (assert-eq "preserve" (first (error-of #(read-string {:read-cond :preserve} "#?(:clj 1)"))) :unsupported)
   ;; #= runs code while reading; Clorus does not (read, then eval).

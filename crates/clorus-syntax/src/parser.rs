@@ -148,6 +148,12 @@ impl Parser {
                 Ok(Expr::Long(num))
             }
 
+            Token::BigNum(text, _) => {
+                let text = text.clone();
+                self.advance();
+                Ok(Expr::BigNum(text))
+            }
+
             Token::Double(n, _) => {
                 let num = *n;
                 self.advance();
@@ -2375,6 +2381,7 @@ impl Parser {
             // Atoms don't contain parameters
             Expr::Long(_)
             | Expr::Double(_)
+            | Expr::BigNum(_)
             | Expr::String(_)
             | Expr::Regex(_)
             | Expr::Tagged { .. }

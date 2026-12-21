@@ -16,6 +16,7 @@ impl<'ctx> CodeGen<'ctx> {
             expr,
             Expr::Long(_)
                 | Expr::Double(_)
+                | Expr::BigNum(_)
                 | Expr::String(_)
                 | Expr::Regex(_)
                 | Expr::Tagged { .. }

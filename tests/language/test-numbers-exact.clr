@@ -1,0 +1,130 @@
+;; BigInts and ratios as Clojure 1.12 has them: literals, the result kinds
+;; of each operation (long < BigInt < ratio < double), promotion with +'
+;; and the rest, equality and hashing across kinds, ordering, coercions,
+;; printing, and numerator, denominator, ratio?, rational?, rationalize and
+;; bigint. Every expected value is Clojure's (errors by the class that
+;; catches them); the file runs unchanged on Clojure.
+(ns tests.language.test-numbers-exact)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn kind
+  "What kind of number x is."
+  [x]
+  (cond (instance? Long x) :long
+        (instance? clojure.lang.BigInt x) :bigint
+        (ratio? x) :ratio
+        (instance? Double x) :double
+        :else (type x)))
+
+(defn shown
+  "x printed, and its kind."
+  [x]
+  [(pr-str x) (kind x)])
+
+(defn caught
+  "What (f) throws, by the class that catches it; :no-error if it returns."
+  [f]
+  (try (f) :no-error
+       (catch ArithmeticException _ :arithmetic)
+       (catch NumberFormatException _ :number-format)
+       (catch ClassCastException _ :cast)
+       (catch IllegalArgumentException _ :illegal-argument)
+       (catch NullPointerException _ :nil)
+       (catch Exception e [:exception (ex-message e)])))
+
+(defn -main []
+  ;; Literals.
+  (assert-eq "ratio literal" (shown 1/2) ["1/2" :ratio])
+  (assert-eq "ratio reduces" (shown -3/6) ["-1/2" :ratio])
+  (assert-eq "whole ratio is a long" (shown 4/2) ["2" :long])
+  (assert-eq "N" (shown 1N) ["1N" :bigint])
+  (assert-eq "beyond a long" (shown 99999999999999999999) ["99999999999999999999N" :bigint])
+  (assert-eq "hex N" (shown 0x10N) ["16N" :bigint])
+  (assert-eq "read-string" (mapv (comp shown read-string) ["1/2" "1N" "123456789012345678901" "2/4" "-0/5"])
+             [["1/2" :ratio] ["1N" :bigint] ["123456789012345678901N" :bigint] ["1/2" :ratio] ["0" :long]])
+  (assert-eq "quoted" (shown (first '(1/3))) ["1/3" :ratio])
+  ;; Division.
+  (assert-eq "div" (mapv shown [(/ 1 3) (/ 4 2) (/ 6 4) (/ -1 3) (/ 1 -3) (/ 3) (/ 1/3 2)])
+             [["1/3" :ratio] ["2" :long] ["3/2" :ratio] ["-1/3" :ratio] ["-1/3" :ratio] ["1/3" :ratio] ["1/6" :ratio]])
+  (assert-eq "div double" (shown (/ 1.0 3)) ["0.3333333333333333" :double])
+  (assert-eq "div by zero" (mapv caught [#(/ 1 0) #(/ 1/2 0) #(quot 1/2 0) #(rem 1N 0)])
+             [:arithmetic :arithmetic :arithmetic :arithmetic])
+  ;; The kind of each result.
+  (assert-eq "ratio ops" (mapv shown [(+ 1/2 1/2) (+ 1/2 1) (+ 1/2 0.5) (* 2/3 3/4) (- 1/2) (- 1/3 1/2) (inc 1/2) (dec 1/2)])
+             [["1N" :bigint] ["3/2" :ratio] ["1.0" :double] ["1/2" :ratio] ["-1/2" :ratio] ["-1/6" :ratio] ["3/2" :ratio] ["-1/2" :ratio]])
+  (assert-eq "bigint ops" (mapv shown [(+ 1N 2N) (+ 1N 2) (+ 1N 0.5) (+ 1N 1/2) (* 2N 3) (- 99999999999999999999 99999999999999999998)])
+             [["3N" :bigint] ["3N" :bigint] ["1.5" :double] ["3/2" :ratio] ["6N" :bigint] ["1N" :bigint]])
+  (assert-eq "big product" (* 99999999999999999999 99999999999999999999) 9999999999999999999800000000000000000001N)
+  (assert-eq "negate" (mapv shown [(- 99999999999999999999) (- (bigint Long/MIN_VALUE))])
+             [["-99999999999999999999N" :bigint] ["9223372036854775808N" :bigint]])
+  (assert-eq "apply" (shown (apply + [1/2 1/3 1/6])) ["1N" :bigint])
+  ;; Long overflow throws; the promoting operators give a BigInt.
+  (assert-eq "overflow" (mapv caught [#(+ Long/MAX_VALUE 1) #(- Long/MIN_VALUE) #(reduce * (range 1 25))])
+             [:arithmetic :arithmetic :arithmetic])
+  (assert-eq "promoting" (mapv shown [(+' Long/MAX_VALUE 1) (*' Long/MAX_VALUE 2) (-' Long/MIN_VALUE 1)
+                                      (inc' Long/MAX_VALUE) (dec' Long/MIN_VALUE) (-' Long/MIN_VALUE) (+' 1 2)])
+             [["9223372036854775808N" :bigint] ["18446744073709551614N" :bigint] ["-9223372036854775809N" :bigint]
+              ["9223372036854775808N" :bigint] ["-9223372036854775809N" :bigint] ["9223372036854775808N" :bigint] ["3" :long]])
+  (assert-eq "promoting reduce" (reduce *' (range 1 25)) 620448401733239439360000N)
+  (assert-eq "promoting arities" [(+') (*') (+' 5) (*' 1/2) (+' 1 2 3) (-' 10 1 2)] [0 1 5 1/2 6 7])
+  (assert-eq "unchecked bigint" (shown (unchecked-add 1N 2)) ["3N" :bigint])
+  (assert-eq "+ maxN 1" (+ (bigint Long/MAX_VALUE) 1) 9223372036854775808N)
+  ;; quot, rem, mod.
+  (assert-eq "quot rem mod ratio" (mapv shown [(quot 7/2 1) (rem 7/2 1) (mod 7/2 1) (mod -7/2 1)])
+             [["3N" :bigint] ["1/2" :ratio] ["1/2" :ratio] ["1/2" :ratio]])
+  (assert-eq "quot rem mod big" (mapv shown [(quot 100000000000000000000 3) (rem 100000000000000000000 3) (mod -100000000000000000000 3)])
+             [["33333333333333333333N" :bigint] ["1N" :bigint] ["2N" :bigint]])
+  (assert-eq "quot big double" (shown (quot 10N 4.0)) ["2.0" :double])
+  ;; Equality, hashing, ordering.
+  (assert-eq "=" [(= 1/2 1/2) (= 1/2 0.5) (= 1N 1) (= 2N 2.0) (= 2 4/2) (= 99999999999999999999 99999999999999999999)]
+             [true false true false true true])
+  (assert-eq "==" [(== 1/2 0.5) (== 1N 1) (== 2N 2.0) (== 2 4/2)] [true true true true])
+  (assert-eq "hash" [(= (hash 1N) (hash 1)) (hash 1/2) (hash 99999999999999999999)] [true 3 1882487351])
+  (assert-eq "keys" [(count (hash-set 1 1N)) (get {1 :a} 1N) (contains? #{1/2} 1/2)] [1 :a true])
+  (assert-eq "<" [(< 1/3 1/2) (< 1/3 0.4) (< 1 99999999999999999999) (> 1/2 1N)] [true true true false])
+  (assert-eq "compare" [(compare 1/2 1/3) (compare 1N 2) (compare 2 1N)] [1 -1 1])
+  (assert-eq "max min" [(max 1/2 1/3) (min 99999999999999999999 1)] [1/2 1])
+  (assert-eq "sort" (sort [1/2 0.25 1 1N 99999999999999999999]) [0.25 1/2 1 1N 99999999999999999999N])
+  ;; Predicates.
+  (assert-eq "ratio?" (mapv ratio? [1/2 1 1.0 1N]) [true false false false])
+  (assert-eq "rational?" (mapv rational? [1/2 1 1.0 1N]) [true true false true])
+  (assert-eq "integer?" (mapv integer? [1/2 1 1.0 1N]) [false true false true])
+  (assert-eq "number?" (mapv number? [1/2 1N]) [true true])
+  (assert-eq "int?" (mapv int? [1 1N]) [true false])
+  (assert-eq "float?" (float? 1/2) false)
+  (assert-eq "nat-int?" (nat-int? 1N) false)
+  (assert-eq "zero? pos? neg?" [(zero? 0N) (pos? 1/2) (neg? -1N) (zero? 0/1)] [true true true true])
+  (assert-eq "even? odd?" [(even? 100000000000000000000) (odd? 3N) (caught #(odd? 1/2)) (caught #(even? 1.5))]
+             [true true :illegal-argument :illegal-argument])
+  (assert-eq "instance? Number" (mapv (partial instance? Number) [1/2 1N]) [true true])
+  ;; numerator, denominator, rationalize, bigint.
+  (assert-eq "numerator" [(numerator 6/4) (denominator 6/4) (numerator -1/3)] [3 2 -1])
+  (assert-eq "numerator of a long" (caught #(numerator 3)) :cast)
+  (assert-eq "rationalize" (mapv shown [(rationalize 0.5) (rationalize 0.1) (rationalize 3) (rationalize 1.25) (rationalize 1.0) (rationalize 1/2)])
+             [["1/2" :ratio] ["1/10" :ratio] ["3" :long] ["5/4" :ratio] ["1N" :bigint] ["1/2" :ratio]])
+  (assert-eq "rationalize 1e23" (rationalize 1e23) 100000000000000000000000N)
+  (assert-eq "bigint" (mapv shown [(bigint 3) (bigint 3.7) (bigint 7/2) (bigint -7/2) (bigint "123") (bigint 1e23)])
+             [["3N" :bigint] ["3N" :bigint] ["3N" :bigint] ["-3N" :bigint] ["123N" :bigint] ["100000000000000000000000N" :bigint]])
+  (assert-eq "bigint errors" (mapv caught [#(bigint "x") #(bigint ##NaN) #(bigint nil)]) [:number-format :number-format :nil])
+  ;; Coercions.
+  (assert-eq "long" [(long 7/2) (long -7/2) (long 5N) (int 7/2)] [3 -3 5 3])
+  (assert-eq "long out of range" (caught #(long 99999999999999999999)) :illegal-argument)
+  (assert-eq "double" [(double 1/3) (double 99999999999999999999) (* 1.0 99999999999999999999)] [0.3333333333333333 1.0E20 1.0E20])
+  (assert-eq "num" (num 1/2) 1/2)
+  (assert-eq "abs" (mapv shown [(abs -1/2) (abs -1N) (abs Long/MIN_VALUE)])
+             [["1/2" :ratio] ["1N" :bigint] ["-9223372036854775808" :long]])
+  ;; Printing.
+  (assert-eq "str" [(str 1/2) (str 1N) (str [1/2 1N])] ["1/2" "1" "[1/2 1N]"])
+  (assert-eq "print" (with-out-str (print 1N 1/2)) "1N 1/2")
+  (assert-eq "format %s" (format "%s" 1/2) "1/2")
+  (assert-eq "format %d" (caught #(format "%d" 99999999999999999999)) :illegal-argument)
+  ;; Bit operations take longs only.
+  (assert-eq "bit-and" (mapv caught [#(bit-and 3N 1) #(bit-and 1/2 1)]) [:illegal-argument :illegal-argument])
+  (assert-eq "nil" (mapv caught [#(inc nil) #(/ 1 nil)]) [:nil :nil])
+  ;; Ranges and sequences of them.
+  (assert-eq "range of ratios" (range 0 1 1/4) [0 1/4 1/2 3/4])
+  (assert-eq "range of bigints" (range 0N 3N) [0N 1N 2N])
+  (println "PASS exact numbers"))

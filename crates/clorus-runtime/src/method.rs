@@ -2,8 +2,9 @@
 //! the target's type implements (a `deftype`'s, record's or `reify`'s
 //! method of a protocol or interface), else one of the methods the
 //! runtime's own values have as their Java classes do (a writer's `write`,
-//! `toString` of anything). Clorus has no Java classes: these are the
-//! methods Clojure code calls on the values it prints to and closes.
+//! `toString` of anything, an exception's `getMessage`). Clorus has no Java
+//! classes: these are the methods Clojure code calls on the values it
+//! prints to, closes and catches.
 
 use crate::error::{self, Kind};
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
@@ -78,6 +79,17 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
             // Reader.read: the next character's code, -1 at the end.
             ("read", []) => return Some(Value::long(reader.read_char().map_or(-1, |c| c as i64))),
             ("close", []) => return Some(Value::nil()),
+            _ => {}
+        }
+    }
+    if error::is_exception_payload(target) {
+        // Throwable's getters, and ExceptionInfo's getData.
+        match (name, args) {
+            ("getMessage" | "getLocalizedMessage", []) => return Some(error::field(target, "message")),
+            ("getCause", []) => return Some(error::field(target, "cause")),
+            ("getData", []) if error::payload_class(target).is_some_and(|c| c.name == "ExceptionInfo") => {
+                return Some(error::field(target, "data"));
+            }
             _ => {}
         }
     }

@@ -8,3 +8,7 @@ license = "MIT"
 [dependencies]
 # The AST is serialized to cache the expanded standard library.
 serde = { version = "1.0", features = ["derive"] }
+# Reading BigInt and ratio literals exactly (see lexer::number).
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"

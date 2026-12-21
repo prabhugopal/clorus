@@ -9,6 +9,11 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 regex-lite = "0.1"
+# Clojure's BigInt and Ratio (see crate::bignum).
+num-bigint = "0.4"
+num-integer = "0.1"
+num-rational = { version = "0.4", default-features = false, features = ["num-bigint-std", "std"] }
+num-traits = "0.2"
 # The reader, for read-string and clojure.edn: the one the compiler uses.
 clorus-syntax = { path = "../clorus-syntax" }
 

@@ -91,6 +91,7 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
     Ok(match (*val).header().tag() {
         // Their toString, which no print setting changes.
         ValueTag::Long => (*val).as_long().to_string(),
+        ValueTag::BigInt | ValueTag::Ratio => crate::bignum::text(val),
         ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
         ValueTag::Keyword => format!(":{}", (*val).as_keyword()),
         ValueTag::Symbol => (*val).as_symbol().to_string(),
@@ -588,6 +589,8 @@ unsafe fn number_index(key: *mut Value) -> Option<i64> {
     match if key.is_null() { ValueTag::Nil } else { (*key).tag() } {
         ValueTag::Long => Some((*key).as_long()),
         ValueTag::Double => Some((*key).as_double() as i64),
+        ValueTag::BigInt => Some(crate::bignum::low_bits(crate::bignum::as_bigint(key))),
+        ValueTag::Ratio => Some(crate::bignum::low_bits(&crate::bignum::as_ratio(key).trunc().to_integer())),
         _ => None,
     }
 }

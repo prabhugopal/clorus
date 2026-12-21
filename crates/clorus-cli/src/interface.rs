@@ -170,6 +170,7 @@ impl InterfaceTokenParser {
             Token::Char(_, _) => "Char",
             Token::Long(_, _) => "Long",
             Token::Double(_, _) => "Double",
+            Token::BigNum(_, _) => "BigNum",
             Token::Bool(_, _) => "Bool",
             Token::Nil(_) => "Nil",
             Token::Regex(_, _) => "Regex",

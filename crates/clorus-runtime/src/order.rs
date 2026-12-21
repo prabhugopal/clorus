@@ -89,13 +89,15 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<i64, *mut V
     }
     let cast = |target: &str| Err(crate::protocols::cast_error(b, target));
     match at {
-        ValueTag::Long | ValueTag::Double => match bt {
-            ValueTag::Long if at == ValueTag::Long => Ok(sign((*a).as_long().partial_cmp(&(*b).as_long()))),
-            ValueTag::Long | ValueTag::Double => {
+        ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio => match (at, bt) {
+            // Longs and doubles, the common case, directly.
+            (ValueTag::Long, ValueTag::Long) => Ok(sign((*a).as_long().partial_cmp(&(*b).as_long()))),
+            (ValueTag::Long | ValueTag::Double, ValueTag::Long | ValueTag::Double) => {
                 let x = if at == ValueTag::Long { (*a).as_long() as f64 } else { (*a).as_double() };
                 let y = if bt == ValueTag::Long { (*b).as_long() as f64 } else { (*b).as_double() };
                 Ok(sign(x.partial_cmp(&y)))
             }
+            _ if crate::value::clorus_is_number(b) => Ok(sign(crate::arithmetic::compare(a, b)?)),
             _ => cast("java.lang.Number"),
         },
         ValueTag::String if bt == ValueTag::String => Ok(compare_text((*a).as_string(), (*b).as_string())),

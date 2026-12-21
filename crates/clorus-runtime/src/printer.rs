@@ -331,6 +331,7 @@ impl Printer {
             ValueTag::Nil => "nil".to_string(),
             ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
             ValueTag::Long => (*val).as_long().to_string(),
+            ValueTag::BigInt | ValueTag::Ratio => crate::bignum::printed(val),
             ValueTag::Double => {
                 // Printed forms use the reader's symbolic values.
                 let d = (*val).as_double();

@@ -8,6 +8,9 @@ pub enum Expr {
 
     /// Double floating-point: 3.14, 1e6, -2.5
     Double(f64),
+    /// A BigInt or ratio literal, as its canonical printed text (`12N`,
+    /// `1/2`).
+    BigNum(String),
 
     /// Strings: "hello world"
     String(String),
@@ -481,6 +484,7 @@ impl Expr {
             self,
             Expr::Long(_)
                 | Expr::Double(_)
+                | Expr::BigNum(_)
                 | Expr::String(_)
                 | Expr::Regex(_)
                 | Expr::Tagged { .. }
@@ -505,6 +509,7 @@ impl Expr {
         match self {
             Expr::Long(_)
             | Expr::Double(_)
+            | Expr::BigNum(_)
             | Expr::String(_)
             | Expr::Regex(_)
             | Expr::Tagged { .. }

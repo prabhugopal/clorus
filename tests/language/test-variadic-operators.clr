@@ -16,8 +16,7 @@
 ;; operator is the variadic runtime function. This test exercises the
 ;; value-capture path specifically, matching real
 ;; Clojure's variadic semantics at each arity (checked against JVM Clojure
-;; 1.12). One known divergence: `(/ 5)` is 1/5 in Clojure, 0.2 here, as
-;; Clorus has no ratios yet (docs/CORE_COVERAGE.md).
+;; 1.12).
 
 (defn raises? [f]
   (try (f) false (catch Exception e true)))
@@ -46,7 +45,7 @@
     (assert-eq "(mu 2 3 4) => 24" (mu 2 3 4) 24)
 
     (def d /)
-    (assert-eq "(d 5) => 0.2" (d 5) 0.2)
+    (assert-eq "(d 5) => 1/5" (d 5) 1/5)
     (assert-eq "(d 10 2) => 5" (d 10 2) 5)
     (assert-eq "(d 100 5 2) => 10" (d 100 5 2) 10)
 
