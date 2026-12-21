@@ -9,7 +9,6 @@
 //! level, everything else code generation depends on.
 
 use std::ffi::{c_char, c_void, CString};
-use std::path::Path;
 use std::time::SystemTime;
 
 use inkwell::execution_engine::ExecutionEngine;
@@ -41,7 +40,7 @@ impl ObjectCache {
     pub(crate) fn attach(engine: &ExecutionEngine, level: OptimizationLevel, optimizations: &str) -> Option<Self> {
         let dir = crate::toolchain::cache_dir()?.join("objects");
         let key = format!("{}|{optimizations}", key(level)?);
-        trim(&dir);
+        crate::toolchain::trim_cache(&dir, |_| true, TRIM_ABOVE, TRIM_TO);
         let dir = CString::new(dir.to_str()?).ok()?;
         let key = CString::new(key).ok()?;
         // SAFETY: `engine` is an MCJIT engine; the cache is freed only when
@@ -81,30 +80,4 @@ fn key(level: OptimizationLevel) -> Option<String> {
         TargetMachine::get_host_cpu_features().to_string_lossy(),
         level,
     ))
-}
-
-/// Keep `dir` under `TRIM_ABOVE`, removing the entries used least recently
-/// (a hit refreshes an entry's time).
-fn trim(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut objects: Vec<(SystemTime, u64, std::path::PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let meta = entry.metadata().ok()?;
-            meta.is_file().then(|| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), entry.path()))
-        })
-        .collect();
-    let mut total: u64 = objects.iter().map(|(_, len, _)| len).sum();
-    if total <= TRIM_ABOVE {
-        return;
-    }
-    objects.sort();
-    for (_, len, path) in objects {
-        if total <= TRIM_TO {
-            break;
-        }
-        if std::fs::remove_file(path).is_ok() {
-            total -= len;
-        }
-    }
 }

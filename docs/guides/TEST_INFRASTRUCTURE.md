@@ -59,6 +59,15 @@ same expressions with `clojure -M file.clj` and copy the results. Tests named
 
 Failures are appended to `test_failures.log` with the file and engine.
 
+## Project tests
+
+`tests/projects/NAME.sh` tests the CLI on whole projects: the suite copies
+`tests/projects/NAME/` to a temporary directory and runs the script there,
+with `$CLORUS` naming the compiler. Its output, with timings shown as `Ns`,
+must be `NAME.out` exactly; `tests/run_all_tests.sh --bless-projects` writes
+it there instead. `libraries` covers path and `.clip` dependencies,
+`clorus test`, `run`, `build` and `pack`.
+
 ## Metrics
 
 `tests/generate_metrics.sh` and `tests/generate_dashboard.py` collect suite

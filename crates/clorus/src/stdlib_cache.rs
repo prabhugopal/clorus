@@ -81,6 +81,11 @@ pub(crate) fn key(sources: &[(PathBuf, String)]) -> Option<Key> {
     Some(Key { binary, sources: hasher.finalize().to_hex().to_string() })
 }
 
+/// Past this, the least recently used entries are removed...
+const TRIM_ABOVE: u64 = 64 << 20;
+/// ...down to this.
+const TRIM_TO: u64 = 32 << 20;
+
 fn entry(dir: &Path, key: &Key) -> PathBuf {
     dir.join(format!("stdlib-{}-{}.bin", key.binary, key.sources))
 }
@@ -88,13 +93,21 @@ fn entry(dir: &Path, key: &Key) -> PathBuf {
 /// The entry for `key`, if one was written and the files it was loaded
 /// from are unchanged. An unreadable entry is a miss.
 pub(crate) fn read(dir: &Path, key: &Key) -> Option<LoadedStdlib> {
-    let bytes = std::fs::read(entry(dir, key)).ok()?;
+    let path = entry(dir, key);
+    let bytes = std::fs::read(&path).ok()?;
     let stdlib: LoadedStdlib = bincode::deserialize(&bytes).ok()?;
     let unchanged = stdlib
         .files
         .iter()
         .all(|(path, hash)| std::fs::read_to_string(path).is_ok_and(|text| content_hash(&text) == *hash));
-    unchanged.then_some(stdlib)
+    if !unchanged {
+        return None;
+    }
+    // Used now: the least recently used entries are the ones trimmed.
+    if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+    Some(stdlib)
 }
 
 /// Store `stdlib` as the entry for `key`, and remove the entries this
@@ -118,5 +131,14 @@ pub(crate) fn write(dir: &Path, key: &Key, stdlib: &LoadedStdlib) -> Result<(), 
             let _ = std::fs::remove_file(path);
         }
     }
+    // Entries of other compiler builds stay, for each to start fast, but
+    // only so many: the least recently used go first.
+    let is_entry = |path: &Path| {
+        path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with("stdlib-") && name.ends_with(".bin")
+        })
+    };
+    crate::toolchain::trim_cache(dir, is_entry, TRIM_ABOVE, TRIM_TO);
     Ok(())
 }

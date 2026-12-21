@@ -122,6 +122,35 @@ pub fn cache_dir() -> Option<PathBuf> {
         .or_else(|| nonempty("HOME").map(|home| home.join(".cache/clorus")))
 }
 
+/// Remove the least recently modified files in `dir` that `wanted`
+/// accepts, once together they take more than `above` bytes, until they
+/// take `to` at most. A cache refreshes an entry's time when it uses it.
+pub(crate) fn trim_cache(dir: &Path, wanted: impl Fn(&Path) -> bool, above: u64, to: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| wanted(&entry.path()))
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            meta.is_file()
+                .then(|| (meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), meta.len(), entry.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
+    if total <= above {
+        return;
+    }
+    files.sort();
+    for (_, len, path) in files {
+        if total <= to {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
 /// Environment variable that names the stdlib root explicitly.
 pub const STDLIB_ENV: &str = "CLORUS_STDLIB";
 

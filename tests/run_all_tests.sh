@@ -48,9 +48,12 @@ fi
 CLORUS_BIN_ABS="$(cd "$(dirname "$CLORUS_BIN")" && pwd)/$(basename "$CLORUS_BIN")"
 
 # --bless-errors: write each error snapshot's output as its expected output.
+# --bless-projects: the same for project tests.
 BLESS_ERRORS=0
+BLESS_PROJECTS=0
 for arg in "$@"; do
     [ "$arg" = "--bless-errors" ] && BLESS_ERRORS=1
+    [ "$arg" = "--bless-projects" ] && BLESS_PROJECTS=1
 done
 
 # Detect timeout command (timeout on Linux, gtimeout on macOS with coreutils)
@@ -368,6 +371,42 @@ run_runtime_noise_regressions() {
     done
 }
 
+run_project_tests() {
+    echo -e "\n${BLUE}8. PROJECT TESTS${NC}"
+
+    # Each tests/projects/NAME.sh runs `clorus` commands (as $CLORUS) in a
+    # fresh copy of tests/projects/NAME/; its output, without timings, must
+    # be NAME.out exactly. With --bless-projects it is written there instead.
+    local projects_dir clorus_home script name expected actual work
+    projects_dir="$(cd "$TEST_DIR/projects" && pwd)"
+    clorus_home="$(cd "$(dirname "$CLORUS_BIN_ABS")/../.." && pwd)"
+    for script in "$projects_dir"/*.sh; do
+        name=$(basename "$script" .sh)
+        expected="$projects_dir/$name.out"
+        actual=$(mktemp "/tmp/clorus-project-$name.XXXXXX")
+        work=$(mktemp -d "/tmp/clorus-project-$name.XXXXXX")
+        printf "%-50s" "Testing projects/$name..."
+        cp -R "$projects_dir/$name/." "$work/"
+        (cd "$work" && CLORUS="env CLORUS_HOME=$clorus_home $TIMEOUT_CMD $CLORUS_BIN_ABS" bash "$script" 2>&1) \
+            | sed -E 's/ in [0-9]+\.[0-9]+s$/ in Ns/' > "$actual"
+        if [ "$BLESS_PROJECTS" = "1" ]; then
+            cp "$actual" "$expected"
+        fi
+        if [ -f "$expected" ] && diff -u "$expected" "$actual" > /dev/null; then
+            echo -e "${GREEN}✓ PASS${NC}"
+            ((PASSED+=1))
+        else
+            echo -e "${RED}✗ FAIL${NC}"
+            ((FAILED+=1))
+            {
+                echo "  File: projects/$name"
+                [ -f "$expected" ] && diff -u "$expected" "$actual" | head -40
+            } >> test_failures.log
+        fi
+        rm -rf "$actual" "$work"
+    done
+}
+
 # Clear previous failure log
 rm -f test_failures.log
 
@@ -387,6 +426,7 @@ run_category "integration"
 run_repl_regressions
 run_error_snapshots
 run_runtime_noise_regressions
+run_project_tests
 
 # Summary
 echo ""

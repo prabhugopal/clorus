@@ -88,6 +88,12 @@ enum Command {
     },
     /// Check syntax without building
     Check,
+    /// Run the project's tests (clojure.test)
+    #[command(after_help = "EXAMPLES:\n    clorus test                  Run every namespace ending in -test under test/\n    clorus test app.core-test    Run the given namespaces")]
+    Test {
+        /// Namespaces to test (default: every one ending in -test)
+        namespaces: Vec<String>,
+    },
     /// Remove build artifacts (target/)
     Clean {
         /// Clean all workspace members
@@ -169,6 +175,7 @@ fn main() -> ExitCode {
             commands::run(debug, !legacy_run, args)
         }
         Command::Check => commands::check(),
+        Command::Test { namespaces } => commands::test(namespaces),
         Command::Clean { workspace } => {
             if workspace {
                 commands::clean_workspace()

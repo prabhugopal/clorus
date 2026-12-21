@@ -1,0 +1,8 @@
+(ns shapes.core-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [shapes.core :as s]))
+
+(deftest areas
+  (testing "rectangles"
+    (is (= 6 (s/area (s/->Rect 2 3))))
+    (is (= 7 (s/area (s/->Rect 2 3))))))

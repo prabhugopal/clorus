@@ -176,6 +176,92 @@ pub fn check() -> Result<(), String> {
     Ok(())
 }
 
+/// Run the project's tests, as Clojure's test runners do: require each
+/// test namespace and run its tests with `clojure.test/run-tests`, with
+/// the test directories on the source path. Without `namespaces`, every
+/// namespace under a test directory whose name ends in `-test`. Fails
+/// when a test fails or errors.
+pub fn test(namespaces: Vec<String>) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let mut manifest = Manifest::find_in_current_dir()?;
+    let root = std::env::current_dir().map_err(|e| format!("cannot read the current directory: {e}"))?;
+    let test_dirs: Vec<PathBuf> = manifest.test_dirs().iter().map(|dir| root.join(dir)).collect();
+
+    let namespaces = if namespaces.is_empty() {
+        let mut found = Vec::new();
+        for dir in &test_dirs {
+            test_namespaces_in(dir, dir, &mut found)?;
+        }
+        found.sort();
+        found.dedup();
+        found
+    } else {
+        namespaces
+    };
+    println!("   Testing {} v{}", manifest.package.name, manifest.package.version);
+    if namespaces.is_empty() {
+        let shown: Vec<String> = manifest.test_dirs();
+        println!("   No test namespaces (names ending in -test) under {}", shown.join(", "));
+        return Ok(());
+    }
+
+    let mut source_dirs: Vec<String> =
+        test_dirs.iter().filter(|dir| dir.is_dir()).map(|dir| dir.to_string_lossy().into_owned()).collect();
+    source_dirs.extend(crate::deps::resolve(&mut manifest)?);
+    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, false)?;
+    let context = inkwell::context::Context::create();
+    let session = crate::session::Session::start(&context, Some(&manifest), &source_dirs, Some(&rust_ffi), false)?;
+
+    let quoted: Vec<String> = namespaces.iter().map(|ns| format!("'{ns}")).collect();
+    let quoted = quoted.join(" ");
+    let source = format!(
+        "(require 'clojure.test {quoted}) \
+         (let [s (clojure.test/run-tests {quoted})] [(:test s) (:fail s) (:error s)])"
+    );
+    let mut counts = String::new();
+    let outcome = session.program.eval(&source, |value| counts = clorus::load::printed(value.as_ptr()));
+    clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_flush());
+    outcome?;
+
+    let numbers: Vec<u64> =
+        counts.trim_matches(|c| c == '[' || c == ']').split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    let [_tests, failures, errors] = numbers[..] else {
+        return Err(format!("clojure.test/run-tests returned {counts}"));
+    };
+    print_finished(&format!("testing {}", manifest.package.name), started);
+    if failures + errors > 0 {
+        return Err(format!("tests failed: {failures} failures, {errors} errors"));
+    }
+    Ok(())
+}
+
+/// The namespaces of the files under `dir` whose names end in `-test`,
+/// named from their paths relative to `root`, as `require` finds them.
+fn test_namespaces_in(root: &Path, dir: &Path, found: &mut Vec<String>) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(dir) else { return Ok(()) };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            test_namespaces_in(root, &path, found)?;
+            continue;
+        }
+        let is_source = matches!(path.extension().and_then(|e| e.to_str()), Some("clr" | "clrs"));
+        if !is_source {
+            continue;
+        }
+        let relative = path.strip_prefix(root).map_err(|e| format!("{}: {e}", path.display()))?.with_extension("");
+        let namespace = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().replace('_', "-"))
+            .collect::<Vec<_>>()
+            .join(".");
+        if namespace.ends_with("-test") {
+            found.push(namespace);
+        }
+    }
+    Ok(())
+}
+
 pub fn clean() -> Result<(), String> {
     let manifest = Manifest::find_in_current_dir()?;
 
@@ -219,15 +305,11 @@ pub fn clean() -> Result<(), String> {
 }
 
 pub fn build() -> Result<(), String> {
-    build_internal(false, false, None)
+    build_internal(false, None)
 }
 
 pub fn build_with_debug(debug: bool) -> Result<(), String> {
-    build_internal(false, debug, None)
-}
-
-pub fn build_lib() -> Result<(), String> {
-    build_internal(true, false, None)
+    build_internal(debug, None)
 }
 
 fn get_entry_override() -> Option<String> {
@@ -237,8 +319,11 @@ fn get_entry_override() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn build_internal(mut lib_mode: bool, debug: bool, explicit_entry: Option<String>) -> Result<(), String> {
+fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), String> {
     let started = Instant::now();
+    // A library (no entry, or a lib.clrs one) builds to an object file
+    // without a main function.
+    let mut lib_mode = false;
     let manifest = Manifest::find_in_current_dir()?;
 
     // Determine entry point: explicit entry, src/lib.clrs, lib.clrs, src/lib.clr, lib.clr, or skip
@@ -681,7 +766,7 @@ pub fn run(debug: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), St
         }
 
         // Build the project first
-        build_internal(false, debug, entry_override.clone())?;
+        build_internal(debug, entry_override.clone())?;
 
         // Get the manifest to know the executable name
         let manifest = Manifest::find_in_current_dir()?;
@@ -1015,15 +1100,7 @@ pub fn pack_workspace(output_dir: Option<String>) -> Result<(), String> {
                         member_manifest.package.name,
                         member_manifest.package.version);
 
-                    // Build as library first
-                    if let Err(e) = build_lib() {
-                        eprintln!("      ⚠️  Failed to build {}: {}", member_name, e);
-                        std::env::set_current_dir(&workspace_root)
-                            .map_err(|e| format!("Failed to cd back: {}", e))?;
-                        continue;
-                    }
-
-                    // Pack member
+                    // Pack member (it checks that the member compiles)
                     match crate::pack::pack(Some(clip_name.clone())) {
                         Ok(_) => {
                             // Move .clip to workspace output directory

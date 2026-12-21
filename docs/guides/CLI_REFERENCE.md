@@ -76,6 +76,7 @@ $ clorus run
 | `build` | Compile project | Yes (--workspace) |
 | `run` | Compile and run | No |
 | `check` | Check syntax | No |
+| `test` | Run the project's tests | No |
 | `clean` | Remove build artifacts | Yes (--workspace) |
 | `pack` | Package as .clip library | Yes (--workspace) |
 | `install` | Install .clip package | No |
@@ -288,6 +289,40 @@ $ clorus check
 - Expands macros
 - Checks for syntax errors
 - Does NOT compile or generate code
+
+---
+
+### `clorus test`
+
+Run the project's `clojure.test` tests, as Clojure's test runners do.
+
+**Usage:**
+```bash
+clorus test [NAMESPACE...]
+```
+
+With no namespaces, it runs every namespace under the test directories
+whose name ends in `-test`. The test directories are `build.test` in
+`Clorus.toml`, or `test`; they are on the source path while the tests run,
+after the project's own source directories. Each namespace is required,
+then `clojure.test/run-tests` runs them together. The command fails when a
+test fails or throws.
+
+**Example:**
+```bash
+$ clorus test
+   Testing demo v0.1.0
+
+Testing demo.math-test
+
+FAIL in (adds) (test/demo/math_test.clrs:7)
+expected: (= 5 (m/add 2 2))
+  actual: (not (= 5 4))
+
+Ran 1 tests containing 2 assertions.
+1 failures, 0 errors.
+error: tests failed: 1 failures, 0 errors
+```
 
 ---
 

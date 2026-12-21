@@ -375,6 +375,11 @@ pub struct Build {
     /// Multiple source directories (like deps.edn src = ["src" "resources"])
     #[serde(default)]
     pub src: Vec<String>,
+    /// Directories `clorus test` finds test namespaces in, on the source
+    /// path while it runs (default `test`), as a deps.edn `:test` alias's
+    /// `:extra-paths`.
+    #[serde(default)]
+    pub test: Vec<String>,
     /// No longer has an effect: clojure.core is always loaded, as in
     /// Clojure (see `deps::warn_if_no_stdlib`).
     #[serde(default)]
@@ -386,12 +391,22 @@ impl Default for Build {
         Build {
             entry: None,  // Applications: use entry, Libraries: use src/lib.clrs
             src: Vec::new(),
+            test: Vec::new(),
             stdlib: None,
         }
     }
 }
 
 impl Manifest {
+    /// The directories `clorus test` looks in: `build.test`, or `test`.
+    pub fn test_dirs(&self) -> Vec<String> {
+        if self.build.test.is_empty() {
+            vec!["test".to_string()]
+        } else {
+            self.build.test.clone()
+        }
+    }
+
     /// The directories project namespaces are loaded from: `build.src`, or
     /// the default.
     pub fn source_dirs(&self) -> Vec<String> {

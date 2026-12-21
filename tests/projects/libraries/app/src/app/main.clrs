@@ -1,0 +1,9 @@
+(ns app.main
+  (:require [shapes.core :as s]))
+
+(defn total [shapes]
+  (reduce + (map s/area shapes)))
+
+(defn -main [& args]
+  (println (total [(s/->Rect 2 3) (s/->Rect 1 1)]) (s/describe (s/->Rect 4 5)) args)
+  (print "no newline"))

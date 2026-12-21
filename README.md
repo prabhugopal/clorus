@@ -151,6 +151,7 @@ clorus new <name>   Create a new Clorus project
 clorus build        Compile the current project (ahead-of-time, standalone executable)
 clorus run          Compile and run (JIT by default)
 clorus check        Check syntax without building
+clorus test         Run the project's clojure.test tests
 clorus clean        Remove build artifacts (target/)
 clorus repl         Start a project-aware interactive REPL
 clorus replx        Start the extended/adaptive REPL
