@@ -117,7 +117,6 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Channel => "Channel",
         ValueTag::Exception => "ExceptionInfo",
         ValueTag::OpaquePointer => "OpaquePointer",
-        ValueTag::Socket => "Socket",
         ValueTag::Regex => "Pattern",
         ValueTag::Uuid => "UUID",
         ValueTag::Inst => "Date",
@@ -218,7 +217,7 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::Inst => "java.util.Date",
         ValueTag::Function | ValueTag::MultiArityFunction => "clojure.lang.AFunction",
         ValueTag::Channel => "clojure.core.async.impl.channels.ManyToManyChannel",
-        ValueTag::OpaquePointer | ValueTag::Socket => return format!("clorus.lang.{}", type_chain(val)[0]),
+        ValueTag::OpaquePointer => return format!("clorus.lang.{}", type_chain(val)[0]),
         ValueTag::Deferred => (*((*val).as_ptr() as *const crate::deferred::Deferred)).class_name(),
         ValueTag::Writer => return crate::writer::writer_of(val).map_or("java.io.Writer", |w| w.class_name()).to_string(),
         ValueTag::Vector if crate::vector::is_typed(val) => "clojure.core.Vec",
@@ -499,7 +498,8 @@ pub(crate) unsafe fn invoke_host(key: &str, target: *mut Value) -> Option<*mut V
     Some(crate::function::clorus_function_call(implementation, &target, 1))
 }
 
-unsafe fn items_of(coll: *mut Value) -> Vec<*mut Value> {
+/// The items of `coll`, each owned.
+pub(crate) unsafe fn items_of(coll: *mut Value) -> Vec<*mut Value> {
     let count = crate::collections::clorus_count(coll);
     (0..count).map(|i| crate::collections::clorus_nth(coll, i)).collect()
 }

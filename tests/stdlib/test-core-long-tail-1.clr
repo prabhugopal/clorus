@@ -1,4 +1,5 @@
-(ns tests.stdlib.test-core-long-tail-1)
+(ns tests.stdlib.test-core-long-tail-1
+  (:require [clojure.set :as set]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -39,7 +40,7 @@
     (assert-eq "true?" (true? true) true)
     (assert-eq "false?" (false? false) true)
     (assert-eq "symbol?" (symbol? 'abc) true)
-    (assert-eq "bool? alias" (bool? true) true)
+    (assert-eq "boolean?" (boolean? true) true)
 
     ;; map/collection helpers
     (assert-eq "zipmap :a" (get (zipmap [:a :b] [1 2]) :a nil) 1)
@@ -71,7 +72,7 @@
     (assert-vec "split-with right"
                 (second (split-with (fn [x] (< x 4)) [1 2 4 5]))
                 [4 5])
-    (assert-eq "invert-map" (get (invert-map {:a 1 :b 2}) 1 nil) :a)
+    (assert-eq "map-invert" (get (set/map-invert {:a 1 :b 2}) 1 nil) :a)
 
     ;; numeric/seq helpers
     (assert-eq "abs" (abs -5) 5)
@@ -79,7 +80,7 @@
     (assert-eq "max" (max 3 1 2) 3)
     (assert-eq "rem" (rem 7 3) 1)
     (assert-eq "second" (second [10 20 30]) 20)
-    (assert-eq "third" (third [10 20 30]) 30)
+    (assert-eq "nth 2" (nth [10 20 30] 2) 30)
     (assert-eq "ffirst" (ffirst [[1 2] [3 4]]) 1)
     (assert-vec "nfirst" (nfirst [[1 2 3] [4 5]]) [2 3])
     (assert-eq "fnext" (fnext [10 20 30]) 20)

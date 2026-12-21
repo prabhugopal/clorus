@@ -443,15 +443,6 @@ impl Printer {
                 let (tag, text) = crate::instant::literal(val).expect("a UUID or an instant");
                 format!("#{tag} \"{text}\"")
             }
-            ValueTag::Socket => {
-                let handle = (*val).as_ptr() as *const crate::net::SocketHandle;
-                match &*handle {
-                    crate::net::SocketHandle::Listener(Some(_)) => "#<tcp-listener>".to_string(),
-                    crate::net::SocketHandle::Listener(None) => "#<tcp-listener: closed>".to_string(),
-                    crate::net::SocketHandle::Stream(Some(_)) => "#<tcp-stream>".to_string(),
-                    crate::net::SocketHandle::Stream(None) => "#<tcp-stream: closed>".to_string(),
-                }
-            }
         }
     }
 }

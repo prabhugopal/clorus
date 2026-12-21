@@ -72,6 +72,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.raw_signatures = checkpoint.raw_signatures;
         self.function_call_frames = checkpoint.function_call_frames;
         self.namespace = checkpoint.namespace;
+        clorus_syntax::classes::set_namespace(&self.namespace.current);
         self.forward_declarations = checkpoint.forward_declarations;
         self.function_exception_exits = checkpoint.function_exception_exits;
         // The form may have failed anywhere inside a function or a loop.

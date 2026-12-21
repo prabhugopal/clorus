@@ -14,7 +14,7 @@
 
 ;; The arguments of a variadic apply call as one seq: all but the last,
 ;; then the items of the last (Clojure's spread).
-(defn apply-spread [args]
+(defn- apply-spread [args]
   (if (seq (rest args))
     (cons (first args) (apply-spread (rest args)))
     (seq (first args))))
@@ -106,7 +106,7 @@
 ;; concat-step emits exactly one element from the current input collection.
 ;; When that collection is exhausted it advances to the next supplied
 ;; collection, without realizing either the current tail or later inputs.
-(defn concat-step [current remaining]
+(defn- concat-step [current remaining]
   (lazy-seq
     (let [current-seq (seq current)]
       (if current-seq
@@ -417,7 +417,7 @@
   [x]
   (__clorus_instance_of "Sequential" x))
 
-(defn take-lazy [n coll]
+(defn- take-lazy [n coll]
   (lazy-seq
     (if (or (<= n 0) (empty? coll))
       nil
@@ -440,7 +440,7 @@
   ([n coll]
    (take-lazy n coll)))
 
-(defn drop-lazy [n coll]
+(defn- drop-lazy [n coll]
   (lazy-seq
     (loop [remaining coll
            remaining-n n]
@@ -464,7 +464,7 @@
 ;; dedupe emits the first item and then skips only consecutive equal values.
 ;; The loop may consume several duplicates to discover the next output, but
 ;; each successful step leaves the remaining input inside a lazy tail.
-(defn dedupe-lazy-step [has-previous previous coll]
+(defn- dedupe-lazy-step [has-previous previous coll]
   (lazy-seq
     (loop [remaining coll
            has-previous has-previous
@@ -481,7 +481,7 @@
 ;; Unlike dedupe, distinct must remember every emitted value. The persistent
 ;; set is carried by the lazy tail, so only the reached prefix is examined and
 ;; retained. `contains?` distinguishes a stored nil or false from absence.
-(defn distinct-lazy-step [seen coll]
+(defn- distinct-lazy-step [seen coll]
   (lazy-seq
     (loop [remaining coll
            seen-values seen]
@@ -497,7 +497,7 @@
 
 ;; Flatten only sequential values, matching Clojure: maps and sets are leaves
 ;; when nested, and a non-sequential root has no flattened elements.
-(defn flatten-seq-lazy [coll]
+(defn- flatten-seq-lazy [coll]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -522,7 +522,7 @@
 ;; available. `concat` emits the prepared finite round before it reaches the
 ;; recursive lazy tail. Clojure's interleave terminates when any input is
 ;; empty.
-(defn interleave-lazy [colls]
+(defn- interleave-lazy [colls]
   (lazy-seq
     (if (empty? colls)
       nil
@@ -542,7 +542,7 @@
 ;; required element. A pending separator is emitted only when its collection
 ;; tail is known to be non-empty, so finite inputs never receive a trailing
 ;; separator and infinite inputs remain consumable by a finite prefix.
-(defn interpose-lazy-step [separator coll emit-separator]
+(defn- interpose-lazy-step [separator coll emit-separator]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -554,14 +554,14 @@
 
 ;; Native lazy transform helpers. `map` emits one source item per realized
 ;; sequence step; `filter` may advance until it finds the next accepted item.
-(defn map-lazy [f coll]
+(defn- map-lazy [f coll]
   (lazy-seq
     (if (empty? coll)
       nil
       (__clorus_seq_cons (f (first coll))
                          (map-lazy f (rest coll))))))
 
-(defn filter-lazy [pred coll]
+(defn- filter-lazy [pred coll]
   (lazy-seq
     (loop [remaining coll]
       (if (empty? remaining)
@@ -575,26 +575,26 @@
 ;; Helpers for Clojure's multi-collection map family.  Keep these in core
 ;; rather than lowering multi-input calls specially in the compiler: that
 ;; gives the interpreter/JIT/AOT the same shortest-input and lazy semantics.
-(defn map-many-any-empty? [colls]
+(defn- map-many-any-empty? [colls]
   (if (empty? colls)
     false
     (if (empty? (first colls))
       true
       (map-many-any-empty? (rest colls)))))
 
-(defn map-many-heads [colls]
+(defn- map-many-heads [colls]
   (if (empty? colls)
     []
     (concat [(first (first colls))]
             (map-many-heads (rest colls)))))
 
-(defn map-many-tails [colls]
+(defn- map-many-tails [colls]
   (if (empty? colls)
     []
     (concat [(rest (first colls))]
             (map-many-tails (rest colls)))))
 
-(defn map-many-lazy [f colls]
+(defn- map-many-lazy [f colls]
   (lazy-seq
     (if (map-many-any-empty? colls)
       nil
@@ -652,7 +652,7 @@
 
 ;; keep - Apply f to items and keep non-nil results
 ;; Example: (keep (fn [x] (if (odd? x) x nil)) [1 2 3]) ; => [1 3]
-(defn keep-lazy [f coll]
+(defn- keep-lazy [f coll]
   (lazy-seq
     (loop [remaining coll]
       (if (empty? remaining)
@@ -674,7 +674,7 @@
    (keep-lazy f coll)))
 
 ;; map-indexed - Apply f to each [index item] pair.
-(defn map-indexed-lazy [f index coll]
+(defn- map-indexed-lazy [f index coll]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -698,7 +698,7 @@
 
 ;; keep-indexed - Apply f to each [index item] pair and retain non-nil values.
 ;; False is a valid retained value, matching Clojure's keep semantics.
-(defn keep-indexed-lazy [f index coll]
+(defn- keep-indexed-lazy [f index coll]
   (lazy-seq
     (loop [i index
            remaining coll]
@@ -726,7 +726,7 @@
 
 ;; mapcat - Map then concatenate
 ;; Example: (mapcat (fn [x] [x x]) [1 2]) ; => [1 1 2 2]
-(defn mapcat-lazy-step [f remaining current]
+(defn- mapcat-lazy-step [f remaining current]
   (lazy-seq
     (loop [outer remaining
            inner current]
@@ -737,7 +737,7 @@
         (__clorus_seq_cons (first inner)
                            (mapcat-lazy-step f outer (rest inner)))))))
 
-(defn mapcat-lazy [f coll]
+(defn- mapcat-lazy [f coll]
   (mapcat-lazy-step f coll nil))
 
 (defn mapcat
@@ -773,7 +773,7 @@
 
 ;; reductions - Lazy running reductions. The accumulator is emitted before
 ;; advancing input, and a reduced accumulator is emitted once before stopping.
-(defn reductions-tail-lazy [f acc coll]
+(defn- reductions-tail-lazy [f acc coll]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -831,7 +831,7 @@
 ;; caller's original arguments; each preceding function receives one result.
 ;; Keeping the traversal in a named helper avoids building nested captured
 ;; closures for arbitrary-length compositions.
-(defn comp-apply [fns args]
+(defn- comp-apply [fns args]
   (let [f (first fns)
         remaining (rest fns)]
     (if (empty? remaining)
@@ -1128,17 +1128,17 @@
 (defn- cast-error [x type-name]
   (__clorus_cast_error x type-name))
 
-(defn ensure-number [fname n]
+(defn- ensure-number [fname n]
   (if (number? n)
     n
     (throw (cast-error n "java.lang.Number"))))
 
-(defn ensure-fn [fname f]
+(defn- ensure-fn [fname f]
   (if (ifn? f)
     f
     (throw (cast-error f "clojure.lang.IFn"))))
 
-(defn ensure-coll [fname coll]
+(defn- ensure-coll [fname coll]
   ;; LazySeq and SeqNode values are sequences, but intentionally are not
   ;; persistent collections. Public consumers that accept a collection must
   ;; therefore accept both categories or recursive algorithms such as sort
@@ -1196,7 +1196,7 @@
 ;; take-nth emits each nth element lazily, and its one-argument form is a
 ;; transducer. Keep the state machine in source core so both execution modes
 ;; share the same lazy/sequence semantics.
-(defn take-nth-lazy [n coll]
+(defn- take-nth-lazy [n coll]
   (lazy-seq
     (let [s (seq coll)]
       (when s
@@ -1378,7 +1378,7 @@
 ;; partition - Partition collection into chunks of size n.
 ;; The step-aware helper is the one lazy state machine used by both the simple
 ;; and overlapping/gapped forms.  It only realizes the current bounded chunk.
-(defn partition-step-lazy [n step coll]
+(defn- partition-step-lazy [n step coll]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -1389,7 +1389,7 @@
                              (partition-step-lazy n step (drop step coll)))
           nil)))))
 
-(defn partition-pad-lazy [n step pad coll]
+(defn- partition-pad-lazy [n step pad coll]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -1413,7 +1413,7 @@
      (partition-pad-lazy n step pad coll))))
 
 ;; partition-all - Like partition but includes incomplete final chunks.
-(defn partition-all-step-lazy [n step coll]
+(defn- partition-all-step-lazy [n step coll]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -1451,7 +1451,7 @@
 
 ;; partition-by - Partition collection by consecutive runs of (f item)
 ;; Example: (partition-by odd? [1 3 2 4 5]) ; => [[1 3] [2 4] [5]]
-(defn partition-by-lazy-group [f remaining current-key group]
+(defn- partition-by-lazy-group [f remaining current-key group]
   (lazy-seq
     (loop [remaining remaining
            current-key current-key
@@ -1470,7 +1470,7 @@
                                                         item-key
                                                         [item]))))))))
 
-(defn partition-by-lazy [f coll]
+(defn- partition-by-lazy [f coll]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -1507,7 +1507,7 @@
 
 ;; take-while - Take elements while predicate is true
 ;; Example: (take-while (partial > 5) [1 2 3 6 7 1]) ; => [1 2 3]
-(defn take-while-lazy [pred coll]
+(defn- take-while-lazy [pred coll]
   (lazy-seq
     (if (empty? coll)
       nil
@@ -1530,7 +1530,7 @@
 
 ;; drop-while - Drop elements while predicate is true
 ;; Example: (drop-while (partial > 5) [1 2 3 6 7 1]) ; => [6 7 1]
-(defn drop-while-lazy [pred coll]
+(defn- drop-while-lazy [pred coll]
   (lazy-seq
     (loop [remaining coll]
       (if (empty? remaining)
@@ -1588,16 +1588,6 @@
   ([x y & more] (reduce max (max x y) more)))
 
 
-;; sum - Sum of collection
-(defn sum [coll]
-  (let [coll (ensure-coll "sum" coll)]
-    (reduce (fn [a b] (+ a b)) 0 coll)))
-
-;; product - Product of collection
-(defn product [coll]
-  (let [coll (ensure-coll "product" coll)]
-    (reduce (fn [a b] (* a b)) 1 coll)))
-
 ;; quot - Quotient, rounded toward zero. Exact for longs.
 (defn quot [n d]
   (__clorus_quot n d))
@@ -1634,40 +1624,10 @@
 (defn bit-clear [x n] (bit-and x (bit-not (bit-shift-left 1 n))))
 (defn bit-flip [x n] (bit-xor x (bit-shift-left 1 n)))
 
-;; floor - Round down to nearest integer
-;; Example: (floor 3.7) => 3.0, (floor -3.7) => -4.0
-(defn floor [x]
-  (let [x (ensure-number "floor" x)]
-    (- x (mod x 1.0))))
-
-;; ceil - Round up to nearest integer
-;; Example: (ceil 3.2) => 4.0, (ceil -3.2) => -3.0
-(defn ceil [x]
-  (let [x (ensure-number "ceil" x)
-        truncated (- x (mod x 1.0))]
-    (if (= x truncated)
-      truncated
-      (+ truncated 1.0))))
-
-;; round - Round to nearest integer
-;; Example: (round 3.5) => 4.0, (round 3.4) => 3.0
-(defn round [x]
-  (let [x (ensure-number "round" x)
-        floored (floor x)
-        remainder (- x floored)]
-    (if (>= remainder 0.5)
-      (+ floored 1.0)
-      floored)))
-
-
 ;; ============================================================================
 ;; Sequence Utilities
 ;; ============================================================================
 
-
-;; third - Get third element
-(defn third [coll]
-  (first (rest (rest coll))))
 
 ;; ffirst - First of first
 (defn ffirst [coll]
@@ -1715,16 +1675,16 @@
 
 ;; range - A lazy seq of numbers from start (0) by step (1) up to, not
 ;; including, end (none: infinite). (range 0 10 2) is (0 2 4 6 8).
-(defn range-unbounded [current step]
+(defn- range-unbounded [current step]
   (lazy-seq
     (__clorus_seq_cons current
                        (range-unbounded (+ current step) step))))
 
-(defn repeat-unbounded [x]
+(defn- repeat-unbounded [x]
   (lazy-seq
     (__clorus_seq_cons x (repeat-unbounded x))))
 
-(defn range-bounded [current end step]
+(defn- range-bounded [current end step]
   (lazy-seq
     (when (if (pos? step) (< current end) (> current end))
       (cons current (range-bounded (+ current step) end step)))))
@@ -1743,15 +1703,15 @@
 
 ;; Incremental producer helpers. Each creates one native sequence step and
 ;; leaves the remaining work inside a LazySeq tail.
-(defn repeatedly-unbounded [f]
+(defn- repeatedly-unbounded [f]
   (lazy-seq
     (__clorus_seq_cons (f) (repeatedly-unbounded f))))
 
-(defn iterate-unbounded [f x]
+(defn- iterate-unbounded [f x]
   (lazy-seq
     (__clorus_seq_cons x (iterate-unbounded f (f x)))))
 
-(defn cycle-unbounded [original remaining]
+(defn- cycle-unbounded [original remaining]
   (lazy-seq
     (if (empty? remaining)
       (if (empty? original)
@@ -1787,39 +1747,14 @@
          acc
          (recur (dec n) (__clorus_conj acc (f))))))))
 
-;; cycle - Clojure's one-arity form is unbounded; retain the existing form
-;; where n is the number of full cycles to build eagerly.
-(defn cycle
-  ([coll]
-   (let [coll (ensure-coll "cycle" coll)]
-     (cycle-unbounded coll coll)))
-  ([n coll]
-   (let [n (ensure-number "cycle" n)
-         coll (ensure-coll "cycle" coll)]
-     (loop [n n
-            acc []]
-       (if (<= n 0)
-         acc
-         (recur (dec n) (concat acc coll)))))))
+;; cycle - An infinite lazy sequence repeating coll.
+(defn cycle [coll]
+  (let [coll (ensure-coll "cycle" coll)]
+    (cycle-unbounded coll coll)))
 
-;; iterate - Clojure's two-arity form is unbounded; retain the existing finite
-;; three-arity form where n is the requested item count.
-;; (iterate 5 inc 0) => [0 1 2 3 4]
-(defn iterate-helper [n f x acc]
-  (loop [n n
-         current x
-         acc acc]
-    (if (<= n 0)
-      acc
-      (recur (dec n) (f current) (__clorus_conj acc current)))))
-
-(defn iterate
-  ([f x]
-   (iterate-unbounded (ensure-fn "iterate" f) x))
-  ([n f x]
-   (let [n (ensure-number "iterate" n)
-         f (ensure-fn "iterate" f)]
-     (iterate-helper n f x []))))
+;; iterate - The infinite lazy sequence x, (f x), (f (f x)), ...
+(defn iterate [f x]
+  (iterate-unbounded (ensure-fn "iterate" f) x))
 
 ;; ============================================================================
 ;; Map Utilities
@@ -1830,12 +1765,12 @@
 ;; ============================================================================
 ;; Note: get, assoc, dissoc, contains? are built-in functions (implemented in compiler)
 
-(defn ensure-map [fname m]
+(defn- ensure-map [fname m]
   (if (map? m)
     m
     (throw (cast-error m "clojure.lang.IPersistentMap"))))
 
-(defn ensure-map-or-nil [fname m]
+(defn- ensure-map-or-nil [fname m]
   (if (or (nil? m) (map? m))
     m
     (throw (cast-error m "clojure.lang.IPersistentMap"))))
@@ -1870,7 +1805,7 @@
 ;; Maps yield their entries while vectors yield their zero-based indexes.  The
 ;; implementation remains in the language layer so reduced values have the
 ;; same early-termination contract in JIT and AOT builds.
-(defn reduce-kv-map [f init entries]
+(defn- reduce-kv-map [f init entries]
   (loop [acc init
          remaining entries]
     (if (empty? remaining)
@@ -1881,7 +1816,7 @@
           (unreduced next-value)
           (recur next-value (rest remaining)))))))
 
-(defn reduce-kv-vector [f init values]
+(defn- reduce-kv-vector [f init values]
   (loop [acc init
          index 0]
     (if (>= index (count values))
@@ -1991,45 +1926,6 @@
               result))
           {}
           keyseq)))
-
-;; rename-keys - Rename keys in map
-;; Example: (rename-keys {:a 1 :b 2} {:a :x :b :y}) ; => {:x 1 :y 2}
-(defn rename-keys [m kmap]
-  (let [m (ensure-map "rename-keys" m)
-        kmap (ensure-map "rename-keys" kmap)]
-    (reduce (fn [result pair]
-            (let [old-key (first pair)
-                  new-key (second pair)]
-              (if (contains? m old-key)
-                (assoc result new-key (get m old-key))
-                result)))
-          (reduce (fn [acc key] (dissoc acc key)) m (keys kmap))
-          kmap)))
-
-;; dissoc-in - Remove nested key path from map and prune empty maps.
-;; Example: (dissoc-in {:a {:b 1 :c 2}} [:a :b]) ; => {:a {:c 2}}
-(defn dissoc-in [m [k & ks]]
-  (let [m (ensure-map-or-nil "dissoc-in" m)]
-    (if ks
-    (let [next-map (get m k)]
-      (if next-map
-        (let [new-map (dissoc-in next-map ks)]
-          (if (and (map? new-map) (empty? new-map))
-            (dissoc m k)
-            (assoc m k new-map)))
-        m))
-    (dissoc m k))))
-
-;; invert-map - Invert map (swap keys and values)
-;; Example: (invert-map {:a 1 :b 2}) ; => {1 :a 2 :b}
-(defn invert-map [m]
-  (let [m (ensure-map "invert-map" m)]
-    (reduce (fn [result entry]
-            (let [k (nth entry 0)
-                  v (nth entry 1)]
-              (assoc result v k)))
-          {}
-          m)))
 
 ;; ============================================================================
 ;; String Utilities (helpers for string operations)
@@ -2612,10 +2508,6 @@
 (defn boolean? [x]
   (__clorus_is_bool x))
 
-;; bool? - Alias for boolean?
-(defn bool? [x]
-  (boolean? x))
-
 ;; ============================================================================
 ;; Export Notice
 ;; ============================================================================
@@ -2651,16 +2543,8 @@
 ;; ============================================================================
 
 ;; exception? - Is x an exception (what catch binds)?
-(defn exception? [x]
+(defn- exception? [x]
   (__clorus_is_exception_payload x))
-
-;; ex-data - Return structured data from ex-info payload.
-;; ex-kind - What kind of error ex is, as Clojure code tests it by its
-;; class: :cast, :nil, :arithmetic, :index, :arity, :illegal-argument,
-;; :illegal-state, :unsupported, :illegal-access, :io or :assertion. An
-;; ex-info, or anything else, has none (see docs/design/ERRORS.md).
-(defn ex-kind [ex]
-  (when (exception? ex) (__clorus_field ex :kind)))
 
 (defn ex-data [ex]
   (when (exception? ex) (__clorus_field ex :data)))
@@ -3394,12 +3278,6 @@
               (let [left (quot (- deadline (__clorus_nano_time)) 1000000)]
                 (not= ::timed-out (deref p (max left 0) ::timed-out))))
             (__clorus-await-promises agents))))
-(defn tcp-listen [addr] (tcp-listen addr))
-(defn tcp-connect [host port] (tcp-connect host port))
-(defn tcp-accept [listener] (tcp-accept listener))
-(defn tcp-read [conn n] (tcp-read conn n))
-(defn tcp-write [conn data] (tcp-write conn data))
-(defn tcp-close [conn] (tcp-close conn))
 ;; ---------------------------------------------------------------------------
 ;; Delays, promises, futures and volatiles (the runtime kernel holds the
 ;; synchronization: clorus-runtime/src/deferred.rs).
@@ -4154,11 +4032,26 @@
   [ns sym]
   (__clorus_ns_unmap (the-ns ns) sym))
 
+(defmacro import
+  "Imports classes into the current namespace, so their simple names name
+  them there: each spec is a class's qualified name (java.io.File), or a
+  list or vector of a package and names in it ([java.io File Writer]).
+  Specs may be quoted. java.lang's classes are imported into every
+  namespace. Returns the last class imported."
+  [& specs]
+  (let [unquoted (fn [spec] (if (and (seq? spec) (= 'quote (first spec))) (second spec) spec))
+        names (fn [spec]
+                (let [spec (unquoted spec)]
+                  (if (symbol? spec)
+                    [(str spec)]
+                    (map (fn [class] (str (first spec) "." class)) (rest spec)))))]
+    `(__clorus_import ~(vec (mapcat names specs)))))
+
 (defn ns-imports
-  "The classes the namespace ns imports: none, as Clorus has no classes."
+  "The classes the namespace ns imports, by the symbols that name them:
+  java.lang's, which every namespace imports, and those it imports."
   [ns]
-  (the-ns ns)
-  {})
+  (__clorus_ns_imports (the-ns ns)))
 
 (defn ns-map
   "Every mapping of the namespace ns: the vars it refers, and those
@@ -4328,6 +4221,16 @@
   lock for locking."
   []
   (HostObject.))
+
+(defn __clorus-new-File
+  "(File. path) and (File. parent child), as Java's: the file path names,
+  and the file child names inside parent (a file, a path, or nil for
+  none)."
+  ([path] (__clorus_file path))
+  ([parent child]
+   (if (nil? parent)
+     (__clorus_file child)
+     (__clorus_file_child (__clorus_file parent) child))))
 
 (defn __clorus-new-StringWriter
   "(StringWriter.): a writer collecting what is written to it; str of it is

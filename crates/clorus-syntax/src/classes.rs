@@ -3,9 +3,10 @@
 //! and the interfaces it implements), which everything about classes
 //! reads.
 //!
-//! - The compiler: an unqualified symbol naming a `java.lang` class is
-//!   that class, as `java.lang` is imported into every namespace, and
-//!   `(IllegalArgumentException. "m")` constructs an exception.
+//! - The compiler: a class name resolves in its namespace as Clojure's
+//!   do, by the namespace's imports (`java.lang` is imported into every
+//!   namespace; see `resolve`), and `(IllegalArgumentException. "m")`
+//!   constructs an exception.
 //! - The runtime: the types a value is an instance of (`instance?`,
 //!   protocol dispatch), `supers` and `bases`, `isa?` on classes, and
 //!   which exceptions a `catch` catches.
@@ -13,7 +14,10 @@
 //! Classes are named by their simple names (`Long`, `PersistentVector`),
 //! as Clorus's `class` gives them.
 
+use std::collections::{BTreeMap, HashMap};
+
 /// A class or interface.
+#[derive(Debug, PartialEq)]
 pub struct Class {
     pub name: &'static str,
     pub package: &'static str,
@@ -57,6 +61,8 @@ pub static CLASSES: &[Class] = &[
     class(LANG, "Character", &["Comparable"]),
     interface(LANG, "Comparable", &[]),
     interface(LANG, "CharSequence", &[]),
+    interface(LANG, "AutoCloseable", &[]),
+    interface(IO, "Closeable", &["AutoCloseable"]),
     interface(LANG, "Iterable", &[]),
     class(CLJ, "Keyword", &["Named", "IFn", "Comparable"]),
     class(CLJ, "Symbol", &["Named", "IFn", "Comparable"]),
@@ -103,11 +109,11 @@ pub static CLASSES: &[Class] = &[
     class(CLJ, "LineNumberingPushbackReader", &["PushbackReader"]),
     class(IO, "PushbackReader", &["Reader"]),
     class(IO, "BufferedReader", &["Reader"]),
-    class(IO, "Reader", &[]),
+    class(IO, "Reader", &["Closeable"]),
     class(IO, "BufferedWriter", &["Writer"]),
     class(IO, "StringWriter", &["Writer"]),
     class(IO, "PrintWriter", &["Writer"]),
-    class(IO, "Writer", &[]),
+    class(IO, "Writer", &["Closeable"]),
     class(IO, "File", &["Comparable"]),
     class("java.util.regex", "Pattern", &[]),
     class("java.util.regex", "Matcher", &[]),
@@ -115,7 +121,8 @@ pub static CLASSES: &[Class] = &[
     class(UTIL, "Date", &["Comparable"]),
     class("clorus.lang", "Channel", &[]),
     class("clorus.lang", "OpaquePointer", &[]),
-    class("clorus.lang", "Socket", &[]),
+    class("java.net", "ServerSocket", &["Closeable"]),
+    class("java.net", "Socket", &["Closeable"]),
     // Exceptions, each with the error kind it is.
     exception(LANG, "Throwable", &[], "throwable"),
     exception(LANG, "Exception", &["Throwable"], "exception"),
@@ -135,6 +142,9 @@ pub static CLASSES: &[Class] = &[
     exception(LANG, "UnsupportedOperationException", &["RuntimeException"], "unsupported"),
     exception(IO, "IOException", &["Exception"], "io"),
     exception(IO, "FileNotFoundException", &["IOException"], "io"),
+    exception("java.net", "SocketException", &["IOException"], "io"),
+    exception("java.net", "BindException", &["SocketException"], "io"),
+    exception("java.net", "ConnectException", &["SocketException"], "io"),
     exception(LANG, "AssertionError", &["Error"], "assertion"),
     exception(LANG, "IllegalAccessError", &["Error"], "illegal-access"),
     exception("clojure.lang.LispReader", "ReaderException", &["RuntimeException"], "read"),
@@ -162,6 +172,116 @@ pub fn find(name: &str) -> Option<&'static Class> {
 /// imports `java.lang`: `String`, `Exception`.
 pub fn imported(symbol: &str) -> Option<&'static Class> {
     CLASSES.iter().find(|c| c.package == LANG && c.name == symbol)
+}
+
+/// What a class name names: a host class from the table, or a record or
+/// type a namespace defines, by its qualified name (`my.app.Point`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resolved {
+    Host(&'static Class),
+    Type(String),
+}
+
+/// Each namespace's imports, as Clojure's: the simple name an import makes
+/// name a class in the namespace, and the class's qualified name. Code is
+/// compiled, and runs, with one namespace current, as Clojure's `*ns*`;
+/// unqualified class names are resolved against its imports.
+static IMPORTS: std::sync::LazyLock<std::sync::RwLock<HashMap<String, BTreeMap<String, String>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+thread_local! {
+    static CURRENT: std::cell::RefCell<String> = std::cell::RefCell::new("user".to_string());
+}
+
+/// Make `namespace` the one class names are resolved in, as `*ns*`.
+pub fn set_namespace(namespace: &str) {
+    CURRENT.with(|current| {
+        if *current.borrow() != namespace {
+            *current.borrow_mut() = namespace.to_string();
+        }
+    });
+}
+
+/// The namespace class names are resolved in.
+pub fn namespace() -> String {
+    CURRENT.with(|current| current.borrow().clone())
+}
+
+/// Import the class `qualified` (`java.io.File`, `my.app.Point`) into
+/// `namespace`: its simple name names it there from now on. A host class
+/// must be one the table has; a record or type is the caller's to check.
+/// Returns the simple name.
+pub fn import(namespace: &str, qualified: &str) -> Result<String, String> {
+    let Some((package, simple)) = qualified.rsplit_once('.').filter(|(p, s)| !p.is_empty() && !s.is_empty()) else {
+        return Err(format!("import names a class by its package and name: {qualified}"));
+    };
+    let host = is_host_package(package);
+    if host && find(qualified).is_none() {
+        return Err(format!("No such class: {qualified}"));
+    }
+    // A record's or type's class is named with its namespace's dashes as
+    // underscores (`my_app.Point`), as Clojure names it.
+    let qualified = if host { qualified.to_string() } else { format!("{}.{simple}", package.replace('-', "_")) };
+    IMPORTS
+        .write()
+        .unwrap()
+        .entry(namespace.to_string())
+        .or_default()
+        .insert(simple.to_string(), qualified);
+    Ok(simple.to_string())
+}
+
+/// What `namespace` imports: simple name, qualified name.
+pub fn imports(namespace: &str) -> Vec<(String, String)> {
+    IMPORTS
+        .read()
+        .unwrap()
+        .get(namespace)
+        .map(|imports| imports.iter().map(|(s, q)| (s.clone(), q.clone())).collect())
+        .unwrap_or_default()
+}
+
+/// Whether a package is a host one (Java's or Clojure's), whose classes
+/// are the table's, as opposed to a namespace's records and types.
+pub fn is_host_package(package: &str) -> bool {
+    ["java.", "javax.", "clojure.lang"].iter().any(|host| package.starts_with(host))
+}
+
+/// The class `symbol` names in `namespace`, as Clojure resolves a class
+/// name: a qualified name names its class (`java.io.File`, a record's
+/// `my.app.Point`), and an unqualified one the class the namespace imports
+/// by that name, `java.lang` being imported into every namespace. None for
+/// a symbol naming no class there, including a table class it does not
+/// import (see `unimported`).
+pub fn resolve_in(namespace: &str, symbol: &str) -> Option<Resolved> {
+    if symbol.contains('/') || symbol.is_empty() || symbol.starts_with('.') || symbol.ends_with('.') {
+        return None;
+    }
+    let qualified = if symbol.contains('.') {
+        symbol.to_string()
+    } else if let Some(class) = imported(symbol) {
+        return Some(Resolved::Host(class));
+    } else {
+        IMPORTS.read().unwrap().get(namespace)?.get(symbol)?.clone()
+    };
+    match find(&qualified) {
+        Some(class) => Some(Resolved::Host(class)),
+        None => {
+            let (package, _) = qualified.rsplit_once('.')?;
+            (!is_host_package(package)).then_some(Resolved::Type(qualified))
+        }
+    }
+}
+
+/// `resolve_in` the current namespace.
+pub fn resolve(symbol: &str) -> Option<Resolved> {
+    resolve_in(&namespace(), symbol)
+}
+
+/// The table class an unqualified `symbol` would name if it were imported
+/// (`File` for java.io.File), for errors saying how to import it.
+pub fn unimported(symbol: &str) -> Option<&'static Class> {
+    (!symbol.contains(['.', '/'])).then(|| find(symbol)).flatten()
 }
 
 impl Class {

@@ -4,7 +4,7 @@
   (let [result (try
                  (throw (ex-info "boom" {:code 42} :root))
                  (catch Exception e
-                   [(exception? e)
+                   [(instance? Throwable e)
                     (ex-message e)
                     (get (ex-data e) :code nil)
                     (ex-cause e)]))]

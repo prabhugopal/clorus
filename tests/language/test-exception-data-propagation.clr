@@ -26,13 +26,13 @@
         caught (try
                  (rethrow-once ex)
                  (catch Throwable e e))]
-    (assert-eq "exception? true" (exception? caught) true)
+    (assert-eq "instance? Throwable" (instance? Throwable caught) true)
     (assert-eq "outer message" (ex-message caught) "request failed")
     (assert-eq "outer data code" (get (ex-data caught) :code nil) 502)
     (assert-eq "outer data op" (get (ex-data caught) :op nil) :gateway)
 
     (let [cause (ex-cause caught)]
-      (assert-eq "cause is exception payload" (exception? cause) true)
+      (assert-eq "cause is exception payload" (instance? Throwable cause) true)
       (assert-eq "cause message" (ex-message cause) "read failed")
       (assert-eq "cause data op" (get (ex-data cause) :op nil) :read)
       (assert-eq "root cause map"

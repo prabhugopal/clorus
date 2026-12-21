@@ -119,7 +119,7 @@ impl Expander<'_> {
             _ => return Ok(Form::List(self.all(&items, locals)?, pos)),
         };
         let expanded = match head.as_str() {
-            "quote" | "ns" | "require" | "import" | "defprotocol" | "definterface" => items,
+            "quote" | "ns" | "require" | "defprotocol" | "definterface" => items,
             "fn" | "fn*" => self.function(&items, 1, locals)?,
             "defn" | "defn-" | "defmacro" => self.function(&items, 2, locals)?,
             "defmethod" => {

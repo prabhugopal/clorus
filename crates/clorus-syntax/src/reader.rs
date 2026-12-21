@@ -717,7 +717,10 @@ impl<'r> Reader<'r> {
             _ => self
                 .resolver
                 .resolve(s)
-                .or_else(|| crate::classes::imported(s).map(|class| class.name.to_string()))
+                .or_else(|| match crate::classes::resolve_in(&self.resolver.namespace(), s)? {
+                    crate::classes::Resolved::Host(class) => Some(class.name.to_string()),
+                    crate::classes::Resolved::Type(qualified) => Some(qualified),
+                })
                 .unwrap_or_else(|| format!("{}/{s}", self.resolver.namespace())),
         }
     }

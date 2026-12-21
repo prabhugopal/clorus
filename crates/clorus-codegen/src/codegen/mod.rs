@@ -807,14 +807,16 @@ impl<'ctx> CodeGen<'ctx> {
         // Builtins that are variadic, or whose arguments differ from the
         // runtime's (merge, interleave, interpose), have their own lowering;
         // keys and vals are core.clr functions, which check the argument.
-        // TCP I/O: failures are exception values. stdlib net.clr builds
-        // the higher-level API on these.
-        ("tcp-listen", "clorus_tcp_listen", 1),
-        ("tcp-connect", "clorus_tcp_connect", 2),
-        ("tcp-accept", "clorus_tcp_accept", 1),
-        ("tcp-read", "clorus_tcp_read", 2),
-        ("tcp-write", "clorus_tcp_write", 2),
-        ("tcp-close", "clorus_tcp_close", 1),
+        // TCP sockets, which clorus.net is written on.
+        ("__clorus_tcp_listen", "clorus_tcp_listen", 1),
+        ("__clorus_tcp_connect", "clorus_tcp_connect", 2),
+        ("__clorus_tcp_accept", "clorus_tcp_accept", 1),
+        ("__clorus_tcp_read", "clorus_tcp_read", 2),
+        ("__clorus_tcp_write", "clorus_tcp_write", 2),
+        ("__clorus_tcp_close", "clorus_tcp_close", 1),
+        // Classes a namespace imports.
+        ("__clorus_import", "clorus_import", 1),
+        ("__clorus_ns_imports", "clorus_ns_imports", 1),
     ];
 
     pub(super) fn runtime_primitive(func: &str) -> Option<(&'static str, usize)> {
@@ -898,13 +900,6 @@ impl<'ctx> CodeGen<'ctx> {
         // I/O operations
         "print",
         "println",
-        // TCP socket primitives
-        "tcp-listen",
-        "tcp-connect",
-        "tcp-accept",
-        "tcp-read",
-        "tcp-write",
-        "tcp-close",
     ];
 
     fn is_core_function(&self, func: &str) -> bool {
@@ -921,6 +916,8 @@ impl<'ctx> CodeGen<'ctx> {
     /// Set the namespace context
     pub fn set_namespace(&mut self, namespace: NamespaceContext) {
         self.namespace = namespace;
+        // Class names resolve in it, as in Clojure's *ns*.
+        clorus_syntax::classes::set_namespace(&self.namespace.current);
     }
 
     /// Get the current namespace context
@@ -1150,6 +1147,21 @@ impl<'ctx> CodeGen<'ctx> {
                 .build_int_compare(inkwell::IntPredicate::NE, found, i32_type.const_zero(), &format!("catch_match_{i}"))
                 .unwrap())
         };
+        // As Clojure's: a class the namespace has not imported is no class.
+        if clorus_syntax::protocols::host_class_name(class).is_none() {
+            if let Some(found) = clorus_syntax::classes::unimported(class) {
+                self.error_subject = Some(ErrorSubject {
+                    symbol: class.to_string(),
+                    label: Some("not imported".to_string()),
+                    unresolved_among: None,
+                    help: Some(format!(
+                        "{}.{class} is a class: (:import [{} {class}]) in the ns form imports it",
+                        found.package, found.package
+                    )),
+                });
+                return Err(format!("Unable to resolve class: {class}"));
+            }
+        }
         if let Some(index) = clorus_runtime::error::catch_class(class) {
             let index = i32_type.const_int(u64::from(index), false);
             return call(self, "clorus_catches", &[payload.into(), index.into()]);
@@ -1267,17 +1279,22 @@ impl<'ctx> CodeGen<'ctx> {
     /// (`a/x` names no namespace, or no var of it), noting the symbol for
     /// the error's place and the locals in scope for suggestions.
     pub(super) fn unresolved(&mut self, symbol: &str) -> String {
+        // A class the namespace has not imported: say how to import it.
+        let help = clorus_syntax::classes::unimported(symbol)
+            .map(|class| format!("{}.{symbol} is a class: (:import [{} {symbol}]) in the ns form imports it", class.package, class.package));
         self.error_subject = Some(ErrorSubject {
             symbol: symbol.to_string(),
             label: Some("not found in this scope".to_string()),
             unresolved_among: Some(self.variables.keys().cloned().collect()),
-            help: None,
+            help,
         });
         match symbol.split_once('/').filter(|(ns, name)| !ns.is_empty() && !name.is_empty()) {
             Some((alias, name)) => {
                 let namespace = self.namespace.aliases.get(alias).map_or(alias, String::as_str);
                 if let Some(member) = clorus_syntax::protocols::static_member_named(symbol) {
                     format!("No such static field or method: {member}")
+                } else if let Some(class) = clorus_syntax::protocols::constructor_class(symbol) {
+                    format!("No matching constructor for class {class}")
                 } else if self.globals.has_namespace(&Self::mangle_symbol(namespace, "")) {
                     format!("No such var: {namespace}/{name}")
                 } else {
@@ -3054,6 +3071,7 @@ impl<'ctx> CodeGen<'ctx> {
             } => {
                 // Update namespace context
                 self.namespace.current = name.clone();
+                clorus_syntax::classes::set_namespace(name);
 
                 for spec in requires {
                     self.namespace.apply_require(spec)?;
@@ -3517,14 +3535,15 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// The run-time name of the class `name` names: a host class, or a
-    /// record or type the program has defined (`my_ns.Point`). None for
-    /// any other symbol, which, as in Clojure, names no class.
+    /// record or type the program has defined (`my_ns.Point`, or an
+    /// imported `Point`). None for any other symbol, which, as in Clojure,
+    /// names no class.
     fn class_named(&self, name: &str) -> Option<String> {
         if let Some(class) = clorus_syntax::protocols::host_class_name(name) {
             return Some(class);
         }
         let class = clorus_syntax::protocols::class_name(name)?;
-        let (namespace, simple) = name.rsplit_once('.')?;
+        let (namespace, simple) = class.rsplit_once('.')?;
         let var = Self::mangle_symbol(namespace, simple);
         (self.globals.contains_key(&var) || self.functions.contains_key(&var)).then_some(class)
     }

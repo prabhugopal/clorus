@@ -1,0 +1,15 @@
+;; Clorus's own view of errors: the kind of error an error is, the
+;; keyword its class maps to (see docs/design/ERRORS.md). Clojure code
+;; tells errors apart by the class it catches; this is the same fact as a
+;; value, for code that reports or dispatches on errors.
+
+(ns clorus.error)
+
+(defn kind
+  "The kind of error e is: :cast, :arity, :index, :arithmetic,
+  :illegal-argument, :illegal-state, :unsupported, :nil, :io, :assertion,
+  :runtime, :execution, :exception, :error or :throwable. nil for an
+  ex-info, and for anything that is not an exception."
+  [e]
+  (when (instance? Throwable e)
+    (__clorus_field e :kind)))

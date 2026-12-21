@@ -9,11 +9,15 @@ thread_local! {
 }
 
 /// Clojure's own namespaces that Clorus provides (`clojure.<name>`).
-pub const CLOJURE_NAMESPACES: &[&str] = &["core", "string", "set", "walk"];
+/// The standard library's `clojure.*` namespaces without the `clojure.`
+/// (`core`, `string`, `core.async`, `java.io`, ...), read from its files
+/// at build time, less those with a `clorus.*` namespace of their own.
+pub const CLOJURE_NAMESPACES: &[&str] = include!(concat!(env!("OUT_DIR"), "/stdlib_namespaces.rs"));
 
 /// The namespace a name as written names. Clojure's namespaces keep their
-/// names (`clojure.string`); `clorus.<name>` is another name for one of
-/// them (`clorus.string` is `clojure.string`).
+/// names (`clojure.string`); `clorus.<name>` is another name for any of
+/// the standard library's (`clorus.string` is `clojure.string`,
+/// `clorus.core.async` is `clojure.core.async`).
 pub fn canonical_namespace(name: &str) -> String {
     match name.strip_prefix("clorus.") {
         Some(rest) if CLOJURE_NAMESPACES.contains(&rest) => format!("clojure.{rest}"),
@@ -1878,7 +1882,7 @@ impl Parser {
 
             // Expect a clause starting with (
             if !matches!(self.current_token(), Token::LParen(_)) {
-                return Err("ns clauses must be lists starting with :require or :rust".to_string());
+                return Err("ns clauses must be lists, such as (:require ...) or (:import ...)".to_string());
             }
             self.advance(); // Skip (
 
@@ -1892,6 +1896,15 @@ impl Parser {
                     }
                     self.expect(Token::RParen(Span::dummy()))?;
                 }
+                // (:use lib [lib :only [f]]): require, referring every
+                // public var, or those :only names.
+                Token::Keyword(kw, _) if kw == "use" => {
+                    self.advance();
+                    while !matches!(self.current_token(), Token::RParen(_)) {
+                        requires.push(self.parse_require_spec(true)?);
+                    }
+                    self.expect(Token::RParen(Span::dummy()))?;
+                }
                 Token::Keyword(kw, _) if kw == "rust" => {
                     self.advance(); // Skip :rust
                                     // Parse all rust import specs until )
@@ -1900,7 +1913,15 @@ impl Parser {
                     }
                     self.expect(Token::RParen(Span::dummy()))?;
                 }
-                _ => return Err("Unknown ns clause. Expected :require or :rust".to_string()),
+                other => {
+                    let clause = match other {
+                        Token::Keyword(k, _) => format!(" :{k}"),
+                        _ => String::new(),
+                    };
+                    return Err(format!(
+                        "Unknown ns clause{clause}; ns takes :require, :use, :import, :refer-clojure, :load, :gen-class and :rust"
+                    ));
+                }
             }
         }
 

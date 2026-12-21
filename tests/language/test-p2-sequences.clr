@@ -12,14 +12,14 @@
 
     ;; Test cycle
     (println "")
-    (println "cycle 2 [1 2] =>")
-    (def c (cycle 2 [1 2]))
+    (println "take 4 (cycle [1 2]) =>")
+    (def c (take 4 (cycle [1 2])))
     (println c)
 
     ;; Test iterate
     (println "")
-    (println "iterate 5 inc 0 =>")
-    (def i (iterate 5 inc 0))
+    (println "take 5 (iterate inc 0) =>")
+    (def i (take 5 (iterate inc 0)))
     (println i)
 
     (println "")

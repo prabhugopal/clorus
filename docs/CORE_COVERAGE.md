@@ -9,9 +9,9 @@ counts below.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 613 |
+| Present in Clorus | 614 |
 | Missing, to implement | 0 |
-| Missing, JVM-only (excluded) | 66 |
+| Missing, JVM-only (excluded) | 65 |
 
 Present does not yet mean correct: each present var still needs parity
 cases run against JVM Clojure (see `tests/parity/`). Known defects in
@@ -101,7 +101,7 @@ These name Java classes, JVM compilation or JVM-specific machinery, and
 have no meaning in a native language. Typed arrays are *not* excluded:
 they are listed above, backed by native buffers.
 
-- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `add-classpath` `bean` `construct-proxy` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `import` `init-proxy` `iterator-seq` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
+- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `add-classpath` `bean` `construct-proxy` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `init-proxy` `iterator-seq` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
 - **JVM compilation and class loading:** `*allow-unresolved-vars*` `*compile-files*` `*compile-path*` `*compiler-options*` `*fn-loader*` `*source-path*` `*use-context-classloader*` `*verbose-defrecords*` `compile` `with-loading-context` `load-reader`
 - **Chunked sequences (a JVM performance detail):** `chunk` `chunk-append` `chunk-buffer` `chunk-cons` `chunk-first` `chunk-next` `chunk-rest` `chunked-seq?`
 - **Java streams and executors:** `stream-into!` `stream-reduce!` `stream-seq!` `stream-transduce!` `set-agent-send-executor!` `set-agent-send-off-executor!` `send-via`
@@ -186,8 +186,10 @@ they are listed above, backed by native buffers.
   is then, as Clojure's compiler does; a file built ahead of time cannot
   follow an `in-ns` hidden inside another form. `create-ns` makes a
   namespace that refers `clojure.core`, as `ns` does (Clojure's refers
-  nothing until `refer-clojure`). `ns-imports` is always empty: Clorus has
-  no classes.
+  nothing until `refer-clojure`). `import` and the `ns` clause `:import`
+  import a class by its simple name as Clojure's do (a record or type
+  into its own namespace, as `defrecord` does), and `ns-imports` lists
+  them with `java.lang`'s.
 - `load-file`, `load` and `requiring-resolve` (for a namespace not yet
   loaded) need the compiler, as `eval` does. `load` finds a lib by its
   path in the source paths, as `require` finds it by name.
@@ -221,7 +223,7 @@ they are listed above, backed by native buffers.
   where it was created.
 - Error messages are Clorus's own, naming no Java class; what kind of
   error each is matches Clojure, so a `catch` of the class Clojure throws
-  catches it (`ex-kind` returns it; see docs/design/ERRORS.md).
+  catches it (`clorus.error/kind` returns it; see docs/design/ERRORS.md).
 - Collection functions validate their arguments eagerly (`ensure-coll`,
   `ensure-fn`): `(map inc 5)` throws when called, where Clojure's lazy
   seq throws when realized. Each function's audit against Clojure makes

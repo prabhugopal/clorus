@@ -310,7 +310,7 @@ if-let	core
 if-not	core
 if-some	core
 ifn?	core
-import	excluded
+import	core
 in-ns	core
 inc	core
 inc'	core

@@ -1,0 +1,4 @@
+;; An import of a class there is none of.
+(ns user
+  (:import [java.io NoSuchThing]))
+(defn -main [])

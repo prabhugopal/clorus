@@ -347,6 +347,69 @@ pub extern "C" fn clorus_ns_map(ns: *mut Value, which: *mut Value) -> *mut Value
     }
 }
 
+/// The class value a class name gives: a host class by its simple name
+/// (`File`), a record or type by its qualified one, as Clorus's `class`.
+fn class_value(qualified: &str) -> *mut Value {
+    match clorus_syntax::classes::find(qualified) {
+        Some(class) => Value::symbol(class.name),
+        None => Value::symbol(qualified),
+    }
+}
+
+/// `(import ...)`: import each class named in `names` (a vector of
+/// qualified names, which the compiler has checked) into `*ns*`, as
+/// Clojure's import does when it runs. Returns the last one's class.
+#[no_mangle]
+pub extern "C" fn clorus_import(names: *mut Value) -> *mut Value {
+    unsafe {
+        let namespace = current();
+        let names = crate::protocols::items_of(names);
+        let imported = (|| {
+            let mut last = None;
+            for &name in &names {
+                let qualified = crate::host::string_arg(name).ok_or_else(|| crate::protocols::cast_error(name, "String"))?;
+                clorus_syntax::classes::import(&namespace.name, qualified)
+                    .map_err(|message| crate::error::raise(crate::error::Kind::IllegalArgument, &message))?;
+                last = Some(qualified.to_string());
+            }
+            Ok(last)
+        })();
+        for name in names {
+            crate::value::clorus_release(name);
+        }
+        match imported {
+            Ok(last) => last.map_or_else(Value::nil, |qualified| class_value(&qualified)),
+            Err(error) => error,
+        }
+    }
+}
+
+/// `(ns-imports ns)`: the classes `ns` imports, symbol -> class: every
+/// `java.lang` class, as Clojure imports them into every namespace, and
+/// those it imports.
+#[no_mangle]
+pub extern "C" fn clorus_ns_imports(ns: *mut Value) -> *mut Value {
+    unsafe {
+        let namespace = match namespace_arg(ns) {
+            Ok(namespace) => namespace,
+            Err(error) => return error,
+        };
+        let lang = clorus_syntax::classes::CLASSES
+            .iter()
+            .filter(|class| class.package == "java.lang")
+            .map(|class| (class.name.to_string(), Value::symbol(class.name)));
+        let own = clorus_syntax::classes::imports(&namespace.name)
+            .into_iter()
+            .map(|(simple, qualified)| (simple, class_value(&qualified)));
+        let entries: Vec<(String, *mut Value)> = lang.chain(own).collect();
+        let map = symbol_map(entries.iter().cloned());
+        for (_, value) in entries {
+            crate::value::clorus_release(value);
+        }
+        map
+    }
+}
+
 /// Whether a Var value's metadata marks it private.
 unsafe fn is_private(var: *mut Value) -> bool {
     let var = &*(*var).as_var();

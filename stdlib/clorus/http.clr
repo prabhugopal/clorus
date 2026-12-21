@@ -1,4 +1,4 @@
-;; A small HTTP/1.1 server, in Clorus over the runtime's TCP sockets, with
+;; A small HTTP/1.1 server, in Clorus over clorus.net's sockets, with
 ;; Ring's contract: a handler is a function of a request map to a response
 ;; map.
 ;;
@@ -17,7 +17,8 @@
 ;; encoding); bodies are text, UTF-8.
 
 (ns clorus.http
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [clorus.net :as net]))
 
 (def ^:private crlf "\r\n")
 (def ^:private header-end "\r\n\r\n")
@@ -60,10 +61,6 @@
              :body (subs raw (+ end (count header-end)))))
     {:request-method :get :uri "/" :query-string nil :headers {} :body ""}))
 
-(defn- read-chunk [conn]
-  (let [chunk (tcp-read conn 4096)]
-    (when-not (str/blank? chunk) chunk)))
-
 (defn- read-request
   "The text of the request on conn: its headers, then as much body as its
   Content-Length says, at most max-bytes in all; less when the client
@@ -76,12 +73,12 @@
         (loop [buf buf]
           (if (or (>= (count buf) wanted) (>= (count buf) max-bytes))
             buf
-            (if-let [chunk (read-chunk conn)]
+            (if-let [chunk (net/read conn)]
               (recur (str buf chunk))
               buf))))
       (if (>= (count buf) max-bytes)
         buf
-        (if-let [chunk (read-chunk conn)]
+        (if-let [chunk (net/read conn)]
           (recur (str buf chunk))
           buf)))))
 
@@ -132,31 +129,34 @@
         (println "clorus.http: the handler threw:" (ex-message e)))
       (error-response 500))))
 
-(defn- serve-connection [conn handler]
+(defn- serve-connection
+  "Serve the request on conn. A client gone before its response is sent
+  (a reset connection) is no error of the server's."
+  [conn handler]
   (try
     (let [raw (read-request conn max-request-bytes)]
       (when-not (str/blank? raw)
-        (tcp-write conn (render-http-response (respond handler raw)))))
+        (net/write conn (render-http-response (respond handler raw)))))
+    (catch java.io.IOException _ nil)
     (finally
-      (tcp-close conn))))
+      (net/close conn))))
 
 (defn start-server
   "Start an HTTP server on port, calling handler (a function of a Ring
   request map to a response map) for every request, each connection on a
   thread of its own. Returns the server, for stop-server."
   [port handler]
-  (let [listener (tcp-listen port)]
-    (when (nil? listener)
-      (throw (ex-info (str "Failed to bind HTTP server on port " port) {:port port})))
+  (let [server (net/listen port)]
     (future
       (loop []
-        (when-let [conn (tcp-accept listener)]
+        ;; Stopping the server makes accept throw, which ends the loop.
+        (when-let [conn (try (net/accept server) (catch java.net.SocketException _ nil))]
           (future (serve-connection conn handler))
           (recur))))
-    listener))
+    server))
 
 (defn stop-server
   "Stop a server started with start-server: it accepts no more
   connections; those it accepted are still served."
   [server]
-  (tcp-close server))
+  (net/close server))

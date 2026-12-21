@@ -351,7 +351,7 @@ macro expansions; deeper hygiene behavior remains a parity work item.
 
 ## Namespaces
 
-### Namespace System ✅ 90% Complete
+### Namespace System ✅ Complete
 
 ```clojure
 (ns my.app
@@ -362,19 +362,34 @@ macro expansions; deeper hygiene behavior remains a parity work item.
 (helper x)
 ```
 
-**Features:**
-- ✅ `ns` - Namespace declaration
-- ✅ `:require` - Load namespaces
-- ✅ `:as` - Alias namespaces
-- ✅ `:refer` - Import specific symbols
-- ✅ `:refer :all` - Import all
-- ✅ File structure validation
+`ns` takes Clojure's clauses: `:require` (`:as`, `:refer`, `:refer
+:all`, `:rename`), `:use`, `:import`, `:refer-clojure` and `:load`
+(`:gen-class` has no effect, as in Clojure when not AOT-compiling a Java
+class). `require`, `use`, `import`, `in-ns`, `alias`, `refer`,
+`ns-publics`, `ns-imports`, `ns-resolve`, `requiring-resolve` and the rest
+work as in Clojure. A required file must declare the namespace its path
+names.
 
-**Missing:**
-- ❌ `:import` - Rust type imports (partial)
-- ❌ Dynamic namespace manipulation
+Class names resolve as in Clojure: `java.lang`'s classes (`String`,
+`Exception`) everywhere, others once imported (`(:import [java.io File])`),
+and any class by its full name (`java.io.File`). A record or type is
+imported into the namespace that defines it; another namespace imports it
+by its class name (`(:import [my_app.geo Point])`).
 
-**Detailed docs:** `docs/generated/PARITY_STATUS.md`
+### The standard library's names
+
+- **Clojure's namespaces keep Clojure's names**: `clojure.core`,
+  `clojure.string`, `clojure.set`, `clojure.walk`, `clojure.edn`,
+  `clojure.math`, `clojure.test`, `clojure.template`, `clojure.java.io`
+  and `clojure.core.async`. Clojure code runs unchanged, and Clorus
+  prints these names (`#'clojure.core/map`), as Clojure does.
+- **Each also answers to its `clorus.*` name**: `clorus.string` is
+  `clojure.string`, `clorus.core.async` is `clojure.core.async`, and so
+  on for every one above. Use whichever you prefer; both name the same
+  namespace.
+- **What only Clorus has lives under `clorus.*`**: `clorus.net` (TCP
+  sockets), `clorus.http` (an HTTP server), `clorus.error` (the kind of an
+  error) and `clorus.lazy`. `clojure.core` holds only what Clojure's has.
 
 ---
 

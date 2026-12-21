@@ -2,11 +2,12 @@
 ;; A program built ahead of time does not include the compiler, so eval
 ;; load-string, load-file and load raise an :unsupported error that says how to run code
 ;; that needs them (test-eval covers them where the compiler is).
-(ns tests.language.test-eval-aot)
+(ns tests.language.test-eval-aot
+  (:require [clorus.error :as error]))
 
 (defn failure [f]
   (try (f) :no-error
-       (catch UnsupportedOperationException e [(ex-kind e) (ex-message e)])))
+       (catch UnsupportedOperationException e [(error/kind e) (ex-message e)])))
 
 (def needs-compiler
   [:unsupported "eval needs the compiler, which a program built ahead of time does not include: run it with `clorus run`"])

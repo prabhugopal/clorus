@@ -88,7 +88,8 @@ error[E0302]: inc expects a number, got nil
 
 ## Error kinds
 
-Each error the runtime raises has a kind, which `(ex-kind e)` returns:
+Each error the runtime raises has a kind, which `(clorus.error/kind e)`
+returns:
 `:cast`, `:arity`, `:index`, `:arithmetic` (overflow, divide by zero),
 `:illegal-argument`, `:illegal-state`, `:unsupported`, `:nil` (calling or
 using nil where a value is needed), `:io`, `:assertion`, `:runtime` for
@@ -168,7 +169,7 @@ what an error *is* still is.
   something throws, when, and the error's kind: on Clojure the exception's
   class maps to a kind (`ClassCastException` to `:cast`,
   `ArithmeticException` to `:arithmetic`, `IndexOutOfBoundsException` to
-  `:index`, ...); on Clorus it is `(ex-kind e)`. The same file runs
+  `:index`, ...); on Clorus it is `(clorus.error/kind e)`. The same file runs
   unchanged on both.
 - **Wording against snapshots.** Each error case is a small program with
   its expected output stored beside it (`.stderr`): message, spans, labels,

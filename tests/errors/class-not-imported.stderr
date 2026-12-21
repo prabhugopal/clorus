@@ -1,0 +1,9 @@
+error: Unable to resolve class: IOException
+ --> errors/class-not-imported.clr:6:15
+  |
+4 | (defn -main []
+5 |   (try (slurp "x")
+6 |        (catch IOException e :missing)))
+  |               ^^^^^^^^^^^ not imported
+  |
+  = help: java.io.IOException is a class: (:import [java.io IOException]) in the ns form imports it

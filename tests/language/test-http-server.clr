@@ -1,9 +1,10 @@
 (ns tests.language.test-http-server
   (:require [clorus.http :as http]
+            [clorus.net :as net]
             [clojure.string :as str]))
 
 ;; Real end-to-end test: starts a real HTTP server on a real TCP socket,
-;; makes a real HTTP request against it using the same tcp-connect/write/
+;; makes a real HTTP request against it using the same net/connect/write/
 ;; read primitives any client would use, and checks the actual response
 ;; bytes -- not a mock, not calling the handler function directly.
 
@@ -27,43 +28,43 @@
     (def listener (http/start-server 18081 handler))
 
     ;; GET /
-    (def client1 (tcp-connect "127.0.0.1" 18081))
-    (tcp-write client1 "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    (def client1 (net/connect "127.0.0.1" 18081))
+    (net/write client1 "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     (def resp1 (loop [buf ""]
-                 (let [chunk (tcp-read client1 4096)]
+                 (let [chunk (net/read client1)]
                    (if (or (nil? chunk) (= chunk ""))
                      buf
                      (recur (str buf chunk))))))
-    (tcp-close client1)
+    (net/close client1)
     (assert-eq "GET / status" (str/index-of resp1 "HTTP/1.1 200 OK") 0)
     (assert-eq "GET / body" (nil? (str/index-of resp1 "Hello from Clorus!")) false)
 
     ;; POST /echo
-    (def client2 (tcp-connect "127.0.0.1" 18081))
-    (tcp-write client2 (str "POST /echo HTTP/1.1\r\n"
+    (def client2 (net/connect "127.0.0.1" 18081))
+    (net/write client2 (str "POST /echo HTTP/1.1\r\n"
                             "Host: localhost\r\n"
                             "Content-Length: 5\r\n"
                             "Connection: close\r\n"
                             "\r\n"
                             "howdy"))
     (def resp2 (loop [buf ""]
-                 (let [chunk (tcp-read client2 4096)]
+                 (let [chunk (net/read client2)]
                    (if (or (nil? chunk) (= chunk ""))
                      buf
                      (recur (str buf chunk))))))
-    (tcp-close client2)
+    (net/close client2)
     (assert-eq "POST /echo status" (str/index-of resp2 "HTTP/1.1 200 OK") 0)
     (assert-eq "POST /echo body" (nil? (str/index-of resp2 "howdy")) false)
 
     ;; unknown route -> 404
-    (def client3 (tcp-connect "127.0.0.1" 18081))
-    (tcp-write client3 "GET /nope HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    (def client3 (net/connect "127.0.0.1" 18081))
+    (net/write client3 "GET /nope HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     (def resp3 (loop [buf ""]
-                 (let [chunk (tcp-read client3 4096)]
+                 (let [chunk (net/read client3)]
                    (if (or (nil? chunk) (= chunk ""))
                      buf
                      (recur (str buf chunk))))))
-    (tcp-close client3)
+    (net/close client3)
     (assert-eq "GET /nope status" (str/index-of resp3 "HTTP/1.1 404 Not Found") 0)
 
     ;; Requests are served concurrently: five requests to a handler that
@@ -76,14 +77,14 @@
             (doall
              (for [_ (range 5)]
                (future
-                 (let [c (tcp-connect "127.0.0.1" 18082)]
-                   (tcp-write c "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                 (let [c (net/connect "127.0.0.1" 18082)]
+                   (net/write c "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
                    (let [resp (loop [buf ""]
-                                (let [chunk (tcp-read c 4096)]
+                                (let [chunk (net/read c)]
                                   (if (or (nil? chunk) (= chunk ""))
                                     buf
                                     (recur (str buf chunk)))))]
-                     (tcp-close c)
+                     (net/close c)
                      resp))))))))
     (def elapsed (- (System/currentTimeMillis) started))
     (assert-eq "all five served" (count (filter #(str/starts-with? % "HTTP/1.1 200 OK") responses)) 5)

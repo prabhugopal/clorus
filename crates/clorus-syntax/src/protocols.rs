@@ -69,40 +69,43 @@ fn declared_names(protocols: &[(String, Vec<ProtocolMethodImpl>)]) -> Expr {
 /// classes by their simple names (`String`, `Counted`).
 const HOST_PACKAGES: &[&str] = &["java.", "javax.", "clojure.lang."];
 
-/// The name a class written as a dotted symbol has at run time: a host
-/// class's simple name (`java.lang.String` -> `String`,
-/// `clojure.lang.Counted` -> `Counted`), a record's or type's qualified
-/// name as written (`my_ns.Point`), and a `java.lang` class by its simple
-/// name too (`Exception`), as `java.lang` is imported into every
-/// namespace. None for a symbol that is not a class name (no dot, or a
-/// namespace-qualified var).
+/// The name the class `symbol` names has at run time, resolved in the
+/// current namespace as Clojure resolves class names (see
+/// `classes::resolve`): a host class's simple name (`java.lang.String`
+/// -> `String`, an imported `File` -> `File`), and a record's or type's
+/// qualified name (`my_ns.Point`, or an imported `Point`). None for a
+/// symbol that names no class there.
 pub fn class_name(symbol: &str) -> Option<String> {
-    if let Some(class) = host_class_name(symbol) {
-        return Some(class);
+    match crate::classes::resolve(symbol) {
+        Some(crate::classes::Resolved::Host(class)) => Some(class.name.to_string()),
+        Some(crate::classes::Resolved::Type(qualified)) => Some(qualified),
+        None => host_class_name(symbol),
     }
-    is_dotted_class(symbol).then(|| symbol.to_string())
 }
 
-/// The run-time name of a host class `symbol` names: one the class table
-/// has, or one in a host package (see `class_name`). None for a record's
-/// or type's name, or a symbol that is not a class name.
+/// The run-time name of the host class `symbol` names: one the class
+/// table has, or one in a host package the table does not have
+/// (`java.util.concurrent.TimeUnit` -> `TimeUnit`). None for a record's
+/// or type's name, or a symbol that names no class.
 pub fn host_class_name(symbol: &str) -> Option<String> {
-    if let Some(class) = crate::classes::imported(symbol) {
-        return Some(class.name.to_string());
+    match crate::classes::resolve(symbol) {
+        Some(crate::classes::Resolved::Host(class)) => Some(class.name.to_string()),
+        Some(crate::classes::Resolved::Type(_)) => None,
+        None if is_dotted_class(symbol) && HOST_PACKAGES.iter().any(|package| symbol.starts_with(package)) => {
+            symbol.rsplit_once('.').map(|(_, simple)| simple.to_string())
+        }
+        None => None,
     }
-    if !is_dotted_class(symbol) {
-        return None;
-    }
-    // A class the class table has is its simple name, however it is
-    // written (`clojure.lang.LispReader$ReaderException` is
-    // `ReaderException`, as `class` names it).
-    if let Some(class) = crate::classes::find(symbol) {
-        return Some(class.name.to_string());
-    }
-    if HOST_PACKAGES.iter().any(|package| symbol.starts_with(package)) {
-        return symbol.rsplit_once('.').map(|(_, simple)| simple.to_string());
-    }
-    None
+}
+
+/// The error for a class name a namespace has not imported, when it names
+/// a class the table has: how to import it.
+pub fn not_imported(symbol: &str) -> Option<String> {
+    let class = crate::classes::unimported(symbol)?;
+    Some(format!(
+        "Unable to resolve class: {symbol}; {}.{symbol} is a class: (:import [{} {symbol}]) in the ns form imports it",
+        class.package, class.package
+    ))
 }
 
 /// Whether `symbol` has a class name's shape: dotted, not qualified.
@@ -181,6 +184,13 @@ pub fn host_static_method(symbol: &str) -> Option<String> {
     }
     let class = if class == "StrictMath" { "Math" } else { class };
     Some(format!("clojure.core/{STATIC_PREFIX}{class}-{method}"))
+}
+
+/// The class whose constructor a core function name made by `lower_call`
+/// stands for (`clojure.core/__clorus-new-File` -> `File`), for errors
+/// naming what the program wrote.
+pub fn constructor_class(core_name: &str) -> Option<&str> {
+    core_name.strip_prefix("clojure.core/").unwrap_or(core_name).strip_prefix("__clorus-new-")
 }
 
 /// The `Class/member` a core function name made by `host_static_method`
@@ -734,10 +744,10 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
         // (T. a b) constructs a T, a record or type.
         _ if func.len() > 1 && func.ends_with('.') && !func.starts_with('.') => {
             let class = &func[..func.len() - 1];
-            match crate::classes::find(class) {
+            match crate::classes::resolve(class) {
                 // (IllegalArgumentException. "message" cause) is an exception
                 // of that class.
-                Some(c) if c.is_throwable() || c.name == "ExceptionInfo" => {
+                Some(crate::classes::Resolved::Host(c)) if c.is_throwable() || c.name == "ExceptionInfo" => {
                     let mut args = args;
                     args.insert(0, Expr::String(c.name.to_string()));
                     Ok(call("clojure.core/__clorus-new-exception", args))
@@ -746,8 +756,19 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
                 // methods are: (StringWriter.) calls
                 // clojure.core/__clorus-new-StringWriter, (Object.) a value
                 // with an identity of its own.
-                Some(c) if c.kind.is_none() => Ok(call(&format!("clojure.core/__clorus-new-{}", c.name), args)),
-                _ => Ok(call(&format!("->{class}"), args)),
+                Some(crate::classes::Resolved::Host(c)) => {
+                    Ok(call(&format!("clojure.core/__clorus-new-{}", c.name), args))
+                }
+                // A record's or type's, by its qualified name (an imported
+                // `Point`, or `my.app.Point`): its namespace's ->Point.
+                Some(crate::classes::Resolved::Type(qualified)) => {
+                    let (namespace, name) = qualified.rsplit_once('.').expect("a qualified class name");
+                    Ok(call(&format!("{}/->{name}", namespace.replace('_', "-")), args))
+                }
+                None => match not_imported(class) {
+                    Some(message) => Err(message),
+                    None => Ok(call(&format!("->{class}"), args)),
+                },
             }
         }
         // (.m target args*) calls target's method m.

@@ -189,7 +189,7 @@ pub fn hasheq(val: *mut Value) -> i32 {
             }
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
-            ValueTag::OpaquePointer | ValueTag::Socket | ValueTag::Regex | ValueTag::Deferred
+            ValueTag::OpaquePointer | ValueTag::Regex | ValueTag::Deferred
             | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient | ValueTag::Array | ValueTag::Reader => {
                 identity_hash((*val).as_ptr())
             }

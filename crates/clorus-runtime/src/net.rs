@@ -1,295 +1,283 @@
-/// TCP socket primitives for Clorus.
-///
-/// This is the "lang" tier of networking (mirroring Go's split between
-/// `net`, which is deeply wired into the runtime, and `net/http`, which is
-/// pure Go on top of it): raw listen/accept/read/write/close, implemented
-/// as thin wrappers over Rust's own `std::net` -- not a reimplementation of
-/// TCP, just making it a first-class Clorus builtin rather than something a
-/// user has to opt into via a separate Rust dependency. HTTP itself belongs
-/// in stdlib Clorus source on top of these, the same way `net/http` is pure
-/// Go on top of `net`.
-use crate::value::{Value, ValueTag};
+//! TCP sockets, as Java's `ServerSocket` and `Socket`: host objects over
+//! Rust's `std::net`, with the functions clorus.net is written on.
+//!
+//! A socket can be closed while another thread is blocked on it (a server
+//! stopped while its accept loop waits, a connection closed while a read
+//! waits), so the OS object is shared: every operation holds its own
+//! reference for as long as it runs, and closing only marks the socket
+//! closed, wakes what is blocked on it and drops the socket's reference.
+//! The OS socket is closed, and a listener's port freed, once the last
+//! operation using it returns. Failures raise Java's exceptions, with the
+//! OS's message: BindException, ConnectException, SocketException.
+
+use crate::error;
+use crate::host::{host_value, int_arg, string_arg, HostObject};
+use crate::value::Value;
+use std::any::Any;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 
-/// Monotonic sequence number for CLORUS_DEBUG_NET tracing, so events from
-/// concurrent `go`-block threads can be ordered definitively -- stdout
-/// (Clorus's own `println`) and stderr (this tracing) can interleave in
-/// whatever order the OS happens to flush them, which is not necessarily
-/// the real happens-before order across threads.
-static NET_DEBUG_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn net_debug_enabled() -> bool {
-    std::env::var("CLORUS_DEBUG_NET").is_ok()
+/// A listening socket, as Java's ServerSocket.
+pub struct ServerSocket {
+    listener: Mutex<Option<Arc<TcpListener>>>,
+    addr: SocketAddr,
 }
 
-fn net_debug_seq() -> u64 {
-    NET_DEBUG_SEQ.fetch_add(1, Ordering::SeqCst)
+/// A connected socket, as Java's Socket.
+pub struct Socket {
+    stream: Mutex<Option<Arc<TcpStream>>>,
+    peer: Option<SocketAddr>,
 }
 
-/// A TCP listener or stream, wrapped behind `ValueTag::Socket`.
-///
-/// Each variant holds an `Option` so an explicit `(net/close! x)` can take
-/// and drop the real OS resource immediately (deterministic, Go-`defer`-
-/// style cleanup) without freeing the `Value`/`Box` wrapper itself --
-/// refcount-based cleanup in `deallocate_value` still runs later, when the
-/// last reference disappears, but by then finds `None` and safely does
-/// nothing at the OS level. Without this split, an explicit close followed
-/// by the eventual refcount-triggered cleanup would double-free the same
-/// boxed value.
-pub enum SocketHandle {
-    Listener(Option<TcpListener>),
-    Stream(Option<TcpStream>),
+fn closed() -> *mut Value {
+    error::raise_class("SocketException", "Socket closed")
 }
 
-unsafe fn socket_handle(val: *mut Value) -> Option<*mut SocketHandle> {
-    if val.is_null() || (*val).header().tag() != ValueTag::Socket {
-        return None;
+fn io_error(class: &str, e: std::io::Error) -> *mut Value {
+    error::raise_class(class, &e.to_string())
+}
+
+impl ServerSocket {
+    fn listener(&self) -> Option<Arc<TcpListener>> {
+        self.listener.lock().unwrap().clone()
     }
-    Some((*val).as_ptr() as *mut SocketHandle)
-}
 
-/// Closes the underlying OS resource in place, if not already closed.
-/// Does not free the `Box<SocketHandle>` itself -- see `SocketHandle`'s
-/// doc comment for why.
-unsafe fn close_in_place(handle: *mut SocketHandle) {
-    if net_debug_enabled() {
-        let desc = match &*handle {
-            SocketHandle::Listener(Some(l)) => format!("listener {:?}", l),
-            SocketHandle::Listener(None) => "listener (already-closed=true)".to_string(),
-            SocketHandle::Stream(Some(s)) => format!("stream {:?}", s),
-            SocketHandle::Stream(None) => "stream (already-closed=true)".to_string(),
-        };
-        eprintln!("[net #{}] close_in_place({:p}) -- {}", net_debug_seq(), handle, desc);
-    }
-    match &mut *handle {
-        SocketHandle::Listener(slot) => {
-            drop(slot.take());
+    /// A connection accepted, waiting for one; SocketException once closed.
+    fn accept(&self) -> *mut Value {
+        let Some(listener) = self.listener() else { return closed() };
+        let accepted = listener.accept();
+        // Closing wakes a blocked accept with a connection of its own.
+        if self.listener().is_none() {
+            return closed();
         }
-        SocketHandle::Stream(slot) => {
-            drop(slot.take());
+        match accepted {
+            Ok((stream, peer)) => socket_value(stream, Some(peer)),
+            Err(e) => io_error("SocketException", e),
         }
     }
-}
 
-/// Called from `deallocate_value` once the last reference to a Socket
-/// Value is released. Closes the OS resource if an explicit `(net/close!)`
-/// hasn't already done so, then frees the `Box<SocketHandle>`.
-pub unsafe fn release_socket_handle(handle: *mut SocketHandle) {
-    if handle.is_null() {
-        return;
-    }
-    if net_debug_enabled() {
-        eprintln!("[net #{}] release_socket_handle({:p}) -- refcount hit zero", net_debug_seq(), handle);
-    }
-    close_in_place(handle);
-    drop(Box::from_raw(handle));
-}
-
-fn wrap_handle(handle: SocketHandle) -> *mut Value {
-    let raw = Box::into_raw(Box::new(handle));
-    Value::from_ptr(ValueTag::Socket, raw as *mut u8)
-}
-
-/// Bind a TCP listener on `port` (all interfaces). `port_val` is a boxed
-/// Clorus Long, matching the calling convention every other Value*-taking
-/// builtin uses (Clorus source never passes raw, unboxed primitives).
-/// Returns nil on failure (matches this runtime's existing convention for
-/// simple I/O failures, e.g. clorus_read_line) -- callers that need the OS
-/// error message should use a higher-level stdlib wrapper that checks for
-/// nil and raises a proper Clorus exception with the details.
-#[no_mangle]
-pub extern "C" fn clorus_tcp_listen(port_val: *mut Value) -> *mut Value {
-    unsafe {
-        if port_val.is_null() || (*port_val).header().tag() != ValueTag::Long {
-            return Value::nil();
-        }
-        let port = (*port_val).as_long();
-        if !(0..=65535).contains(&port) {
-            return Value::nil();
-        }
-        match TcpListener::bind(("0.0.0.0", port as u16)) {
-            Ok(listener) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_listen: bound port {}", net_debug_seq(), port);
-                }
-                wrap_handle(SocketHandle::Listener(Some(listener)))
+    fn close(&self) {
+        if self.listener.lock().unwrap().take().is_some() {
+            // Wake an accept blocked on it: it sees the socket closed.
+            let mut wake = self.addr;
+            if wake.ip().is_unspecified() {
+                wake.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
             }
-            Err(e) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_listen: port {} error: {}", net_debug_seq(), port, e);
-                }
+            let _ = TcpStream::connect_timeout(&wake, std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+impl Socket {
+    fn stream(&self) -> Option<Arc<TcpStream>> {
+        self.stream.lock().unwrap().clone()
+    }
+
+    /// Up to `max` bytes read, as text (UTF-8, lossily); nil at the end of
+    /// the stream; SocketException once closed.
+    fn read(&self, max: usize) -> *mut Value {
+        let Some(stream) = self.stream() else { return closed() };
+        let mut buf = vec![0u8; max.max(1)];
+        match (&*stream).read(&mut buf) {
+            Ok(0) => Value::nil(),
+            Ok(n) => Value::string(&String::from_utf8_lossy(&buf[..n])),
+            Err(_) if self.stream().is_none() => closed(),
+            Err(e) => io_error("SocketException", e),
+        }
+    }
+
+    /// Write all of `text`'s bytes.
+    fn write(&self, text: &str) -> *mut Value {
+        let Some(stream) = self.stream() else { return closed() };
+        match (&*stream).write_all(text.as_bytes()).and_then(|_| (&*stream).flush()) {
+            Ok(()) => Value::nil(),
+            Err(e) => io_error("SocketException", e),
+        }
+    }
+
+    fn close(&self) {
+        if let Some(stream) = self.stream.lock().unwrap().take() {
+            // Wake a read blocked on it.
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+impl Drop for ServerSocket {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn socket_value(stream: TcpStream, peer: Option<SocketAddr>) -> *mut Value {
+    host_value(Socket { stream: Mutex::new(Some(Arc::new(stream))), peer })
+}
+
+fn boolean(b: bool) -> *mut Value {
+    Value::boolean(b)
+}
+
+impl HostObject for ServerSocket {
+    fn class(&self) -> &'static str {
+        "ServerSocket"
+    }
+
+    unsafe fn method(&self, _this: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
+        Some(match (name, args) {
+            ("accept", []) => self.accept(),
+            ("close", []) => {
+                self.close();
                 Value::nil()
             }
-        }
+            ("isClosed", []) => boolean(self.listener().is_none()),
+            ("getLocalPort", []) => Value::long(self.addr.port() as i64),
+            _ => return None,
+        })
+    }
+
+    fn text(&self) -> Option<String> {
+        Some(format!("ServerSocket[addr={},localport={}]", self.addr.ip(), self.addr.port()))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
-/// Connect to `host_val:port_val` (both boxed Clorus values -- a String
-/// and a Long respectively), returning a Socket Value wrapping the
-/// connected stream. Returns nil on failure or bad argument types.
-#[no_mangle]
-pub extern "C" fn clorus_tcp_connect(host_val: *mut Value, port_val: *mut Value) -> *mut Value {
-    unsafe {
-        if host_val.is_null() || (*host_val).header().tag() != ValueTag::String {
-            return Value::nil();
-        }
-        if port_val.is_null() || (*port_val).header().tag() != ValueTag::Long {
-            return Value::nil();
-        }
-        let host = (*host_val).as_string().to_string();
-        let port = (*port_val).as_long();
-        if !(0..=65535).contains(&port) {
-            return Value::nil();
-        }
-        match TcpStream::connect((host.as_str(), port as u16)) {
-            Ok(stream) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_connect: connected {:?}", net_debug_seq(), stream);
-                }
-                wrap_handle(SocketHandle::Stream(Some(stream)))
-            }
-            Err(e) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_connect: error: {}", net_debug_seq(), e);
-                }
+impl HostObject for Socket {
+    fn class(&self) -> &'static str {
+        "Socket"
+    }
+
+    unsafe fn method(&self, _this: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
+        Some(match (name, args) {
+            ("close", []) => {
+                self.close();
                 Value::nil()
             }
-        }
+            ("isClosed", []) => boolean(self.stream().is_none()),
+            ("getPort", []) => Value::long(self.peer.map_or(0, |p| p.port() as i64)),
+            ("getLocalPort", []) => Value::long(
+                self.stream().and_then(|s| s.local_addr().ok()).map_or(-1, |a| a.port() as i64),
+            ),
+            _ => return None,
+        })
+    }
+
+    fn text(&self) -> Option<String> {
+        Some(match self.peer {
+            Some(peer) => format!("Socket[addr={},port={}]", peer.ip(), peer.port()),
+            None => "Socket[unconnected]".to_string(),
+        })
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
-/// Block until a connection arrives on `listener`, returning a Socket
-/// Value wrapping the accepted stream. Returns nil if `listener` isn't a
-/// live listener handle (wrong tag, or already closed) or on accept error.
-#[no_mangle]
-pub extern "C" fn clorus_tcp_accept(listener_val: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(handle) = socket_handle(listener_val) else {
-            return Value::nil();
-        };
-        let SocketHandle::Listener(Some(listener)) = &*handle else {
-            return Value::nil();
-        };
-        match listener.accept() {
-            Ok((stream, addr)) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_accept: accepted from {:?}, stream={:?}", net_debug_seq(), addr, stream);
-                }
-                wrap_handle(SocketHandle::Stream(Some(stream)))
-            }
-            Err(e) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_accept: error: {}", net_debug_seq(), e);
-                }
-                Value::nil()
-            }
-        }
+unsafe fn server_of<'a>(val: *mut Value) -> Result<&'a ServerSocket, *mut Value> {
+    crate::host::downcast::<ServerSocket>(val).ok_or_else(|| error::cast(val, "ServerSocket"))
+}
+
+unsafe fn socket_of<'a>(val: *mut Value) -> Result<&'a Socket, *mut Value> {
+    crate::host::downcast::<Socket>(val).ok_or_else(|| error::cast(val, "Socket"))
+}
+
+fn port_of(val: *mut Value) -> Result<u16, *mut Value> {
+    match unsafe { int_arg(val) } {
+        Some(port) if (0..=65535).contains(&port) => Ok(port as u16),
+        Some(port) => Err(error::raise_class("IllegalArgumentException", &format!("Port value out of range: {port}"))),
+        None => Err(error::cast(val, "Number")),
     }
 }
 
-/// Read up to `max_bytes_val` (a boxed Clorus Long) from `stream`,
-/// returning a Clorus string. Returns an empty string on EOF, nil on error
-/// or if `stream` isn't a live stream handle. Not necessarily valid UTF-8
-/// input is lossily converted -- HTTP headers/bodies this is aimed at are
-/// ASCII/UTF-8 in practice; binary-safe reads are a follow-up if/when
-/// something needs them.
+/// `(listen port)`: a server socket bound to port on every interface (port
+/// 0 for any free port).
 #[no_mangle]
-pub extern "C" fn clorus_tcp_read(stream_val: *mut Value, max_bytes_val: *mut Value) -> *mut Value {
-    unsafe {
-        if max_bytes_val.is_null() || (*max_bytes_val).header().tag() != ValueTag::Long {
-            return Value::nil();
-        }
-        let max_bytes = (*max_bytes_val).as_long();
-        if max_bytes <= 0 {
-            return crate::string::clorus_string(std::ptr::null());
-        }
-        let Some(handle) = socket_handle(stream_val) else {
-            if net_debug_enabled() {
-                eprintln!("[net #{}] tcp_read: stream_val={:p} not a socket handle", net_debug_seq(), stream_val);
-            }
-            return Value::nil();
-        };
-        if net_debug_enabled() {
-            eprintln!("[net #{}] tcp_read: ENTER stream_val={:p} handle={:p}", net_debug_seq(), stream_val, handle);
-        }
-        let SocketHandle::Stream(Some(stream)) = &mut *handle else {
-            if net_debug_enabled() {
-                eprintln!("[net #{}] tcp_read: handle={:p} has no live stream (already closed)", net_debug_seq(), handle);
-            }
-            return Value::nil();
-        };
-        let mut buf = vec![0u8; max_bytes as usize];
-        match stream.read(&mut buf) {
-            Ok(n) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_read: DONE handle={:p} read n={}", net_debug_seq(), handle, n);
-                }
-                let s = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let c_str = std::ffi::CString::new(s).unwrap_or_default();
-                crate::string::clorus_string(c_str.as_ptr())
-            }
-            Err(e) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_read: DONE handle={:p} error: {}", net_debug_seq(), handle, e);
-                }
-                Value::nil()
-            }
-        }
+pub extern "C" fn clorus_tcp_listen(port: *mut Value) -> *mut Value {
+    let port = match port_of(port) {
+        Ok(port) => port,
+        Err(e) => return e,
+    };
+    match TcpListener::bind(("0.0.0.0", port)).and_then(|l| Ok((l.local_addr()?, l))) {
+        Ok((addr, listener)) => host_value(ServerSocket { listener: Mutex::new(Some(Arc::new(listener))), addr }),
+        Err(e) => io_error("BindException", e),
     }
 }
 
-/// Write a Clorus string's bytes to `stream`. Returns the number of bytes
-/// written (as a Clorus long), or nil on error or if `stream` isn't a live
-/// stream handle.
+/// `(connect host port)`: a socket connected to host's port.
 #[no_mangle]
-pub extern "C" fn clorus_tcp_write(stream_val: *mut Value, data: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(handle) = socket_handle(stream_val) else {
-            return Value::nil();
-        };
-        let SocketHandle::Stream(Some(stream)) = &mut *handle else {
-            return Value::nil();
-        };
-        if data.is_null() || (*data).header().tag() != ValueTag::String {
-            return Value::nil();
+pub extern "C" fn clorus_tcp_connect(host: *mut Value, port: *mut Value) -> *mut Value {
+    let Some(host_name) = (unsafe { string_arg(host) }) else {
+        return error::cast(host, "String");
+    };
+    let port = match port_of(port) {
+        Ok(port) => port,
+        Err(e) => return e,
+    };
+    match TcpStream::connect((host_name, port)) {
+        Ok(stream) => {
+            let peer = stream.peer_addr().ok();
+            socket_value(stream, peer)
         }
-        let bytes = crate::string::value_to_rust_string(data);
-        if net_debug_enabled() {
-            eprintln!("[net #{}] tcp_write: ENTER handle={:p} {} bytes", net_debug_seq(), handle, bytes.len());
-        }
-        match stream.write(bytes.as_bytes()) {
-            Ok(n) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_write: DONE handle={:p} wrote n={}", net_debug_seq(), handle, n);
-                }
-                Value::long(n as i64)
-            }
-            Err(e) => {
-                if net_debug_enabled() {
-                    eprintln!("[net #{}] tcp_write: DONE handle={:p} error: {}", net_debug_seq(), handle, e);
-                }
-                Value::nil()
-            }
-        }
+        Err(e) => io_error("ConnectException", e),
     }
 }
 
-/// Explicitly close a listener or stream immediately (Go's `defer
-/// conn.Close()`, Clojure's `with-open`). Idempotent -- closing an
-/// already-closed handle, or one whose last reference will later trigger
-/// refcount-based cleanup anyway, is safe. Returns nil either way (no
-/// meaningful failure mode to report -- an already-closed handle is not an
-/// error).
+/// `(accept server)`: a connection, waiting for one.
 #[no_mangle]
-pub extern "C" fn clorus_tcp_close(handle_val: *mut Value) -> *mut Value {
+pub extern "C" fn clorus_tcp_accept(server: *mut Value) -> *mut Value {
+    match unsafe { server_of(server) } {
+        Ok(server) => server.accept(),
+        Err(e) => e,
+    }
+}
+
+/// `(read socket max-bytes)`: up to max-bytes read, as text; nil at the end.
+#[no_mangle]
+pub extern "C" fn clorus_tcp_read(socket: *mut Value, max_bytes: *mut Value) -> *mut Value {
+    let socket = match unsafe { socket_of(socket) } {
+        Ok(socket) => socket,
+        Err(e) => return e,
+    };
+    match unsafe { int_arg(max_bytes) } {
+        Some(n) if n > 0 => socket.read(n as usize),
+        Some(n) => error::raise_class("IllegalArgumentException", &format!("max-bytes must be positive: {n}")),
+        None => error::cast(max_bytes, "Number"),
+    }
+}
+
+/// `(write socket text)`: write all of text, UTF-8.
+#[no_mangle]
+pub extern "C" fn clorus_tcp_write(socket: *mut Value, text: *mut Value) -> *mut Value {
+    let socket = match unsafe { socket_of(socket) } {
+        Ok(socket) => socket,
+        Err(e) => return e,
+    };
+    match unsafe { string_arg(text) } {
+        Some(text) => socket.write(text),
+        None => error::cast(text, "String"),
+    }
+}
+
+/// `(close s)`: close a socket or server socket; closing again does nothing.
+#[no_mangle]
+pub extern "C" fn clorus_tcp_close(s: *mut Value) -> *mut Value {
     unsafe {
-        if let Some(handle) = socket_handle(handle_val) {
-            if net_debug_enabled() {
-                eprintln!("[net #{}] tcp_close (explicit): handle={:p}", net_debug_seq(), handle);
-            }
-            close_in_place(handle);
+        if let Some(server) = crate::host::downcast::<ServerSocket>(s) {
+            server.close();
+        } else if let Some(socket) = crate::host::downcast::<Socket>(s) {
+            socket.close();
+        } else {
+            return error::cast(s, "Socket");
         }
     }
     Value::nil()

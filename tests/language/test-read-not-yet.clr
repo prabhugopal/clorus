@@ -2,14 +2,15 @@
 ;; Clorus has the type: each is an error naming what is missing, never a
 ;; different value. (Portable reading is in test-read-string.)
 (ns tests.language.test-read-not-yet
-  (:require [clojure.edn]))
+  (:require [clojure.edn]
+            [clorus.error :as error]))
 
 (defn assert-eq [label actual expected]
   (when-not (= actual expected)
     (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
 
 (defn error-of [f]
-  (try (f) :no-error (catch Throwable e [(ex-kind e) (ex-message e)])))
+  (try (f) :no-error (catch Throwable e [(error/kind e) (ex-message e)])))
 
 (defn -main [& _]
   ;; No BigDecimal type (Clojure reads 1.5M as one).

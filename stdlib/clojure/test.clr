@@ -104,7 +104,7 @@
     (println "\nERROR in" (testing-vars-str m))
     (print-context m)
     (let [actual (:actual m)]
-      (println "  actual:" (if (exception? actual)
+      (println "  actual:" (if (instance? Throwable actual)
                              (__clorus_exception_report actual)
                              (pr-str actual))))))
 

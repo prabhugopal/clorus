@@ -39,13 +39,11 @@
 ;; rename-keys - Rename keys in a map according to kmap {old-key new-key}
 ;; (rename-keys {:a 1 :b 2} {:a :x}) => {:x 1 :b 2}
 (defn rename-keys [m kmap]
-  (reduce (fn [acc entry]
-            (let [old (first entry)
-                  new (last entry)]
-              (if (contains? m old)
-                (assoc (dissoc acc old) new (get m old))
-                acc)))
-          m
+  (reduce (fn [acc [old new]]
+            (if (contains? m old)
+              (assoc acc new (get m old))
+              acc))
+          (apply dissoc m (keys kmap))
           kmap))
 
 ;; select - Elements of xset matching pred (a relational-algebra "select")

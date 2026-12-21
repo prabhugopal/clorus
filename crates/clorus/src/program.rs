@@ -788,6 +788,14 @@ impl<'ctx> Program<'ctx> {
     /// and, as `record` says, to the program's forms (those a build
     /// compiles ahead of time).
     fn compile_form(&self, path: &Path, at: &str, form: &Form, file: &FileNamespace, record: Record) -> Result<(), LoadError> {
+        if let Some(forms) = ns_forms(form) {
+            for part in &forms {
+                self.compile_form(path, at, part, file, record)?;
+            }
+            return Ok(());
+        }
+        // Class names resolve in the namespace the form compiles in.
+        clorus_syntax::classes::set_namespace(&self.codegen.borrow().get_namespace().current);
         let mut host = MacroHost { program: self, file };
         let expanded = macroexpand::expand_all(form, &mut host)?;
         let (expanded, defined_macro) = defmacro_as_function(expanded, &file.namespace());
@@ -808,6 +816,7 @@ impl<'ctx> Program<'ctx> {
                 self.require(&module)?;
             }
             self.refer_all(&mut expr, file);
+            self.import_classes(&expr).map_err(LoadError::Here)?;
             // A namespace an `ns` form makes is loaded, as Clojure's `ns`
             // adds it to *loaded-libs*: requiring it does not look for a file.
             if let Expr::Ns { name, .. } = &expr {
@@ -815,13 +824,15 @@ impl<'ctx> Program<'ctx> {
             }
             let mut expr = clorus_syntax::destructure::lower(expr);
             self.add_position_metadata(&mut expr, form.pos());
-            if let Some((name, private)) = defined_name(&expr) {
+            {
                 let namespace = self.codegen.borrow().get_namespace().current.clone();
                 let mut vars = self.vars.borrow_mut();
-                if private {
-                    vars.private.insert(format!("{namespace}/{name}"));
+                for (name, private) in defined_names(&expr) {
+                    if private {
+                        vars.private.insert(format!("{namespace}/{name}"));
+                    }
+                    vars.by_namespace.entry(namespace.clone()).or_default().insert(name);
                 }
-                vars.by_namespace.entry(namespace).or_default().insert(name);
             }
             let current = self.codegen.borrow().get_namespace().current.clone();
             self.set_runtime_namespace(path, &current, record)?;
@@ -899,6 +910,50 @@ impl<'ctx> Program<'ctx> {
     /// Make `:refer :all` in `expr`'s require specs the list of the public
     /// vars each namespace defines (loaded by now), as Clojure refers them,
     /// and tell the reader of `file` about them.
+    /// What a form does to the namespace's imports as it compiles, so the
+    /// forms after it see them, as Clojure's import does: `(import ...)`
+    /// imports each class it names, which must exist, and a record or
+    /// type is imported into the namespace defining it.
+    fn import_classes(&self, expr: &Expr) -> Result<(), String> {
+        let namespace = self.codegen.borrow().get_namespace().current.clone();
+        match expr {
+            Expr::Defrecord { name, .. } | Expr::Deftype { name, .. } => {
+                clorus_syntax::classes::import(&namespace, &format!("{namespace}.{name}"))?;
+            }
+            Expr::Call { func, args, pos } if func.strip_prefix("clojure.core/").unwrap_or(func) == "__clorus_import" => {
+                let [Expr::Vector(names)] = args.as_slice() else { return Ok(()) };
+                for name in names {
+                    let Expr::String(qualified) = name else { continue };
+                    let imported = self.check_type_class(qualified).and_then(|()| clorus_syntax::classes::import(&namespace, qualified));
+                    if let Err(message) = imported {
+                        // At the import, which a :import clause is.
+                        *self.error_place.borrow_mut() = Some(ErrorPlace { pos: *pos, subject: None });
+                        return Err(message);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// That `qualified`, when it is not a host class, names a record or
+    /// type a loaded namespace defines (`my_app.geo.Point`), as Clojure
+    /// finds a class only once the namespace defining it is loaded.
+    fn check_type_class(&self, qualified: &str) -> Result<(), String> {
+        let Some((package, name)) = qualified.rsplit_once('.') else { return Ok(()) };
+        if clorus_syntax::classes::is_host_package(package) {
+            return Ok(());
+        }
+        let vars = self.vars.borrow();
+        let defines = |namespace: &str| vars.by_namespace.get(namespace).is_some_and(|names| names.contains(name));
+        if defines(package) || defines(&package.replace('_', "-")) {
+            Ok(())
+        } else {
+            Err(format!("No such class: {qualified}"))
+        }
+    }
+
     fn refer_all(&self, expr: &mut Expr, file: &FileNamespace) {
         let specs = match expr {
             Expr::Ns { requires, .. } => requires,
@@ -1119,18 +1174,59 @@ fn required_namespaces(expr: &Expr) -> Vec<String> {
     }
 }
 
-/// The var a top-level form defines, if it defines one by name, and
-/// whether it is private.
-fn defined_name(expr: &Expr) -> Option<(String, bool)> {
+/// The vars a top-level form defines by name, and whether each is
+/// private: a def's, or those of the defs in a top-level `do` (what a
+/// record, type or protocol becomes).
+fn defined_names(expr: &Expr) -> Vec<(String, bool)> {
     match expr {
         Expr::Def { name, metadata, .. } | Expr::Defn { name, metadata, .. } | Expr::DefnMulti { name, metadata, .. } => {
             let private = metadata.iter().flatten().any(|(key, value)| {
                 *key == Expr::Keyword("private".into()) && !matches!(value, Expr::Bool(false) | Expr::Nil)
             });
-            Some((name.clone(), private))
+            vec![(name.clone(), private)]
         }
-        _ => None,
+        Expr::Do { exprs } => exprs.iter().flat_map(defined_names).collect(),
+        _ => Vec::new(),
     }
+}
+
+/// An `ns` form as the forms it stands for, as Clojure's `ns` macro
+/// expands: the namespace with its :require, :use and :rust clauses (the
+/// `ns` the compiler knows), then each :refer-clojure, :import and :load
+/// clause as the call it is. :gen-class, a docstring and an attribute map
+/// change nothing (Clojure's :gen-class only matters when AOT-compiling
+/// a Java class). None when the form needs no splitting.
+fn ns_forms(form: &Form) -> Option<Vec<Form>> {
+    let Form::List(items, pos) = form else { return None };
+    if !matches!(items.first(), Some(Form::Symbol(head)) if head == "ns" || head == "clojure.core/ns") {
+        return None;
+    }
+    let (head, name) = (items.first()?, items.get(1)?);
+    let mut ns = vec![head.clone(), name.clone()];
+    let mut after = Vec::new();
+    let mut changed = false;
+    for item in &items[2..] {
+        let clause = match item {
+            Form::List(clause, at) => match clause.first() {
+                Some(Form::Keyword(keyword)) => Some((keyword.as_str(), &clause[1..], *at)),
+                _ => None,
+            },
+            _ => None,
+        };
+        match (item, clause) {
+            (Form::String(_) | Form::Map(_), _) => changed = true,
+            // Each at its clause, for errors to point at.
+            (_, Some((keyword @ ("refer-clojure" | "import" | "load"), args, at))) => {
+                let mut call = vec![Form::Symbol(format!("clojure.core/{keyword}"))];
+                call.extend(args.iter().cloned());
+                after.push(Form::List(call, at));
+                changed = true;
+            }
+            (_, Some(("gen-class", _, _))) => changed = true,
+            _ => ns.push(item.clone()),
+        }
+    }
+    changed.then(|| std::iter::once(Form::List(ns, *pos)).chain(after).collect())
 }
 
 /// A form for an error message, shortened.
