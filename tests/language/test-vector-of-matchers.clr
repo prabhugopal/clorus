@@ -1,0 +1,83 @@
+;; vector-of (vectors of a primitive type), regex matchers (re-matcher,
+;; re-groups, re-find of a matcher) and xml-seq, as Clojure's. Expected
+;; values are Clojure 1.12's; this file runs unchanged on Clojure.
+(ns tests.language.test-vector-of-matchers)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn caught [f]
+  (try (f) :no-error
+       (catch ClassCastException _ :cast)
+       (catch NullPointerException _ :nil)
+       (catch ArithmeticException e [:arithmetic (ex-message e)])
+       (catch IllegalStateException e [:illegal-state (ex-message e)])
+       (catch IndexOutOfBoundsException e [:index (ex-message e)])
+       (catch IllegalArgumentException e [:illegal-argument (ex-message e)])))
+
+(defn -main [& _]
+  ;; vector-of: elements cast to the type as they are added.
+  (assert-eq "longs" (vector-of :long 1 2 3) [1 2 3])
+  (assert-eq "empty" (vector-of :double) [])
+  (assert-eq "conj casts" (conj (vector-of :long 1) 2.7) [1 2])
+  (assert-eq "doubles" (vector-of :double 1 2) [1.0 2.0])
+  (assert-eq "doubles print" (pr-str (vector-of :double 1 2)) "[1.0 2.0]")
+  (assert-eq "chars" (vector-of :char 65 \b) [\A \b])
+  (assert-eq "booleans" (vector-of :boolean true nil 1) [true false true])
+  (assert-eq "floats" (vector-of :float 1.5 2) [1.5 2.0])
+  (assert-eq "conj a string" (caught #(conj (vector-of :long 1) "x")) :cast)
+  (assert-eq "conj nil" (caught #(conj (vector-of :long 1) nil)) :nil)
+  (assert-eq "byte range" (caught #(vector-of :byte 1 300)) [:illegal-argument "Value out of range for byte: 300"])
+  (assert-eq "short range" (caught #(vector-of :short 70000)) [:illegal-argument "Value out of range for short: 70000"])
+  (assert-eq "int range" (caught #(vector-of :int 3000000000)) [:arithmetic "integer overflow"])
+  (assert-eq "long range" (caught #(vector-of :long 1e30)) [:illegal-argument "Value out of range for long: 1.0E30"])
+  (assert-eq "bad type" (caught #(vector-of :string 1)) [:illegal-argument "Unrecognized type :string"])
+  (let [v (vector-of :long 1 2 3)]
+    (assert-eq "equals a vector" (= v [1 2 3]) true)
+    (assert-eq "hash of a vector" (= (hash v) (hash [1 2 3])) true)
+    (assert-eq "vector?" (vector? v) true)
+    (assert-eq "assoc" (assoc v 1 9) [1 9 3])
+    (assert-eq "assoc casts" (assoc v 3 4.5) [1 2 3 4])
+    (assert-eq "pop" (pop v) [1 2])
+    (assert-eq "nth" (nth v 1) 2)
+    (assert-eq "get" (get v 5 :nf) :nf)
+    (assert-eq "seq" (seq v) '(1 2 3))
+    (assert-eq "rseq" (rseq v) '(3 2 1))
+    (assert-eq "reduce" (reduce + v) 6)
+    (assert-eq "count" (count v) 3)
+    (assert-eq "call" (v 2) 3)
+    (assert-eq "meta" (meta (with-meta v {:a 1})) {:a 1})
+    (assert-eq "empty keeps the type" (conj (empty v) 2.5) [2])
+    (assert-eq "into keeps the type" (into v [4.5]) [1 2 3 4])
+    (assert-eq "subvec keeps the type" (conj (subvec v 1) 7.9) [2 3 7])
+    (assert-eq "pop keeps the type" (conj (pop v) 8.1) [1 2 8])
+    (assert-eq "no transient" (caught #(transient v)) :cast)
+    (assert-eq "large" (count (into (vector-of :int) (range 100))) 100)
+    (assert-eq "large casts" (nth (into (vector-of :long) (map double (range 100))) 99) 99))
+
+  ;; Matchers: one match after another, and their groups.
+  (let [m (re-matcher #"(\d+)-(\d+)" "12-34 5-6")]
+    (assert-eq "matches in turn" [(re-find m) (re-groups m) (re-find m) (re-groups m) (re-find m)]
+               [["12-34" "12" "34"] ["12-34" "12" "34"] ["5-6" "5" "6"] ["5-6" "5" "6"] nil]))
+  (assert-eq "no groups" (let [m (re-matcher #"\d+" "12")] (re-find m) (re-groups m)) "12")
+  (assert-eq "groups before a match" (caught #(re-groups (re-matcher #"\d+" "12")))
+             [:illegal-state "No match found"])
+  (assert-eq "matches" (let [m (re-matcher #"(a)(b)?" "a")] [(.matches m) (re-groups m)]) [true ["a" "a" nil]])
+  (assert-eq "find again after none" (let [m (re-matcher #"a" "aa")] [(re-find m) (re-find m) (re-find m) (re-find m)])
+             ["a" "a" nil nil])
+  (assert-eq "empty matches" (let [m (re-matcher #"x*" "ab")] [(re-find m) (re-find m) (re-find m) (re-find m)])
+             ["" "" "" nil])
+  (assert-eq "start and end" (let [m (re-matcher #"b+" "abbc")] (.find m) [(.start m) (.end m) (.group m)])
+             [1 3 "bb"])
+  (assert-eq "group count" (.groupCount (re-matcher #"(a)(b)" "")) 2)
+  (assert-eq "no such group" (caught #(let [m (re-matcher #"a" "a")] (.find m) (.group m 2))) [:index "No group 2"])
+  (assert-eq "reset" (let [m (re-matcher #"a" "aa")] (re-find m) (re-find m) (.reset m) (re-find m)) "a")
+  (assert-eq "lookingAt" (let [m (re-matcher #"a" "ab")] (.lookingAt m)) true)
+  (assert-eq "matcher of a pattern" (let [m (.matcher #"\d" "x1")] (re-find m)) "1")
+  (assert-eq "re-seq still" (re-seq #"\d" "1a2") ["1" "2"])
+
+  ;; xml-seq: the elements of a parsed xml tree, depth first.
+  (assert-eq "xml-seq" (xml-seq {:tag :a :content [{:tag :b :content ["x"]} "y"]})
+             [{:tag :a :content [{:tag :b :content ["x"]} "y"]} {:tag :b :content ["x"]} "x" "y"])
+  (println "PASS vector-of-matchers"))

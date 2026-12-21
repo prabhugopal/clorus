@@ -62,6 +62,12 @@ pub fn class_name(symbol: &str) -> Option<String> {
     if symbol.contains('/') || !symbol.contains('.') || symbol.starts_with('.') || symbol.ends_with('.') {
         return None;
     }
+    // A class the class table has is its simple name, however it is
+    // written (`clojure.lang.LispReader$ReaderException` is
+    // `ReaderException`, as `class` names it).
+    if let Some(class) = crate::classes::find(symbol) {
+        return Some(class.name.to_string());
+    }
     if HOST_PACKAGES.iter().any(|package| symbol.starts_with(package)) {
         return symbol.rsplit_once('.').map(|(_, simple)| simple.to_string());
     }
@@ -152,10 +158,10 @@ fn method_key(protocol: &str, method: &str) -> Expr {
 pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod]) -> Expr {
     let mut forms = vec![Expr::Def {
         name: name.to_string(),
-        value: Box::new(Expr::Map(vec![(
+        value: Some(Box::new(Expr::Map(vec![(
             Expr::Keyword(PROTOCOL_KEY.to_string()),
             call(NS_QUALIFIED, vec![Expr::String(name.to_string())]),
-        )])),
+        )]))),
         metadata: doc.map(|doc| vec![(Expr::Keyword("doc".to_string()), Expr::String(doc.to_string()))]),
     }];
     for method in methods {
@@ -429,12 +435,12 @@ pub fn define_type(
     let mut forms = vec![
         Expr::Def {
             name: name.to_string(),
-            value: Box::new(call("symbol", vec![qualified(name)])),
+            value: Some(Box::new(call("symbol", vec![qualified(name)]))),
             metadata: None,
         },
         Expr::Def {
             name: prototype_name(name),
-            value: Box::new(call(
+            value: Some(Box::new(call(
                 "__clorus_define_type",
                 vec![
                     Expr::Keyword(kind_keyword.to_string()),
@@ -444,7 +450,7 @@ pub fn define_type(
                     invoke,
                     field_types,
                 ],
-            )),
+            ))),
             metadata: None,
         },
         Expr::Defn {
@@ -489,7 +495,7 @@ pub fn defmulti(
     let option = |key: &str| options.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     Expr::Def {
         name: name.to_string(),
-        value: Box::new(call(
+        value: Some(Box::new(call(
             "__clorus_multi_new",
             vec![
                 Expr::String(name.to_string()),
@@ -497,7 +503,7 @@ pub fn defmulti(
                 option("default").unwrap_or_else(|| Expr::Keyword("default".to_string())),
                 option("hierarchy").unwrap_or(Expr::Nil),
             ],
-        )),
+        ))),
         metadata,
     }
 }

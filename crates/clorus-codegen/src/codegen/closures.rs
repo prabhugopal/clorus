@@ -193,7 +193,9 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
             Expr::Def { name: _, value, metadata } => {
-                self.collect_free_vars(value, free_vars, seen, bound);
+                if let Some(value) = value {
+                    self.collect_free_vars(value, free_vars, seen, bound);
+                }
                 if let Some(pairs) = metadata {
                     for (k, v) in pairs {
                         self.collect_free_vars(k, free_vars, seen, bound);

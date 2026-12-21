@@ -75,7 +75,9 @@ pub enum Expr {
     /// Supports metadata: ^:dynamic, ^:private, ^{:doc "..."}, etc.
     Def {
         name: String,
-        value: Box<Expr>,
+        /// None for `(def name)`, which interns the var and leaves its
+        /// value as it is: unbound when the var is new.
+        value: Option<Box<Expr>>,
         /// Metadata map - e.g., {:dynamic true, :doc "Output stream"}
         /// Parsed from ^:dynamic or ^{:key val}
         metadata: Option<Vec<(Expr, Expr)>>,
@@ -536,7 +538,7 @@ impl Expr {
                 .flat_map(|(_, arities)| arity_bodies(arities))
                 .chain([body.as_ref()])
                 .collect(),
-            Expr::Def { value, .. } => vec![value],
+            Expr::Def { value, .. } => value.iter().map(|v| &**v).collect(),
             Expr::Defn { body, .. } | Expr::Fn { body, .. } | Expr::Defmacro { body, .. } => vec![body],
             Expr::DefnMulti { arities, .. } | Expr::FnMulti { arities } => arity_bodies(arities).collect(),
             Expr::Call { args, .. } | Expr::Recur { args } => args.iter().collect(),

@@ -50,9 +50,17 @@ unsafe fn call(target: *mut Value, name: &str, args: &[*mut Value]) -> *mut Valu
 /// The methods the runtime's own values have, as their Java classes do;
 /// None when `target` has no method `name` taking `args`.
 unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
+    if let Some(object) = crate::host::host_of(target) {
+        if let Some(result) = object.method(target, name, args) {
+            return Some(result);
+        }
+    }
     if let Some(writer) = crate::writer::writer_of(target) {
         match (name, args) {
             // Writer.write takes a string, or a character as its code.
+            ("write" | "append" | "flush", _) if writer.is_closed() => {
+                return Some(error::raise(Kind::Io, "Stream closed"));
+            }
             ("write", [x]) => {
                 writer.write(&text_of(*x)?);
                 return Some(Value::nil());
@@ -63,10 +71,21 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
                 clorus_retain(target);
                 return Some(target);
             }
-            ("flush" | "close", []) => {
+            ("flush", []) => {
                 writer.flush();
                 return Some(Value::nil());
             }
+            ("close", []) => {
+                writer.close();
+                return Some(Value::nil());
+            }
+            _ => {}
+        }
+    }
+    if let Some(pattern) = crate::regex::pattern_of(target) {
+        match (name, args) {
+            ("matcher", [s]) => return Some(crate::regex::clorus_re_matcher(target, *s)),
+            ("pattern", []) => return Some(Value::string(&pattern.source)),
             _ => {}
         }
     }
@@ -78,7 +97,10 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
             }
             // Reader.read: the next character's code, -1 at the end.
             ("read", []) => return Some(Value::long(reader.read_char().map_or(-1, |c| c as i64))),
-            ("close", []) => return Some(Value::nil()),
+            ("close", []) => {
+                reader.close();
+                return Some(Value::nil());
+            }
             _ => {}
         }
     }

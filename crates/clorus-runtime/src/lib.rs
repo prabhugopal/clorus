@@ -30,6 +30,8 @@ pub mod bignum; // BigInt and Ratio
 pub mod protocols;  // Protocol dispatch for deftype/defrecord
 pub mod hash;  // Structural hashing helpers
 pub mod net;  // TCP socket primitives
+pub mod file;   // Files: clojure.java.io/file
+pub mod host;   // Host objects: a matcher, a file, ...
 pub mod regex;  // Regular expression values: re-pattern, re-find, ...
 pub mod text;  // clojure.string operations
 pub mod namespace;  // Namespaces at run time: resolve, ns-publics, *ns*

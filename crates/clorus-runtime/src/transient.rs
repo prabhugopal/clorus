@@ -111,12 +111,17 @@ pub extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
     unsafe {
         let sorted = crate::collections::sorted::sorted_map_of(coll).is_some();
         let kind = match if coll.is_null() { ValueTag::Nil } else { (*coll).tag() } {
+            // A vector vector-of made has no transient, as Clojure's.
+            ValueTag::Vector if crate::vector::is_typed(coll) => None,
             ValueTag::Vector => Some(Kind::Vector),
             ValueTag::HashMap if !sorted => Some(Kind::Map),
             ValueTag::HashSet if !sorted => Some(Kind::Set),
             _ => None,
         };
         let Some(kind) = kind else {
+            if crate::vector::is_typed(coll) {
+                return crate::error::raise(crate::error::Kind::Cast, "a vector made by vector-of has no transient");
+            }
             return crate::protocols::cast_error(coll, "clojure.lang.IEditableCollection");
         };
         clorus_retain(coll);

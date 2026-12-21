@@ -384,6 +384,12 @@ impl<'r> Reader<'r> {
         self.form_start
     }
 
+    /// Where the last form `read_top` returned ends in the source: the
+    /// character after its last token.
+    pub fn form_end(&self) -> usize {
+        self.position.checked_sub(1).and_then(|i| self.tokens.get(i)).map_or(0, |t| t.span().end)
+    }
+
     /// Where the reader is: the next token, or the last one at the end.
     /// After a failed read, where the error is.
     pub fn location(&self) -> Span {

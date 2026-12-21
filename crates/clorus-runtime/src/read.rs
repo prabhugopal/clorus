@@ -13,6 +13,7 @@ use clorus_syntax::lexer::Lexer;
 use clorus_syntax::reader::{ReadCond, ReadOptions, Reader, DUPLICATE_KEY};
 
 use crate::error::{self, Kind};
+use crate::input::Read;
 use crate::forms::Values;
 use crate::value::{clorus_release, Value, ValueTag};
 
@@ -52,33 +53,113 @@ fn read(mode: Mode, opts: *mut Value, source: *mut Value) -> *mut Value {
         Ok(options) => options,
         Err(error) => return error,
     };
-    let tokens = match Lexer::new(text).tokenize() {
-        Ok(tokens) => tokens,
-        Err(e) => return read_error(&e),
+    match read_first(&options, opts, text, false) {
+        Read::Form(value, _) | Read::Error(value) => value,
+        Read::Nothing => at_end(mode == Mode::Edn, opts, false),
+        Read::Incomplete(message) => read_error(&message),
+    }
+}
+
+/// `(read opts stream)`: the next form `stream` (a reader) has, as data,
+/// read as `read-string` reads; with `with_text` true, `[form text]`, the
+/// form and the text it was read from, as `read+string` gives. Reads more
+/// of the stream while a form is unfinished. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_read_from(opts: *mut Value, stream: *mut Value, with_text: *mut Value) -> *mut Value {
+    read_stream(Mode::Code, opts, stream, crate::value::clorus_is_truthy(with_text) != 0)
+}
+
+/// `(clojure.edn/read opts stream)`: the next form of the reader `stream`,
+/// read as edn. At its end: the `:eof` option's value, else an error.
+#[no_mangle]
+pub extern "C" fn clorus_read_edn_from(opts: *mut Value, stream: *mut Value) -> *mut Value {
+    read_stream(Mode::Edn, opts, stream, false)
+}
+
+fn read_stream(mode: Mode, opts: *mut Value, stream: *mut Value, with_text: bool) -> *mut Value {
+    let Some(reader) = (unsafe { crate::input::reader_of(stream) }) else {
+        return error::expected_but(stream, "a reader");
     };
+    if !is_nil(opts) && tag(opts) != ValueTag::HashMap {
+        return error::expected_but(opts, "a map of options");
+    }
+    let options = match reader_options(mode, opts) {
+        Ok(options) => options,
+        Err(error) => return error,
+    };
+    reader.read_form(
+        |text| read_first(&options, opts, text, with_text),
+        || at_end(false, opts, with_text),
+        read_error,
+    )
+}
+
+/// The first form of `text`, as data, and how many bytes of `text` it
+/// takes; or that `text` has no form, or ends inside one (more text may
+/// finish it); or the error in it. With `with_text`, the form is
+/// `[form text]`, its text without the space around it.
+fn read_first(options: &ReadOptions, opts: *mut Value, text: &str, with_text: bool) -> Read<*mut Value> {
+    let (tokens, lex_error) = Lexer::new(text).tokenize_prefix();
     let resolver = crate::namespace::ReadingIn(crate::namespace::current());
-    let mut reader = Reader::with_options(tokens, &resolver, options);
+    let mut reader = Reader::with_options(tokens, &resolver, options.clone());
+    let unterminated = |e: &String| e.starts_with(clorus_syntax::lexer::UNTERMINATED);
     match reader.read_top() {
         Ok(Some(form)) => {
+            let end = byte_offset(text, reader.form_end());
             let readers = option(opts, "readers");
             let default = option(opts, "default");
             let value = Values { positions: false, tagged: &mut |tag, value| tagged(tag, value, readers, default) }
                 .of(&form);
             [readers, default].into_iter().flatten().for_each(|v| clorus_release(v));
-            value
+            let value = if with_text { pair(value, Value::string(text[..end].trim())) } else { value };
+            Read::Form(value, end)
         }
-        Ok(None) => match option(opts, "eof") {
-            Some(eof) if !is_keyword(eof, "eofthrow") => eof,
-            other => {
-                other.into_iter().for_each(|v| clorus_release(v));
-                match mode {
-                    Mode::Edn => Value::nil(),
-                    Mode::Code => read_error(clorus_syntax::reader::EOF_WHILE_READING),
-                }
-            }
+        Ok(None) => match lex_error {
+            Some(e) if unterminated(&e) => Read::Incomplete(e),
+            Some(e) => Read::Error(read_error(&e)),
+            None => Read::Nothing,
         },
-        Err(e) => read_error(&e),
+        Err(e) if e.starts_with(clorus_syntax::reader::EOF_WHILE_READING) => match lex_error {
+            Some(lexed) if !unterminated(&lexed) => Read::Error(read_error(&lexed)),
+            Some(lexed) => Read::Incomplete(lexed),
+            None => Read::Incomplete(e),
+        },
+        Err(e) => Read::Error(read_error(&e)),
     }
+}
+
+/// What reading gives at the end of the input: the `:eof` option's value,
+/// else nil for edn, else an error; with `with_text`, `[that ""]`.
+fn at_end(nil_at_end: bool, opts: *mut Value, with_text: bool) -> *mut Value {
+    let value = match option(opts, "eof") {
+        Some(eof) if !is_keyword(eof, "eofthrow") => eof,
+        other => {
+            other.into_iter().for_each(|v| clorus_release(v));
+            if !nil_at_end {
+                return read_error(clorus_syntax::reader::EOF_WHILE_READING);
+            }
+            Value::nil()
+        }
+    };
+    if with_text {
+        pair(value, Value::string(""))
+    } else {
+        value
+    }
+}
+
+/// `[a b]`, taking both.
+fn pair(a: *mut Value, b: *mut Value) -> *mut Value {
+    let empty = crate::vector::clorus_vector_empty();
+    let one = crate::vector::clorus_vector_conj(empty, a);
+    let two = crate::vector::clorus_vector_conj(one, b);
+    [empty, one, a, b].into_iter().for_each(|v| clorus_release(v));
+    two
+}
+
+/// The byte offset of the `chars`th character of `text`.
+fn byte_offset(text: &str, chars: usize) -> usize {
+    text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
 }
 
 /// How `opts` asks to read: what `#?` does and the features it selects

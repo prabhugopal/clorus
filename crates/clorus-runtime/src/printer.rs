@@ -417,6 +417,13 @@ impl Printer {
             ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),
             // As Java prints an object: its class and identity.
             ValueTag::Transient | ValueTag::Array | ValueTag::Reader => object(val),
+            // As Clojure prints an object: its class, identity and toString.
+            ValueTag::Host => format!(
+                "#object[{} 0x{:x} {}]",
+                crate::protocols::class_name(val),
+                crate::hash::identity_hash((*val).as_ptr()) as u32,
+                quote_string(&crate::host::host_of(val).and_then(|o| o.text()).unwrap_or_else(|| identity_string(val)))
+            ),
             // As Clojure prints a writer: its class, identity and text.
             ValueTag::Writer => format!(
                 "#object[{} 0x{:x} {}]",

@@ -488,11 +488,11 @@ impl Parser {
         self.expect(Token::RParen(Span::dummy()))?;
         Ok(Expr::Def {
             name: name.clone(),
-            value: Box::new(Expr::Call {
+            value: Some(Box::new(Expr::Call {
                 func: DEFONCE_VALUE.to_string(),
                 args: vec![Expr::Symbol(name), init],
                 pos: Pos::NONE,
-            }),
+            })),
             metadata: None,
         })
     }
@@ -1353,14 +1353,17 @@ impl Parser {
             }
         }
 
-        // Get value
-        let value = self.parse_expr()?;
+        // The value; `(def name)` has none.
+        let value = match self.current_token() {
+            Token::RParen(_) => None,
+            _ => Some(Box::new(self.parse_expr()?)),
+        };
 
         self.expect(Token::RParen(Span::dummy()))?;
 
         Ok(Expr::Def {
             name,
-            value: Box::new(value),
+            value,
             metadata: if metadata.is_empty() {
                 None
             } else {
@@ -2232,9 +2235,10 @@ impl Parser {
                 params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
             }
 
-            Expr::Def { value, .. } => {
+            Expr::Def { value: Some(value), .. } => {
                 params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
             }
+            Expr::Def { value: None, .. } => {}
 
             Expr::Defn { .. } | Expr::Fn { .. } => {
                 // Don't recurse into nested fn bodies for shorthand param collection

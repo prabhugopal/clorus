@@ -117,6 +117,10 @@ unsafe fn invoke_value(
 ) -> Option<*mut Value> {
     use crate::collections::{clorus_get, clorus_get_or};
     use crate::value::ValueTag;
+    if let Some(object) = crate::host::host_of(target) {
+        let args: Vec<*mut Value> = (0..arg_count as isize).map(|i| *args.offset(i)).collect();
+        return object.invoke(&args);
+    }
     if tag == ValueTag::Transient {
         // Called as the collection it currently is, as Clojure's.
         return Some(match crate::transient::contents(target) {
@@ -500,7 +504,8 @@ pub extern "C" fn clorus_function_call(
         if (*func_val).tag() == crate::value::ValueTag::Var {
             let value = crate::var::clorus_var_get((*func_val).as_var());
             if value.is_null() {
-                return call_error(crate::error::Kind::IllegalState, "Attempted to call an unbound var".to_string());
+                let name = &(*(*func_val).as_var()).name;
+                return call_error(crate::error::Kind::IllegalState, format!("Attempting to call unbound fn: #'{name}"));
             }
             // Called through its var, a function is named in the error, as
             // Clojure names it.

@@ -72,6 +72,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Uuid => "uuid",
         ValueTag::Inst => "inst",
         ValueTag::Reader => "reader",
+        ValueTag::Host => "object",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
         ValueTag::VectorSeq => "seq",
@@ -199,6 +200,8 @@ pub enum ValueTag {
     BigInt = 34,
     /// An exact fraction, Clojure's Ratio (see crate::bignum).
     Ratio = 35,
+    /// A host object: a regex matcher, a file, ... (see crate::host).
+    Host = 36,
 }
 
 /// Header for all heap-allocated values
@@ -1273,6 +1276,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             crate::input::release_reader_value(val);
             drop(Box::from_raw(val));
         }
+        ValueTag::Host => {
+            crate::host::release(val);
+            drop(Box::from_raw(val));
+        }
         ValueTag::Deferred => {
             crate::deferred::release_deferred((*val).as_ptr() as *mut crate::deferred::Deferred);
             drop(Box::from_raw(val));
@@ -1713,6 +1720,9 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Socket | ValueTag::Regex
             | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
             | ValueTag::Array | ValueTag::Reader => (*left).as_ptr() == (*right).as_ptr(),
+
+            // As the object's class's equals.
+            ValueTag::Host => crate::host::equal(left, right),
 
             // As Java's UUID and Date: by value.
             ValueTag::Uuid => (*left).as_uuid() == (*right).as_uuid(),

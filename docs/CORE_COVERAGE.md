@@ -9,8 +9,8 @@ counts below.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 592 |
-| Missing, to implement | 13 |
+| Present in Clorus | 605 |
+| Missing, to implement | 0 |
 | Missing, JVM-only (excluded) | 74 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -19,23 +19,7 @@ present vars are listed at the end.
 
 ## Missing, to implement
 
-Implement in Clorus (`stdlib/clojure/core.clr`) unless the operation needs the
-runtime kernel (allocation, printing, numeric primitives, concurrency).
-
-### Typed arrays (the engine data path) (1)
-
-`vector-of` (a persistent vector of primitives, with its own type)
-
-### Reader and evaluation strings (4)
-
-`read` `read+string` `unquote` `unquote-splicing`
-
-### Taps and files (6)
-
-`add-tap` `remove-tap` `tap>` `file-seq` `line-seq` `xml-seq`
-
-### Other (2)
-`re-groups` `re-matcher`
+None: every `clojure.core` var that is not JVM-only is present.
 
 ## Other namespaces
 
@@ -47,9 +31,18 @@ qualified symbols.
   replacement (`$1`) rules (`stdlib/clojure/string.clr`,
   `tests/stdlib/test-clojure-string.clr`).
 - `clojure.set`, `clojure.walk`: present, not yet audited var by var.
-- `clojure.edn`: `read-string`, with `:eof`, `:readers` and `:default`
-  (`stdlib/clojure/edn.clr`, `tests/language/test-read-string.clr`);
-  `read`, which reads from a reader, is missing with core's `read`.
+- `clojure.edn`: `read-string` and `read` (from a reader), with `:eof`,
+  `:readers` and `:default` (`stdlib/clojure/edn.clr`,
+  `tests/language/test-read-string.clr`, `tests/language/test-read-streams.clr`).
+- `clojure.java.io`: `file`, `reader`, `writer` (`:append`), `copy`,
+  `make-parents`, `delete-file`, `as-file` and `as-relative-path`, over
+  Clorus's files (a `File` value with Java's methods: `getName`,
+  `getParent`, `exists`, `isDirectory`, `list`, `listFiles`, `mkdirs`,
+  `delete` and the rest), readers and writers
+  (`stdlib/clojure/java/io.clr`, `tests/language/test-file-io.clr`).
+  Text is UTF-8. Missing: `input-stream`, `output-stream`, `as-url`,
+  `resource` and the `IOFactory` and `Coercions` protocols: Clorus has
+  no byte streams, URLs or classpath resources yet.
 - `clojure.test`: all its public vars (`deftest`, `is`, `are`, `testing`,
   fixtures, `run-tests` and the rest, with the `report` and `assert-expr`
   multimethods to extend), with Clojure's report maps and summary
@@ -99,9 +92,11 @@ they are listed above, backed by native buffers.
   long when it fits, else a BigInt, where Clojure's give a BigInteger
   (printed without `N`). Reading a ratio with a zero denominator (`1/0`)
   is a read error; Clojure's reader throws the ArithmeticException.
-- `read-string` has no `{:read-cond :preserve}` yet (it comes with `read`
-  and `read+string`), and no `#=`; its platform feature is `:clorus`, not
-  `:clj`.
+- `read-string`, `read` and `read+string` have no
+  `{:read-cond :preserve}` (Clorus has no reader-conditional values to
+  keep) and no `#=`; their platform feature is `:clorus`, not `:clj`.
+  `read` and `read+string` take any Clorus reader, as Clojure's take a
+  `PushbackReader`, and read more of it while a form is unfinished.
 - `print-method` and `print-dup` dispatch as Clojure's, on a value's
   `:type` metadata or its class, through `isa?` (a method for an
   interface, `clojure.lang.IPersistentVector`, prints every vector). An
@@ -113,13 +108,29 @@ they are listed above, backed by native buffers.
   `clojure.core.TaggedLiteral@...`, where Clojure's is
   `clojure.lang.TaggedLiteral@...`.
 - `*in*` is a reader of stdin or of a string (`with-in-str`), with
-  `read-line` and the `.readLine` and `.read` methods; `read` from `*in*`
-  comes with the reader group.
+  `read-line`, `read`, `line-seq` and the `.readLine`, `.read` and
+  `.close` methods; `clojure.java.io/reader` makes one of a file.
 - `.method` calls (`(.write w s)`, `(. x m)`) call a method a type,
   record or reify defines, or the few host methods Clorus's own values
   have: a writer's `write`, `append`, `flush` and `close`, a reader's
   `readLine` and `read`, and `toString` and `equals` on any value.
 - `uri?` is false for every value: Clorus has no URI type.
+- `vector-of` makes Clojure's typed vector (class `clojure.core.Vec`):
+  its elements are cast as they are added, with Clojure's errors, and it
+  equals and hashes as a vector of the same elements. Each element is
+  still a boxed value, so it saves no memory yet, and a `:float` or
+  `:int` element is a double or a long (Clorus has no `Float` or
+  `Integer`). Typed arrays are the unboxed data path.
+- A regex matcher (`re-matcher`, `re-groups`, `re-find` of a matcher)
+  finds matches as Java's does, one after another; its `.start` and
+  `.end` count characters, as Java's count UTF-16 units, so they differ
+  only for characters outside the Basic Multilingual Plane.
+- `tap>` hands values to the tap functions on a thread of their own, as
+  Clojure's; a value queued when the queue of 1024 is full is dropped
+  (`tap>` returns false).
+- `(def x)` and `declare` make a var with no value, as Clojure's: it
+  reads as an unbound object, and calling it throws "Attempting to call
+  unbound fn". `unquote` and `unquote-splicing` are such vars.
 - `#inst` reads an instant with millisecond precision, as Clojure's
   default reader (a `java.util.Date`) keeps it; `str` of one is Java's
   `Date.toString`, in the local time zone.

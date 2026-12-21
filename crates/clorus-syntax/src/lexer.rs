@@ -576,6 +576,29 @@ impl Lexer {
         (self.line, self.column)
     }
 
+    /// The tokens before the first error, ended by an Eof token, and the
+    /// error, if any: reading the forms that come before an error, as a
+    /// stream reader reads one form at a time.
+    pub fn tokenize_prefix(&mut self) -> (Vec<Token>, Option<String>) {
+        let mut tokens = Vec::new();
+        loop {
+            let start = (self.position, self.line, self.column);
+            match self.next_token() {
+                Ok(token) => {
+                    let is_eof = matches!(token, Token::Eof(_));
+                    tokens.push(token);
+                    if is_eof {
+                        return (tokens, None);
+                    }
+                }
+                Err(e) => {
+                    tokens.push(Token::Eof(Span::new(start.0, start.0, start.1, start.2)));
+                    return (tokens, Some(e));
+                }
+            }
+        }
+    }
+
     pub fn tokenize(&mut self) -> Result<Vec<Token>, String> {
         let mut tokens = Vec::new();
 

@@ -88,6 +88,11 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
     {
         return Ok(crate::printer::identity_string(val));
     }
+    // A vector vector-of made is a type with no toString of its own: its
+    // class and its List hashCode, as Java's Object.toString gives.
+    if crate::vector::is_typed(val) {
+        return Ok(format!("{}@{:x}", crate::protocols::class_name(val), crate::hash::java_hash(val)? as u32));
+    }
     Ok(match (*val).header().tag() {
         // Their toString, which no print setting changes.
         ValueTag::Long => (*val).as_long().to_string(),
@@ -110,6 +115,10 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
             Some(text) => text,
             None => crate::printer::print(val, PrintMode::Readable)?,
         },
+        // An object's toString.
+        ValueTag::Host => {
+            crate::host::host_of(val).and_then(|o| o.text()).unwrap_or_else(|| crate::printer::identity_string(val))
+        }
         // A pattern's toString is its source.
         ValueTag::Regex => (*((*val).as_ptr() as *const crate::regex::Pattern)).source.clone(),
         _ => crate::printer::print(val, PrintMode::Readable)?,

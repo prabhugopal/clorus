@@ -167,49 +167,18 @@ pub extern "C" fn clorus_print_value(val: *mut Value) -> *mut Value {
     }
 }
 
-/// Raise `message` as a Clorus runtime exception value.
-fn io_exception(message: String) -> *mut Value {
-    crate::error::raise(crate::error::Kind::Io, &message)
-}
-
-/// Borrow the text of a String argument, or describe why it is not one.
-unsafe fn string_arg<'a>(op: &str, value: *mut Value) -> Result<&'a str, String> {
-    if value.is_null() || (*value).header().tag() != crate::value::ValueTag::String {
-        return Err(format!("{op}: path must be a string"));
-    }
-    Ok((*value).as_string())
-}
-
-/// `(slurp path)`: the whole file as a string. Failures are exceptions
-/// carrying the OS error, as in Clojure.
+/// `(slurp path)`'s work for a file: the whole text of the file at `path`
+/// (a string); a FileNotFoundException when it cannot be read, as Java's.
+/// Borrows `path`.
 #[no_mangle]
 pub extern "C" fn clorus_slurp(path: *mut Value) -> *mut Value {
     unsafe {
-        let path = match string_arg("slurp", path) {
-            Ok(path) => path,
-            Err(message) => return io_exception(message),
+        let Some(path) = crate::host::string_arg(path) else {
+            return crate::error::expected_but(path, "a file path");
         };
         match std::fs::read_to_string(path) {
             Ok(content) => Value::string(&content),
-            Err(error) => io_exception(format!("slurp {path}: {error}")),
-        }
-    }
-}
-
-/// `(spit path content)`: write the display form of `content` to `path`,
-/// replacing the file. Returns nil.
-#[no_mangle]
-pub extern "C" fn clorus_spit(path: *mut Value, content: *mut Value) -> *mut Value {
-    unsafe {
-        let path = match string_arg("spit", path) {
-            Ok(path) => path,
-            Err(message) => return io_exception(message),
-        };
-        // As Clojure: spit writes (str content).
-        let text = crate::string::value_to_rust_string(content);
-        match std::fs::write(path, text) {
-            Ok(()) => Value::nil(),
-            Err(error) => io_exception(format!("spit {path}: {error}")),
+            Err(error) => crate::file::not_found(path, &error),
         }
     }
 }

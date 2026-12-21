@@ -86,6 +86,7 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Char => "Character",
         ValueTag::Keyword => "Keyword",
         ValueTag::Symbol => "Symbol",
+        ValueTag::Vector if crate::vector::is_typed(val) => "Vec",
         ValueTag::Vector => "PersistentVector",
         ValueTag::List => "PersistentList",
         ValueTag::LazySeq => "LazySeq",
@@ -121,8 +122,9 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Uuid => "UUID",
         ValueTag::Inst => "Date",
         ValueTag::Namespace => "Namespace",
-        ValueTag::Writer => "Writer",
-        ValueTag::Reader => "LineNumberingPushbackReader",
+        ValueTag::Writer => simple_name(crate::writer::writer_of(val).map_or("java.io.Writer", |w| w.class_name())),
+        ValueTag::Reader => crate::input::reader_of(val).expect("a reader").class_name(),
+        ValueTag::Host => crate::host::host_of(val).expect("a host object").class(),
         ValueTag::Array => {
             return vec![crate::array::array_of(val).expect("an array").class_symbol(), "Object"];
         }
@@ -219,7 +221,12 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::OpaquePointer | ValueTag::Socket => return format!("clorus.lang.{}", type_chain(val)[0]),
         ValueTag::Deferred => (*((*val).as_ptr() as *const crate::deferred::Deferred)).class_name(),
         ValueTag::Writer => return crate::writer::writer_of(val).map_or("java.io.Writer", |w| w.class_name()).to_string(),
-        ValueTag::Reader => crate::input::reader_of(val).expect("a reader").class_name(),
+        ValueTag::Vector if crate::vector::is_typed(val) => "clojure.core.Vec",
+        ValueTag::Reader => {
+            let class = crate::input::reader_of(val).expect("a reader").class_name();
+            return clorus_syntax::classes::find(class).map_or(class.to_string(), |c| format!("{}.{}", c.package, c.name));
+        }
+        ValueTag::Host => crate::host::host_of(val).expect("a host object").class(),
         ValueTag::Transient => crate::transient::transient_of(val).expect("a transient").class_name(),
         ValueTag::Array => return crate::array::array_of(val).expect("an array").class_name(),
         _ => return format!("clojure.lang.{}", type_chain(val)[0]),

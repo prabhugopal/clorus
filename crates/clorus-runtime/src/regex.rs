@@ -148,6 +148,217 @@ pub extern "C" fn clorus_re_seq(pattern: *mut Value, input: *mut Value) -> *mut 
     }
 }
 
+/// A matcher, as `re-matcher` makes one and Java's `Matcher` is: a
+/// pattern over an input, finding one match after another (`.find`, which
+/// `re-find` of a matcher calls) or matching the whole input (`.matches`),
+/// with the groups of the last match (`.group`, which `re-groups` reads).
+/// Positions are in characters.
+pub struct Matcher {
+    source: String,
+    regex: Regex,
+    whole: Regex,
+    state: std::sync::Mutex<MatchState>,
+}
+
+struct MatchState {
+    input: String,
+    /// Where the last successful match ended (in bytes): where `.find`
+    /// searches next.
+    last: usize,
+    /// The groups of the last match, as byte ranges; None before a match
+    /// and after a failed one.
+    groups: Option<Vec<Option<(usize, usize)>>>,
+}
+
+impl MatchState {
+    /// The characters before byte `at`: a position as Clojure code sees it.
+    fn chars_to(&self, at: usize) -> i64 {
+        self.input[..at].chars().count() as i64
+    }
+
+    fn byte_of(&self, chars: i64) -> Option<usize> {
+        if chars < 0 {
+            return None;
+        }
+        let chars = chars as usize;
+        let count = self.input.chars().count();
+        (chars <= count).then(|| self.input.char_indices().nth(chars).map_or(self.input.len(), |(i, _)| i))
+    }
+}
+
+fn no_match() -> *mut Value {
+    crate::error::raise(crate::error::Kind::IllegalState, "No match found")
+}
+
+impl Matcher {
+    fn state(&self) -> std::sync::MutexGuard<'_, MatchState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Java's `find()`: the next match after the last one (one character
+    /// on after an empty match).
+    fn find(&self) -> bool {
+        let mut state = self.state();
+        let mut from = state.last;
+        if state.groups.as_ref().and_then(|g| g[0]).is_some_and(|(start, end)| start == end) {
+            match state.input[from..].chars().next() {
+                Some(c) => from += c.len_utf8(),
+                None => {
+                    state.groups = None;
+                    return false;
+                }
+            }
+        }
+        let found = ranges(self.regex.captures_at(&state.input, from));
+        set(&mut state, found)
+    }
+
+    /// The groups of the last match, or the error for none.
+    fn groups(&self) -> Result<Vec<Option<(usize, usize)>>, *mut Value> {
+        self.state().groups.clone().ok_or_else(no_match)
+    }
+
+    /// The `index`th group of the last match: its text, or nil when it did
+    /// not take part.
+    unsafe fn group(&self, index: i64) -> *mut Value {
+        let groups = match self.groups() {
+            Ok(groups) => groups,
+            Err(e) => return e,
+        };
+        match usize::try_from(index).ok().and_then(|i| groups.get(i)) {
+            Some(Some((start, end))) => Value::string(&self.state().input[*start..*end]),
+            Some(None) => Value::nil(),
+            None => crate::error::raise(crate::error::Kind::Index, &format!("No group {index}")),
+        }
+    }
+
+    /// Where the `index`th group of the last match starts (or ends).
+    fn position(&self, index: i64, end: bool) -> *mut Value {
+        let groups = match self.groups() {
+            Ok(groups) => groups,
+            Err(e) => return e,
+        };
+        match usize::try_from(index).ok().and_then(|i| groups.get(i)) {
+            Some(Some((s, e))) => Value::long(self.state().chars_to(if end { *e } else { *s })),
+            Some(None) => Value::long(-1),
+            None => crate::error::raise(crate::error::Kind::Index, &format!("No group {index}")),
+        }
+    }
+}
+
+/// A match's groups as byte ranges, which outlive the borrow of the input.
+fn ranges(caps: Option<Captures<'_>>) -> Option<Vec<Option<(usize, usize)>>> {
+    caps.map(|caps| (0..caps.len()).map(|i| caps.get(i).map(|m| (m.start(), m.end()))).collect())
+}
+
+fn set(state: &mut MatchState, found: Option<Vec<Option<(usize, usize)>>>) -> bool {
+    state.groups = found;
+    if let Some((_, end)) = state.groups.as_ref().and_then(|g| g[0]) {
+        state.last = end;
+    }
+    state.groups.is_some()
+}
+
+impl crate::host::HostObject for Matcher {
+    fn class(&self) -> &'static str {
+        "Matcher"
+    }
+
+    unsafe fn method(&self, this: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
+        use crate::host::{int_arg, string_arg};
+        Some(match (name, args) {
+            ("find", []) => Value::boolean(self.find()),
+            // From a position: as `reset`, then a search from there.
+            ("find", [start]) => {
+                let start = int_arg(*start)?;
+                let mut state = self.state();
+                let Some(from) = state.byte_of(start) else {
+                    return Some(crate::error::raise(crate::error::Kind::Index, "Illegal start index"));
+                };
+                let found = ranges(self.regex.captures_at(&state.input, from));
+                Value::boolean(set(&mut state, found))
+            }
+            ("matches", []) => {
+                let mut state = self.state();
+                let found = ranges(self.whole.captures(&state.input));
+                Value::boolean(set(&mut state, found))
+            }
+            ("lookingAt", []) => {
+                let Ok(start) = Regex::new(&format!("^(?:{})", self.source)) else {
+                    return Some(Value::boolean(false));
+                };
+                let mut state = self.state();
+                let found = ranges(start.captures(&state.input));
+                Value::boolean(set(&mut state, found))
+            }
+            ("groupCount", []) => Value::long(self.regex.captures_len() as i64 - 1),
+            ("group", []) => self.group(0),
+            ("group", [i]) => match (int_arg(*i), string_arg(*i)) {
+                (Some(i), _) => self.group(i),
+                (None, Some(name)) => match self.regex.capture_names().position(|n| n == Some(name)) {
+                    Some(i) => self.group(i as i64),
+                    None => crate::error::raise(
+                        crate::error::Kind::IllegalArgument,
+                        &format!("No group with name <{name}>"),
+                    ),
+                },
+                (None, None) => return None,
+            },
+            ("start", []) => self.position(0, false),
+            ("start", [i]) => self.position(int_arg(*i)?, false),
+            ("end", []) => self.position(0, true),
+            ("end", [i]) => self.position(int_arg(*i)?, true),
+            ("reset", []) => {
+                let mut state = self.state();
+                state.last = 0;
+                state.groups = None;
+                crate::value::clorus_retain(this);
+                this
+            }
+            ("reset", [input]) => {
+                let input = string_arg(*input)?;
+                let mut state = self.state();
+                *state = MatchState { input: input.to_string(), last: 0, groups: None };
+                crate::value::clorus_retain(this);
+                this
+            }
+            _ => return None,
+        })
+    }
+
+    /// Java's: the pattern, the region and the last match.
+    fn text(&self) -> Option<String> {
+        let state = self.state();
+        let last = state.groups.as_ref().and_then(|g| g[0]).map_or("", |(s, e)| &state.input[s..e]);
+        Some(format!(
+            "java.util.regex.Matcher[pattern={} region=0,{} lastmatch={last}]",
+            self.source,
+            state.input.chars().count()
+        ))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// `(re-matcher re s)`: a matcher of the pattern `re` over the string `s`.
+/// Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_re_matcher(pattern: *mut Value, input: *mut Value) -> *mut Value {
+    unsafe {
+        match pattern_and_input("re-matcher", pattern, input) {
+            Ok((p, s)) => crate::host::host_value(Matcher {
+                source: p.source.clone(),
+                regex: p.regex.clone(),
+                whole: p.whole.clone(),
+                state: std::sync::Mutex::new(MatchState { input: s.to_string(), last: 0, groups: None }),
+            }),
+            Err(error) => error,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +367,29 @@ mod tests {
     fn invalid_patterns_are_errors() {
         assert!(compile("a(").is_err());
         assert!(compile("a.c").is_ok());
+    }
+
+    fn matcher(source: &str, input: &str) -> Matcher {
+        let p = compile(source).unwrap();
+        Matcher {
+            source: p.source,
+            regex: p.regex,
+            whole: p.whole,
+            state: std::sync::Mutex::new(MatchState { input: input.to_string(), last: 0, groups: None }),
+        }
+    }
+
+    #[test]
+    fn finds_as_java_does() {
+        let m = matcher("a", "aa");
+        assert_eq!((m.find(), m.find(), m.find(), m.find()), (true, true, false, false));
+        // An empty match moves the next search on a character.
+        let m = matcher("x*", "ab");
+        let found: Vec<bool> = (0..4).map(|_| m.find()).collect();
+        assert_eq!(found, [true, true, true, false]);
+        let m = matcher("é", "aéé");
+        m.find();
+        let start = m.groups().unwrap()[0].unwrap().0;
+        assert_eq!(m.state().chars_to(start), 1);
     }
 }

@@ -182,10 +182,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_seq_cons", 2);
         self.declare_value_to_i32_fn("clorus_value_is_nil");
 
-        // ===== File I/O primitives (crate::io in clorus-runtime) =====
-        self.declare_value_fn("clorus_slurp", 1);
-        self.declare_value_fn("clorus_spit", 2);
-
         // ===== TCP socket primitives (crate::net in clorus-runtime) =====
         self.declare_value_fn("clorus_tcp_listen", 1);
         self.declare_value_fn("clorus_tcp_connect", 2);

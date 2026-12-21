@@ -1,0 +1,80 @@
+;; Reading forms from a reader (read, read+string), vars with no value
+;; ((def x), declare, unquote) and taps, as Clojure's. Expected values are
+;; Clojure 1.12's; this file runs unchanged on Clojure.
+(ns tests.language.test-read-streams
+  (:require [clojure.edn :as edn]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn caught [f]
+  (try (f) :no-error
+       (catch IllegalStateException e [:illegal-state (ex-message e)])
+       (catch Exception e [(class e) (ex-message e)])))
+
+(defn read-error [f]
+  (try (f) :no-error (catch RuntimeException _ :read-error)))
+
+(def unbound-var)
+(declare declared-fn)
+(def ^:dynamic *unbound-dynamic*)
+
+(defn -main [& _]
+  ;; read and read+string take one form at a time from a reader.
+  (assert-eq "read forms" (with-in-str "(+ 1 2) :b" [(read) (read)]) ['(+ 1 2) :b])
+  (assert-eq "read eof value" (with-in-str "" (read *in* false :eof)) :eof)
+  (assert-eq "read opts" (with-in-str "1" (read {:eof :done} *in*)) 1)
+  (assert-eq "read opts eof" (with-in-str "" (read {:eof :done} *in*)) :done)
+  (assert-eq "read eof error" (first (caught #(with-in-str "  " (read)))) clojure.lang.LispReader$ReaderException)
+  (assert-eq "read unfinished" (first (caught #(with-in-str "(1 2" (read)))) clojure.lang.LispReader$ReaderException)
+  (assert-eq "read then a line" (with-in-str "1 rest\nnext" [(read) (read-line) (read-line)]) [1 " rest" "next"])
+  (assert-eq "read across lines" (with-in-str "(a\n b)\n[c]" [(read) (read)]) ['(a b) '[c]])
+  (assert-eq "read a map" (with-in-str "{:a [1 2]}" (read)) {:a [1 2]})
+  (assert-eq "read+string" (with-in-str "  (+ 1 2) x" (read+string)) ['(+ 1 2) "(+ 1 2)"])
+  (assert-eq "read+string eof" (with-in-str "" (read+string *in* false :e)) [:e ""])
+  (assert-eq "read in *ns*" (binding [*ns* (find-ns 'tests.language.test-read-streams)]
+                              (with-in-str "::k" (read)))
+             :tests.language.test-read-streams/k)
+  (assert-eq "read conditional"
+             (with-in-str "#?(:clj 1 :default 2)" (read {:read-cond :allow :features #{:clj}} *in*)) 1)
+
+;; clojure.edn/read: edn data from a reader; at the end, :eof or an error.
+  (assert-eq "edn read" (with-in-str "{:a 1} [2]" [(edn/read *in*) (edn/read)]) [{:a 1} [2]])
+  (assert-eq "edn read eof" (read-error #(with-in-str "" (edn/read))) :read-error)
+  (assert-eq "edn read eof opt" (with-in-str "  " (edn/read {:eof :done} *in*)) :done)
+  (assert-eq "edn read unfinished" (read-error #(with-in-str "(1 2" (edn/read))) :read-error)
+  (assert-eq "edn read no ::k" (read-error #(with-in-str "::k" (edn/read))) :read-error)
+  (assert-eq "edn read tag" (with-in-str "#x 1" (edn/read {:readers {'x inc}} *in*)) 2)
+  (assert-eq "edn read default" (with-in-str "#y 1" (edn/read {:default (fn [t v] [t v])} *in*)) ['y 1])
+
+  ;; Vars with no value.
+  (assert-eq "def unbound" (bound? #'unbound-var) false)
+  (assert-eq "declare unbound" (bound? #'declared-fn) false)
+  (assert-eq "declared meta" (:declared (meta #'declared-fn)) true)
+  (assert-eq "dynamic unbound" [(bound? #'*unbound-dynamic*) (:dynamic (meta #'*unbound-dynamic*))] [false true])
+  (assert-eq "call unbound" (caught #(declared-fn 1))
+             [:illegal-state "Attempting to call unbound fn: #'tests.language.test-read-streams/declared-fn"])
+  (assert-eq "call unquote" (caught #(unquote 1))
+             [:illegal-state "Attempting to call unbound fn: #'clojure.core/unquote"])
+  (assert-eq "unquote var" (resolve 'unquote) #'clojure.core/unquote)
+  (assert-eq "unquote form" '~x '(clojure.core/unquote x))
+  (assert-eq "unquote-splicing form" '~@x '(clojure.core/unquote-splicing x))
+  (assert-eq "binding unbound" (binding [*unbound-dynamic* 5] *unbound-dynamic*) 5)
+  (assert-eq "def keeps the value" (do (def kept 1) (def kept) kept) 1)
+
+  ;; Taps: tap> queues a value for every tap function, on another thread.
+  (let [p (promise)
+        f (fn [x] (deliver p x))]
+    (assert-eq "add-tap" (add-tap f) nil)
+    (assert-eq "tap>" (tap> 42) true)
+    (assert-eq "tapped" (deref p 5000 :timeout) 42)
+    (assert-eq "remove-tap" (remove-tap f) nil))
+  (let [p (promise)
+        f (fn [x] (deliver p [:got x]))]
+    (add-tap f)
+    (assert-eq "tap nil" (tap> nil) true)
+    (assert-eq "tapped nil" (deref p 5000 :timeout) [:got nil])
+    (remove-tap f))
+  (assert-eq "remove missing tap" (remove-tap identity) nil)
+  (println "PASS read-streams"))

@@ -457,6 +457,11 @@ pub(crate) unsafe fn release_array_value(val: *mut Value) {
     drop(Box::from_raw((*val).as_ptr() as *mut Array));
 }
 
+/// An array of `values` (owned), of objects of `element_class`.
+pub(crate) fn object_array(values: Vec<*mut Value>, element_class: &str) -> *mut Value {
+    new_value(Array::with(Elements::Object(values.into()), Some(element_class.to_string())))
+}
+
 fn new_value(array: Array) -> *mut Value {
     Value::from_ptr(ValueTag::Array, Box::into_raw(Box::new(array)) as *mut u8)
 }

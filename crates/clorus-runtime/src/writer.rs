@@ -16,6 +16,8 @@ pub enum Writer {
     Stderr,
     /// Text written so far.
     Buffer(Mutex<String>),
+    /// A file, None once closed.
+    File(Mutex<Option<std::io::BufWriter<std::fs::File>>>),
 }
 
 impl Writer {
@@ -32,6 +34,29 @@ impl Writer {
                 let _ = err.flush();
             }
             Writer::Buffer(text_so_far) => text_so_far.lock().unwrap_or_else(|e| e.into_inner()).push_str(text),
+            Writer::File(file) => {
+                if let Some(file) = file.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    let _ = file.write_all(text.as_bytes());
+                }
+            }
+        }
+    }
+
+    /// Whether it was closed: writing to it is an error, as Java's.
+    pub(crate) fn is_closed(&self) -> bool {
+        matches!(self, Writer::File(file) if file.lock().unwrap_or_else(|e| e.into_inner()).is_none())
+    }
+
+    /// Flushes and closes it; a closed writer stays closed. Only a file
+    /// writer is closed: stdout, stderr and a string writer are flushed.
+    pub(crate) fn close(&self) {
+        match self {
+            Writer::File(file) => {
+                if let Some(mut file) = file.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = file.flush();
+                }
+            }
+            _ => self.flush(),
         }
     }
 
@@ -44,6 +69,11 @@ impl Writer {
                 let _ = std::io::stderr().flush();
             }
             Writer::Buffer(_) => {}
+            Writer::File(file) => {
+                if let Some(file) = file.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    let _ = file.flush();
+                }
+            }
         }
     }
 
@@ -52,6 +82,7 @@ impl Writer {
         match self {
             Writer::Stdout | Writer::Stderr => "java.io.PrintWriter",
             Writer::Buffer(_) => "java.io.StringWriter",
+            Writer::File(_) => "java.io.BufferedWriter",
         }
     }
 
@@ -133,6 +164,24 @@ pub extern "C" fn clorus_stdout_writer() -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_stderr_writer() -> *mut Value {
     writer_value(Writer::Stderr)
+}
+
+/// A writer to the file at `path` (a string), as `clojure.java.io/writer`
+/// opens one: from its start, or at its end when `append` is true; a
+/// FileNotFoundException when it cannot be opened. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_file_writer(path: *mut Value, append: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(path) = crate::host::string_arg(path) else {
+            return crate::error::expected_but(path, "a file path");
+        };
+        let append = crate::value::clorus_is_truthy(append) != 0;
+        let opened = std::fs::OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(path);
+        match opened {
+            Ok(file) => writer_value(Writer::File(Mutex::new(Some(std::io::BufWriter::new(file))))),
+            Err(e) => crate::file::not_found(path, &e),
+        }
+    }
 }
 
 /// A new string writer: what is written to it reads back with `str`.

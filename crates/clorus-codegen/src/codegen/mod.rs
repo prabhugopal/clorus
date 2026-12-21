@@ -649,6 +649,16 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_available_processors", "clorus_available_processors", 0),
         ("__clorus_stdin_reader", "clorus_stdin_reader", 0),
         ("__clorus_string_reader", "clorus_string_reader", 1),
+        ("__clorus_file_reader", "clorus_file_reader", 1),
+        ("__clorus_reader_rest", "clorus_reader_rest", 1),
+        ("__clorus_slurp", "clorus_slurp", 1),
+        ("__clorus_file_writer", "clorus_file_writer", 2),
+        ("__clorus_read_from", "clorus_read_from", 3),
+        ("__clorus_read_edn_from", "clorus_read_edn_from", 2),
+        ("__clorus_file", "clorus_file", 1),
+        ("__clorus_file_child", "clorus_file_child", 2),
+        ("__clorus_file_path", "clorus_file_path", 1),
+        ("__clorus_is_file", "clorus_is_file", 1),
         ("__clorus_print_dispatch_values", "clorus_print_dispatch_values", 2),
         ("__clorus_read_inst", "clorus_read_inst", 1),
         ("__clorus_random_uuid", "clorus_random_uuid", 0),
@@ -744,6 +754,9 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_re_find", "clorus_re_find", 2),
         ("__clorus_re_matches", "clorus_re_matches", 2),
         ("__clorus_re_seq", "clorus_re_seq", 2),
+        ("__clorus_re_matcher", "clorus_re_matcher", 2),
+        ("__clorus_typed_vector", "clorus_typed_vector", 1),
+        ("__clorus_to_float", "clorus_to_float", 1),
         // clojure.string (see clorus_runtime::text and stdlib/clojure/string.clr)
         ("__clorus_text_upper_case", "clorus_text_upper_case", 1),
         ("__clorus_text_lower_case", "clorus_text_lower_case", 1),
@@ -787,10 +800,8 @@ impl<'ctx> CodeGen<'ctx> {
         // Builtins that are variadic, or whose arguments differ from the
         // runtime's (merge, interleave, interpose), have their own lowering;
         // keys and vals are core.clr functions, which check the argument.
-        // File and TCP I/O: failures are exception values. stdlib net.clr
-        // builds the higher-level API on the TCP ones.
-        ("slurp", "clorus_slurp", 1),
-        ("spit", "clorus_spit", 2),
+        // TCP I/O: failures are exception values. stdlib net.clr builds
+        // the higher-level API on these.
         ("tcp-listen", "clorus_tcp_listen", 1),
         ("tcp-connect", "clorus_tcp_connect", 2),
         ("tcp-accept", "clorus_tcp_accept", 1),
@@ -808,8 +819,6 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Core functions the compiler compiles itself.
     const CORE_FUNCTIONS: &'static [&'static str] = &[
-        "slurp",
-        "spit",
         "get",
         "nth",
         "first",
@@ -2335,11 +2344,6 @@ impl<'ctx> CodeGen<'ctx> {
                     .module
                     .get_function("clorus_var_pop_binding")
                     .ok_or("clorus_var_pop_binding not declared")?;
-                let retain_fn = self
-                    .module
-                    .get_function("clorus_retain")
-                    .ok_or("clorus_retain not declared")?;
-
                 // As in Clojure, every init expression is evaluated before any
                 // binding takes effect, so inits see the outer values.
                 let mut pending = Vec::with_capacity(bindings.len());
@@ -2354,9 +2358,12 @@ impl<'ctx> CodeGen<'ctx> {
                         .unwrap()
                         .into_pointer_value();
                     let new_value = self.compile_expr(value_expr)?;
-                    pending.push((var_ptr, new_value));
+                    self.retain_if_bare_symbol_alias(value_expr, new_value)?;
+                    pending.push((var_value, var_ptr, new_value));
                 }
-                for (var_ptr, new_value) in &pending {
+                // The binding takes its own reference to the value; the var
+                // stays alive through its global.
+                for (var_value, var_ptr, new_value) in &pending {
                     self.builder
                         .build_call(
                             push_binding_fn,
@@ -2364,8 +2371,10 @@ impl<'ctx> CodeGen<'ctx> {
                             "binding_push",
                         )
                         .unwrap();
+                    self.release_value(*new_value)?;
+                    self.release_value(*var_value)?;
                 }
-                let bound_vars: Vec<_> = pending.into_iter().map(|(var_ptr, _)| var_ptr).collect();
+                let bound_vars: Vec<_> = pending.into_iter().map(|(_, var_ptr, _)| var_ptr).collect();
                 let pop_all = |this: &mut Self| {
                     for var_ptr in bound_vars.iter().rev() {
                         this.builder
@@ -2379,9 +2388,8 @@ impl<'ctx> CodeGen<'ctx> {
                 let body_result = self.compile_expr(body);
                 self.exception_handlers.pop();
                 let result = body_result?;
-                self.builder
-                    .build_call(retain_fn, &[result.into()], "retain_binding_result")
-                    .unwrap();
+                // A result the body borrows (a local) must outlive the scope.
+                self.retain_if_bare_symbol_alias(body, result)?;
                 pop_all(self);
 
                 let normal_end = self.builder.get_insert_block().unwrap();
@@ -2415,6 +2423,11 @@ impl<'ctx> CodeGen<'ctx> {
                 // (def f (fn [n] ... (f ...))) then resolve to it.
                 let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
                 self.global_slot(&mangled_name);
+                let Some(value) = value else {
+                    // `(def name)`: the var, its value as it was.
+                    let none = self.context.ptr_type(AddressSpace::default()).const_null();
+                    return self.define_var(name, none, metadata);
+                };
                 let val = self.compile_expr(value)?;
                 let var = self.define_var(name, val, metadata)?;
                 self.release_value(val)?;
@@ -3191,12 +3204,23 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             Expr::Declare { names } => {
-                // As in Clojure, declare interns vars without values. Calls
-                // compiled before the definition go through the var.
+                // As Clojure's: each name a var with no value, marked
+                // :declared, as (def ^:declared name); the last var is the
+                // value. Calls compiled before the definition go through the
+                // var.
+                let declared = Some(vec![(Expr::Keyword("declared".to_string()), Expr::Bool(true))]);
+                let none = self.context.ptr_type(AddressSpace::default()).const_null();
+                let mut last = None;
                 for name in names {
                     self.add_forward_declaration(name);
+                    if let Some(var) = last.replace(self.define_var(name, none, &declared)?) {
+                        self.release_value(var)?;
+                    }
                 }
-                self.nil_value()
+                match last {
+                    Some(var) => Ok(var),
+                    None => self.nil_value(),
+                }
             }
 
             Expr::Use { module, imports: _ } => {

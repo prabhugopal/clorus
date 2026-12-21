@@ -849,6 +849,24 @@ pub extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
     }
 }
 
+/// `(float x)`: a double within float's range. Borrows `x`.
+#[no_mangle]
+pub extern "C" fn clorus_to_float(x: *mut Value) -> *mut Value {
+    unsafe {
+        match num(x) {
+            Ok(n) => {
+                let d = n.as_f64();
+                if d.is_finite() && d.abs() > f32::MAX as f64 {
+                    raise(Kind::IllegalArgument, &format!("Value out of range for float: {}", crate::string::format_double(d)))
+                } else {
+                    Value::double(d)
+                }
+            }
+            Err(e) => e,
+        }
+    }
+}
+
 /// `(double x)`. Borrows `x`.
 #[no_mangle]
 pub extern "C" fn clorus_to_double(x: *mut Value) -> *mut Value {

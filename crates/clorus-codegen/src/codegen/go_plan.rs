@@ -567,7 +567,8 @@ pub(super) fn contains_parking(expr: &Expr) -> bool {
         | Expr::Unquote { expr }
         | Expr::UnquoteSplicing { expr }
         | Expr::SyntaxQuote { expr } => contains_parking(expr),
-        Expr::SetBang { value, .. } | Expr::Def { value, .. } => contains_parking(value),
+        Expr::SetBang { value, .. } | Expr::Def { value: Some(value), .. } => contains_parking(value),
+        Expr::Def { value: None, .. } => false,
         _ => false,
     }
 }

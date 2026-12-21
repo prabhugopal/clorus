@@ -63,7 +63,7 @@ fn hash_unencoded_chars(s: &str) -> i32 {
 }
 
 /// `String.hashCode`.
-fn java_string_hash(s: &str) -> i32 {
+pub(crate) fn java_string_hash(s: &str) -> i32 {
     s.encode_utf16().fold(0i32, |h, unit| h.wrapping_mul(31).wrapping_add(unit as i32))
 }
 
@@ -119,7 +119,7 @@ fn unordered(hashes: impl Iterator<Item = i32>) -> i32 {
 }
 
 /// A value hashed by identity: its address, folded to 32 bits.
-fn identity_hash(ptr: *mut u8) -> i32 {
+pub(crate) fn identity_hash(ptr: *mut u8) -> i32 {
     let p = ptr as u64;
     (p ^ (p >> 32)) as i32
 }
@@ -197,6 +197,9 @@ pub fn hasheq(val: *mut Value) -> i32 {
             // Java's hashCode, as Clojure's hash gives for them.
             ValueTag::Uuid => crate::instant::uuid_hash((*val).as_uuid()),
             ValueTag::Inst => crate::instant::inst_hash((*val).as_inst()),
+            ValueTag::Host => crate::host::host_of(val)
+                .and_then(|object| object.hash())
+                .unwrap_or_else(|| identity_hash((*val).as_ptr())),
         }
     }
 }
@@ -205,7 +208,7 @@ pub fn hasheq(val: *mut Value) -> i32 {
 /// combines with it): unlike `hasheq`, a long is `(int)(v ^ v >>> 32)`,
 /// sequences combine items as `31 * h + item`, maps sum `key ^ value`.
 /// Realizes a lazy seq, raising what realizing it raises.
-unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32> {
+pub(crate) unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32> {
     if val.is_null() {
         return Ok(0);
     }

@@ -1,47 +1,31 @@
-#!/bin/bash
-# Clorus Build Script
-# Builds clorus binaries and core/runtime libraries.
+#!/usr/bin/env bash
+# Build the Clorus toolchain: the `clorus` binary and the runtime archive
+# (libclorus_runtime.a) that programs built ahead of time link against.
+# Both come from one workspace build, so they always match.
+#
+#   scripts/build/build.sh            release build (target/release)
+#   scripts/build/build.sh --debug    debug build (target/debug)
 
 set -euo pipefail
 
-PROFILE="release"
+cd "$(dirname "$0")/../.."
 
+profile=release
 if [[ "${1:-}" == "--debug" ]]; then
-  PROFILE="debug"
+  profile=debug
 fi
 
-echo "╔════════════════════════════════════╗"
-echo "║  Clorus Build                      ║"
-echo "╚════════════════════════════════════╝"
-echo ""
-echo "Profile: $PROFILE"
-echo ""
-
-if [[ "$PROFILE" == "release" ]]; then
-  echo "🔨 Building clorus (release)..."
-  cargo build --release --bin clorus
-
-  echo "🔨 Building clorus-runtime (release)..."
-  cargo build --release -p clorus-runtime
-
-  echo "🔨 Building clorus-core (release)..."
-  cargo build --release -p clorus-core
-
-  echo "🔨 Building clorus-std (release)..."
-  cargo build --release -p clorus-std
+echo "Building Clorus ($profile)..."
+if [[ "$profile" == release ]]; then
+  cargo build --release --workspace
 else
-  echo "🔨 Building clorus (debug)..."
-  cargo build --bin clorus
-
-  echo "🔨 Building clorus-runtime (debug)..."
-  cargo build -p clorus-runtime
-
-  echo "🔨 Building clorus-core (debug)..."
-  cargo build -p clorus-core
-
-  echo "🔨 Building clorus-std (debug)..."
-  cargo build -p clorus-std
+  cargo build --workspace
 fi
 
-echo ""
-echo "✅ Build complete"
+for artifact in clorus libclorus_runtime.a; do
+  if [[ ! -f "target/$profile/$artifact" ]]; then
+    echo "error: the build did not produce target/$profile/$artifact" >&2
+    exit 1
+  fi
+done
+echo "Built target/$profile/clorus and target/$profile/libclorus_runtime.a"

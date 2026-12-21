@@ -114,6 +114,10 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<i64, *mut V
         ValueTag::Uuid => cast("java.util.UUID"),
         ValueTag::Inst if bt == ValueTag::Inst => Ok(sign((*a).as_inst().partial_cmp(&(*b).as_inst()))),
         ValueTag::Inst => cast("java.util.Date"),
+        ValueTag::Host => match crate::host::compare(a, b) {
+            Some(order) => Ok(order as i64),
+            None => cast("java.lang.Comparable"),
+        },
         ValueTag::Vector if crate::protocols::type_info(a).is_none() => {
             if bt != ValueTag::Vector {
                 return cast("clojure.lang.IPersistentVector");

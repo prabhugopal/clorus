@@ -440,7 +440,7 @@ pub fn lower(expr: Expr) -> Expr {
         },
 
         Expr::Def { name, value, metadata } => {
-            Expr::Def { name, value: lower_box(value), metadata: lower_meta(metadata) }
+            Expr::Def { name, value: value.map(lower_box), metadata: lower_meta(metadata) }
         }
         Expr::Defn { name, params, rest_param, body, metadata, hints } => {
             let (params, body) = lower_params(params, *body);

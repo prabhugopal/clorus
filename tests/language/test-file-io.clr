@@ -1,33 +1,76 @@
-(ns tests.language.test-file-io)
-
-;; slurp/spit are runtime kernel primitives: ordinary calls, first-class
-;; values, and failures raised as catchable exceptions.
+;; Files, as Clojure's: slurp and spit (with :append, of files and
+;; readers), clojure.java.io's file, reader, writer, copy, make-parents and
+;; delete-file, File's methods, line-seq and file-seq. Expected values are
+;; Clojure 1.12's; this file runs unchanged on Clojure.
+(ns tests.language.test-file-io
+  (:require [clojure.java.io :as io]))
 
 (defn assert-eq [label actual expected]
-  (if (= actual expected)
-    true
-    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
 
-(def scratch "/tmp/clorus-test-file-io.txt")
+(defn caught [f]
+  (try (f) :no-error
+       (catch java.io.FileNotFoundException e [:not-found (ex-message e)])
+       (catch java.io.IOException e [:io (ex-message e)])
+       (catch IllegalArgumentException _ :illegal-argument)
+       (catch Exception e [:other (ex-message e)])))
 
-(defn -main [& _args]
-  (do
-    (assert-eq "spit returns nil" (spit scratch "line one\nline two") nil)
-    (assert-eq "slurp reads what spit wrote" (slurp scratch) "line one\nline two")
-    (spit scratch 42)
-    (assert-eq "spit writes the display form of non-strings" (slurp scratch) "42")
-    (assert-eq "slurp is a first-class function"
-               (map slurp [scratch scratch])
-               ["42" "42"])
-    (assert-eq "missing file raises"
-               (try (slurp "/nonexistent/clorus/file.txt") :no-error
-                    (catch e :caught))
-               :caught)
-    (assert-eq "runtime errors carry a message for ex-message"
-               (try (slurp "/nonexistent/clorus/file.txt")
-                    (catch e (subs (ex-message e) 0 6)))
-               "slurp ")
-    (assert-eq "non-string path raises"
-               (try (slurp 7) :no-error (catch e :caught))
-               :caught)
-    "PASS"))
+(defn -main [& _]
+  (let [dir (str "/tmp/clorus-file-io-" (System/nanoTime))
+        path (str dir "/notes/a.txt")]
+    (assert-eq "make-parents" (io/make-parents path) true)
+    (assert-eq "spit returns nil" (spit path "line one\nline two") nil)
+    (assert-eq "slurp reads what spit wrote" (slurp path) "line one\nline two")
+    (spit path 42)
+    (assert-eq "spit writes (str x), replacing" (slurp path) "42")
+    (spit path "\nmore" :append true)
+    (assert-eq "spit :append" (slurp path) "42\nmore")
+    (assert-eq "slurp of a file" (slurp (io/file path)) "42\nmore")
+    (assert-eq "slurp is a function value" (map slurp [path path]) ["42\nmore" "42\nmore"])
+    (assert-eq "missing file" (caught #(slurp (str dir "/none.txt")))
+               [:not-found (str dir "/none.txt (No such file or directory)")])
+    (assert-eq "not a path" (caught #(slurp 7)) :illegal-argument)
+
+    ;; Readers and writers.
+    (with-open [w (io/writer path)]
+      (.write w "alpha\n")
+      (.write w "beta\r\ngamma"))
+    (assert-eq "line-seq of a reader" (with-open [r (io/reader path)] (doall (line-seq r)))
+               ["alpha" "beta" "gamma"])
+    (with-open [w (io/writer (io/file path) :append true)]
+      (.write w "\ndelta"))
+    (assert-eq "writer :append" (with-open [r (io/reader (io/file path))] (vec (line-seq r)))
+               ["alpha" "beta" "gamma" "delta"])
+    (assert-eq "slurp of a reader's rest"
+               (with-open [r (io/reader path)] (.readLine r) (slurp r))
+               "beta\r\ngamma\ndelta")
+    (assert-eq "copy a string" (do (io/copy "copied" (io/file dir "c.txt")) (slurp (str dir "/c.txt"))) "copied")
+    (assert-eq "copy a file" (do (io/copy (io/file dir "c.txt") (io/file dir "d.txt")) (slurp (str dir "/d.txt"))) "copied")
+
+    ;; Files.
+    (let [f (io/file dir "notes" "a.txt")]
+      (assert-eq "file of parts" (str f) path)
+      (assert-eq "file equality" (= f (io/file path)) true)
+      (assert-eq "file hash" (= (hash f) (hash (io/file path))) true)
+      (assert-eq "getName" (.getName f) "a.txt")
+      (assert-eq "getParent" (.getParent f) (str dir "/notes"))
+      (assert-eq "exists" [(.exists f) (.isFile f) (.isDirectory f)] [true true false])
+      (assert-eq "length" (.length f) 23)
+      (assert-eq "parent dir" (.isDirectory (.getParentFile f)) true)
+      (assert-eq "file-seq" (sort (map str (file-seq (io/file dir))))
+                 [dir (str dir "/c.txt") (str dir "/d.txt") (str dir "/notes") path])
+      (assert-eq "list" (sort (vec (.list (io/file dir)))) ["c.txt" "d.txt" "notes"])
+      (assert-eq "relative child only" (caught #(io/file dir "/abs")) :illegal-argument)
+      (assert-eq "as-relative-path" (io/as-relative-path "a/b") "a/b")
+      (assert-eq "file of nil" (io/file nil) nil)
+      (assert-eq "normalized" (str (io/file "a//b/")) "a/b")
+      (assert-eq "delete-file" (io/delete-file f) true)
+      (assert-eq "deleted" (.exists f) false)
+      (assert-eq "delete-file of none" (caught #(io/delete-file f))
+                 [:io (str "Couldn't delete " path)])
+      (assert-eq "delete-file silently" (io/delete-file f :gone) :gone))
+    (doseq [f (reverse (file-seq (io/file dir)))]
+      (io/delete-file f))
+    (assert-eq "all deleted" (.exists (io/file dir)) false))
+  (println "PASS file-io"))

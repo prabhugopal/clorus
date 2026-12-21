@@ -86,9 +86,24 @@ pub struct PersistentVector {
     tail: *mut TailArray,
     /// Number of elements in tail (0-32)
     tail_len: u8,
+    /// The type of its elements, for a vector `vector-of` made: each
+    /// element added is cast to it (as `(long x)` casts). None for any.
+    prim: Option<crate::array::Kind>,
 }
 
 impl PersistentVector {
+    /// An empty vector of elements of type `prim` (None for any).
+    pub fn empty_of(prim: Option<crate::array::Kind>) -> *mut Self {
+        let vec = Self::empty();
+        unsafe { (*vec).prim = prim };
+        vec
+    }
+
+    /// The type of its elements, for a vector `vector-of` made.
+    pub fn prim(&self) -> Option<crate::array::Kind> {
+        self.prim
+    }
+
     /// Create an empty vector
     pub fn empty() -> *mut Self {
         let vec = Box::new(PersistentVector {
@@ -98,6 +113,7 @@ impl PersistentVector {
             root: null_mut(),
             tail: null_mut(),
             tail_len: 0,
+            prim: None,
         });
         let ptr = Box::into_raw(vec);
         ptr
@@ -148,6 +164,7 @@ impl PersistentVector {
             root: vec_ref.root,
             tail: null_mut(),
             tail_len: vec_ref.tail_len + 1,
+            prim: vec_ref.prim,
         });
         let new_vec_ptr = Box::into_raw(new_vec);
 
@@ -230,6 +247,7 @@ impl PersistentVector {
             root: new_root,
             tail: new_tail,
             tail_len: 1,
+            prim: vec_ref.prim,
         });
 
         let new_vec_ptr = Box::into_raw(new_vec);
@@ -373,6 +391,7 @@ impl PersistentVector {
             root: vec_ref.root,
             tail: null_mut(),
             tail_len: vec_ref.tail_len,
+            prim: vec_ref.prim,
         });
         let new_vec_ptr = Box::into_raw(new_vec);
 
@@ -415,6 +434,7 @@ impl PersistentVector {
             root: new_root,
             tail: null_mut(),
             tail_len: vec_ref.tail_len,
+            prim: vec_ref.prim,
         });
         let new_vec_ptr = Box::into_raw(new_vec);
 
@@ -440,7 +460,7 @@ impl PersistentVector {
         let vec_ref = &*vec;
         match vec_ref.count {
             0 => return None,
-            1 => return Some(Self::empty()),
+            1 => return Some(Self::empty_of(vec_ref.prim)),
             _ => {}
         }
         let retain_values = |values: &[*mut Value]| {
@@ -451,7 +471,15 @@ impl PersistentVector {
             }
         };
         let new_vec = |count, shift, root, tail, tail_len| {
-            Box::into_raw(Box::new(PersistentVector { refcount: AtomicU64::new(1), count, shift, root, tail, tail_len }))
+            Box::into_raw(Box::new(PersistentVector {
+                refcount: AtomicU64::new(1),
+                count,
+                shift,
+                root,
+                tail,
+                tail_len,
+                prim: vec_ref.prim,
+            }))
         };
 
         if vec_ref.tail_len > 1 {
@@ -642,9 +670,70 @@ pub extern "C" fn clorus_vector_conj(vec_val: *mut Value, elem: *mut Value) -> *
 
     unsafe {
         let vec_ptr = (*vec_val).as_ptr() as *mut PersistentVector;
-        let new_vec = PersistentVector::conj(vec_ptr, elem);
-        Value::from_ptr(ValueTag::Vector, new_vec as *mut u8)
+        let Some(prim) = (*vec_ptr).prim else {
+            return Value::from_ptr(ValueTag::Vector, PersistentVector::conj(vec_ptr, elem) as *mut u8);
+        };
+        match cast(prim, elem) {
+            Ok(elem) => {
+                let new_vec = PersistentVector::conj(vec_ptr, elem);
+                crate::value::clorus_release(elem);
+                Value::from_ptr(ValueTag::Vector, new_vec as *mut u8)
+            }
+            Err(error) => error,
+        }
     }
+}
+
+/// `x` as a vector of `prim` holds it: cast as `vector-of`'s element type
+/// casts (`(long x)`, `(char x)`, ...); a boolean element is `x`'s truth.
+/// Borrows `x`; the element (or the error) is owned.
+unsafe fn cast(prim: crate::array::Kind, x: *mut Value) -> Result<*mut Value, *mut Value> {
+    use crate::array::Kind;
+    use crate::arithmetic as a;
+    let cast: extern "C" fn(*mut Value) -> *mut Value = match prim {
+        Kind::Long => a::clorus_to_long,
+        Kind::Int => a::clorus_to_int,
+        Kind::Short => a::clorus_to_short,
+        Kind::Byte => a::clorus_to_byte,
+        Kind::Char => a::clorus_to_char,
+        Kind::Double => a::clorus_to_double,
+        Kind::Float => a::clorus_to_float,
+        Kind::Boolean => return Ok(Value::boolean(crate::value::clorus_is_truthy(x) != 0)),
+        Kind::Object => {
+            crate::value::clorus_retain(x);
+            return Ok(x);
+        }
+    };
+    let elem = cast(x);
+    if crate::error::is_exception(elem) {
+        Err(elem)
+    } else {
+        Ok(elem)
+    }
+}
+
+/// `(vector-of t)`: an empty vector whose elements are of type `t`, a
+/// keyword (`:long`, `:int`, `:short`, `:byte`, `:char`, `:double`,
+/// `:float`, `:boolean`). Borrows `t`.
+#[no_mangle]
+pub extern "C" fn clorus_typed_vector(t: *mut Value) -> *mut Value {
+    unsafe {
+        let kind = (!t.is_null() && (*t).tag() == ValueTag::Keyword)
+            .then(|| crate::array::Kind::named((*t).as_keyword()))
+            .filter(|k| *k != crate::array::Kind::Object);
+        match kind {
+            Some(kind) => Value::from_ptr(ValueTag::Vector, PersistentVector::empty_of(Some(kind)) as *mut u8),
+            None => crate::error::raise(
+                crate::error::Kind::IllegalArgument,
+                &format!("Unrecognized type {}", crate::printer::print(t, crate::string::PrintMode::Readable).unwrap_or_default()),
+            ),
+        }
+    }
+}
+
+/// Whether `v` is a vector `vector-of` made.
+pub(crate) unsafe fn is_typed(v: *mut Value) -> bool {
+    !v.is_null() && (*v).tag() == ValueTag::Vector && (*vector_of(v)).prim.is_some()
 }
 
 #[no_mangle]
@@ -671,7 +760,18 @@ pub extern "C" fn clorus_vector_assoc(
 
     unsafe {
         let vec_ptr = (*vec_val).as_ptr() as *mut PersistentVector;
+        let elem = match (*vec_ptr).prim {
+            Some(prim) => match cast(prim, elem) {
+                Ok(elem) => elem,
+                Err(error) => return error,
+            },
+            None => {
+                crate::value::clorus_retain(elem);
+                elem
+            }
+        };
         let new_vec = PersistentVector::assoc(vec_ptr, index, elem);
+        crate::value::clorus_release(elem);
         if new_vec.is_null() {
             return Value::nil();
         }
@@ -1014,7 +1114,8 @@ impl IPersistentCollection for VectorType {
     unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
         Ok(clorus_vector_conj(this, item))
     }
-    unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
-        Ok(clorus_vector_empty())
+    /// An empty vector of the same element type.
+    unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(Value::from_ptr(ValueTag::Vector, PersistentVector::empty_of((*vector_of(this)).prim) as *mut u8))
     }
 }

@@ -317,6 +317,10 @@
   (vec args))
 
 
+;; What syntax-quote's ~ and ~@ read as; vars with no value, as Clojure's.
+(def unquote)
+(def unquote-splicing)
+
 ;; ============================================================================
 ;; Core macros, as Clojure's: a macro is a function from forms to a form,
 ;; run when the code calling it is compiled. These come first, built from
@@ -1067,13 +1071,6 @@
 
 (defn last [coll]
   (last coll))
-
-;; File I/O kernel primitives as function values, e.g. `(map slurp paths)`.
-(defn slurp [path]
-  (slurp path))
-
-(defn spit [path content]
-  (spit path content))
 
 (defn empty [coll]
   (empty coll))
@@ -2227,7 +2224,7 @@
                 (<= 0 start)
                 (<= start end)
                 (<= end size))
-         (vec (take (- end start) (drop start v)))
+         (with-meta (reduce conj (empty v) (take (- end start) (drop start v))) nil)
          (throw (__clorus_error :index (str "Index out of bounds: subvec " start " " end " of a vector of " size)))))
      (throw (cast-error v "clojure.lang.IPersistentVector")))))
 
@@ -2699,9 +2696,43 @@
 ;; pattern is a value of its own, compiled once.
 ;; ============================================================================
 (defn re-pattern [s] (__clorus_re_pattern s))
-(defn re-find [re s] (__clorus_re_find re s))
 (defn re-matches [re s] (__clorus_re_matches re s))
 (defn re-seq [re s] (__clorus_re_seq re s))
+
+(defn re-matcher
+  "A matcher of the pattern re over the string s: it finds one match after
+  another (re-find of it, .find), or matches all of s (.matches)."
+  [re s]
+  (__clorus_re_matcher re s))
+
+(defn re-groups
+  "The groups of the last match of the matcher m: the match when the
+  pattern has no groups, else a vector of the match and each group."
+  [m]
+  (let [gc (.groupCount m)]
+    (if (zero? gc)
+      (.group m)
+      (loop [ret [] c 0]
+        (if (<= c gc)
+          (recur (conj ret (.group m c)) (inc c))
+          ret)))))
+
+(defn re-find
+  "The next match of the matcher m, or the first match of re in s, as
+  re-groups gives it; nil when there is none."
+  ([m] (when (.find m) (re-groups m)))
+  ([re s] (__clorus_re_find re s)))
+
+(defn xml-seq
+  "A tree seq of the xml elements of root, as clojure.xml parses them."
+  [root]
+  (tree-seq (complement string?) (comp seq :content) root))
+
+(defn file-seq
+  "A tree seq of the file dir and, when it is a directory, the files in
+  it and in its directories."
+  [dir]
+  (tree-seq (fn [f] (.isDirectory f)) (fn [d] (seq (.listFiles d))) dir))
 
 ;; ---------------------------------------------------------------------------
 ;; Printing, as Clojure: pr/prn write readable forms (strings quoted), print
@@ -2728,6 +2759,30 @@
   "The next line of *in*, without its line terminator; nil at the end."
   []
   (.readLine *in*))
+
+(defn line-seq
+  "The lines of the reader rdr as a lazy seq of strings."
+  [rdr]
+  (when-let [line (.readLine rdr)]
+    (cons line (lazy-seq (line-seq rdr)))))
+
+(defn slurp
+  "The whole text of f: the rest of a reader, else the file f names (a
+  string or a file). Text is UTF-8; opts such as :encoding are accepted."
+  [f & opts]
+  (if (__clorus_instance_of "Reader" f)
+    (__clorus_reader_rest f)
+    (__clorus_slurp (__clorus_file_path f))))
+
+(defn spit
+  "Writes (str content) to the file f names (a string or a file),
+  replacing it, or at its end with :append true. Returns nil."
+  [f content & opts]
+  (let [w (__clorus_file_writer (__clorus_file_path f) (get (apply hash-map opts) :append))]
+    (try
+      (.write w (str content))
+      nil
+      (finally (.close w)))))
 
 (defmacro with-in-str
   "Evaluates body with *in* bound to a reader of the string s."
@@ -3591,10 +3646,7 @@
 (defn float
   "x as a float: a double in float's range."
   [x]
-  (let [d (double x)]
-    (if (and (> (abs d) 3.4028234663852886E38) (< (abs d) ##Inf))
-      (throw (__clorus_error :illegal-argument (str "Value out of range for float: " d)))
-      d)))
+  (__clorus_to_float x))
 
 (defn num
   "x, which must be a number."
@@ -3750,6 +3802,29 @@
    (__clorus_read_string
     (assoc opts :readers *data-readers* :default *default-data-reader-fn*)
     s)))
+
+(defn read
+  "The next form of stream (a reader, *in* by default), as data, read as
+  read-string reads text; it reads more of stream while a form is
+  unfinished. At the end of stream: eof-value when eof-error? is false,
+  else an error; with opts, its :eof, as read-string's."
+  ([] (read *in*))
+  ([stream] (read stream true nil))
+  ([stream eof-error? eof-value] (read stream eof-error? eof-value false))
+  ([stream eof-error? eof-value recursive?]
+   (read (if eof-error? {} {:eof eof-value}) stream))
+  ([opts stream]
+   (__clorus_read_from (assoc opts :readers *data-readers* :default *default-data-reader-fn*) stream false)))
+
+(defn read+string
+  "As read, but [form text]: the form and the text it was read from."
+  ([] (read+string *in*))
+  ([stream] (read+string stream true nil))
+  ([stream eof-error? eof-value] (read+string stream eof-error? eof-value false))
+  ([stream eof-error? eof-value recursive?]
+   (read+string (if eof-error? {} {:eof eof-value}) stream))
+  ([opts stream]
+   (__clorus_read_from (assoc opts :readers *data-readers* :default *default-data-reader-fn*) stream true)))
 
 (defn eval
   "Evaluates form, data as read-string reads it: compiles it in the
@@ -4297,6 +4372,40 @@
   [& exprs]
   `(pcalls ~@(map #(list `fn [] %) exprs)))
 
+(def ^:private tapset (atom #{}))
+(def ^:private tapq (chan 1024))
+
+(def ^:private tap-loop
+  (delay
+    (future
+      (loop []
+        (let [t (<!! tapq)
+              x (if (identical? ::tap-nil t) nil t)]
+          (doseq [tap @tapset]
+            (try (tap x) (catch Throwable _)))
+          (recur))))))
+
+(defn add-tap
+  "Adds f, a function of one argument, to the tap set: tap> sends values
+  to every function in it, on a thread of its own."
+  [f]
+  (force tap-loop)
+  (swap! tapset conj f)
+  nil)
+
+(defn remove-tap
+  "Removes f from the tap set."
+  [f]
+  (swap! tapset disj f)
+  nil)
+
+(defn tap>
+  "Sends x to the tap set's functions, if there is room in the queue of
+  1024 values for it: true when it was queued, false when it was not."
+  [x]
+  (force tap-loop)
+  (__clorus_chan_offer tapq (if (nil? x) ::tap-nil x)))
+
 (deftype SequeMark [])
 
 (defn seque
@@ -4437,6 +4546,13 @@
   ([to] to)
   ([to from] (reduce conj to from))
   ([to xform from] (transduce xform conj to from)))
+
+(defn vector-of
+  "A vector whose elements are of the type t (:int :long :float :double
+  :byte :short :char or :boolean): each element added is cast to it, as
+  (long x) casts. It is a vector in every other way, but has no transient."
+  ([t] (__clorus_typed_vector t))
+  ([t & elements] (into (__clorus_typed_vector t) elements)))
 
 ;; The items a transducer produces from a seq, lazily: each input is fed to
 ;; the reducing function, which buffers the outputs, and the seq hands them

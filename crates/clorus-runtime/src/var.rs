@@ -368,8 +368,11 @@ pub extern "C" fn clorus_define_var(
             var_value
         };
         let var = &*(*var_value).as_var();
-        if let Err(exception) = var.change_root(var_value, value) {
-            return exception;
+        // `(def name)` (no value) leaves the root as it is.
+        if !value.is_null() {
+            if let Err(exception) = var.change_root(var_value, value) {
+                return exception;
+            }
         }
         var.replace_meta_from_map(meta);
         let place = (line > 0 && !file.is_null()).then(|| Place {
@@ -750,13 +753,54 @@ pub extern "C" fn clorus_deref_var_value(value_ptr: *mut Value) -> *mut Value {
         }
 
         let out = if (*value_ptr).tag() == ValueTag::Var {
-            clorus_var_get((*value_ptr).as_var())
+            let value = clorus_var_get((*value_ptr).as_var());
+            if value.is_null() {
+                unbound(value_ptr)
+            } else {
+                value
+            }
         } else {
             crate::value::clorus_retain(value_ptr);
             value_ptr
         };
         out
     }
+}
+
+/// What an unbound var's value reads as, as Clojure's `Var$Unbound`:
+/// an object naming the var, which throws when called.
+struct Unbound {
+    var: String,
+}
+
+impl crate::host::HostObject for Unbound {
+    fn class(&self) -> &'static str {
+        "Var$Unbound"
+    }
+
+    unsafe fn method(&self, _this: *mut Value, _name: &str, _args: &[*mut Value]) -> Option<*mut Value> {
+        None
+    }
+
+    unsafe fn invoke(&self, _args: &[*mut Value]) -> Option<*mut Value> {
+        Some(crate::error::raise(
+            crate::error::Kind::IllegalState,
+            &format!("Attempting to call unbound fn: #'{}", self.var),
+        ))
+    }
+
+    fn text(&self) -> Option<String> {
+        Some(format!("Unbound: #'{}", self.var))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// The value an unbound var `var` (a var value) reads as.
+unsafe fn unbound(var: *mut Value) -> *mut Value {
+    crate::host::host_value(Unbound { var: (*(*var).as_var()).name.clone() })
 }
 
 /// The Var a var value is, borrowed.
