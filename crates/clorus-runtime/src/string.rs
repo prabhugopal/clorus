@@ -56,6 +56,31 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
     if val.is_null() {
         return Ok(String::new());
     }
+    // An exception, as Java's Throwable.toString: its class, then its
+    // message; an ExceptionInfo's data after that.
+    if let Some(class) = crate::error::payload_class(val) {
+        let field = |key: &str| {
+            let key = Value::keyword(key);
+            let value = crate::map::clorus_map_get(val, key);
+            crate::value::clorus_release(key);
+            value
+        };
+        let (message, data) = (field("message"), field("data"));
+        let said = (!message.is_null() && (*message).tag() != ValueTag::Nil).then(|| str_of(message)).transpose();
+        let data_text = (class.name == "ExceptionInfo").then(|| print_value(data, PrintMode::Readable));
+        crate::value::clorus_release(message);
+        crate::value::clorus_release(data);
+        let mut text = class.name.to_string();
+        if let Some(said) = said? {
+            text.push_str(": ");
+            text.push_str(&said);
+        }
+        if let Some(data_text) = data_text {
+            text.push(' ');
+            text.push_str(&data_text);
+        }
+        return Ok(text);
+    }
     // As Java's Object.toString: a record, type or reify instance, and the
     // references (atoms, refs, agents, delays, promises, futures).
     if crate::protocols::type_info(val).is_some()

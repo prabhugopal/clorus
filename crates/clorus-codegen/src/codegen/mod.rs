@@ -627,6 +627,16 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_set_validator", "clorus_set_validator", 2),
         ("__clorus_get_validator", "clorus_get_validator", 1),
         ("__clorus_locking", "clorus_locking", 2),
+        // Classes, protocols and exceptions as values (core.clr's class?,
+        // supers, bases, extenders, ex-info, Throwable->map).
+        ("__clorus_is_class", "clorus_is_class", 1),
+        ("__clorus_class_supers", "clorus_class_supers", 1),
+        ("__clorus_class_bases", "clorus_class_bases", 1),
+        ("__clorus_protocol_extenders", "clorus_protocol_extenders", 1),
+        ("__clorus_is_exception_payload", "clorus_is_exception_payload", 1),
+        ("__clorus_ex_info", "clorus_ex_info", 3),
+        ("__clorus_new_exception", "clorus_new_exception", 3),
+        ("__clorus_exception_trace", "clorus_exception_trace", 1),
         ("__clorus_agent_queue_count", "clorus_agent_queue_count", 1),
         ("__clorus_chan_offer", "clorus_chan_offer", 2),
         ("__clorus_available_processors", "clorus_available_processors", 0),
@@ -737,9 +747,6 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_text_split", "clorus_text_split", 3),
         ("__clorus_text_replace", "clorus_text_replace", 4),
         ("__clorus_text_join", "clorus_join", 2),
-        // Hierarchies
-        ("derive", "clorus_derive", 2),
-        ("underive", "clorus_underive", 2),
         // Reduced values are kernel control markers consumed by reduce.
         // The public `reduced` wrapper delegates to this explicit
         // intrinsic, keeping one canonical runtime representation.
@@ -773,9 +780,6 @@ impl<'ctx> CodeGen<'ctx> {
         // Builtins that are variadic, or whose arguments differ from the
         // runtime's (merge, interleave, interpose), have their own lowering;
         // keys and vals are core.clr functions, which check the argument.
-        ("parents", "clorus_parents", 1),
-        ("ancestors", "clorus_ancestors", 1),
-        ("descendants", "clorus_descendants", 1),
         // File and TCP I/O: failures are exception values. stdlib net.clr
         // builds the higher-level API on the TCP ones.
         ("slurp", "clorus_slurp", 1),
@@ -819,13 +823,6 @@ impl<'ctx> CodeGen<'ctx> {
         "meta",
         "with-meta",
         "var",
-        // Hierarchy
-        "derive",
-        "underive",
-        "isa?",
-        "parents",
-        "ancestors",
-        "descendants",
         // Channel operations (CSP)
         "chan",
         ">!!",

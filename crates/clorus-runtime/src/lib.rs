@@ -18,6 +18,7 @@ pub mod transaction;
 pub mod agent;
 pub mod thread_pool;
 pub mod channel;
+pub mod classes; // class?, supers, bases
 pub mod go_block;
 pub mod parking;
 pub mod function;
@@ -27,7 +28,6 @@ pub mod var;  // Var support for dynamic bindings
 pub mod arithmetic;  // Type-aware arithmetic operations
 pub mod protocols;  // Protocol dispatch for deftype/defrecord
 pub mod hash;  // Structural hashing helpers
-pub mod hierarchy;  // derive/underive/isa? hierarchy relations
 pub mod net;  // TCP socket primitives
 pub mod regex;  // Regular expression values: re-pattern, re-find, ...
 pub mod text;  // clojure.string operations

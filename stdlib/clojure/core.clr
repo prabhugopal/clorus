@@ -87,16 +87,15 @@
          (if (reduced? acc) (unreduced acc) (recur acc (seq (rest s)))))
        acc))))
 
-;; ex-info - Build structured exception payloads. Defined early: anything
-;; below may throw. Use with throw: (throw (ex-info "msg" {:k 1}))
+;; ex-info: an exception carrying data, as Clojure's ExceptionInfo.
+;; Defined early: anything below may throw. (throw (ex-info "msg" {:k 1}))
 (defn ex-info
-  ([message data]
-   (ex-info message data nil))
-  ([message data cause]
-   {:type :clorus/exception
-    :message message
-    :data data
-    :cause cause}))
+  "An ExceptionInfo with message msg, the map data (nil is {}), and
+  optionally a cause."
+  ([msg data]
+   (__clorus_ex_info msg data nil))
+  ([msg data cause]
+   (__clorus_ex_info msg data cause)))
 
 (defn int
   "x as an int: a long in int's range, a double truncated toward zero, a
@@ -856,25 +855,29 @@
 ;; result is a function, calls that. Functions return a thunk instead of
 ;; making the tail call: (defn ev? [n] (if (zero? n) true #(od? (dec n)))).
 ;; Types and protocols. A protocol is a value naming itself; types are
-;; named by symbols, as Clojure names classes. The java.lang classes Clojure
-;; imports into every namespace are named the same way here.
-(def Object 'Object)
-(def String 'String)
-(def CharSequence 'CharSequence)
-(def Number 'Number)
-(def Long 'Long)
-(def Integer 'Integer)
-(def Double 'Double)
-(def Boolean 'Boolean)
-(def Character 'Character)
-(def Comparable 'Comparable)
-(def Throwable 'Throwable)
+;; named by symbols, as Clojure names classes: `String` (java.lang is
+;; imported into every namespace), `clojure.lang.Keyword`, `user.Point`.
 
 (defn class
   "The type of x, as a symbol; nil for nil."
   [x]
   (let [n (__clorus_type_name x)]
     (when n (symbol n))))
+
+(defn class?
+  "Does x (a symbol) name a class: a host class or a record or type?"
+  [x]
+  (__clorus_is_class x))
+
+(defn supers
+  "The set of the classes and interfaces class c inherits from, or nil."
+  [c]
+  (__clorus_class_supers c))
+
+(defn bases
+  "The direct superclass and interfaces of class c, or nil."
+  [c]
+  (__clorus_class_bases c))
 
 (defn type
   "The :type in x's metadata, else its class."
@@ -924,7 +927,8 @@
 (defn extends?
   "Is protocol extended to type t?"
   [protocol t]
-  (__clorus_protocol_extends (get protocol :__protocol__) (name t)))
+  (__clorus_protocol_extends (get protocol :__protocol__) (if (nil? t) "nil" (name t))))
+
 
 (defn trampoline
   ([f]
@@ -2648,9 +2652,9 @@
 ;; Exception Helpers (Clojure-style API subset)
 ;; ============================================================================
 
-;; exception? - Detect ex-info payload maps.
+;; exception? - Is x an exception (what catch binds)?
 (defn exception? [x]
-  (and (map? x) (= (get x :type nil) :clorus/exception)))
+  (__clorus_is_exception_payload x))
 
 ;; ex-data - Return structured data from ex-info payload.
 ;; ex-kind - What kind of error ex is, as Clojure code tests it by its
@@ -2658,26 +2662,36 @@
 ;; :illegal-state, :unsupported, :illegal-access, :io or :assertion. An
 ;; ex-info, or anything else, has none (see docs/design/ERRORS.md).
 (defn ex-kind [ex]
-  (if (exception? ex)
-    (get ex :kind nil)
-    nil))
+  (when (exception? ex) (__clorus_field ex :kind)))
 
 (defn ex-data [ex]
-  (if (exception? ex)
-    (get ex :data nil)
-    nil))
+  (when (exception? ex) (__clorus_field ex :data)))
 
 ;; ex-message - Return message from ex-info payload.
 (defn ex-message [ex]
-  (if (exception? ex)
-    (get ex :message nil)
-    nil))
+  (when (exception? ex) (__clorus_field ex :message)))
 
 ;; ex-cause - Return cause from ex-info payload.
 (defn ex-cause [ex]
-  (if (exception? ex)
-    (get ex :cause nil)
-    nil))
+  (when (exception? ex) (__clorus_field ex :cause)))
+
+(defn __clorus-new-exception
+  "(Class. ...) for an exception class, as Java's constructors: (Class.),
+  (Class. message), (Class. cause), whose message is (str cause), and
+  (Class. message cause). ExceptionInfo's are ex-info's."
+  ([class] (__clorus_new_exception class nil nil))
+  ([class x]
+   (if (exception? x)
+     (__clorus_new_exception class (str x) x)
+     (__clorus_new_exception class x nil)))
+  ([class msg x]
+   (if (= class "ExceptionInfo")
+     (ex-info msg x)
+     (__clorus_new_exception class msg x)))
+  ([class msg data cause]
+   (if (= class "ExceptionInfo")
+     (ex-info msg data cause)
+     (throw (__clorus_error :illegal-argument (str class " has no constructor of 3 arguments"))))))
 
 ;; ============================================================================
 ;; Regular expressions, as Clojure: #"..." reads as (re-pattern "..."); a
@@ -2811,27 +2825,35 @@
 ;; function and, in an atom, its methods and preferences. defmulti and
 ;; defmethod are lowered to __clorus_multi_new and __clorus_multi_add_method.
 
+(declare isa? global-hierarchy)
+
 (defn __clorus-multi-state [mf]
   @(.-state mf))
 
-(defn __clorus-multi-dominates? [state x y]
+(defn __clorus-multi-hierarchy
+  "The hierarchy mf dispatches with: its :hierarchy reference, else the
+  global hierarchy, read at each dispatch as Clojure's MultiFn does."
+  [mf]
+  @(or (.-hierarchy mf) #'global-hierarchy))
+
+(defn __clorus-multi-dominates? [h state x y]
   (or (contains? (get (get state :prefers) x #{}) y)
-      (isa? x y)))
+      (isa? h x y)))
 
 (defn __clorus-multi-find
   "The method for dispatch value dv: an exact match, else the most specific
   isa? match, else the default method; nil when there is none."
-  [state dv default]
+  [h state dv default]
   (let [methods (get state :methods)]
     (if (contains? methods dv)
       (get methods dv)
       (let [best (reduce
                   (fn [best k]
-                    (if (isa? dv k)
+                    (if (isa? h dv k)
                       (cond
                         (nil? best) [k]
-                        (__clorus-multi-dominates? state k (first best)) [k]
-                        (__clorus-multi-dominates? state (first best) k) best
+                        (__clorus-multi-dominates? h state k (first best)) [k]
+                        (__clorus-multi-dominates? h state (first best) k) best
                         :else (throw (__clorus_error :illegal-argument (str "Multiple methods match dispatch value: "
                                                    (pr-str dv) " -> " (pr-str k) " and "
                                                    (pr-str (first best)) ", and neither is preferred"))))
@@ -2844,22 +2866,21 @@
 
 (defn __clorus-multi-invoke [mf args]
   (let [dv (apply (.-dispatch-fn mf) args)
-        f (__clorus-multi-find (__clorus-multi-state mf) dv (.-default mf))]
+        f (__clorus-multi-find (__clorus-multi-hierarchy mf) (__clorus-multi-state mf) dv (.-default mf))]
     (if (nil? f)
       (throw (__clorus_error :illegal-argument (str "No method in multimethod '" (.-name mf)
                            "' for dispatch value: " (pr-str dv))))
       (apply f args))))
 
 (defn __clorus_multi_new [mm-name dispatch-fn default hierarchy]
-  (when (some? hierarchy)
-    (throw (__clorus_error :unsupported "defmulti :hierarchy is not supported yet: methods use the global hierarchy")))
   (__clorus_new_instance
-   (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :state] nil
+   (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :hierarchy :state] nil
                          (fn [mf & args] (__clorus-multi-invoke mf args))
                          nil)
    {:name mm-name
     :dispatch-fn dispatch-fn
     :default default
+    :hierarchy hierarchy
     :state (atom {:methods {} :prefers {}})}))
 
 (declare __clorus-multi-changed)
@@ -2880,7 +2901,7 @@
 (defn get-method
   "The method multimethod mf would run for dispatch value dv, or nil."
   [mf dv]
-  (__clorus-multi-find (__clorus-multi-state mf) dv (.-default mf)))
+  (__clorus-multi-find (__clorus-multi-hierarchy mf) (__clorus-multi-state mf) dv (.-default mf)))
 
 (defn remove-method
   "Removes the method of mf for dispatch value dv."
@@ -2939,7 +2960,7 @@
   default, or nil."
   [x dup]
   (let [mf (if dup print-dup print-method)]
-    (__clorus-multi-find (__clorus-multi-state mf) ((.-dispatch-fn mf) x nil) nil)))
+    (__clorus-multi-find (__clorus-multi-hierarchy mf) (__clorus-multi-state mf) ((.-dispatch-fn mf) x nil) nil)))
 
 (defn print-simple
   "Writes x to the writer w as str gives it."
@@ -3071,12 +3092,6 @@
   [r m]
   (__clorus_reset_meta r m))
 (defn alter-meta! [r f & args] (reset-meta! r (apply f (meta r) args)))
-(defn derive [tag parent] (derive tag parent))
-(defn underive [tag parent] (underive tag parent))
-(defn isa? [child parent] (isa? child parent))
-(defn parents [tag] (parents tag))
-(defn ancestors [tag] (ancestors tag))
-(defn descendants [tag] (descendants tag))
 (defn deref
   ([r] @r)
   ([r timeout-ms timeout-val] (__clorus_deref_timeout r timeout-ms timeout-val)))
@@ -4109,6 +4124,7 @@
   [v f & args]
   (__clorus_alter_var_root v (fn [root] (apply f root args))))
 
+
 (defn with-redefs-fn
   "Calls func with each var of binding-map given the value it maps to as
   its root, visible to every thread; the roots are restored after."
@@ -4363,6 +4379,208 @@
 ;; out before feeding the next input; the end completes the transduction.
 ;; `feed` calls the reducing function with an input (applying it to a tuple
 ;; when there are several collections).
+
+(defn extend
+  "Implementations of protocol methods for the type atype: each protocol
+  is followed by a map of method name (a keyword) to function, as
+  (extend String P {:m (fn [s] ...)}). The maps are plain values, so
+  implementations can be shared (assoc'd onto a base map)."
+  [atype & proto+mmaps]
+  (let [type-name (if (nil? atype) "nil" (name atype))]
+    (doseq [[proto mmap] (partition 2 proto+mmaps)]
+      (let [protocol (when (map? proto) (get proto :__protocol__))]
+        (when-not protocol
+          (throw (__clorus_error :illegal-argument (str (pr-str proto) " is not a protocol"))))
+        ;; The type extends the protocol even with no methods.
+        (__clorus_protocol_extend (str protocol "/") type-name nil)
+        (doseq [[k f] mmap]
+          (__clorus_protocol_extend (str protocol "/" (name k)) type-name f))))))
+
+(defn extenders
+  "The types protocol is extended to, as class symbols (nil for nil)."
+  [protocol]
+  (__clorus_protocol_extenders (get protocol :__protocol__)))
+
+;; ---------------------------------------------------------------------------
+;; Hierarchies, as Clojure's (written as clojure.core writes them): a
+;; hierarchy is a map of :parents, :ancestors and :descendants, each tag to
+;; a set. Multimethods dispatch through isa?, on the global hierarchy
+;; unless defmulti names one with :hierarchy. Classes are related as Java
+;; relates them (supers), and may be derived from tags too.
+
+(defn make-hierarchy
+  "A new hierarchy, with no relations."
+  []
+  {:parents {} :descendants {} :ancestors {}})
+
+(def ^:private global-hierarchy (make-hierarchy))
+
+(defn isa?
+  "Is child equal to parent, or derived from it, directly or indirectly,
+  in hierarchy h (the global one by default), or a class that inherits
+  from it? Vectors are related item by item."
+  ([child parent] (isa? global-hierarchy child parent))
+  ([h child parent]
+   (or (= child parent)
+       (and (class? parent) (class? child)
+            (contains? (supers child) parent))
+       (contains? ((:ancestors h) child) parent)
+       (and (class? child) (some #(contains? ((:ancestors h) %) parent) (supers child)))
+       (and (vector? parent) (vector? child)
+            (= (count parent) (count child))
+            (loop [ret true i 0]
+              (if (or (not ret) (= i (count parent)))
+                ret
+                (recur (isa? h (child i) (parent i)) (inc i))))))))
+
+(defn parents
+  "The immediate parents of tag in hierarchy h (the global one by
+  default), or nil; a class's include its direct superclass and
+  interfaces."
+  ([tag] (parents global-hierarchy tag))
+  ([h tag] (not-empty
+            (let [tp (get (:parents h) tag)]
+              (if (class? tag)
+                (into (set (bases tag)) tp)
+                tp)))))
+
+(defn ancestors
+  "The immediate and indirect parents of tag in hierarchy h (the global
+  one by default), or nil; a class's include everything it inherits."
+  ([tag] (ancestors global-hierarchy tag))
+  ([h tag] (not-empty
+            (let [ta (get (:ancestors h) tag)]
+              (if (class? tag)
+                (let [superclasses (set (supers tag))]
+                  (reduce into superclasses
+                          (cons ta (map #(get (:ancestors h) %) superclasses))))
+                ta)))))
+
+(defn descendants
+  "The immediate and indirect children of tag in hierarchy h (the global
+  one by default), or nil. A class's can't be known."
+  ([tag] (descendants global-hierarchy tag))
+  ([h tag] (if (class? tag)
+             (throw (__clorus_error :unsupported "Can't get descendants of classes"))
+             (not-empty (get (:descendants h) tag)))))
+
+(defn derive
+  "Makes parent a parent of tag in hierarchy h, returning the new
+  hierarchy; with no h, in the global hierarchy, where tag and parent
+  must be namespace-qualified (tag may be a class)."
+  ([tag parent]
+   (assert (namespace parent))
+   (assert (or (class? tag) (and (instance? clojure.lang.Named tag) (namespace tag))))
+   (alter-var-root #'global-hierarchy derive tag parent)
+   nil)
+  ([h tag parent]
+   (assert (not= tag parent))
+   (assert (or (class? tag) (instance? clojure.lang.Named tag)))
+   ;; A class is a symbol here, so Named alone does not rule one out.
+   (when (or (class? parent) (not (instance? clojure.lang.Named parent)))
+     (throw (__clorus_error :assertion "Assert failed: (instance? clojure.lang.Named parent)")))
+   (let [tp (:parents h)
+         td (:descendants h)
+         ta (:ancestors h)
+         tf (fn [m source sources target targets]
+              (reduce (fn [ret k]
+                        (assoc ret k
+                               (reduce conj (get targets k #{}) (cons target (targets target)))))
+                      m (cons source (sources source))))]
+     (or
+      (when-not (contains? (tp tag) parent)
+        (when (contains? (ta tag) parent)
+          (throw (__clorus-new-exception "Exception" (print-str tag "already has" parent "as ancestor"))))
+        (when (contains? (ta parent) tag)
+          (throw (__clorus-new-exception "Exception" (print-str "Cyclic derivation:" parent "has" tag "as ancestor"))))
+        {:parents (assoc (:parents h) tag (conj (get tp tag #{}) parent))
+         :ancestors (tf (:ancestors h) tag td parent ta)
+         :descendants (tf (:descendants h) parent ta tag td)})
+      h))))
+
+(defn underive
+  "Removes parent as a parent of tag in hierarchy h, returning the new
+  hierarchy; with no h, in the global hierarchy."
+  ([tag parent] (alter-var-root #'global-hierarchy underive tag parent) nil)
+  ([h tag parent]
+   (let [parent-map (:parents h)
+         childs-parents (if (parent-map tag) (disj (parent-map tag) parent) #{})
+         new-parents (if (not-empty childs-parents)
+                       (assoc parent-map tag childs-parents)
+                       (dissoc parent-map tag))
+         deriv-seq (flatten (map #(cons (key %) (interpose (key %) (val %)))
+                                 (seq new-parents)))]
+     (if (contains? (parent-map tag) parent)
+       (reduce #(apply derive %1 %2) (make-hierarchy)
+               (partition 2 deriv-seq))
+       h))))
+
+;; ---------------------------------------------------------------------------
+;; Exceptions as data, as Clojure's Throwable->map, and printed as Clojure
+;; prints them: #error {:cause ... :via [...] :trace [...]}.
+
+(defn Throwable->map
+  "The exception o as data: :cause, the root cause's message; :data, its
+  ex-data; :via, each exception of the cause chain as :type (its class),
+  :message, :data and :at (where it was thrown); :trace, the root cause's
+  places."
+  [o]
+  (let [trace-of (fn [t] (__clorus_exception_trace t))
+        base (fn [t]
+               (merge {:type (class t)}
+                      (when-let [msg (ex-message t)] {:message msg})
+                      (when-let [ed (ex-data t)] {:data ed})
+                      (when-let [at (first (trace-of t))] {:at at})))
+        via (loop [via [] t o]
+              (if t (recur (conj via t) (ex-cause t)) via))
+        root (peek via)]
+    (merge {:via (vec (map base via))
+            :trace (trace-of root)}
+           (when-let [root-msg (ex-message root)] {:cause root-msg})
+           (when-let [data (ex-data root)] {:data data})
+           (when-let [phase (get (ex-data o) :clojure.error/phase)] {:phase phase}))))
+
+(defn __clorus-print-throwable
+  "Writes the exception o to the writer w as Clojure prints one."
+  [o w]
+  (.write w "#error {\n :cause ")
+  (let [{:keys [cause data via trace]} (Throwable->map o)
+        print-via (fn [v]
+                    (.write w "{:type ")
+                    (print-method (:type v) w)
+                    (.write w "\n   :message ")
+                    (print-method (:message v) w)
+                    (when-let [data (:data v)]
+                      (.write w "\n   :data ")
+                      (print-method data w))
+                    (when-let [at (:at v)]
+                      (.write w "\n   :at ")
+                      (print-method at w))
+                    (.write w "}"))]
+    (print-method cause w)
+    (when data
+      (.write w "\n :data ")
+      (print-method data w))
+    (when via
+      (.write w "\n :via\n [")
+      (when-let [fv (first via)]
+        (print-via fv)
+        (doseq [v (rest via)]
+          (.write w "\n  ")
+          (print-via v)))
+      (.write w "]"))
+    (when trace
+      (.write w "\n :trace\n [")
+      (when-let [ft (first trace)]
+        (print-method ft w)
+        (doseq [t (rest trace)]
+          (.write w "\n  ")
+          (print-method t w)))
+      (.write w "]")))
+  (.write w "}"))
+
+(defmethod print-method Throwable [o w] (__clorus-print-throwable o w))
+
 (defn- transduced-seq [rf feed buffer s]
   (lazy-seq
     (loop [s s]

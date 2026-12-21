@@ -1,14 +1,19 @@
 //! Errors as Clorus raises them (see docs/design/ERRORS.md): each has a
 //! kind and a message in Clorus's words, never Java's.
 //!
-//! The kind is what Clojure code tests: `(ex-kind e)` returns it, and a
-//! `catch` of the Java class Clojure throws for an error catches its kind,
-//! with Java's hierarchy (`catch_class`, `clorus_catches`), so portable code
-//! catches what it does on the JVM. Which kind an error has follows the
-//! class Clojure throws for it: `(inc nil)` is `:nil`, as Clojure's is a
-//! NullPointerException; `(count 5)` is `:unsupported`.
+//! An exception is a value of its own, of the class Clojure throws for its
+//! error (`ArithmeticException`, `ExceptionInfo`), from the class table
+//! (`clorus_syntax::classes`): `class`, `instance?` and `catch` all follow
+//! Java's hierarchy there, so portable code catches what it does on the
+//! JVM. Its kind, which `(ex-kind e)` returns, follows its class:
+//! `(inc nil)` is `:nil`, as Clojure's is a NullPointerException;
+//! `(count 5)` is `:unsupported`.
 
-use crate::value::{clorus_release, error_data, Value, ValueTag};
+use crate::map::{ClorusHashMap, FieldType, TypeInfo, TypeKind};
+use crate::value::{clorus_release, Value, ValueTag};
+use clorus_syntax::classes::{self, Class};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 /// What kind of error an error is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,10 +54,14 @@ pub enum Kind {
     /// (Java's ExecutionException, an Exception but not a
     /// RuntimeException).
     Execution,
+    /// What code constructs as a plain Exception, Error or Throwable.
+    Exception,
+    Error,
+    Throwable,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 15] = [
+    pub const ALL: [Kind; 18] = [
         Kind::Cast,
         Kind::Nil,
         Kind::Arithmetic,
@@ -68,6 +77,9 @@ impl Kind {
         Kind::Compile,
         Kind::Runtime,
         Kind::Execution,
+        Kind::Exception,
+        Kind::Error,
+        Kind::Throwable,
     ];
 
     /// The kind's name, as `ex-kind` returns it (a keyword without `:`).
@@ -88,23 +100,41 @@ impl Kind {
             Kind::Compile => "compile",
             Kind::Runtime => "runtime",
             Kind::Execution => "execution",
+            Kind::Exception => "exception",
+            Kind::Error => "error",
+            Kind::Throwable => "throwable",
         }
+    }
+
+    /// The class of the exceptions of this kind the runtime raises.
+    pub fn class(self) -> &'static Class {
+        let class = match self {
+            Kind::Cast => "ClassCastException",
+            Kind::Nil => "NullPointerException",
+            Kind::Arithmetic => "ArithmeticException",
+            Kind::Index => "IndexOutOfBoundsException",
+            Kind::Arity => "ArityException",
+            Kind::IllegalArgument => "IllegalArgumentException",
+            Kind::IllegalState => "IllegalStateException",
+            Kind::Unsupported => "UnsupportedOperationException",
+            Kind::IllegalAccess => "IllegalAccessError",
+            Kind::Io => "IOException",
+            Kind::Assertion => "AssertionError",
+            Kind::Read => "ReaderException",
+            Kind::Compile => "CompilerException",
+            Kind::Runtime => "RuntimeException",
+            Kind::Execution => "ExecutionException",
+            Kind::Exception => "Exception",
+            Kind::Error => "Error",
+            Kind::Throwable => "Throwable",
+        };
+        classes::find(class).expect("every kind's class is in the class table")
     }
 
     pub fn named(name: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|k| k.name() == name)
     }
 
-    /// Whether Java's `Exception` covers it: all but the two Errors.
-    fn is_exception(self) -> bool {
-        !matches!(self, Kind::Assertion | Kind::IllegalAccess)
-    }
-
-    /// Whether Java's `RuntimeException` covers it: all exceptions but
-    /// I/O and a failed future's.
-    fn is_runtime(self) -> bool {
-        self.is_exception() && !matches!(self, Kind::Io | Kind::Execution)
-    }
 }
 
 /// An error of kind `kind` saying `message`.
@@ -115,16 +145,87 @@ pub fn raise(kind: Kind, message: &str) -> *mut Value {
 /// An error of kind `kind` saying `message`, with `data` (taken), for
 /// errors whose data says more than their message.
 pub fn raise_with(kind: Kind, message: &str, data: *mut Value) -> *mut Value {
-    let payload = error_data(&[
-        ("type", Value::keyword("clorus/exception")),
-        ("kind", Value::keyword(kind.name())),
-        ("message", Value::string(message)),
-        ("data", data),
-        ("cause", Value::nil()),
-    ]);
+    thrown(exception_of(kind.class(), Value::string(message), data, Value::nil()))
+}
+
+/// The exception value thrown with `payload` (taken).
+fn thrown(payload: *mut Value) -> *mut Value {
     let exception = Value::exception(payload);
     clorus_release(payload);
     exception
+}
+
+/// The type of the exceptions of `class`, one for each class.
+fn exception_type(class: &'static Class) -> Arc<TypeInfo> {
+    static TYPES: OnceLock<HashMap<&'static str, Arc<TypeInfo>>> = OnceLock::new();
+    let types = TYPES.get_or_init(|| {
+        classes::CLASSES
+            .iter()
+            .filter(|c| c.is_throwable())
+            .map(|c| {
+                let fields = ["message", "data", "cause", "kind"].map(String::from).to_vec();
+                let info = TypeInfo {
+                    name: c.name.to_string(),
+                    kind: TypeKind::Exception,
+                    field_types: vec![FieldType::Object; fields.len()],
+                    fields,
+                    methods: std::ptr::null_mut(),
+                    invoke: std::ptr::null_mut(),
+                };
+                (c.name, Arc::new(info))
+            })
+            .collect()
+    });
+    types[class.name].clone()
+}
+
+/// An exception of `class` (a Throwable), as `catch` binds it: its
+/// message, data and cause (each taken; nil when it has none) and the
+/// kind its class is.
+pub fn exception_of(class: &'static Class, message: *mut Value, data: *mut Value, cause: *mut Value) -> *mut Value {
+    let mut payload =
+        Value::from_ptr(ValueTag::HashMap, ClorusHashMap::empty_typed(Some(exception_type(class))) as *mut u8);
+    let kind = class_kind(class).map_or_else(Value::nil, |k| Value::keyword(k.name()));
+    for (key, value) in [("message", message), ("data", data), ("cause", cause), ("kind", kind)] {
+        if !is_nil(value) {
+            // assoc leaves the map it is given as it is: release it.
+            let key = Value::keyword(key);
+            let next = crate::map::clorus_map_assoc(payload, key, value);
+            clorus_release(key);
+            clorus_release(payload);
+            payload = next;
+        }
+        clorus_release(value);
+    }
+    payload
+}
+
+/// The kind an exception of `class` is: its own, or its nearest
+/// ancestor's. An ExceptionInfo has none.
+fn class_kind(class: &'static Class) -> Option<Kind> {
+    if class.name == "ExceptionInfo" {
+        return None;
+    }
+    std::iter::once(class.name)
+        .chain(class.ancestors())
+        .find_map(|name| classes::find(name).and_then(|c| c.kind))
+        .and_then(Kind::named)
+}
+
+/// The class of `payload` (borrowed) when it is an exception, as `catch`
+/// binds one.
+pub fn payload_class(payload: *mut Value) -> Option<&'static Class> {
+    let info = unsafe { crate::protocols::type_info(payload)? };
+    (info.kind == TypeKind::Exception).then(|| classes::find(&info.name)).flatten()
+}
+
+/// The field `key` of the exception `payload` (borrowed), retained, or
+/// nil.
+fn field(payload: *mut Value, key: &str) -> *mut Value {
+    let key = Value::keyword(key);
+    let value = crate::map::clorus_map_get(payload, key);
+    clorus_release(key);
+    value
 }
 
 /// An error of kind `kind` caused by `exception` (taken), which says
@@ -132,33 +233,26 @@ pub fn raise_with(kind: Kind, message: &str, data: *mut Value) -> *mut Value {
 /// `ex-cause` is what was thrown.
 pub fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
     let cause = crate::value::clorus_exception_payload(exception);
-    let message = {
-        let is_map = !is_nil(cause) && unsafe { (*cause).tag() } == ValueTag::HashMap;
-        let text = is_map.then(|| {
-            let key = Value::keyword("message");
-            let message = crate::map::clorus_map_get(cause, key);
-            clorus_release(key);
-            let text = (!is_nil(message) && unsafe { (*message).tag() } == ValueTag::String)
-                .then(|| unsafe { (*message).as_string().to_string() });
-            clorus_release(message);
+    let message = payload_class(cause)
+        .map(|_| field(cause, "message"))
+        .filter(|m| !is_nil(*m))
+        .map(|m| {
+            let text = unsafe {
+                if (*m).tag() == ValueTag::String {
+                    (*m).as_string().to_string()
+                } else {
+                    crate::string::value_to_print_string(m)
+                }
+            };
+            clorus_release(m);
             text
-        });
-        text.flatten().unwrap_or_else(|| format!("threw {}", described(cause)))
-    };
+        })
+        .unwrap_or_else(|| format!("threw {}", described(cause)));
     if !cause.is_null() {
         unsafe { (*cause).header().retain() };
     }
     clorus_release(exception);
-    let payload = error_data(&[
-        ("type", Value::keyword("clorus/exception")),
-        ("kind", Value::keyword(kind.name())),
-        ("message", Value::string(&message)),
-        ("data", Value::nil()),
-        ("cause", cause),
-    ]);
-    let wrapped = Value::exception(payload);
-    clorus_release(payload);
-    wrapped
+    thrown(exception_of(kind.class(), Value::string(&message), Value::nil(), cause))
 }
 
 /// `(__clorus_error kind message)`: an error of the kind named by the
@@ -240,6 +334,8 @@ pub fn expected_noun(class: &str) -> String {
         "ITransientCollection" => "a transient",
         "IEditableCollection" => "a vector, map or set",
         "Object" => "a value",
+        "Throwable" => "an exception",
+        "Class" => "a class",
         _ => return array_noun(class).unwrap_or_else(|| format!("a {simple}")),
     };
     noun.to_string()
@@ -285,7 +381,8 @@ pub fn described(val: *mut Value) -> String {
             | ValueTag::VectorSeq
     );
     if !shown || unsafe { crate::protocols::type_info(val).is_some() } {
-        let article = if noun.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+        let vowel = noun.chars().next().is_some_and(|c| "aeiou".contains(c.to_ascii_lowercase()));
+        let article = if vowel { "an" } else { "a" };
         return format!("{article} {noun}");
     }
     let printed = unsafe { crate::string::print_value(val, crate::string::PrintMode::Readable) };
@@ -323,138 +420,98 @@ pub fn value_noun(val: *mut Value) -> String {
     }
 }
 
-/// What a `catch` of a class catches.
-#[derive(Clone, Copy)]
-enum Catches {
-    /// Anything thrown (`Throwable`, `Object`).
-    Everything,
-    /// Every error that is an Exception, and values thrown as they are.
-    Exceptions,
-    /// Every RuntimeException, and values thrown as they are.
-    Runtime,
-    /// What `ex-info` made.
-    ExInfo,
-    /// The errors of these kinds.
-    Kinds(&'static [Kind]),
+/// The classes a `catch` can name: every exception class, and Object.
+fn catchable() -> &'static [&'static Class] {
+    static CATCHABLE: OnceLock<Vec<&'static Class>> = OnceLock::new();
+    CATCHABLE.get_or_init(|| classes::CLASSES.iter().filter(|c| c.is_throwable() || c.name == "Object").collect())
 }
 
-/// The exception classes a `catch` can name, by their simple names (a
-/// qualified name, `java.lang.ArithmeticException`, is looked up by its
-/// last part), and what each catches, as Java's hierarchy has it.
-const CLASSES: &[(&str, Catches)] = &[
-    ("Throwable", Catches::Everything),
-    ("Object", Catches::Everything),
-    ("Exception", Catches::Exceptions),
-    ("RuntimeException", Catches::Runtime),
-    ("ExceptionInfo", Catches::ExInfo),
-    ("IExceptionInfo", Catches::ExInfo),
-    ("ClassCastException", Catches::Kinds(&[Kind::Cast])),
-    ("NullPointerException", Catches::Kinds(&[Kind::Nil])),
-    ("ArithmeticException", Catches::Kinds(&[Kind::Arithmetic])),
-    ("IndexOutOfBoundsException", Catches::Kinds(&[Kind::Index])),
-    ("ArrayIndexOutOfBoundsException", Catches::Kinds(&[Kind::Index])),
-    ("StringIndexOutOfBoundsException", Catches::Kinds(&[Kind::Index])),
-    ("IllegalArgumentException", Catches::Kinds(&[Kind::IllegalArgument, Kind::Arity])),
-    ("NumberFormatException", Catches::Kinds(&[Kind::IllegalArgument])),
-    ("ArityException", Catches::Kinds(&[Kind::Arity])),
-    ("IllegalStateException", Catches::Kinds(&[Kind::IllegalState])),
-    ("UnsupportedOperationException", Catches::Kinds(&[Kind::Unsupported])),
-    ("IOException", Catches::Kinds(&[Kind::Io])),
-    ("FileNotFoundException", Catches::Kinds(&[Kind::Io])),
-    ("Error", Catches::Kinds(&[Kind::Assertion, Kind::IllegalAccess])),
-    ("AssertionError", Catches::Kinds(&[Kind::Assertion])),
-    ("IllegalAccessError", Catches::Kinds(&[Kind::IllegalAccess])),
-    ("ReaderException", Catches::Kinds(&[Kind::Read])),
-    ("CompilerException", Catches::Kinds(&[Kind::Compile])),
-    ("ExecutionException", Catches::Kinds(&[Kind::Execution])),
-];
-
 /// The number the compiled code passes to `clorus_catches` for a `catch`
-/// of `class`, or None when no exception class has that name.
+/// of `class` (a simple or qualified name, `java.lang.ArithmeticException`),
+/// or None when no exception class has that name.
 pub fn catch_class(class: &str) -> Option<u32> {
-    // `clojure.lang.LispReader$ReaderException` is `ReaderException`.
-    let simple = class.rsplit(['.', '/', '$']).next().unwrap_or(class);
-    CLASSES.iter().position(|(name, _)| *name == simple).map(|i| i as u32)
+    let class = classes::find(class)?;
+    catchable().iter().position(|c| std::ptr::eq(*c, class)).map(|i| i as u32)
 }
 
 /// The exception classes a `catch` can name, for suggestions.
 pub fn catch_classes() -> impl Iterator<Item = &'static str> {
-    CLASSES.iter().map(|(name, _)| *name)
+    catchable().iter().map(|c| c.name)
 }
 
 /// Whether a `catch` of the class `class` (from `catch_class`) catches
-/// what was thrown with the payload `payload` (borrowed): 1 or 0.
+/// what was thrown with the payload `payload` (borrowed): 1 or 0. An
+/// exception is caught by its class and every class it inherits from; a
+/// value thrown as it is, by Throwable, Exception and RuntimeException.
 #[no_mangle]
 pub extern "C" fn clorus_catches(payload: *mut Value, class: u32) -> i32 {
-    let Some((_, catches)) = CLASSES.get(class as usize) else { return 0 };
-    if matches!(catches, Catches::Everything) {
-        return 1;
-    }
-    let thrown = thrown_kind(payload);
-    let caught = match (*catches, thrown) {
-        (Catches::Everything, _) => true,
-        (Catches::Exceptions, Thrown::Error(kind)) => kind.is_exception(),
-        (Catches::Runtime, Thrown::Error(kind)) => kind.is_runtime(),
-        (Catches::Exceptions | Catches::Runtime, _) => true,
-        (Catches::ExInfo, Thrown::ExInfo) => true,
-        (Catches::Kinds(kinds), Thrown::Error(kind)) => kinds.contains(&kind),
-        _ => false,
+    let Some(catch) = catchable().get(class as usize) else { return 0 };
+    let caught = match catch.name {
+        "Throwable" | "Object" => true,
+        name => match payload_class(payload) {
+            Some(thrown) => crate::protocols::host_chain(thrown.name).contains(&name),
+            None => matches!(name, "Exception" | "RuntimeException"),
+        },
     };
     i32::from(caught)
 }
 
-/// What was thrown, as `catch` sees it.
-enum Thrown {
-    /// An error the runtime (or `__clorus_error`) raised.
-    Error(Kind),
-    /// What `ex-info` made.
-    ExInfo,
-    /// Any other value, thrown as it is.
-    Value,
-}
-
-/// Is `payload` (borrowed) an exception as `catch` binds one: a map made
-/// by `ex-info`, or an error the runtime raised?
 /// Whether `value` is a raised exception, which a runtime function
 /// returns in place of its result.
 pub(crate) fn is_exception(value: *mut Value) -> bool {
     !value.is_null() && unsafe { (*value).header().tag() } == crate::value::ValueTag::Exception
 }
 
+/// Is `payload` (borrowed) an exception as `catch` binds one?
 pub fn is_exception_payload(payload: *mut Value) -> bool {
-    !matches!(thrown_kind(payload), Thrown::Value)
+    payload_class(payload).is_some()
 }
 
-/// The kind of error `exception` (an exception value, borrowed) is, if
-/// it is one the runtime raised.
+/// The kind of error `exception` (an exception value, borrowed) is, if it
+/// has one (an ExceptionInfo has none).
 pub fn kind_of(exception: *mut Value) -> Option<Kind> {
-    match thrown_kind(crate::value::clorus_exception_payload(exception)) {
-        Thrown::Error(kind) => Some(kind),
-        _ => None,
+    payload_class(crate::value::clorus_exception_payload(exception)).and_then(class_kind)
+}
+
+/// `(__clorus_exception? x)`: is `x` an exception?
+#[no_mangle]
+pub extern "C" fn clorus_is_exception_payload(x: *mut Value) -> *mut Value {
+    Value::boolean(is_exception_payload(x))
+}
+
+/// `(ex-info message data cause)`: an ExceptionInfo, its data a map (nil
+/// is the empty map, as in Clojure). Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_ex_info(message: *mut Value, data: *mut Value, cause: *mut Value) -> *mut Value {
+    let info = classes::find("ExceptionInfo").expect("ExceptionInfo is in the class table");
+    if is_nil(data) {
+        let empty = crate::map::clorus_map_empty();
+        let exception = construct(info, message, empty, cause);
+        clorus_release(empty);
+        return exception;
+    }
+    if !crate::value::clorus_is_map(data) {
+        return cast(data, "clojure.lang.IPersistentMap");
+    }
+    construct(info, message, data, cause)
+}
+
+/// `(Class. message cause)`, an exception of the class named `class` (a
+/// string) with `message` and `cause` (either nil). Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_new_exception(class: *mut Value, message: *mut Value, cause: *mut Value) -> *mut Value {
+    let named = unsafe { (!is_nil(class) && (*class).tag() == ValueTag::String).then(|| (*class).as_string()) };
+    match named.and_then(classes::find).filter(|c| c.is_throwable()) {
+        Some(class) => construct(class, message, Value::nil(), cause),
+        None => raise(Kind::IllegalArgument, &format!("no exception class named {}", described(class))),
     }
 }
 
-fn thrown_kind(payload: *mut Value) -> Thrown {
-    if is_nil(payload) || unsafe { (*payload).tag() } != ValueTag::HashMap {
-        return Thrown::Value;
+fn construct(class: &'static Class, message: *mut Value, data: *mut Value, cause: *mut Value) -> *mut Value {
+    for v in [message, data, cause] {
+        crate::value::clorus_retain(v);
     }
-    // The two keys, interned once: a catch runs on every throw it sees.
-    static KEYS: std::sync::OnceLock<[usize; 2]> = std::sync::OnceLock::new();
-    let [type_key, kind_key] = *KEYS.get_or_init(|| [Value::keyword("type") as usize, Value::keyword("kind") as usize]);
-    let field = |key: usize, read: &mut dyn FnMut(Option<&str>) -> Thrown| {
-        let value = crate::map::clorus_map_get(payload, key as *mut Value);
-        let name = unsafe { (!value.is_null() && (*value).tag() == ValueTag::Keyword).then(|| (*value).as_keyword()) };
-        let thrown = read(name);
-        clorus_release(value);
-        thrown
-    };
-    field(type_key, &mut |type_name| match type_name {
-        Some("clorus/exception") => field(kind_key, &mut |kind| match kind {
-            Some(kind) => Kind::named(kind).map_or(Thrown::Value, Thrown::Error),
-            None => Thrown::ExInfo,
-        }),
-        _ => Thrown::Value,
-    })
+    exception_of(class, message, data, cause)
 }
 
 #[cfg(test)]

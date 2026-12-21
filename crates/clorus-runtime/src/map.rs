@@ -491,6 +491,9 @@ pub enum TypeKind {
     Type,
     /// `reify`: an object whose methods are its own.
     Reify,
+    /// An exception, of the class its name is: its message, data, cause
+    /// and error kind kept as a map, but not a map.
+    Exception,
 }
 
 /// The type of a typed map, shared by every map derived from it.

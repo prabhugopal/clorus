@@ -686,7 +686,8 @@ impl<'r> Reader<'r> {
     }
 
     /// A syntax-quoted symbol: `name#` one fresh symbol per syntax-quote, a
-    /// special form or `Class.` as is, `alias/x` through the alias, and any
+    /// special form or `Class.` as is, `alias/x` through the alias, a class
+    /// (`Exception`) as is, since a class belongs to no namespace, and any
     /// other symbol as the resolver qualifies it.
     fn qualify(&self, s: &str, gensyms: &mut HashMap<String, String>) -> String {
         if let Some(base) = s.strip_suffix('#') {
@@ -706,6 +707,7 @@ impl<'r> Reader<'r> {
             _ => self
                 .resolver
                 .resolve(s)
+                .or_else(|| crate::classes::imported(s).map(|class| class.name.to_string()))
                 .unwrap_or_else(|| format!("{}/{s}", self.resolver.namespace())),
         }
     }
@@ -1061,6 +1063,11 @@ mod tests {
         let text = one("#(m)");
         assert!(text.starts_with("(fn* [] (m))"), "{text}");
         assert!(read_all("#(#(%))", &Ns).is_err());
+    }
+
+    #[test]
+    fn syntax_quote_keeps_class_names() {
+        assert_eq!(one("`Exception"), "(quote Exception)");
     }
 
     #[test]

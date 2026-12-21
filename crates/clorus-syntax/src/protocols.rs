@@ -51,9 +51,14 @@ const HOST_PACKAGES: &[&str] = &["java.", "javax.", "clojure.lang."];
 /// The name a class written as a dotted symbol has at run time: a host
 /// class's simple name (`java.lang.String` -> `String`,
 /// `clojure.lang.Counted` -> `Counted`), a record's or type's qualified
-/// name as written (`my_ns.Point`). None for a symbol that is not a class
-/// name (no dot, or a namespace-qualified var).
+/// name as written (`my_ns.Point`), and a `java.lang` class by its simple
+/// name too (`Exception`), as `java.lang` is imported into every
+/// namespace. None for a symbol that is not a class name (no dot, or a
+/// namespace-qualified var).
 pub fn class_name(symbol: &str) -> Option<String> {
+    if let Some(class) = crate::classes::imported(symbol) {
+        return Some(class.name.to_string());
+    }
     if symbol.contains('/') || !symbol.contains('.') || symbol.starts_with('.') || symbol.ends_with('.') {
         return None;
     }
@@ -621,8 +626,15 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
         // its own, as for `locking`.
         _ if func.len() > 1 && func.ends_with('.') && !func.starts_with('.') => {
             let class = &func[..func.len() - 1];
-            match class.strip_prefix("java.lang.").unwrap_or(class) {
-                "Object" if args.is_empty() => Ok(call("clojure.core/__clorus-new-object", args)),
+            match crate::classes::find(class) {
+                Some(c) if c.name == "Object" && args.is_empty() => Ok(call("clojure.core/__clorus-new-object", args)),
+                // (IllegalArgumentException. "message" cause) is an exception
+                // of that class.
+                Some(c) if c.is_throwable() || c.name == "ExceptionInfo" => {
+                    let mut args = args;
+                    args.insert(0, Expr::String(c.name.to_string()));
+                    Ok(call("clojure.core/__clorus-new-exception", args))
+                }
                 _ => Ok(call(&format!("->{class}"), args)),
             }
         }

@@ -141,7 +141,7 @@ impl Printer {
 
     /// `{:k1 v1, :k2 v2}` printed, taking the values.
     unsafe fn print_map_entries(&mut self, entries: &[(&str, *mut Value)]) -> String {
-        let map = crate::value::error_data(entries);
+        let map = crate::value::keyword_map(entries);
         let shown = self.print(map);
         crate::value::clorus_release(map);
         shown

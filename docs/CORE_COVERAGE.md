@@ -8,9 +8,9 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 579 |
-| Missing, to implement | 23 |
-| Missing, JVM-only (excluded) | 77 |
+| Present in Clorus | 586 |
+| Missing, to implement | 19 |
+| Missing, JVM-only (excluded) | 74 |
 
 Present does not yet mean correct: each present var still needs parity
 cases run against JVM Clojure (see `tests/parity/`). Known defects in
@@ -33,10 +33,6 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 ### Reader and evaluation strings (4)
 
 `read` `read+string` `unquote` `unquote-splicing`
-
-### Functions and control (4)
-
-`extend` `extenders` `make-hierarchy` `Throwable->map`
 
 ### Taps and files (6)
 
@@ -76,7 +72,7 @@ These name Java classes, JVM compilation or JVM-specific machinery, and
 have no meaning in a native language. Typed arrays are *not* excluded:
 they are listed above, backed by native buffers.
 
-- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `accessor` `add-classpath` `bases` `bean` `cast` `class?` `construct-proxy` `create-struct` `defstruct` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `import` `init-proxy` `iterator-seq` `memfn` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `struct` `struct-map` `supers` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
+- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `accessor` `add-classpath` `bean` `cast` `construct-proxy` `create-struct` `defstruct` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `import` `init-proxy` `iterator-seq` `memfn` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `struct` `struct-map` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
 - **JVM compilation and class loading:** `*allow-unresolved-vars*` `*compile-files*` `*compile-path*` `*compiler-options*` `*fn-loader*` `*source-path*` `*use-context-classloader*` `*verbose-defrecords*` `compile` `with-loading-context` `load-reader`
 - **Chunked sequences (a JVM performance detail):** `chunk` `chunk-append` `chunk-buffer` `chunk-cons` `chunk-first` `chunk-next` `chunk-rest` `chunked-seq?`
 - **Java streams and executors:** `stream-into!` `stream-reduce!` `stream-seq!` `stream-transduce!` `set-agent-send-executor!` `set-agent-send-off-executor!` `send-via`
@@ -107,9 +103,10 @@ they are listed above, backed by native buffers.
   and `read+string`), and no `#=`; its platform feature is `:clorus`, not
   `:clj`.
 - `print-method` and `print-dup` dispatch as Clojure's, on a value's
-  `:type` metadata or its class; a method for an interface such as
-  `clojure.lang.IPersistentMap` matches no value, since `isa?` has no
-  class hierarchy (below). `print-dup` writes what `print-method` writes:
+  `:type` metadata or its class, through `isa?` (a method for an
+  interface, `clojure.lang.IPersistentVector`, prints every vector). An
+  exception prints as Clojure prints one, `#error {:cause ... :via [...]
+  :trace [...]}`. `print-dup` writes what `print-method` writes:
   Clojure's adds reader forms such as `#=(...)`, which Clorus does not
   read. `*flush-on-newline*` is always in effect, since Clorus's writers
   write through. `str` of a tagged literal names its record's class,
@@ -155,12 +152,22 @@ they are listed above, backed by native buffers.
   `future` or another thread.
 - Recursion deeper than the native stack aborts the process; Clojure
   throws a catchable `StackOverflowError`.
-- `defmulti :hierarchy` is rejected: there is one global hierarchy and no
-  `make-hierarchy` yet.
-- `isa?` relates types only through `derive`: `(isa? Long Number)` is
-  false, where Clojure follows the class hierarchy.
-- `class` gives a short name (`Long`, `PersistentVector`) where Clojure
-  gives the class (`java.lang.Long`).
+- Classes are named by symbols of their simple names: `class` gives
+  `Long`, `PersistentVector`, `ArithmeticException` where Clojure gives
+  the class `java.lang.Long`, and `str` of an exception starts with its
+  simple name (`ArithmeticException: Divide by zero`). A qualified class
+  symbol names the same class (`(= (class 1) java.lang.Long)`), so code
+  that compares classes runs unchanged. `Throwable->map`'s `:type` is
+  the class (`ArithmeticException`), where Clojure's is a symbol of its
+  full Java name.
+  `class?`, `supers`, `bases`, `instance?`, `isa?` and `catch` follow
+  Java's hierarchy of the classes Clorus has (`clojure_syntax`'s class
+  table); `supers` of a class holds those of its supers Clorus models,
+  not every interface the JVM class implements.
+- An exception's stack (`Throwable->map`'s `:at` and `:trace`, and how it
+  prints) holds the places it was thrown out of, recorded as it is
+  thrown: one created and not yet thrown has none, where the JVM records
+  where it was created.
 - Error messages are Clorus's own, naming no Java class; what kind of
   error each is matches Clojure, so a `catch` of the class Clojure throws
   catches it (`ex-kind` returns it; see docs/design/ERRORS.md).

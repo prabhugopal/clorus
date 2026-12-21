@@ -52,108 +52,121 @@ pub(crate) unsafe fn type_info(val: *mut Value) -> Option<&'static TypeInfo> {
 
 /// The types `val` is an instance of, most specific first, as the classes
 /// and interfaces Clojure dispatches on and `instance?` answers for: its
-/// class's simple name (a record's or type's qualified name), then the
-/// interfaces it implements.
+/// class's simple name (a record's or type's qualified name), then what it
+/// inherits, from the class table (`clorus_syntax::classes`).
 pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
     if val.is_null() {
         return vec!["nil"];
     }
     if let Some(t) = type_info(val) {
-        let mut chain = vec![t.name.as_str()];
-        match t.kind {
-            TypeKind::Record => chain.extend([
-                "IRecord", "IPersistentMap", "Associative", "Counted", "ILookup", "Map", "IPersistentCollection",
-                "Seqable",
-            ]),
-            TypeKind::Type | TypeKind::Reify => chain.extend(t.interfaces()),
-        }
-        chain.push("Object");
-        return chain;
+        let head = interned(t.name.clone());
+        return match t.kind {
+            TypeKind::Record => {
+                static RECORD: OnceLock<Vec<&'static str>> = OnceLock::new();
+                let mut chain = vec![head];
+                chain.extend(RECORD.get_or_init(|| inheriting(&["IRecord", "IPersistentMap", "Map"])));
+                chain
+            }
+            TypeKind::Type | TypeKind::Reify => {
+                let mut chain = vec![head];
+                chain.extend(inheriting(&t.interfaces()));
+                chain
+            }
+            TypeKind::Exception => host_chain(head).to_vec(),
+        };
     }
-    let builtin: &[&'static str] = match (*val).tag() {
+    let class = match (*val).tag() {
         ValueTag::Nil => return vec!["nil"],
-        ValueTag::Long => &["Long", "Number", "Comparable", "Object"],
-        ValueTag::Double => &["Double", "Number", "Comparable", "Object"],
-        ValueTag::Bool => &["Boolean", "Comparable", "Object"],
-        ValueTag::String => &["String", "CharSequence", "Comparable", "Object"],
-        ValueTag::Char => &["Character", "Comparable", "Object"],
-        ValueTag::Keyword => &["Keyword", "Named", "IFn", "Comparable", "Object"],
-        ValueTag::Symbol => &["Symbol", "Named", "IFn", "Comparable", "Object"],
-        ValueTag::Vector => &[
-            "PersistentVector", "IPersistentVector", "Sequential", "Associative", "Indexed", "Reversible", "Counted",
-            "ILookup", "IFn", "IPersistentCollection", "Seqable", "Collection", "Object",
-        ],
-        ValueTag::List => &[
-            "PersistentList", "IPersistentList", "ISeq", "Sequential", "Counted", "IPersistentCollection", "Seqable",
-            "Collection", "Object",
-        ],
-        ValueTag::LazySeq => {
-            &["LazySeq", "ISeq", "Sequential", "IPersistentCollection", "Seqable", "Collection", "Object"]
-        }
-        ValueTag::SeqNode => &["Cons", "ISeq", "Sequential", "IPersistentCollection", "Seqable", "Collection", "Object"],
-        ValueTag::VectorSeq => &[
-            "PersistentVector$ChunkedSeq", "ISeq", "Sequential", "Counted", "IPersistentCollection", "Seqable",
-            "Collection", "Object",
-        ],
+        ValueTag::Long => "Long",
+        ValueTag::Double => "Double",
+        ValueTag::Bool => "Boolean",
+        ValueTag::String => "String",
+        ValueTag::Char => "Character",
+        ValueTag::Keyword => "Keyword",
+        ValueTag::Symbol => "Symbol",
+        ValueTag::Vector => "PersistentVector",
+        ValueTag::List => "PersistentList",
+        ValueTag::LazySeq => "LazySeq",
+        ValueTag::SeqNode => "Cons",
+        ValueTag::VectorSeq => "PersistentVector$ChunkedSeq",
         ValueTag::HashMap => {
             let map = &*((*val).as_ptr() as *const ClorusHashMap);
-            let class = if map.is_sorted() {
+            if map.is_sorted() {
                 "PersistentTreeMap"
             } else if map.is_array_map() {
                 "PersistentArrayMap"
             } else {
                 "PersistentHashMap"
-            };
-            let mut chain = vec![class, "IPersistentMap", "Associative", "Counted", "ILookup"];
-            if map.is_sorted() {
-                chain.extend(["Reversible", "Sorted"]);
             }
-            chain.extend(["Map", "IFn", "IPersistentCollection", "Seqable", "Object"]);
-            return chain;
         }
         ValueTag::HashSet => {
-            let sorted = (*((*val).as_ptr() as *const ClorusHashMap)).is_sorted();
-            let mut chain = vec![if sorted { "PersistentTreeSet" } else { "PersistentHashSet" }, "IPersistentSet", "Counted"];
-            if sorted {
-                chain.extend(["Reversible", "Sorted"]);
+            if (*((*val).as_ptr() as *const ClorusHashMap)).is_sorted() {
+                "PersistentTreeSet"
+            } else {
+                "PersistentHashSet"
             }
-            chain.extend(["Set", "IFn", "IPersistentCollection", "Seqable", "Collection", "Object"]);
-            return chain;
         }
-        ValueTag::Function | ValueTag::MultiArityFunction => &["Fn", "IFn", "Object"],
-        ValueTag::Atom => &["Atom", "IDeref", "Object"],
-        ValueTag::Ref => &["Ref", "IDeref", "Object"],
-        ValueTag::Agent => &["Agent", "IDeref", "Object"],
-        ValueTag::Var => &["Var", "IDeref", "IFn", "Object"],
-        ValueTag::Channel => &["Channel", "Object"],
-        ValueTag::Exception => &["ExceptionInfo", "Throwable", "Object"],
-        ValueTag::OpaquePointer => &["OpaquePointer", "Object"],
-        ValueTag::Socket => &["Socket", "Object"],
-        ValueTag::Regex => &["Pattern", "Object"],
-        ValueTag::Uuid => &["UUID", "Comparable", "Object"],
-        ValueTag::Inst => &["Date", "Comparable", "Object"],
-        ValueTag::Namespace => &["Namespace", "Object"],
-        ValueTag::Writer => &["Writer", "Object"],
-        ValueTag::Reader => &["LineNumberingPushbackReader", "PushbackReader", "Reader", "Object"],
+        ValueTag::Function | ValueTag::MultiArityFunction => "Fn",
+        ValueTag::Atom => "Atom",
+        ValueTag::Ref => "Ref",
+        ValueTag::Agent => "Agent",
+        ValueTag::Var => "Var",
+        ValueTag::Channel => "Channel",
+        ValueTag::Exception => "ExceptionInfo",
+        ValueTag::OpaquePointer => "OpaquePointer",
+        ValueTag::Socket => "Socket",
+        ValueTag::Regex => "Pattern",
+        ValueTag::Uuid => "UUID",
+        ValueTag::Inst => "Date",
+        ValueTag::Namespace => "Namespace",
+        ValueTag::Writer => "Writer",
+        ValueTag::Reader => "LineNumberingPushbackReader",
         ValueTag::Array => {
             return vec![crate::array::array_of(val).expect("an array").class_symbol(), "Object"];
         }
         ValueTag::Transient => {
             let t = crate::transient::transient_of(val).expect("a transient");
             let mut chain = vec![simple_name(t.class_name())];
-            chain.extend(t.interfaces());
-            chain.push("Object");
+            chain.extend(inheriting(t.interfaces()));
             return chain;
         }
         ValueTag::Deferred => {
             let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
             let mut chain = vec![simple_name(d.class_name())];
-            chain.extend(d.interfaces());
-            chain.push("Object");
+            chain.extend(inheriting(d.interfaces()));
             return chain;
         }
     };
-    builtin.to_vec()
+    host_chain(class).to_vec()
+}
+
+/// What a class implementing `parents` inherits, Object last.
+fn inheriting(parents: &[&'static str]) -> Vec<&'static str> {
+    let mut chain = Vec::new();
+    clorus_syntax::classes::expand(parents, &mut chain);
+    chain.push("Object");
+    chain
+}
+
+/// A host class from the class table, then everything it inherits,
+/// computed once for each class. A class the table does not name is
+/// itself and Object.
+pub(crate) fn host_chain(class: &'static str) -> &'static [&'static str] {
+    static CHAINS: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    let chains = CHAINS.get_or_init(|| {
+        clorus_syntax::classes::CLASSES
+            .iter()
+            .map(|c| {
+                let mut chain = vec![c.name];
+                chain.extend(c.ancestors());
+                (c.name, chain)
+            })
+            .collect()
+    });
+    match chains.get(class) {
+        Some(chain) => chain,
+        None => Box::leak(vec![class, "Object"].into_boxed_slice()),
+    }
 }
 
 /// A class's name without its package: `clojure.lang.Delay` -> `Delay`.
@@ -582,6 +595,36 @@ pub extern "C" fn clorus_protocol_extends(protocol: *mut Value, type_name: *mut 
     }
 }
 
+/// `(extenders protocol)`: the types `protocol` (a protocol name) is
+/// extended to, as a seq of their class symbols (nil for nil), or nil.
+#[no_mangle]
+pub extern "C" fn clorus_protocol_extenders(protocol: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(protocol) = string_of(protocol) else {
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "extenders: expected a protocol");
+        };
+        let prefix = format!("{protocol}/");
+        let registry = registry().read().unwrap_or_else(|e| e.into_inner());
+        let mut types: Vec<&str> = Vec::new();
+        for (_, by_type) in registry.iter().filter(|(key, _)| key.starts_with(&prefix)) {
+            for name in by_type.keys() {
+                if !types.contains(&name.as_str()) {
+                    types.push(name);
+                }
+            }
+        }
+        let mut list = Value::nil();
+        for name in types.into_iter().rev() {
+            let item = if name == "nil" { Value::nil() } else { Value::symbol(name) };
+            let next = crate::list::clorus_list_cons(list, item);
+            clorus_release(item);
+            clorus_release(list);
+            list = next;
+        }
+        list
+    }
+}
+
 /// The type name of `val`, as a string: its record or type name, or its
 /// Clojure class name without the package.
 #[no_mangle]
@@ -674,7 +717,16 @@ pub extern "C" fn clorus_define_type(
             invoke: owned(invoke),
         };
         let map = ClorusHashMap::empty_typed(Some(Arc::new(info)));
-        Value::from_ptr(ValueTag::HashMap, map as *mut u8)
+        let prototype = Value::from_ptr(ValueTag::HashMap, map as *mut u8);
+        // As a class, for class?, supers and bases: its direct parents are
+        // what it implements.
+        let mut bases = vec!["Object"];
+        match kind {
+            TypeKind::Record => bases.extend(["IRecord", "IPersistentMap", "Map"]),
+            _ => bases.extend(type_info(prototype).expect("a type").interfaces()),
+        }
+        crate::classes::define(&type_chain(prototype), bases);
+        prototype
     }
 }
 
@@ -753,6 +805,19 @@ mod tests {
             assert_eq!(type_chain(n)[..2], ["Long", "Number"]);
             clorus_release(n);
             assert_eq!(type_chain(std::ptr::null_mut()), vec!["nil"]);
+            // The same types as before the class table, in the same
+            // places: the class first, Object last.
+            let v = crate::vector::clorus_vector_empty();
+            let mut chain = type_chain(v);
+            assert_eq!((chain[0], chain[chain.len() - 1]), ("PersistentVector", "Object"));
+            chain.sort();
+            let mut was = vec![
+                "PersistentVector", "IPersistentVector", "Sequential", "Associative", "Indexed", "Reversible",
+                "Counted", "ILookup", "IFn", "IPersistentCollection", "Seqable", "Collection", "Object",
+            ];
+            was.sort();
+            assert_eq!(chain, was);
+            clorus_release(v);
         }
     }
 

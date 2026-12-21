@@ -95,33 +95,42 @@ using nil where a value is needed), `:io`, `:assertion`, `:runtime` for
 what Clojure throws as a plain `RuntimeException` (a failed agent, a
 transaction out of retries), and `:execution` for `deref` of a future whose
 code threw (Java's `ExecutionException`, caused by what it threw, and like
-it not a `RuntimeException`). An `ex-info` has no
-kind; `ex-data` stays as Clojure has it (nil for every error but an
+it not a `RuntimeException`); `:exception`, `:error` and `:throwable` for
+what code constructs as a plain `Exception`, `Error` or `Throwable`. An
+`ex-info` has no kind; `ex-data` stays as Clojure has it (nil for every error but an
 `ex-info`), so `(if (ex-data e) ...)` keeps telling them apart.
 
-A `catch` names the Java class Clojure throws, and catches the kinds that
-class stands for, with Java's hierarchy:
+An exception is a value of its own (not a map), of the Java class
+Clojure throws for its kind; `class` gives it, and `instance?` and `catch`
+follow Java's hierarchy from there, through one class table
+(`crates/clorus-syntax/src/classes.rs`) that the compiler and runtime share:
 
-| `catch` | catches |
+| kind | class (its superclasses) |
 |---|---|
-| `Throwable` | everything |
-| `Exception` | everything but `:assertion` |
-| `RuntimeException` | everything but `:assertion` and `:io` |
-| `ExceptionInfo`, `IExceptionInfo` | `ex-info` |
-| `ClassCastException` | `:cast` |
-| `ArithmeticException` | `:arithmetic` |
-| `IndexOutOfBoundsException` (and its array and string kinds) | `:index` |
-| `IllegalArgumentException` | `:illegal-argument`, `:arity` |
-| `ArityException` | `:arity` |
-| `IllegalStateException` | `:illegal-state` |
-| `UnsupportedOperationException` | `:unsupported` |
-| `NullPointerException` | `:nil` |
-| `IOException`, `FileNotFoundException` | `:io` |
-| `Error`, `AssertionError` | `:assertion` |
+| `:cast` | `ClassCastException` (`RuntimeException`, `Exception`, `Throwable`) |
+| `:nil` | `NullPointerException` (`RuntimeException` ...) |
+| `:arithmetic` | `ArithmeticException` (`RuntimeException` ...) |
+| `:index` | `IndexOutOfBoundsException` (`RuntimeException` ...) |
+| `:illegal-argument` | `IllegalArgumentException` (`RuntimeException` ...) |
+| `:arity` | `ArityException` (`IllegalArgumentException` ...) |
+| `:illegal-state` | `IllegalStateException` (`RuntimeException` ...) |
+| `:unsupported` | `UnsupportedOperationException` (`RuntimeException` ...) |
+| `:read` | `ReaderException` (`RuntimeException` ...) |
+| `:compile` | `CompilerException` (`RuntimeException` ...) |
+| `:runtime` | `RuntimeException` (`Exception` ...) |
+| `:io` | `IOException` (`Exception` ...) |
+| `:execution` | `ExecutionException` (`Exception` ...) |
+| `:assertion` | `AssertionError` (`Error`, `Throwable`) |
+| `:illegal-access` | `IllegalAccessError` (`Error`, `Throwable`) |
+| none (`ex-info`) | `ExceptionInfo` (`RuntimeException` ..., `IExceptionInfo`) |
 
-A class with no meaning here is a compile error, as an unknown class is in
-Clojure. So portable Clojure code keeps working; only the printed text
-differs.
+Code constructs one of any of these classes, as in Clojure:
+`(IllegalArgumentException. "bad")`, `(RuntimeException. "m" cause)`,
+`(Exception.)`. A `catch` of a class catches it and its subclasses only:
+`catch NumberFormatException` does not catch an `:illegal-argument` error,
+whose class is `IllegalArgumentException`. A class with no meaning here is
+a compile error, as an unknown class is in Clojure. So portable Clojure
+code keeps working; only the printed text differs.
 
 ## Error codes and explanations
 

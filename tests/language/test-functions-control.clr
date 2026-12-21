@@ -1,0 +1,184 @@
+;; Hierarchies, extend, classes and exceptions as Clojure 1.12 has them:
+;; make-hierarchy, derive/underive/isa?/parents/ancestors/descendants on a
+;; hierarchy and on the global one, classes related as Java relates them
+;; (class?, supers, bases), multimethods dispatching through a :hierarchy
+;; and on classes, extend and extenders, exceptions as values of their own
+;; classes (class, instance?, catch, constructors, str, Throwable->map).
+;; Every expected value is Clojure's (errors by the class that catches
+;; them); the file runs unchanged on Clojure.
+(ns tests.language.test-functions-control
+  (:require [clojure.string :as string]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn simple-name
+  "A class's name without its package: Throwable->map's :type is
+  ExceptionInfo in Clorus, clojure.lang.ExceptionInfo in Clojure."
+  [c]
+  (last (string/split (str c) #"\.")))
+
+(defn caught
+  "What (f) throws, by the class that catches it, with its message; :no-error
+  if it returns."
+  [f]
+  (try (f) :no-error
+       (catch AssertionError e [:assertion (ex-message e)])
+       (catch UnsupportedOperationException e [:unsupported (ex-message e)])
+       (catch IllegalArgumentException e [:illegal-argument (ex-message e)])
+       (catch ClassCastException _ :cast)
+       (catch RuntimeException e [:runtime (ex-message e)])
+       (catch Exception e [:exception (ex-message e)])))
+
+(defprotocol P (m [x]) (n [x y]))
+(defprotocol Q (q [x]))
+(defrecord R [a])
+(deftype T [a])
+
+(def h1 (-> (make-hierarchy) (derive ::dog ::animal) (derive ::cat ::animal) (derive ::animal ::thing)))
+(derive ::sq ::rect)
+(derive ::rect ::shape)
+(derive String ::stringy)
+
+(defmulti area-g (fn [x] (:k x)))
+(defmethod area-g ::rect [_] :rect)
+(defmethod area-g ::shape [_] :shape)
+
+(def hh (-> (make-hierarchy) (derive ::a ::base)))
+(defmulti local-h :k :hierarchy #'hh)
+(defmethod local-h ::base [_] :base)
+(defmethod local-h :default [_] :default)
+
+(defmulti by-class class)
+(defmethod by-class Number [_] :number)
+(defmethod by-class Object [_] :object)
+
+(defmulti ambiguous class)
+(defmethod ambiguous Comparable [_] :comparable)
+(defmethod ambiguous Number [_] :number)
+
+(defn inner [x] (throw (ex-info "inner" {:x x})))
+(defn outer [x] (try (inner x) (catch Exception e (throw (ex-info "outer" {:o 1} e)))))
+
+(defn -main []
+  ;; Hierarchies as values.
+  (assert-eq "make-hierarchy" (make-hierarchy) {:parents {} :descendants {} :ancestors {}})
+  (assert-eq "h1" h1 {:parents {::dog #{::animal} ::cat #{::animal} ::animal #{::thing}}
+                      :ancestors {::dog #{::animal ::thing} ::cat #{::animal ::thing} ::animal #{::thing}}
+                      :descendants {::animal #{::dog ::cat} ::thing #{::animal ::dog ::cat}}})
+  (assert-eq "isa? 3" [(isa? h1 ::dog ::thing) (isa? h1 ::thing ::dog) (isa? h1 ::zzz ::zzz)] [true false true])
+  (assert-eq "isa? vectors" [(isa? h1 [::dog ::cat] [::animal ::thing]) (isa? h1 [::dog] [::animal ::thing])] [true false])
+  (assert-eq "parents 3" [(parents h1 ::dog) (parents h1 ::thing)] [#{::animal} nil])
+  (assert-eq "ancestors 3" (ancestors h1 ::dog) #{::animal ::thing})
+  (assert-eq "descendants 3" [(descendants h1 ::thing) (descendants h1 ::dog)] [#{::animal ::cat ::dog} nil])
+  (assert-eq "derive twice" (derive h1 ::dog ::animal) h1)
+  (assert-eq "derive3 unqualified" (parents (derive (make-hierarchy) :a :b) :a) #{:b})
+  (assert-eq "derive self" (caught #(derive (make-hierarchy) ::a ::a)) [:assertion "Assert failed: (not= tag parent)"])
+  (assert-eq "derive cycle" (caught #(derive h1 ::thing ::dog))
+             [:exception (str "Cyclic derivation: " ::dog " has " ::thing " as ancestor")])
+  (assert-eq "derive already ancestor" (caught #(derive h1 ::dog ::thing))
+             [:exception (str ::dog " already has " ::thing " as ancestor")])
+  (assert-eq "derive global unqualified tag" (first (caught #(derive :a ::b))) :assertion)
+  (assert-eq "derive global unqualified parent" (caught #(derive ::a :b)) [:assertion "Assert failed: (namespace parent)"])
+  (assert-eq "derive3 string" (first (caught #(derive (make-hierarchy) "a" "b"))) :assertion)
+  (assert-eq "derive3 class parent" (caught #(derive (make-hierarchy) ::a String))
+             [:assertion "Assert failed: (instance? clojure.lang.Named parent)"])
+  (assert-eq "underive" (ancestors (underive h1 ::animal ::thing) ::dog) #{::animal})
+  (assert-eq "underive descendants" (descendants (underive h1 ::animal ::thing) ::thing) nil)
+  (assert-eq "underive missing" (underive h1 ::dog ::thing) h1)
+  (assert-eq "underive keeps others" (descendants (underive h1 ::dog ::animal) ::animal) #{::cat})
+  ;; The global hierarchy.
+  (assert-eq "isa? global" [(isa? ::sq ::shape) (isa? ::shape ::sq)] [true false])
+  (assert-eq "parents global" (parents ::sq) #{::rect})
+  (assert-eq "ancestors global" (ancestors ::sq) #{::rect ::shape})
+  (assert-eq "descendants global" (descendants ::shape) #{::rect ::sq})
+  ;; Classes.
+  (assert-eq "isa? classes" [(isa? Long Number) (isa? String Object) (isa? Number Long) (isa? Long Comparable)]
+             [true true false true])
+  (assert-eq "isa? derived class" (isa? String ::stringy) true)
+  (assert-eq "ancestors class" [(contains? (ancestors Long) Number) (contains? (ancestors String) ::stringy)] [true true])
+  (assert-eq "parents class" (contains? (parents String) ::stringy) true)
+  (assert-eq "descendants class" (caught #(descendants Long)) [:unsupported "Can't get descendants of classes"])
+  (assert-eq "class?" [(class? Long) (class? 'foo) (class? :a) (class? R) (class? T)] [true false false true true])
+  (assert-eq "supers" [(every? (supers Long) [Number Comparable Object]) (supers Object)] [true nil])
+  (assert-eq "bases" [(first (bases Long)) (bases Object)] [Number nil])
+  (assert-eq "instance? interface" (instance? Comparable 1) true)
+  ;; Multimethods through hierarchies and classes.
+  (assert-eq "multi global" (area-g {:k ::sq}) :rect)
+  (assert-eq "multi :hierarchy" [(local-h {:k ::a}) (local-h {:k ::sq})] [:base :default])
+  (alter-var-root #'hh derive ::b ::base)
+  (assert-eq "multi :hierarchy rederived" (local-h {:k ::b}) :base)
+  (derive ::tri ::shape)
+  (assert-eq "multi global rederived" (area-g {:k ::tri}) :shape)
+  (assert-eq "multi on class" [(by-class 1) (by-class 1.5) (by-class "s")] [:number :number :object])
+  (assert-eq "multi on class ambiguous" (first (caught #(ambiguous 1))) :illegal-argument)
+  ;; extend and extenders.
+  (extend String P {:m (fn [s] (str "S:" s))})
+  (assert-eq "extend string" (m "x") "S:x")
+  (extend nil P {:m (fn [_] :nil)})
+  (assert-eq "extend nil" (m nil) :nil)
+  (extend Object P {:m (fn [_] :obj)})
+  (assert-eq "extend object" (m 42) :obj)
+  (extend R P {:m (fn [r] [:r (:a r)]) :n (fn [r y] (+ (:a r) y))})
+  (assert-eq "extend record" [(m (->R 1)) (n (->R 1) 2)] [[:r 1] 3])
+  (extend T P {:m (fn [t] [:t (.-a t)])})
+  (assert-eq "extend type" (m (T. 5)) [:t 5])
+  (let [base {:m (fn [x] [:base x])}]
+    (extend Long P (assoc base :n (fn [x y] (* x y))))
+    (assert-eq "extend mixin" [(m 3) (n 3 4)] [[:base 3] 12]))
+  (extend Double P {:m (fn [_] :d)})
+  (assert-eq "extend missing method" (first (caught #(n 1.5 2))) :illegal-argument)
+  (extend String P {:m (fn [_] :again)})
+  (assert-eq "extend replaces" (m "x") :again)
+  (extend Boolean P {:m (fn [_] :pb)} Q {:q (fn [_] :qb)})
+  (assert-eq "extend two protocols" [(m true) (q false)] [:pb :qb])
+  (assert-eq "extend not a protocol" (caught #(extend String {:a 1} {})) [:illegal-argument "{:a 1} is not a protocol"])
+  (extend Character P {:zz identity})
+  (assert-eq "extenders" (set (extenders P)) #{nil Object Character String Boolean T R Long Double})
+  (assert-eq "extenders Q" (vec (extenders Q)) [Boolean])
+  (assert-eq "extends?" [(extends? P String) (extends? Q String)] [true false])
+  (assert-eq "satisfies? after extend" (satisfies? P "s") true)
+  ;; Exceptions are values of their own classes.
+  (let [arith (try (/ 1 0) (catch Exception e e))
+        info (ex-info "x" {:a 1})]
+    (assert-eq "class" [(class arith) (class info)] [ArithmeticException clojure.lang.ExceptionInfo])
+    (assert-eq "instance? arith" (mapv #(instance? % arith) [ArithmeticException RuntimeException Exception Throwable IllegalArgumentException])
+               [true true true true false])
+    (assert-eq "instance? ex-info" (mapv #(instance? % info) [clojure.lang.ExceptionInfo RuntimeException Exception]) [true true true])
+    (assert-eq "not a map" [(map? info) (coll? info) (:message info)] [false false nil])
+    (assert-eq "identity" [(= info info) (= (ex-info "x" {}) (ex-info "x" {}))] [true false]))
+  (assert-eq "instance? arity" (let [e (try ((fn [x] x)) (catch Exception e e))]
+                                 [(instance? IllegalArgumentException e) (instance? clojure.lang.ArityException e)])
+             [true true])
+  (assert-eq "instance? assert" (let [e (try (assert false) (catch Throwable e e))]
+                                  [(instance? AssertionError e) (instance? Error e) (instance? Exception e)])
+             [true true false])
+  (assert-eq "ex-info nil data" (ex-data (ex-info "x" nil)) {})
+  (assert-eq "ex-info long data" (caught #(ex-info "x" 5)) :cast)
+  (assert-eq "ex-info nil message" (ex-message (ex-info nil {})) nil)
+  (assert-eq "ex-data of a map" [(ex-data {:a 1}) (ex-message "s")] [nil nil])
+  ;; Constructing exceptions.
+  (assert-eq "Exception." [(ex-message (Exception.)) (ex-message (Exception. "m"))] [nil "m"])
+  (assert-eq "message and cause" (let [e (RuntimeException. "m" (Exception. "c"))] [(ex-message e) (ex-message (ex-cause e))]) ["m" "c"])
+  (assert-eq "class of constructed" (class (IllegalArgumentException. "m")) IllegalArgumentException)
+  (assert-eq "ExceptionInfo." (let [e (clojure.lang.ExceptionInfo. "m" {:a 1})] [(ex-message e) (ex-data e)]) ["m" {:a 1}])
+  (assert-eq "catch constructed" (try (throw (IllegalArgumentException. "bad")) (catch IllegalArgumentException e [:iae (ex-message e)])) [:iae "bad"])
+  (assert-eq "catch by superclass" (try (throw (IllegalArgumentException. "bad")) (catch RuntimeException _ :rt)) :rt)
+  (assert-eq "Exception is not a RuntimeException" (try (try (throw (Exception. "e")) (catch RuntimeException _ :rt)) (catch Exception _ :ex)) :ex)
+  (assert-eq "Error is not an Exception" (try (try (throw (Error. "e")) (catch Exception _ :ex)) (catch Error _ :err)) :err)
+  ;; Exceptions as data.
+  (let [mp (Throwable->map (ex-info "boom" {:a 1}))]
+    (assert-eq "Throwable->map" [(:cause mp) (:data mp) (mapv :message (:via mp)) (mapv :data (:via mp)) (mapv (comp simple-name :type) (:via mp))]
+               ["boom" {:a 1} ["boom"] [{:a 1}] ["ExceptionInfo"]])
+    (assert-eq "Throwable->map keys" (sort (keys mp)) [:cause :data :trace :via]))
+  (let [mp (Throwable->map (try (outer 1) (catch Exception e e)))]
+    (assert-eq "Throwable->map chain" [(:cause mp) (:data mp) (mapv :message (:via mp)) (mapv :data (:via mp))]
+               ["inner" {:x 1} ["outer" "inner"] [{:o 1} {:x 1}]])
+    (assert-eq "Throwable->map :at" (mapv #(count (:at %)) (:via mp)) [4 4])
+    (assert-eq "Throwable->map :trace" (vector? (:trace mp)) true))
+  (let [mp (Throwable->map (try (/ 1 0) (catch Exception e e)))]
+    (assert-eq "Throwable->map runtime" [(:cause mp) (contains? mp :data) (mapv (comp simple-name :type) (:via mp))] ["Divide by zero" false ["ArithmeticException"]]))
+  (assert-eq "Throwable->map of a map" (caught #(Throwable->map {:a 1})) :cast)
+  (assert-eq "printed" (subs (pr-str (ex-info "x" {})) 0 20) "#error {\n :cause \"x\"")
+  (println "PASS functions and control"))

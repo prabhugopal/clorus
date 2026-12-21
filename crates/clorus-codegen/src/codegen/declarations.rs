@@ -153,12 +153,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_deref_var_value", 1);
         self.declare_value_fn("clorus_meta", 1);
         self.declare_value_fn("clorus_with_meta", 2);
-        self.declare_value_fn("clorus_derive", 2);
-        self.declare_value_fn("clorus_underive", 2);
-        self.declare_value2_to_i32_fn("clorus_isa_i32");
-        self.declare_value_fn("clorus_parents", 1);
-        self.declare_value_fn("clorus_ancestors", 1);
-        self.declare_value_fn("clorus_descendants", 1);
 
         // ===== Value Comparison =====
         self.declare_value2_to_bool_fn("clorus_equals"); // General equality function
@@ -694,16 +688,6 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn declare_value_to_bool_fn(&mut self, name: &str) {
         let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self.context.i8_type().fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes 2 Value* args and returns i32 (typically bool)
-    pub(super) fn declare_value2_to_i32_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
-        let fn_type = self
-            .context
-            .i32_type()
-            .fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
         self.module.add_function(name, fn_type, None);
     }
 

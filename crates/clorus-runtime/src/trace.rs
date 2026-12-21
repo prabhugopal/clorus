@@ -121,6 +121,39 @@ pub fn frames(payload: *mut Value) -> Vec<Frame> {
     raw.iter().map(RawFrame::frame).collect()
 }
 
+/// `(__clorus_exception_trace e)`: the places the exception `e` (as
+/// `catch` binds it, borrowed) passed, innermost first, as Clojure's
+/// `Throwable->map` gives its stack: `[user/f invoke "user.clr" 3]` for
+/// each, the file by its name alone, as Java's stack elements have it. A
+/// value that is not an exception is a cast error.
+#[no_mangle]
+pub extern "C" fn clorus_exception_trace(caught: *mut Value) -> *mut Value {
+    if !crate::error::is_exception_payload(caught) {
+        return crate::error::cast(caught, "java.lang.Throwable");
+    }
+    let mut trace = crate::vector::clorus_vector_empty();
+    for frame in frames(caught) {
+        let parts = [
+            Value::symbol(&frame.function),
+            Value::symbol("invoke"),
+            Value::string(std::path::Path::new(&frame.file).file_name().map_or(frame.file.as_str(), |n| n.to_str().unwrap_or(&frame.file))),
+            Value::long(frame.line as i64),
+        ];
+        let mut element = crate::vector::clorus_vector_empty();
+        for part in parts {
+            let next = crate::vector::clorus_vector_conj(element, part);
+            clorus_release(part);
+            clorus_release(element);
+            element = next;
+        }
+        let next = crate::vector::clorus_vector_conj(trace, element);
+        clorus_release(element);
+        clorus_release(trace);
+        trace = next;
+    }
+    trace
+}
+
 /// `(__clorus_exception_report e)`: the report of `e`, an exception as
 /// `catch` binds it (borrowed), as a string: as an uncaught one is shown.
 /// clojure.test shows errors in tests with it.

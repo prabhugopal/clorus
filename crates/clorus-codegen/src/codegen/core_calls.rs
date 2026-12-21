@@ -140,10 +140,6 @@ impl<'ctx> CodeGen<'ctx> {
             return self.compile_unary_predicate_call(func, runtime_predicate, args);
         }
 
-        if func == "isa?" {
-            return self.compile_binary_predicate_call("isa?", "clorus_isa_i32", args);
-        }
-
         match func {
             "gensym" => {
                 if args.len() > 1 {

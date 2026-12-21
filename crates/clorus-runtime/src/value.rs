@@ -83,15 +83,17 @@ pub(crate) fn metadata_type_error(op: &str, meta: *mut Value) -> *mut Value {
     )
 }
 
-/// A map of keyword keys to values, for an exception's `:data`. Takes
-/// ownership of the values.
-pub fn error_data(entries: &[(&str, *mut Value)]) -> *mut Value {
+/// A map of keyword keys to values. Takes ownership of the values.
+pub fn keyword_map(entries: &[(&str, *mut Value)]) -> *mut Value {
     let mut map = crate::map::clorus_map_empty();
     for (key, value) in entries {
+        // assoc leaves the map it is given as it is: release it.
         let key = Value::keyword(key);
-        map = crate::map::clorus_map_assoc(map, key, *value);
+        let next = crate::map::clorus_map_assoc(map, key, *value);
         clorus_release(key);
         clorus_release(*value);
+        clorus_release(map);
+        map = next;
     }
     map
 }
