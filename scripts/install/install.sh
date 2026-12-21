@@ -8,8 +8,9 @@
 # The installed binary finds lib/ and stdlib/ beside itself, so all three
 # must come from one build: this script always builds first (a no-op when
 # the build is current), replaces all three together, and keeps the
-# previous ones in .previous/ until the next install. Other files in the
-# install directory are left alone. It then builds and runs a small
+# previous ones in .previous/ until the next install. It replaces only
+# these: other files in bin/, lib/ and the install directory are left
+# alone. It then builds and runs a small
 # program with the installed toolchain, both run by the JIT and built ahead
 # of time, and fails if either does not work.
 #
@@ -34,14 +35,14 @@ cp -R "$repo/stdlib" "$staging/stdlib"
 
 previous="$install_dir/.previous"
 rm -rf "$previous"
-mkdir -p "$previous"
-for part in bin lib stdlib; do
+mkdir -p "$previous/bin" "$previous/lib" "$install_dir/bin" "$install_dir/lib"
+for part in bin/clorus lib/libclorus_runtime.a stdlib; do
   if [[ -e "$install_dir/$part" ]]; then
     mv "$install_dir/$part" "$previous/$part"
   fi
   mv "$staging/$part" "$install_dir/$part"
 done
-rmdir "$staging"
+rm -rf "$staging"
 echo "Installed Clorus $("$install_dir/bin/clorus" version | awk '{print $2}') into $install_dir (the previous install is in $previous)"
 
 # Check the installed toolchain on its own: no CLORUS_HOME pointing
