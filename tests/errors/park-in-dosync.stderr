@@ -1,0 +1,7 @@
+error: <! is only valid as a parking operation inside a go block
+ --> errors/park-in-dosync.clr:6:28
+  |
+4 | (defn -main []
+5 |   (let [ch (chan 1) r (ref 0)]
+6 |     (go (dosync (ref-set r (<! ch))))))
+  |                            ^^^^^^^

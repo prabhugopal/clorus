@@ -48,6 +48,9 @@
         for (body, expected) in [
             ("(try (<! ch) (finally nil))", "not implemented yet"),
             ("(binding [*x* 1] (<! ch))", "not implemented yet"),
+            // A function body is not the go block's own code, as in
+            // core.async: this is what (dosync (<! ch)) expands to.
+            ("((fn [] (<! ch)))", "only valid as a parking operation inside a go block"),
             ("(loop [x 1] (+ (recur x) 1))", "tail position"),
             ("(recur 1)", "enclosing loop"),
         ] {
