@@ -8,8 +8,8 @@ Counts updated as vars are implemented.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 554 |
-| Missing, to implement | 48 |
+| Present in Clorus | 579 |
+| Missing, to implement | 23 |
 | Missing, JVM-only (excluded) | 77 |
 
 Present does not yet mean correct: each present var still needs parity
@@ -29,10 +29,6 @@ runtime kernel (allocation, printing, numeric primitives, concurrency).
 ### Typed arrays (the engine data path) (1)
 
 `vector-of` (a persistent vector of primitives, with its own type)
-
-### State, concurrency and references (25)
-
-`add-watch` `remove-watch` `get-validator` `set-validator!` `pmap` `pcalls` `pvalues` `locking` `io!` `sync` `agent-errors` `await1` `clear-agent-errors` `error-handler` `error-mode` `restart-agent` `send-off` `set-error-handler!` `set-error-mode!` `release-pending-sends` `ref-history-count` `ref-max-history` `ref-min-history` `*agent*` `seque`
 
 ### Reader and evaluation strings (4)
 
@@ -87,6 +83,21 @@ they are listed above, backed by native buffers.
 - **Java numeric tower (BigDecimal, MathContext, Ratio):** `*math-context*` `bigdec` `biginteger` `decimal?` `with-precision`
 
 ## Known defects in present vars
+
+- References (atoms, refs, agents, vars) have Clojure's watches,
+  validators and metadata, and transactions and agents behave as
+  Clojure's (`tests/language/test-state-concurrency.clr`). A ref keeps no
+  history: a transaction that conflicts runs again rather than reading a
+  past value, so `ref-history-count` is always 0 (`:min-history` and
+  `:max-history` are kept and returned). `locking` takes a value's
+  monitor as Java does; values `identical?` share one. A failed future's
+  `deref` throws an `ExecutionException` (kind `:execution`) caused by
+  what it threw, as Clojure's. A promise or future prints with the class
+  `clojure.lang.Promise` or `clojure.lang.Future`, where Clojure's names a
+  generated class (`clojure.core$promise$reify__8621`). `Thread/sleep`,
+  `System/nanoTime`, `System/currentTimeMillis` and `(Object.)` work as
+  Clojure code uses them; other static methods and constructors of
+  `java.lang` classes do not.
 
 - `/` of two longs that do not divide evenly gives a double; Clojure gives
   a ratio (`(/ 1 3)` is `1/3`). Clorus has no ratio type yet; the reader

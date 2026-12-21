@@ -611,6 +611,19 @@ pub extern "C" fn clorus_chan_put(chan_val: *mut Value, value: *mut Value) -> *m
     }
 }
 
+/// Put `value` into a channel only if it has room now, as Java's
+/// `BlockingQueue.offer`: true if it was put. Borrows both.
+#[no_mangle]
+pub extern "C" fn clorus_chan_offer(chan_val: *mut Value, value: *mut Value) -> *mut Value {
+    unsafe {
+        if chan_val.is_null() || (*chan_val).tag() != ValueTag::Channel {
+            return crate::error::cast(chan_val, "java.util.concurrent.BlockingQueue");
+        }
+        let chan = &*((*chan_val).as_ptr() as *const ClorusChannel);
+        Value::boolean(!value.is_null() && chan.put_timeout(value, 0))
+    }
+}
+
 /// Take a value from a channel (blocking)
 ///
 /// (<!! chan) => value or nil

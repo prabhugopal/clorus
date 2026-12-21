@@ -109,6 +109,44 @@ impl Printer {
 
     /// `val` printed: by its `print-method` method when it has one, else
     /// by the runtime, its metadata first when `*print-meta*` says so.
+    /// An atom, ref, agent, delay, promise, future or volatile, as Clojure
+    /// prints a reference (its `deref-as-map`):
+    /// `#object[clojure.lang.Atom 0x1f {:status :ready, :val 1}]`. Pending
+    /// when not yet realized (its value nil), failed when it threw or the
+    /// agent failed.
+    unsafe fn reference(&mut self, val: *mut Value) -> String {
+        let pending = crate::deferred::deferred_of(val).is_some_and(|d| !d.is_realized());
+        let (status, value) = if pending {
+            ("pending", Value::nil())
+        } else {
+            let value = crate::atom::clorus_deref(val);
+            if crate::error::is_exception(value) {
+                let error = crate::value::clorus_exception_payload(value);
+                crate::value::clorus_retain(error);
+                crate::value::clorus_release(value);
+                ("failed", error)
+            } else if crate::agent::is_failed(val) {
+                ("failed", value)
+            } else {
+                ("ready", value)
+            }
+        };
+        let shown = self.print_map_entries(&[("status", Value::keyword(status)), ("val", value)]);
+        format!(
+            "#object[{} 0x{:x} {shown}]",
+            crate::protocols::class_name(val),
+            crate::hash::hasheq(val) as u32
+        )
+    }
+
+    /// `{:k1 v1, :k2 v2}` printed, taking the values.
+    unsafe fn print_map_entries(&mut self, entries: &[(&str, *mut Value)]) -> String {
+        let map = crate::value::error_data(entries);
+        let shown = self.print(map);
+        crate::value::clorus_release(map);
+        shown
+    }
+
     pub(crate) unsafe fn print(&mut self, val: *mut Value) -> String {
         if self.thrown.is_some() {
             return String::new();
@@ -362,9 +400,7 @@ impl Printer {
                 }
             }
             ValueTag::Function | ValueTag::MultiArityFunction => "#<function>".to_string(),
-            ValueTag::Atom => "#<atom>".to_string(),
-            ValueTag::Ref => "#<ref>".to_string(),
-            ValueTag::Agent => "#<agent>".to_string(),
+            ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Deferred => self.reference(val),
             ValueTag::Channel => "#<channel>".to_string(),
             ValueTag::Var => {
                 let var_ptr = (*val).as_var();
@@ -390,11 +426,6 @@ impl Printer {
             ValueTag::Namespace => {
                 let name = crate::namespace::namespace_of(val).map_or("", |ns| ns.name.as_str());
                 format!("#object[clojure.lang.Namespace 0x{:x} \"{name}\"]", crate::hash::hasheq(val) as u32)
-            }
-            ValueTag::Deferred => {
-                let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
-                let state = if d.is_realized() { ":ready" } else { ":pending" };
-                format!("#object[{} {{:status {state}}}]", d.class_name())
             }
             ValueTag::Regex => {
                 let pattern = (*val).as_ptr() as *const crate::regex::Pattern;

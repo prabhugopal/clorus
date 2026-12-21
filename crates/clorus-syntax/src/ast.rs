@@ -237,14 +237,6 @@ pub enum Expr {
         body: Box<Expr>,
     },
 
-    /// Dosync expression: (dosync (alter ref1 inc) (ref-set ref2 val))
-    /// Transaction block for coordinated updates to multiple refs
-    /// Uses STM (Software Transactional Memory) with MVCC
-    /// Retries on conflict up to a limit
-    Dosync {
-        exprs: Vec<Expr>,
-    },
-
     /// Recur expression: (recur new-x new-y)
     /// Jumps back to the nearest loop (or function start) with new binding values
     /// Must be in tail position
@@ -544,7 +536,7 @@ impl Expr {
             Expr::DefnMulti { arities, .. } | Expr::FnMulti { arities } => arity_bodies(arities).collect(),
             Expr::Call { args, .. } | Expr::Recur { args } => args.iter().collect(),
             Expr::If { condition, then_branch, else_branch } => vec![condition, then_branch, else_branch],
-            Expr::Do { exprs } | Expr::Dosync { exprs } => exprs.iter().collect(),
+            Expr::Do { exprs } => exprs.iter().collect(),
             Expr::SyntaxQuote { expr }
             | Expr::Unquote { expr }
             | Expr::UnquoteSplicing { expr }

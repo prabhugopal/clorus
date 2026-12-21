@@ -542,7 +542,6 @@ pub(super) fn contains_parking(expr: &Expr) -> bool {
                 || contains_parking(else_branch)
         }
         Expr::Do { exprs }
-        | Expr::Dosync { exprs }
         | Expr::Vector(exprs)
         | Expr::List(exprs, ..)
         | Expr::Set(exprs) => exprs.iter().any(contains_parking),

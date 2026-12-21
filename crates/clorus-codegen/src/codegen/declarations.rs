@@ -59,31 +59,8 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_contains", 2);
         self.declare_value_to_i64_fn("clorus_set_count");
 
-        // ===== Atom Functions =====
-        self.declare_value_fn("clorus_atom", 1);
+        // ===== References (the rest are runtime primitives) =====
         self.declare_value_fn("clorus_deref", 1);
-        self.declare_value_fn("clorus_reset", 2);
-
-        // ===== Ref Functions (STM) =====
-        self.declare_value_fn("clorus_ref", 1);
-        self.declare_value_fn("clorus_ref_deref", 1);
-        self.declare_value_fn("clorus_ref_set", 2);
-        self.declare_value_fn("clorus_alter", 2);
-        self.declare_value_fn("clorus_commute", 3);
-        self.declare_value_fn("clorus_ensure", 1);
-
-        // ===== Transaction Functions =====
-        self.declare_no_arg_bool_fn("clorus_tx_begin");
-        self.declare_no_arg_bool_fn("clorus_tx_commit");
-        self.declare_no_arg_void_fn("clorus_tx_abort");
-        self.declare_no_arg_bool_fn("clorus_tx_active");
-
-        // ===== Agent Functions =====
-        self.declare_value_fn("clorus_agent", 1);
-        self.declare_value_fn("clorus_agent_deref", 1);
-        self.declare_value_fn("clorus_send", 3);
-        self.declare_value_fn("clorus_agent_error", 1);
-        self.declare_value_fn("clorus_await", 1);
 
         // ===== Channel Functions =====
         self.declare_i64_to_value_fn("clorus_chan");
@@ -683,12 +660,6 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn declare_value_to_ptr_fn(&mut self, name: &str) {
         let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes no args and returns bool
-    pub(super) fn declare_no_arg_bool_fn(&mut self, name: &str) {
-        let fn_type = self.context.bool_type().fn_type(&[], false);
         self.module.add_function(name, fn_type, None);
     }
 

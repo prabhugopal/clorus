@@ -36,6 +36,8 @@ pub mod format;  // format, as Java's Formatter
 pub mod error;  // errors' kinds and messages, and what a catch catches
 pub mod forms;  // reader forms as values and back: macros, read-string
 pub mod input;   // readers: *in*, read-line, with-in-str
+pub mod reference; // validators and watches of atoms, refs, agents and vars
+pub mod monitor;  // locking
 pub mod printer; // pr and print: print settings and print-method
 pub mod method;  // (.method target args): type methods and host methods
 pub mod instant; // UUIDs and instants: #uuid, #inst, random-uuid, inst-ms

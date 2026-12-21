@@ -90,6 +90,9 @@ pub struct Var {
     /// concurrent alterations apply one after the other, as Clojure's do.
     altering: Mutex<()>,
 
+    /// Its validator and watches, which see changes of its root.
+    pub(crate) reference: crate::reference::Reference,
+
     /// The flag compiled code tests before calling this var's function
     /// directly: null while direct calls may bypass the var, set once its
     /// root is replaced or it is dynamic, from then on calls go through
@@ -138,6 +141,7 @@ impl Var {
             metadata: Arc::new(Mutex::new(HashMap::new())),
             bindings: AtomicUsize::new(0),
             altering: Mutex::new(()),
+            reference: Default::default(),
             direct: AtomicPtr::new(std::ptr::null_mut()),
             place: Mutex::new(None),
             this: AtomicPtr::new(std::ptr::null_mut()),
@@ -156,6 +160,25 @@ impl Var {
             self.call_through_var();
         }
         *root = new_value;
+    }
+
+    /// Makes `new_value` (borrowed) the root, as `def`, `.bindRoot` and
+    /// `alter-var-root` do: once the validator accepts it, then telling the
+    /// watches. `this` is the var's value. The validator's or a watch's
+    /// exception is the error.
+    pub(crate) unsafe fn change_root(&self, this: *mut Value, new_value: *mut Value) -> Result<(), *mut Value> {
+        self.reference.validate(new_value)?;
+        if !self.reference.has_watches() {
+            self.set_root(new_value);
+            return Ok(());
+        }
+        let old = self.root_owned();
+        self.set_root(new_value);
+        let told = self.reference.notify(this, old, new_value);
+        if !old.is_null() {
+            crate::value::clorus_release(old);
+        }
+        told
     }
 
     /// From now on, calls compiled against this var go through it.
@@ -345,7 +368,9 @@ pub extern "C" fn clorus_define_var(
             var_value
         };
         let var = &*(*var_value).as_var();
-        var.set_root(value);
+        if let Err(exception) = var.change_root(var_value, value) {
+            return exception;
+        }
         var.replace_meta_from_map(meta);
         let place = (line > 0 && !file.is_null()).then(|| Place {
             line,
@@ -591,6 +616,37 @@ pub extern "C" fn clorus_meta(value_ptr: *mut Value) -> *mut Value {
     }
 }
 
+/// `(reset-meta! reference m)`: sets the metadata of an atom, ref, agent
+/// or var in place, as Clojure's IReference. Returns `m`; borrows both.
+#[no_mangle]
+pub extern "C" fn clorus_reset_meta(reference: *mut Value, meta_map: *mut Value) -> *mut Value {
+    unsafe {
+        let valid_meta = meta_map.is_null()
+            || (*meta_map).tag() == ValueTag::Nil
+            || (*meta_map).tag() == ValueTag::HashMap;
+        if !valid_meta {
+            return crate::value::metadata_type_error("reset-meta!", meta_map);
+        }
+        match reference.as_ref().map(|r| r.tag()) {
+            Some(ValueTag::Var) => {
+                let var_ptr = (*reference).as_var();
+                if !var_ptr.is_null() {
+                    (&*var_ptr).replace_meta_from_map(meta_map);
+                }
+            }
+            Some(ValueTag::Atom | ValueTag::Ref | ValueTag::Agent) => {
+                crate::value::value_meta_set(reference, meta_map)
+            }
+            _ => return crate::error::cast(reference, "clojure.lang.IReference"),
+        }
+        if meta_map.is_null() {
+            return Value::nil();
+        }
+        crate::value::clorus_retain(meta_map);
+        meta_map
+    }
+}
+
 /// Attach metadata to a value.
 /// Currently metadata is applied only for Var values.
 #[no_mangle]
@@ -732,10 +788,10 @@ pub extern "C" fn clorus_var_root(v: *mut Value) -> *mut Value {
 pub extern "C" fn clorus_var_bind_root(v: *mut Value, x: *mut Value) -> *mut Value {
     unsafe {
         match var_of(v) {
-            Some(var) => {
-                var.set_root(x);
-                Value::nil()
-            }
+            Some(var) => match var.change_root(v, x) {
+                Ok(()) => Value::nil(),
+                Err(exception) => exception,
+            },
             None => crate::protocols::cast_error(v, "clojure.lang.Var"),
         }
     }
@@ -759,7 +815,10 @@ pub extern "C" fn clorus_alter_var_root(v: *mut Value, f: *mut Value) -> *mut Va
         if !new_root.is_null() && (*new_root).tag() == ValueTag::Exception {
             return new_root;
         }
-        var.set_root(new_root);
+        if let Err(exception) = var.change_root(v, new_root) {
+            crate::value::clorus_release(new_root);
+            return exception;
+        }
         new_root
     }
 }

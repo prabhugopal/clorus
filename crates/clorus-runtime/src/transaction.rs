@@ -1,712 +1,421 @@
-/// Software Transactional Memory (STM) transaction context
-///
-/// Provides MVCC (Multi-Version Concurrency Control) for coordinated updates
-/// to multiple refs within atomic dosync blocks.
-///
-/// Transaction Lifecycle:
-/// 1. Begin transaction (create read/write sets)
-/// 2. Execute transaction body (alter/ref-set operations stage writes)
-/// 3. Validate reads (check versions haven't changed)
-/// 4. Commit or retry on conflict
+//! Transactions, as Clojure's `dosync`: a body that changes refs, run
+//! again until no other transaction changed a ref it read before it
+//! commits, then all its changes made at once.
+//!
+//! A transaction records the value and version of each ref it reads, the
+//! value each ref it sets is to have, and the functions it `commute`s.
+//! Its commit locks every ref it touched (in one order, so two commits
+//! never deadlock), checks that each ref it read is still at the version
+//! it read, applies each commuted function again to the value committed
+//! by then, checks every new value against its ref's validator, and only
+//! then writes them all. Watches are told after the locks are released,
+//! and agent actions sent in the transaction are sent once it commits (and
+//! dropped if it doesn't), as in Clojure.
 
-use crate::value::Value;
+use crate::ref_type::{ClorusRef, RefValue};
+use crate::reference::Owned;
+use crate::value::{clorus_release, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// Ref ID type (pointer address)
+/// A ref, by the address of its lock.
 type RefId = usize;
 
+/// How many times a transaction runs before it gives up, as Clojure's.
+const RETRY_LIMIT: usize = 10_000;
+
 thread_local! {
-    /// Thread-local transaction context
-    ///
-    /// Each thread can have at most one active transaction at a time.
-    /// Nested dosync blocks reuse the same transaction (like Clojure).
-    static TX_CONTEXT: RefCell<Option<Transaction>> = RefCell::new(None);
+    /// The transaction running on this thread.
+    static CURRENT: RefCell<Option<Transaction>> = const { RefCell::new(None) };
+
+    /// The refs this thread holds locked while it commits, and their
+    /// values: a commuted function or a validator that reads one reads it
+    /// here, where locking it again would deadlock.
+    static HELD: RefCell<HashMap<RefId, *mut RefValue>> = RefCell::new(HashMap::new());
 }
 
-/// Transaction state
-pub struct Transaction {
-    /// Read set: (ref_id -> version_read)
-    /// Used to validate that refs haven't changed during transaction
-    reads: HashMap<RefId, u64>,
-
-    /// Write set: (ref_id -> new_value)
-    /// Staged writes to be committed atomically
-    writes: HashMap<RefId, *mut Value>,
-
-    /// Commute set: (ref_id -> vec of commute operations)
-    /// Commutative updates that can be applied at commit time.
-    commutes: HashMap<RefId, Vec<CommuteFn>>,
-
-    /// Local transactional view for refs updated only via commute.
-    /// This lets repeated deref/commute calls within the same transaction
-    /// observe the accumulated local result without forcing a regular write.
-    commute_values: HashMap<RefId, *mut Value>,
-
-    /// Nesting depth (for nested dosync support)
-    depth: u32,
+#[derive(Default)]
+struct Transaction {
+    /// Every ref touched (the ref values, retained).
+    refs: HashMap<RefId, Owned>,
+    /// The version and value of each ref read, as first read.
+    reads: HashMap<RefId, (u64, Owned)>,
+    /// The value each ref set is to have.
+    writes: HashMap<RefId, Owned>,
+    /// The functions (and their other arguments) commuted on each ref not
+    /// set, applied again at commit.
+    commutes: HashMap<RefId, Vec<(Owned, Vec<Owned>)>>,
+    /// Each commuted ref's value here.
+    commuted: HashMap<RefId, Owned>,
+    /// The agent actions sent, to send once it commits.
+    sends: Vec<crate::agent::Dispatch>,
 }
 
-/// Commutative function to be applied at commit time
-struct CommuteFn {
-    /// Function to apply.
-    func: *mut Value,
-    /// Arguments to pass to function, excluding the current ref value.
-    args_vec: *mut Value,
+/// What a commit did.
+enum Commit {
+    /// It changed these refs, from the old values to the new: their
+    /// watches are to be told. And these actions are to be sent.
+    Done(Vec<(Owned, Owned, Owned)>, Vec<crate::agent::Dispatch>),
+    /// A ref it read has changed: it is to run again.
+    Conflict,
+    /// A commuted function or a validator threw: nothing is changed.
+    Failed(*mut Value),
+}
+
+/// Whether a transaction is running on this thread.
+pub(crate) fn running() -> bool {
+    CURRENT.with(|tx| tx.borrow().is_some())
+}
+
+fn with<R>(f: impl FnOnce(&mut Transaction) -> R) -> Option<R> {
+    CURRENT.with(|tx| tx.borrow_mut().as_mut().map(f))
+}
+
+/// The value the ref `r` (whose value is `ref_val`) has in this thread's
+/// transaction, owned: what it set or commuted, else the value it first
+/// read, recorded with its version. None outside a transaction.
+pub(crate) unsafe fn read(ref_val: *mut Value, r: &ClorusRef) -> Option<*mut Value> {
+    let id = r.id();
+    let seen = with(|tx| {
+        tx.writes
+            .get(&id)
+            .or_else(|| tx.commuted.get(&id))
+            .or_else(|| tx.reads.get(&id).map(|(_, v)| v))
+            .map(|v| v.clone().into_raw())
+    })?;
+    if seen.is_some() {
+        return seen;
+    }
+    let (value, version) = r.snapshot();
+    with(|tx| {
+        tx.refs.entry(id).or_insert_with(|| Owned::new(ref_val));
+        tx.reads.insert(id, (version, Owned::new(value)));
+    });
+    Some(value)
+}
+
+/// Sets the ref `r` to `value` (borrowed) in this thread's transaction.
+pub(crate) unsafe fn write(ref_val: *mut Value, r: &ClorusRef, value: *mut Value) -> Result<(), *mut Value> {
+    let id = r.id();
+    with(|tx| {
+        if tx.commutes.contains_key(&id) {
+            return Err(crate::error::raise(crate::error::Kind::IllegalState, "Can't set after commute"));
+        }
+        tx.refs.entry(id).or_insert_with(|| Owned::new(ref_val));
+        tx.writes.insert(id, Owned::new(value));
+        Ok(())
+    })
+    .unwrap_or(Ok(()))
+}
+
+/// The value a commute of `r` starts from, owned: what the transaction set
+/// or commuted, else the committed value (not recorded as read).
+pub(crate) unsafe fn value_for_commute(_ref_val: *mut Value, r: &ClorusRef) -> *mut Value {
+    let id = r.id();
+    with(|tx| tx.writes.get(&id).or_else(|| tx.commuted.get(&id)).map(|v| v.clone().into_raw()))
+        .flatten()
+        .unwrap_or_else(|| r.deref())
+}
+
+/// Records `(commute r f args...)`, whose value here is `value`
+/// (borrowed); takes `args`. A ref the transaction set keeps the value as
+/// set; else `f` is applied again at commit.
+pub(crate) unsafe fn commute(ref_val: *mut Value, r: &ClorusRef, f: *mut Value, args: Vec<*mut Value>, value: *mut Value) {
+    let id = r.id();
+    let args: Vec<Owned> = args.into_iter().map(|a| Owned::take(a)).collect();
+    with(|tx| {
+        tx.refs.entry(id).or_insert_with(|| Owned::new(ref_val));
+        if tx.writes.contains_key(&id) {
+            tx.writes.insert(id, Owned::new(value));
+        } else {
+            tx.commutes.entry(id).or_default().push((Owned::new(f), args));
+            tx.commuted.insert(id, Owned::new(value));
+        }
+    });
+}
+
+/// Holds an agent action sent in this thread's transaction until it
+/// commits; gives it back when none is running.
+pub(crate) fn hold_send(send: crate::agent::Dispatch) -> Result<(), crate::agent::Dispatch> {
+    CURRENT.with(|tx| match tx.borrow_mut().as_mut() {
+        Some(tx) => {
+            tx.sends.push(send);
+            Ok(())
+        }
+        None => Err(send),
+    })
+}
+
+/// The value and version of the ref `id` when this thread holds it locked
+/// to commit; the value borrowed.
+pub(crate) fn held(id: RefId) -> Option<(*mut Value, u64)> {
+    HELD.with(|held| held.borrow().get(&id).map(|v| unsafe { ((**v).value, (**v).version) }))
+}
+
+unsafe fn ref_at<'a>(ref_val: &Owned) -> &'a ClorusRef {
+    &*((*ref_val.get()).as_ptr() as *const ClorusRef)
+}
+
+/// `(f value args...)` (all borrowed).
+unsafe fn apply(f: &Owned, value: *mut Value, args: &[Owned]) -> Result<*mut Value, *mut Value> {
+    let mut call = Vec::with_capacity(args.len() + 1);
+    call.push(value);
+    call.extend(args.iter().map(|a| a.get()));
+    let result = crate::function::clorus_function_call(f.get(), call.as_ptr(), call.len() as i32);
+    if crate::error::is_exception(result) {
+        Err(result)
+    } else {
+        Ok(result)
+    }
 }
 
 impl Transaction {
-    /// Create a new transaction
-    fn new() -> Self {
-        Transaction {
-            reads: HashMap::new(),
-            writes: HashMap::new(),
-            commutes: HashMap::new(),
-            commute_values: HashMap::new(),
-            depth: 1,
+    unsafe fn commit(self) -> Commit {
+        let mut ids: Vec<RefId> = self.refs.keys().copied().collect();
+        ids.sort_unstable();
+        let mut guards = Vec::with_capacity(ids.len());
+        for id in &ids {
+            guards.push((*id, ref_at(&self.refs[id]).lock()));
         }
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            for (id, guard) in guards.iter_mut() {
+                held.insert(*id, &mut **guard as *mut RefValue);
+            }
+        });
+        let outcome = self.commit_held(&mut guards);
+        HELD.with(|held| held.borrow_mut().clear());
+        drop(guards);
+        outcome
     }
 
-    /// Record a read from a ref.
-    ///
-    /// This is *only* about commit-time validation (has this ref changed
-    /// since I first touched it?), which is orthogonal to what value
-    /// `clorus_ref_deref` returns for computation within the transaction
-    /// (that's handled separately via `tx_get_write`/`tx_get_commute_value`,
-    /// checked before this is ever reached). Once a ref has been read, its
-    /// observed version must stay recorded and validated at commit time even
-    /// if the transaction later also writes to it (e.g. `alter`, which reads
-    /// then stages a write) -- see `stage_write`.
-    pub fn record_read(&mut self, ref_id: RefId, version: u64) {
-        if !self.commutes.contains_key(&ref_id) {
-            self.reads.entry(ref_id).or_insert(version);
-        }
-    }
-
-    fn clear_commutes_for_ref(&mut self, ref_id: RefId) {
-        if let Some(local_value) = self.commute_values.remove(&ref_id) {
-            crate::value::clorus_release(local_value);
-        }
-
-        if let Some(commutes) = self.commutes.remove(&ref_id) {
-            for commute in commutes {
-                crate::value::clorus_release(commute.func);
-                crate::value::clorus_release(commute.args_vec);
+    unsafe fn commit_held(self, guards: &mut [(RefId, std::sync::MutexGuard<'_, RefValue>)]) -> Commit {
+        for (id, guard) in guards.iter() {
+            if self.reads.get(id).is_some_and(|(version, _)| *version != guard.version) {
+                return Commit::Conflict;
             }
         }
-    }
-
-    /// Stage a write to a ref.
-    pub fn stage_write(&mut self, ref_id: RefId, value: *mut Value) {
-        crate::value::clorus_retain(value);
-
-        // A regular write supersedes any deferred commute state, but it must
-        // NOT clear a prior read record: `alter` reads the ref's current
-        // value (recording its version for validation) and then stages a
-        // write computed from that value. If staging the write wiped the
-        // read record, commit-time validation would have nothing left to
-        // check for this ref -- silently disabling conflict detection for
-        // the single most common STM pattern (read-then-write). The read
-        // version and the staged write are validated/applied independently
-        // at commit time; see commit_transaction.
-        self.clear_commutes_for_ref(ref_id);
-
-        if let Some(old_val) = self.writes.insert(ref_id, value) {
-            crate::value::clorus_release(old_val);
-        }
-    }
-
-    /// Stage a commute operation and update the local transactional view.
-    pub fn stage_commute(
-        &mut self,
-        ref_id: RefId,
-        func: *mut Value,
-        args_vec: *mut Value,
-        local_value: *mut Value,
-    ) {
-        crate::value::clorus_retain(func);
-        crate::value::clorus_retain(args_vec);
-        crate::value::clorus_retain(local_value);
-
-        self.reads.remove(&ref_id);
-        self.commutes
-            .entry(ref_id)
-            .or_default()
-            .push(CommuteFn { func, args_vec });
-
-        if let Some(old) = self.commute_values.insert(ref_id, local_value) {
-            crate::value::clorus_release(old);
-        }
-    }
-
-    pub fn get_write(&self, ref_id: RefId) -> Option<*mut Value> {
-        self.writes.get(&ref_id).copied()
-    }
-
-    pub fn get_commute_value(&self, ref_id: RefId) -> Option<*mut Value> {
-        self.commute_values.get(&ref_id).copied()
-    }
-
-    pub fn has_write(&self, ref_id: RefId) -> bool {
-        self.writes.contains_key(&ref_id)
-    }
-
-    pub fn has_commute(&self, ref_id: RefId) -> bool {
-        self.commutes.contains_key(&ref_id)
-    }
-
-    pub fn read_set(&self) -> &HashMap<RefId, u64> {
-        &self.reads
-    }
-
-    pub fn write_set(&self) -> &HashMap<RefId, *mut Value> {
-        &self.writes
-    }
-
-    fn commute_set(&self) -> &HashMap<RefId, Vec<CommuteFn>> {
-        &self.commutes
-    }
-
-    /// Clean up transaction resources
-    fn cleanup(&mut self) {
-        for (_ref_id, value) in self.writes.drain() {
-            crate::value::clorus_release(value);
-        }
-
-        for (_ref_id, local_value) in self.commute_values.drain() {
-            crate::value::clorus_release(local_value);
-        }
-
-        for (_ref_id, commutes) in self.commutes.drain() {
-            for commute in commutes {
-                crate::value::clorus_release(commute.func);
-                crate::value::clorus_release(commute.args_vec);
-            }
-        }
-
-        self.reads.clear();
-    }
-}
-
-impl Drop for Transaction {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
-}
-
-// ============================================================================
-// Transaction Context Management
-// ============================================================================
-
-/// Begin a new transaction
-///
-/// If a transaction is already active (nested dosync), increment depth.
-/// Returns true if a new transaction was created, false if nested.
-#[no_mangle]
-pub extern "C" fn clorus_tx_begin() -> bool {
-    TX_CONTEXT.with(|ctx| {
-        let mut ctx_ref = ctx.borrow_mut();
-
-        match ctx_ref.as_mut() {
-            Some(tx) => {
-                // Nested dosync - increment depth
-                tx.depth += 1;
-                false
-            }
-            None => {
-                // New transaction
-                *ctx_ref = Some(Transaction::new());
-                true
-            }
-        }
-    })
-}
-
-/// Commit the current transaction
-///
-/// Validates all reads and atomically applies all writes.
-/// Returns true on successful commit, false on conflict.
-#[no_mangle]
-pub extern "C" fn clorus_tx_commit() -> bool {
-    TX_CONTEXT.with(|ctx| {
-        let mut ctx_ref = ctx.borrow_mut();
-
-        match ctx_ref.as_mut() {
-            Some(tx) => {
-                // If nested, just decrement depth
-                if tx.depth > 1 {
-                    tx.depth -= 1;
-                    return true;
+        // The new value of each ref changed: as set, or each commuted
+        // function applied again to the committed value.
+        let mut changes: Vec<(RefId, Owned)> = Vec::new();
+        for (id, guard) in guards.iter() {
+            if let Some(value) = self.writes.get(id) {
+                changes.push((*id, value.clone()));
+            } else if let Some(fns) = self.commutes.get(id) {
+                let mut value = Owned::new(guard.value);
+                for (f, args) in fns {
+                    match apply(f, value.get(), args) {
+                        Ok(next) => value = Owned::take(next),
+                        Err(e) => return Commit::Failed(e),
+                    }
                 }
+                changes.push((*id, value));
+            }
+        }
+        for (id, value) in &changes {
+            if let Err(e) = ref_at(&self.refs[id]).reference.validate(value.get()) {
+                return Commit::Failed(e);
+            }
+        }
+        let mut notify = Vec::with_capacity(changes.len());
+        for (id, value) in changes {
+            let guard = &mut guards.iter_mut().find(|(i, _)| *i == id).expect("a held ref").1;
+            let old = Owned::take(std::mem::replace(&mut guard.value, value.clone().into_raw()));
+            guard.version += 1;
+            if ref_at(&self.refs[&id]).reference.has_watches() {
+                notify.push((self.refs[&id].clone(), old, value));
+            }
+        }
+        let Transaction { sends, .. } = self;
+        Commit::Done(notify, sends)
+    }
+}
 
-                // Top-level commit - validate and apply
-                let success = commit_transaction(tx);
-
-                if success {
-                    // Clear transaction on success
-                    *ctx_ref = None;
+/// `(sync nil body)` and `dosync`: `(f)` in a transaction, run again when
+/// it conflicts; in a transaction already running, `(f)` joins it. Returns
+/// what `f` returns, or the exception it, a commuted function, a
+/// validator or a watch threw (nothing it changed is committed, but for a
+/// watch's, which is told after). Borrows `f`.
+#[no_mangle]
+pub extern "C" fn clorus_run_in_transaction(f: *mut Value) -> *mut Value {
+    if running() {
+        return crate::function::clorus_function_call(f, std::ptr::null(), 0);
+    }
+    for attempt in 0..RETRY_LIMIT {
+        if attempt > 0 {
+            std::thread::yield_now();
+        }
+        CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
+        let result = crate::function::clorus_function_call(f, std::ptr::null(), 0);
+        let tx = CURRENT.with(|tx| tx.borrow_mut().take()).expect("the transaction it began");
+        if crate::error::is_exception(result) {
+            return result;
+        }
+        match unsafe { tx.commit() } {
+            Commit::Done(notify, sends) => {
+                let mut thrown = None;
+                for (ref_val, old, new) in notify {
+                    let told = unsafe { ref_at(&ref_val).reference.notify(ref_val.get(), old.get(), new.get()) };
+                    if let Err(e) = told {
+                        thrown.get_or_insert(e);
+                    }
                 }
-
-                success
+                sends.into_iter().for_each(crate::agent::Dispatch::dispatch);
+                return match thrown {
+                    Some(e) => {
+                        clorus_release(result);
+                        e
+                    }
+                    None => result,
+                };
             }
-            None => {
-                // No transaction active
-                false
+            Commit::Conflict => clorus_release(result),
+            Commit::Failed(e) => {
+                clorus_release(result);
+                return e;
             }
         }
-    })
+    }
+    crate::error::raise(crate::error::Kind::Runtime, "Transaction failed after reaching retry limit")
 }
 
-/// Abort the current transaction
-///
-/// Clears all staged changes without committing.
+/// Whether a transaction is running on this thread, as a boolean value
+/// (for `io!`).
 #[no_mangle]
-pub extern "C" fn clorus_tx_abort() {
-    TX_CONTEXT.with(|ctx| {
-        let mut ctx_ref = ctx.borrow_mut();
-
-        if let Some(tx) = ctx_ref.as_mut() {
-            if tx.depth > 1 {
-                // Nested - decrement depth
-                tx.depth -= 1;
-            } else {
-                // Top-level abort - clear transaction
-                *ctx_ref = None;
-            }
-        }
-    });
+pub extern "C" fn clorus_in_transaction() -> *mut Value {
+    Value::boolean(running())
 }
-
-/// Check if currently inside a transaction
-#[no_mangle]
-pub extern "C" fn clorus_tx_active() -> bool {
-    TX_CONTEXT.with(|ctx| ctx.borrow().is_some())
-}
-
-// ============================================================================
-// Transaction Operations (called by ref operations)
-// ============================================================================
-
-/// Record a read from a ref (for validation)
-pub fn tx_record_read(ref_id: RefId, version: u64) {
-    TX_CONTEXT.with(|ctx| {
-        if let Some(tx) = ctx.borrow_mut().as_mut() {
-            tx.record_read(ref_id, version);
-        }
-    });
-}
-
-/// Stage a write to a ref
-pub fn tx_stage_write(ref_id: RefId, value: *mut Value) {
-    TX_CONTEXT.with(|ctx| {
-        if let Some(tx) = ctx.borrow_mut().as_mut() {
-            tx.stage_write(ref_id, value);
-        }
-    });
-}
-
-/// Stage a deferred commute operation for a ref.
-pub fn tx_stage_commute(
-    ref_id: RefId,
-    func: *mut Value,
-    args_vec: *mut Value,
-    local_value: *mut Value,
-) {
-    TX_CONTEXT.with(|ctx| {
-        if let Some(tx) = ctx.borrow_mut().as_mut() {
-            tx.stage_commute(ref_id, func, args_vec, local_value);
-        }
-    });
-}
-
-/// Get staged write for a ref (returns None if not in transaction or no write)
-pub fn tx_get_write(ref_id: RefId) -> Option<*mut Value> {
-    TX_CONTEXT.with(|ctx| {
-        ctx.borrow()
-            .as_ref()
-            .and_then(|tx| tx.get_write(ref_id))
-    })
-}
-
-/// Get the locally accumulated commute value for a ref.
-pub fn tx_get_commute_value(ref_id: RefId) -> Option<*mut Value> {
-    TX_CONTEXT.with(|ctx| {
-        ctx.borrow()
-            .as_ref()
-            .and_then(|tx| tx.get_commute_value(ref_id))
-    })
-}
-
-/// Check if ref has staged write
-pub fn tx_has_write(ref_id: RefId) -> bool {
-    TX_CONTEXT.with(|ctx| {
-        ctx.borrow()
-            .as_ref()
-            .map(|tx| tx.has_write(ref_id))
-            .unwrap_or(false)
-    })
-}
-
-/// Check if ref has staged commutes.
-pub fn tx_has_commute(ref_id: RefId) -> bool {
-    TX_CONTEXT.with(|ctx| {
-        ctx.borrow()
-            .as_ref()
-            .map(|tx| tx.has_commute(ref_id))
-            .unwrap_or(false)
-    })
-}
-
-// ============================================================================
-// Transaction Commit Logic
-// ============================================================================
-
-/// Commit a transaction atomically
-///
-/// 1. Collect all refs to lock (sorted by address to prevent deadlock)
-/// 2. Lock ALL of them up front and hold every lock for the entire critical
-///    section below -- this is required for atomicity across multiple refs.
-///    (Earlier versions of this function locked/validated/wrote one ref at a
-///    time across three separate loops, releasing each lock before moving to
-///    the next; that let another thread's transaction interleave between a
-///    ref being validated and a different ref in the same transaction being
-///    written, breaking the atomicity dosync is supposed to guarantee.)
-/// 3. Validate read set (check versions) using the held locks
-/// 4. Apply write set and commutes using the held locks
-/// 5. Release all locks together when this function returns
-fn commit_transaction(tx: &mut Transaction) -> bool {
-    use crate::ref_type::RefValue;
-    use std::sync::{Mutex, MutexGuard};
-
-    // Collect all refs involved (reads + writes + commutes), sorted so every
-    // transaction acquires locks in the same global order regardless of which
-    // refs it touches -- this is what makes locking all of them upfront
-    // deadlock-safe against other concurrent transactions.
-    let mut ref_ids: Vec<RefId> = tx
-        .reads
-        .keys()
-        .chain(tx.writes.keys())
-        .chain(tx.commutes.keys())
-        .copied()
-        .collect();
-
-    ref_ids.sort();
-    ref_ids.dedup();
-
-    let mut guards: HashMap<RefId, MutexGuard<'_, RefValue>> = HashMap::with_capacity(ref_ids.len());
-    for ref_id in &ref_ids {
-        let mutex_ptr = *ref_id as *const Mutex<RefValue>;
-        let guard = unsafe { (*mutex_ptr).lock().unwrap() };
-        guards.insert(*ref_id, guard);
-    }
-
-    // Validate all reads - check versions haven't changed since they were read.
-    for (ref_id, expected_version) in tx.read_set() {
-        let guard = guards.get(ref_id).expect("read ref missing its held lock");
-        if guard.version != *expected_version {
-            return false; // All guards drop here, releasing every lock together.
-        }
-    }
-
-    // Apply regular writes.
-    for (ref_id, new_value) in tx.write_set() {
-        let guard = guards.get_mut(ref_id).expect("write ref missing its held lock");
-        unsafe {
-            (&**new_value).header().retain();
-            let old_value = guard.value;
-            guard.value = *new_value;
-            guard.version += 1;
-            crate::value::clorus_release(old_value);
-        }
-    }
-
-    // Apply deferred commutes against the latest committed value.
-    for (ref_id, commutes) in tx.commute_set() {
-        if tx.write_set().contains_key(ref_id) {
-            continue;
-        }
-
-        let guard = guards.get_mut(ref_id).expect("commute ref missing its held lock");
-        let original_value = guard.value;
-        let mut current_value = original_value;
-        let mut current_owned = false;
-
-        for commute in commutes {
-            // commute.args_vec is nil, not an empty vector, when
-            // `(commute r f)` is called with no extra args (see
-            // clorus_vector_rest's doc comment and the identical fix
-            // in ref_type.rs's apply_commute_function) -- the raw
-            // clorus_vector_count/clorus_vector_nth assume their input
-            // is always an actual PersistentVector and crash on
-            // anything else, including nil.
-            let extra_count = crate::collections::clorus_count(commute.args_vec) as usize;
-            let mut args: Vec<*mut Value> = Vec::with_capacity(extra_count + 1);
-            args.push(current_value);
-            for i in 0..extra_count {
-                let arg = crate::collections::clorus_nth(commute.args_vec, i as i64);
-                args.push(arg);
-            }
-
-            let new_value = crate::function::clorus_function_call(
-                commute.func,
-                args.as_ptr(),
-                args.len() as i32,
-            );
-
-            if current_owned {
-                crate::value::clorus_release(current_value);
-            }
-            current_value = new_value;
-            current_owned = true;
-        }
-
-        if current_owned {
-            guard.value = current_value;
-            guard.version += 1;
-            crate::value::clorus_release(original_value);
-        }
-    }
-
-    true
-}
-
-// ============================================================================
-// Tests
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ref_type::{clorus_alter, clorus_commute, clorus_ref, clorus_ref_deref, clorus_ref_set};
 
-    #[test]
-    fn test_tx_begin_commit() {
-        // No transaction initially
-        assert!(!clorus_tx_active());
-
-        // Begin transaction
-        assert!(clorus_tx_begin());
-        assert!(clorus_tx_active());
-
-        // Commit
-        assert!(clorus_tx_commit());
-        assert!(!clorus_tx_active());
+    /// A function value calling `code`, which takes no arguments.
+    fn thunk(code: extern "C" fn(*mut i8) -> *mut Value, env: *const *mut Value, n: u32) -> *mut Value {
+        crate::function::clorus_function_new(code as *const u8, 0, env, n)
     }
 
-    #[test]
-    fn test_nested_transactions() {
-        assert!(clorus_tx_begin()); // New transaction
-        assert!(!clorus_tx_begin()); // Nested (returns false)
-        assert!(clorus_tx_active());
-
-        assert!(clorus_tx_commit()); // Inner commit (depth decreases)
-        assert!(clorus_tx_active()); // Still active
-
-        assert!(clorus_tx_commit()); // Outer commit
-        assert!(!clorus_tx_active());
+    extern "C" fn inc(x: *mut Value, _env: *mut i8) -> *mut Value {
+        unsafe { Value::long((*x).as_long() + 1) }
     }
 
-    #[test]
-    fn test_tx_abort() {
-        assert!(clorus_tx_begin());
-        assert!(clorus_tx_active());
-
-        clorus_tx_abort();
-        assert!(!clorus_tx_active());
+    unsafe fn long_of(ref_val: *mut Value) -> i64 {
+        let v = clorus_ref_deref(ref_val);
+        let n = (*v).as_long();
+        clorus_release(v);
+        n
     }
 
-    #[test]
-    fn test_tx_commit_detects_version_conflict() {
-        use crate::ref_type::{clorus_ref, clorus_ref_deref, ClorusRef};
-        use crate::value::{clorus_release, Value};
+    static mut TEST_REF: *mut Value = std::ptr::null_mut();
+    static mut TEST_INC: *mut Value = std::ptr::null_mut();
 
+    extern "C" fn alter_test_ref(_env: *mut i8) -> *mut Value {
         unsafe {
-            let initial = Value::double(1.0);
-            let ref_val = clorus_ref(initial);
-            let ref_ptr = (*ref_val).as_ptr() as *mut ClorusRef;
+            let result = clorus_alter(TEST_REF, TEST_INC, Value::nil());
+            clorus_release(result);
+            Value::nil()
+        }
+    }
 
-            assert!(clorus_tx_begin());
-            let snapshot = clorus_ref_deref(ref_val);
-            clorus_release(snapshot);
+    #[test]
+    fn a_transaction_commits_and_a_change_outside_one_is_refused() {
+        unsafe {
+            TEST_REF = clorus_ref(Value::long(1));
+            TEST_INC = crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0);
+            let body = thunk(alter_test_ref, std::ptr::null(), 0);
+            let result = clorus_run_in_transaction(body);
+            clorus_release(result);
+            assert_eq!(long_of(TEST_REF), 2);
+            assert!(!running());
+            let outside = clorus_ref_set(TEST_REF, Value::long(5));
+            assert!(crate::error::is_exception(outside));
+            clorus_release(outside);
+            assert_eq!(long_of(TEST_REF), 2);
+            [body, TEST_INC, TEST_REF].into_iter().for_each(|v| clorus_release(v));
+        }
+    }
 
-            let external_update = Value::double(2.0);
-            let old_value = (*ref_ptr).set_versioned(external_update);
-            clorus_release(old_value);
+    #[test]
+    fn a_commute_is_applied_again_to_the_value_committed_meanwhile() {
+        unsafe {
+            let ref_val = clorus_ref(Value::long(1));
+            let f = crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0);
+            CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
+            let here = clorus_commute(ref_val, f, Value::nil());
+            assert_eq!((*here).as_long(), 2);
+            clorus_release(here);
+            // Another transaction commits 5 meanwhile.
+            let r = crate::ref_type::ref_of(ref_val).unwrap();
+            let five = Value::long(5);
+            clorus_release(r.set_versioned(five));
+            clorus_release(five);
+            let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
+            assert!(matches!(tx.commit(), Commit::Done(..)));
+            assert_eq!(long_of(ref_val), 6);
+            [f, ref_val].into_iter().for_each(|v| clorus_release(v));
+        }
+    }
 
-            assert!(!clorus_tx_commit());
-            assert!(clorus_tx_active());
-
-            clorus_tx_abort();
-            assert!(!clorus_tx_active());
-
+    #[test]
+    fn a_read_ref_changed_meanwhile_is_a_conflict() {
+        unsafe {
+            let ref_val = clorus_ref(Value::long(1));
+            CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
+            clorus_release(clorus_ref_deref(ref_val));
+            let r = crate::ref_type::ref_of(ref_val).unwrap();
+            let two = Value::long(2);
+            clorus_release(r.set_versioned(two));
+            clorus_release(two);
+            let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
+            assert!(matches!(tx.commit(), Commit::Conflict));
             clorus_release(ref_val);
         }
     }
 
-    extern "C" fn add_one_fn(x: *mut Value, _env: *mut i8) -> *mut Value {
-        unsafe {
-            match (*x).header().tag() {
-                crate::value::ValueTag::Long => Value::long((*x).as_long() + 1),
-                crate::value::ValueTag::Double => Value::double((*x).as_double() + 1.0),
-                _ => Value::nil(),
-            }
-        }
-    }
-
+    /// Many threads move amounts between two refs, each transfer one
+    /// transaction: if a commit were not atomic across both refs, the
+    /// total would drift.
     #[test]
-    fn test_tx_commit_replays_commute_on_latest_value() {
-        use crate::function::clorus_function_new;
-        use crate::ref_type::{clorus_commute, clorus_ref, clorus_ref_deref, ClorusRef};
-        use crate::value::{clorus_release, Value};
-
-        unsafe {
-            let initial = Value::long(1);
-            let ref_val = clorus_ref(initial);
-            let ref_ptr = (*ref_val).as_ptr() as *mut ClorusRef;
-            let func_val = clorus_function_new(add_one_fn as *const u8, 1, std::ptr::null(), 0);
-            let args_vec = crate::vector::clorus_vector_empty();
-
-            assert!(clorus_tx_begin());
-            let commute_result = clorus_commute(ref_val, func_val, args_vec);
-            assert_eq!((*commute_result).as_long(), 2);
-            clorus_release(commute_result);
-
-            let external_update = Value::long(5);
-            let old_value = (*ref_ptr).set_versioned(external_update);
-            clorus_release(old_value);
-
-            assert!(clorus_tx_commit());
-            let final_value = clorus_ref_deref(ref_val);
-            assert_eq!((*final_value).as_long(), 6);
-
-            clorus_release(final_value);
-            clorus_release(args_vec);
-            clorus_release(func_val);
-            clorus_release(ref_val);
-        }
-    }
-
-    /// Concurrent stress test for cross-ref atomicity: the classic "bank
-    /// transfer between two refs" invariant check. Many threads repeatedly
-    /// move a random amount from ref A to ref B inside a single transaction
-    /// (both refs read, both refs written, one commit). If commits across
-    /// multiple refs aren't truly atomic -- e.g. if each ref is locked and
-    /// released independently instead of all refs being locked for the whole
-    /// validate+apply critical section -- two transactions can interleave
-    /// such that value is created or destroyed, and A + B will drift from
-    /// its starting total under real contention. This exercises the exact
-    /// bug fixed in commit_transaction (previously-unused `ref_ids` locking
-    /// scaffolding was computed but never actually used to hold all locks).
-    #[test]
-    fn test_tx_concurrent_transfer_preserves_total() {
-        use crate::ref_type::{clorus_ref, clorus_ref_deref, clorus_ref_set};
-        use crate::value::{clorus_release, Value};
-        use std::sync::atomic::{AtomicI64, Ordering as AtomicOrdering};
-        use std::sync::Arc;
-        use std::thread;
-
-        const STARTING_BALANCE: i64 = 500;
+    fn concurrent_transfers_keep_the_total() {
+        const START: i64 = 500;
         const THREADS: usize = 8;
-        const TRANSFERS_PER_THREAD: usize = 300;
-
+        const TRANSFERS: usize = 300;
         unsafe {
-            let ref_a = clorus_ref(Value::long(STARTING_BALANCE));
-            let ref_b = clorus_ref(Value::long(STARTING_BALANCE));
-
-            // Shared retry-count so a pathological livelock shows up as a
-            // very large number rather than the test hanging forever.
-            let total_retries = Arc::new(AtomicI64::new(0));
-
-            let ref_a_addr = ref_a as usize;
-            let ref_b_addr = ref_b as usize;
-
+            let a = clorus_ref(Value::long(START)) as usize;
+            let b = clorus_ref(Value::long(START)) as usize;
             let handles: Vec<_> = (0..THREADS)
-                .map(|thread_idx| {
-                    let total_retries = Arc::clone(&total_retries);
-                    thread::spawn(move || {
-                        let ref_a = ref_a_addr as *mut Value;
-                        let ref_b = ref_b_addr as *mut Value;
-                        let mut rng_state: u64 = 0x9E3779B97F4A7C15u64.wrapping_add(thread_idx as u64);
-
-                        for _ in 0..TRANSFERS_PER_THREAD {
+                .map(|t| {
+                    std::thread::spawn(move || {
+                        let (a, b) = (a as *mut Value, b as *mut Value);
+                        let mut seed: u64 = 0x9E3779B97F4A7C15u64.wrapping_add(t as u64);
+                        for _ in 0..TRANSFERS {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 7;
+                            seed ^= seed << 17;
+                            let amount = 1 + (seed % 5) as i64;
                             loop {
-                                // xorshift, good enough for picking a small transfer amount
-                                rng_state ^= rng_state << 13;
-                                rng_state ^= rng_state >> 7;
-                                rng_state ^= rng_state << 17;
-                                let amount = 1 + (rng_state % 5) as i64;
-
-                                assert!(clorus_tx_begin());
-
-                                let a_val = clorus_ref_deref(ref_a);
-                                let b_val = clorus_ref_deref(ref_b);
-                                let a_current = (*a_val).as_long();
-                                let b_current = (*b_val).as_long();
-                                clorus_release(a_val);
-                                clorus_release(b_val);
-
-                                let new_a = Value::long(a_current - amount);
-                                let new_b = Value::long(b_current + amount);
-                                let ret_a = clorus_ref_set(ref_a, new_a);
-                                let ret_b = clorus_ref_set(ref_b, new_b);
-                                clorus_release(ret_a);
-                                clorus_release(ret_b);
-                                clorus_release(new_a);
-                                clorus_release(new_b);
-
-                                if clorus_tx_commit() {
+                                CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
+                                let (x, y) = (long_of(a), long_of(b));
+                                let (nx, ny) = (Value::long(x - amount), Value::long(y + amount));
+                                clorus_release(clorus_ref_set(a, nx));
+                                clorus_release(clorus_ref_set(b, ny));
+                                clorus_release(nx);
+                                clorus_release(ny);
+                                let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
+                                if matches!(tx.commit(), Commit::Done(..)) {
                                     break;
                                 }
-                                clorus_tx_abort();
-                                total_retries.fetch_add(1, AtomicOrdering::Relaxed);
                             }
                         }
                     })
                 })
                 .collect();
-
-            for h in handles {
-                h.join().unwrap();
-            }
-
-            let final_a_val = clorus_ref_deref(ref_a);
-            let final_b_val = clorus_ref_deref(ref_b);
-            let final_a = (*final_a_val).as_long();
-            let final_b = (*final_b_val).as_long();
-            clorus_release(final_a_val);
-            clorus_release(final_b_val);
-
-            assert_eq!(
-                final_a + final_b,
-                STARTING_BALANCE * 2,
-                "total balance drifted under concurrent transactions: A={} B={} (retries observed: {})",
-                final_a,
-                final_b,
-                total_retries.load(AtomicOrdering::Relaxed)
-            );
-
-            clorus_release(ref_a);
-            clorus_release(ref_b);
+            handles.into_iter().for_each(|h| h.join().unwrap());
+            let (a, b) = (a as *mut Value, b as *mut Value);
+            assert_eq!(long_of(a) + long_of(b), 2 * START);
+            clorus_release(a);
+            clorus_release(b);
         }
-    }
-
-    #[test]
-    #[ignore] // Requires actual refs, will test in integration tests
-    fn test_tx_read_write_sets() {
-        clorus_tx_begin();
-
-        // Record reads and writes
-        tx_record_read(100, 5);
-        tx_record_read(200, 10);
-
-        TX_CONTEXT.with(|ctx| {
-            let tx = ctx.borrow();
-            let tx_ref = tx.as_ref().unwrap();
-
-            assert_eq!(tx_ref.read_set().len(), 2);
-            assert_eq!(tx_ref.read_set().get(&100), Some(&5));
-            assert_eq!(tx_ref.read_set().get(&200), Some(&10));
-        });
-
-        clorus_tx_commit();
     }
 }

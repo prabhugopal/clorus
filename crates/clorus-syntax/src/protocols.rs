@@ -104,6 +104,21 @@ pub fn host_static_field(symbol: &str) -> Option<Expr> {
     }
 }
 
+/// The core function a static method of a `java.lang` class that Clojure
+/// code calls stands for, as `Thread/sleep`, `System/nanoTime`: Clorus has
+/// no classes, so `(Thread/sleep 10)` calls `clojure.core/__clorus-sleep`.
+/// `None` for any other symbol.
+pub fn host_static_method(symbol: &str) -> Option<&'static str> {
+    let (class, method) = symbol.split_once('/')?;
+    let class = class.strip_prefix("java.lang.").unwrap_or(class);
+    match (class, method) {
+        ("Thread", "sleep") => Some("clojure.core/__clorus-sleep"),
+        ("System", "nanoTime") => Some("clojure.core/__clorus-nano-time"),
+        ("System", "currentTimeMillis") => Some("clojure.core/__clorus-current-time-millis"),
+        _ => None,
+    }
+}
+
 fn host_interface(protocol: &str) -> Option<&str> {
     let short = class_name(protocol).unwrap_or_else(|| protocol.to_string());
     HOST_INTERFACES.iter().copied().find(|name| *name == short)
@@ -602,9 +617,14 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
             [target] => Ok(call(FIELD, vec![target.clone(), Expr::Keyword(func[2..].to_string())])),
             _ => Err(format!("({func} x) takes exactly one argument")),
         },
-        // (T. a b) constructs a T.
+        // (T. a b) constructs a T; (Object.) a value with an identity of
+        // its own, as for `locking`.
         _ if func.len() > 1 && func.ends_with('.') && !func.starts_with('.') => {
-            Ok(call(&format!("->{}", &func[..func.len() - 1]), args))
+            let class = &func[..func.len() - 1];
+            match class.strip_prefix("java.lang.").unwrap_or(class) {
+                "Object" if args.is_empty() => Ok(call("clojure.core/__clorus-new-object", args)),
+                _ => Ok(call(&format!("->{class}"), args)),
+            }
         }
         // (.m target args*) calls target's method m.
         _ if func.len() > 1 && func.starts_with('.') && !func.starts_with("..") => match args.split_first() {

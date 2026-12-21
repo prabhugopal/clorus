@@ -25,6 +25,9 @@ pub fn canonical_namespace(name: &str) -> String {
 /// is `clojure.string/join`. Unqualified symbols, and class names such as
 /// `clojure.lang.IFn`, are unchanged.
 pub fn canonical_symbol(symbol: &str) -> String {
+    if let Some(core) = crate::protocols::host_static_method(symbol) {
+        return core.to_string();
+    }
     match symbol.split_once('/') {
         Some((ns, name)) if !ns.is_empty() && !name.is_empty() => {
             format!("{}/{name}", canonical_namespace(ns))
@@ -430,7 +433,6 @@ impl Parser {
                 "fn" => return self.parse_fn(),
                 "if" => return self.parse_if(),
                 "do" => return self.parse_do(),
-                "dosync" => return self.parse_dosync(),
                 "quote" => return self.parse_quote(),
                 "var" => return self.parse_var(),
                 "use" => return self.parse_use(),
@@ -1447,33 +1449,6 @@ impl Parser {
         Ok(Expr::Do { exprs })
     }
 
-    fn parse_dosync(&mut self) -> Result<Expr, String> {
-        // Already saw 'dosync', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "dosync" {
-                self.advance();
-            }
-        }
-
-        // Parse all expressions until )
-        let mut exprs = Vec::new();
-        while !matches!(self.current_token(), Token::RParen(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed dosync expression".to_string());
-            }
-            exprs.push(self.parse_expr()?);
-        }
-
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        // dosync must have at least one expression
-        if exprs.is_empty() {
-            return Err("dosync requires at least one expression".to_string());
-        }
-
-        Ok(Expr::Dosync { exprs })
-    }
-
     /// Add the entries of a `^meta` read after (inside) the ones already
     /// collected: as Clojure, an outer key is kept, so the leftmost `^` wins.
     fn add_outer_metadata(metadata: &mut Vec<(Expr, Expr)>, inner: Vec<(Expr, Expr)>) {
@@ -1724,8 +1699,11 @@ impl Parser {
                     self.advance(); // consume 'catch'
 
                     // Parse catch forms:
-                    // 1) (catch ExceptionType e handler)
-                    // 2) (catch e handler)  ; shorthand catch-all
+                    // 1) (catch ExceptionType e handler*), as Clojure's:
+                    //    two symbols are always the class and the binding,
+                    //    so (catch Exception _) has an empty body (nil).
+                    // 2) (catch e handler)  ; shorthand catch-all, whose
+                    //    handler is not a bare symbol
                     let (exception_type, binding) = match self.current_token() {
                         Token::Symbol(first, _) => {
                             let first_sym = first.clone();
@@ -1733,12 +1711,7 @@ impl Parser {
                                 Some(Token::Symbol(sym, _)) => Some(sym.clone()),
                                 _ => None,
                             };
-                            let typed_catch = second_sym.is_some()
-                                && !matches!(
-                                    self.tokens.get(self.position + 2),
-                                    Some(Token::RParen(_))
-                                );
-                            match (typed_catch, second_sym) {
+                            match (second_sym.is_some(), second_sym) {
                                 (true, Some(sym)) => {
                                     // Two symbols => typed catch
                                     self.advance(); // consume exception type
@@ -2321,12 +2294,6 @@ impl Parser {
             }
 
             Expr::Do { exprs } => {
-                for expr in exprs {
-                    params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-                }
-            }
-
-            Expr::Dosync { exprs } => {
                 for expr in exprs {
                     params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
                 }

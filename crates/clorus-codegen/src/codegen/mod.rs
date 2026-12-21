@@ -543,7 +543,6 @@ impl<'ctx> CodeGen<'ctx> {
         // (args) -> readable forms joined by spaces: pr-str, pr, prn
         ("__clorus_pr_str", "clorus_pr_str_args", 1),
         // (timeout-ms agent) -> whether its actions finished in time
-        ("__clorus_await_for", "clorus_await_for", 2),
         // (args) -> display forms joined by spaces: print-str, print
         ("__clorus_print_str", "clorus_print_str_args", 1),
         // (args vector) -> str, print and println of the arguments
@@ -583,6 +582,9 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_ifn", "clorus_ifn", 1),
         ("__clorus_hash", "clorus_hash_value", 1),
         ("__clorus_nano_time", "clorus_nano_time", 0),
+        ("__clorus_sleep", "clorus_sleep", 1),
+        ("__clorus_current_time_millis", "clorus_current_time_millis", 0),
+        ("__clorus_reset_meta", "clorus_reset_meta", 2),
         ("__clorus_var_q", "clorus_var_q", 1),
         ("__clorus_format", "clorus_format", 2),
         ("__clorus_to_long", "clorus_to_long", 1),
@@ -600,6 +602,34 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_read_uuid", "clorus_read_uuid", 1),
         ("__clorus_method_call", "clorus_method_call", 3),
         ("__clorus_print_default", "clorus_print_default", 2),
+        // References: atoms, refs, agents, and what they share.
+        ("__clorus_atom", "clorus_atom", 1),
+        ("__clorus_ref", "clorus_ref", 1),
+        ("__clorus_ref_set", "clorus_ref_set", 2),
+        ("__clorus_alter", "clorus_alter", 3),
+        ("__clorus_commute", "clorus_commute", 3),
+        ("__clorus_ensure", "clorus_ensure", 1),
+        ("__clorus_ref_history", "clorus_ref_history", 3),
+        ("__clorus_ref_history_count", "clorus_ref_history_count", 1),
+        ("__clorus_run_in_transaction", "clorus_run_in_transaction", 1),
+        ("__clorus_in_transaction", "clorus_in_transaction", 0),
+        ("__clorus_agent", "clorus_agent", 1),
+        ("__clorus_send", "clorus_send", 4),
+        ("__clorus_agent_error", "clorus_agent_error", 1),
+        ("__clorus_restart_agent", "clorus_restart_agent", 3),
+        ("__clorus_set_error_handler", "clorus_set_error_handler", 2),
+        ("__clorus_error_handler", "clorus_error_handler", 1),
+        ("__clorus_set_error_mode", "clorus_set_error_mode", 2),
+        ("__clorus_error_mode", "clorus_error_mode", 1),
+        ("__clorus_release_pending_sends", "clorus_release_pending_sends", 0),
+        ("__clorus_add_watch", "clorus_add_watch", 3),
+        ("__clorus_remove_watch", "clorus_remove_watch", 2),
+        ("__clorus_set_validator", "clorus_set_validator", 2),
+        ("__clorus_get_validator", "clorus_get_validator", 1),
+        ("__clorus_locking", "clorus_locking", 2),
+        ("__clorus_agent_queue_count", "clorus_agent_queue_count", 1),
+        ("__clorus_chan_offer", "clorus_chan_offer", 2),
+        ("__clorus_available_processors", "clorus_available_processors", 0),
         ("__clorus_stdin_reader", "clorus_stdin_reader", 0),
         ("__clorus_string_reader", "clorus_string_reader", 1),
         ("__clorus_print_dispatch_values", "clorus_print_dispatch_values", 2),
@@ -788,9 +818,6 @@ impl<'ctx> CodeGen<'ctx> {
         "dissoc",
         "meta",
         "with-meta",
-        "vary-meta",
-        "reset-meta!",
-        "alter-meta!",
         "var",
         // Hierarchy
         "derive",
@@ -799,20 +826,6 @@ impl<'ctx> CodeGen<'ctx> {
         "parents",
         "ancestors",
         "descendants",
-        // Protocol introspection
-        // Agent operations
-        "agent",
-        "send",
-        "await",
-        "agent-error",
-        // Atom operations
-        "atom",
-        // STM / refs
-        "ref",
-        "ref-set",
-        "alter",
-        "commute",
-        "ensure",
         // Channel operations (CSP)
         "chan",
         ">!!",
@@ -1288,7 +1301,7 @@ impl<'ctx> CodeGen<'ctx> {
     fn compile_expr_here(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
         // As in Clojure, `recur` may not jump out of a form that must run
         // code on the way out (see `compile_recur`).
-        let barrier = usize::from(matches!(expr, Expr::Try { .. } | Expr::Binding { .. } | Expr::Dosync { .. }));
+        let barrier = usize::from(matches!(expr, Expr::Try { .. } | Expr::Binding { .. }));
         // An operator over primitives, or a primitive local, as an object:
         // computed unboxed, boxed once.
         if matches!(expr, Expr::Symbol(_) | Expr::Call { .. }) && self.prims_enabled() {
@@ -2432,118 +2445,6 @@ impl<'ctx> CodeGen<'ctx> {
                     self.compile_discarded(statement)?;
                 }
                 self.compile_expr(last)
-            }
-
-            Expr::Dosync { exprs } => {
-                // Transaction block: begin, execute, commit with retry.
-                // The body is compiled once into LLVM blocks; on conflict we branch back
-                // to the retry block so the full transaction body re-executes at runtime.
-                if exprs.is_empty() {
-                    return Err("dosync expression cannot be empty".to_string());
-                }
-
-                let tx_begin_fn = self
-                    .module
-                    .get_function("clorus_tx_begin")
-                    .ok_or("clorus_tx_begin not declared")?;
-                let tx_commit_fn = self
-                    .module
-                    .get_function("clorus_tx_commit")
-                    .ok_or("clorus_tx_commit not declared")?;
-                let tx_abort_fn = self
-                    .module
-                    .get_function("clorus_tx_abort")
-                    .ok_or("clorus_tx_abort not declared")?;
-                let release_fn = self
-                    .module
-                    .get_function("clorus_release")
-                    .ok_or("clorus_release not declared")?;
-                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-
-                let current_fn = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|b| b.get_parent())
-                    .ok_or("Dosync must be inside a function")?;
-
-                let retry_block = self.context.append_basic_block(current_fn, "dosync_retry");
-                let retry_cleanup_block =
-                    self.context.append_basic_block(current_fn, "dosync_retry_cleanup");
-                let continue_block = self
-                    .context
-                    .append_basic_block(current_fn, "dosync_continue");
-
-                self.builder
-                    .build_unconditional_branch(retry_block)
-                    .unwrap();
-
-                self.builder.position_at_end(retry_block);
-                self.builder
-                    .build_call(tx_begin_fn, &[], "dosync_begin")
-                    .unwrap();
-
-                // A raise inside the transaction aborts it (nothing it wrote
-                // is committed) and continues outward.
-                let unwind = self.push_exception_handler("dosync_unwind");
-                let mut body = Ok(None);
-                for expr in exprs {
-                    body = self.compile_expr(expr).map(Some);
-                    if body.is_err() {
-                        break;
-                    }
-                }
-                self.exception_handlers.pop();
-                let body_result = body?.expect("dosync body is not empty");
-
-                let commit_success = self
-                    .builder
-                    .build_call(tx_commit_fn, &[], "dosync_commit")
-                    .unwrap()
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_int_value();
-
-                let zero = self.context.bool_type().const_zero();
-                let commit_failed = self
-                    .builder
-                    .build_int_compare(IntPredicate::EQ, commit_success, zero, "commit_failed")
-                    .unwrap();
-                let body_end_block = self
-                    .builder
-                    .get_insert_block()
-                    .ok_or("Dosync body must end in a basic block")?;
-
-                self.builder
-                    .build_conditional_branch(commit_failed, retry_cleanup_block, continue_block)
-                    .unwrap();
-
-                self.builder.position_at_end(retry_cleanup_block);
-                self.builder
-                    .build_call(release_fn, &[body_result.into()], "dosync_retry_release")
-                    .unwrap();
-                self.builder
-                    .build_call(tx_abort_fn, &[], "dosync_abort_call")
-                    .unwrap();
-                self.builder
-                    .build_unconditional_branch(retry_block)
-                    .unwrap();
-
-                let mut incoming = vec![(body_result, body_end_block)];
-                self.emit_unwind(unwind, continue_block, &mut incoming, |this| {
-                    this.builder.build_call(tx_abort_fn, &[], "dosync_abort_raised").unwrap();
-                });
-
-                self.builder.position_at_end(continue_block);
-                let result_phi = self
-                    .builder
-                    .build_phi(value_ptr_type, "dosync_result")
-                    .unwrap();
-                for (value, block) in &incoming {
-                    result_phi.add_incoming(&[(value, *block)]);
-                }
-
-                Ok(result_phi.as_basic_value().into_pointer_value())
             }
 
             Expr::Loop { bindings, body } => self.compile_loop(bindings, body),

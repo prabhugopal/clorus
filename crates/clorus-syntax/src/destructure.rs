@@ -481,7 +481,6 @@ pub fn lower(expr: Expr) -> Expr {
             else_branch: lower_box(else_branch),
         },
         Expr::Do { exprs } => Expr::Do { exprs: lower_all(exprs) },
-        Expr::Dosync { exprs } => Expr::Dosync { exprs: lower_all(exprs) },
         Expr::Recur { args } => Expr::Recur { args: lower_all(args) },
         Expr::Deref { expr } => Expr::Deref { expr: lower_box(expr) },
         Expr::Hinted { tag, expr } => Expr::Hinted { tag, expr: lower_box(expr) },

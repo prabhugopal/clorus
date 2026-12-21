@@ -48,14 +48,19 @@ pub(crate) unsafe fn value_to_rust_string(val: *mut Value) -> String {
 }
 
 /// `(str x)`: nil is "", strings and characters are written raw; a record,
-/// type or reify instance is Java's `Object.toString` (`user.P@1f`);
+/// type or reify instance, or a reference, is Java's `Object.toString`
+/// (`user.P@1f`, `clojure.lang.Atom@2a`);
 /// anything else is written readably, nested strings quoted (Clojure's
 /// toString). An exception a `print-method` method threw is the error.
 pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
     if val.is_null() {
         return Ok(String::new());
     }
-    if crate::protocols::type_info(val).is_some() {
+    // As Java's Object.toString: a record, type or reify instance, and the
+    // references (atoms, refs, agents, delays, promises, futures).
+    if crate::protocols::type_info(val).is_some()
+        || matches!((*val).tag(), ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Deferred)
+    {
         return Ok(crate::printer::identity_string(val));
     }
     Ok(match (*val).header().tag() {

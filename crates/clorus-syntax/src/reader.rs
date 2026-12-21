@@ -285,7 +285,7 @@ const CORE: &str = "clojure.core";
 const ANALYZED_FORMS: &[&str] = &[
     "ns", "require", "declare", "let", "letfn", "def", "defn", "defn-", "defonce", "defmacro",
     "defrecord", "deftype", "defprotocol", "extend-type", "extend-protocol", "reify", "defmulti",
-    "defmethod", "fn", "if", "do", "dosync", "quote", "use", "loop", "recur", "binding", "try",
+    "defmethod", "fn", "if", "do", "quote", "use", "loop", "recur", "binding", "try",
     "throw", "set!", "lazy-seq", "macroexpand", "macroexpand-1",
 ];
 

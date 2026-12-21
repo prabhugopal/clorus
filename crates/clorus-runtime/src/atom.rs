@@ -14,6 +14,8 @@ use std::sync::{Mutex, MutexGuard};
 /// compare-and-set retries as in Clojure.
 pub struct ClorusAtom {
     current: Mutex<Slot>,
+    /// Its validator and watches.
+    pub(crate) reference: crate::reference::Reference,
 }
 
 /// The atom's owned reference to its current value.
@@ -23,9 +25,7 @@ struct Slot(*mut Value);
 // atomic, so the pointer may move between threads.
 unsafe impl Send for Slot {}
 
-fn is_exception(value: *mut Value) -> bool {
-    !value.is_null() && unsafe { (*value).header().tag() } == ValueTag::Exception
-}
+use crate::error::is_exception;
 
 impl ClorusAtom {
     /// Create a new atom with the given initial value
@@ -35,6 +35,7 @@ impl ClorusAtom {
         }
         Box::into_raw(Box::new(ClorusAtom {
             current: Mutex::new(Slot(initial)),
+            reference: Default::default(),
         }))
     }
 
@@ -51,18 +52,14 @@ impl ClorusAtom {
         slot.0
     }
 
-    /// Set the atom to a new value (reset!). Returns `new_val`.
-    /// Set the value to `new_val`, borrowed. Returns it, owned.
-    pub unsafe fn reset(&self, new_val: *mut Value) -> *mut Value {
+    /// Set the value to `new_val`, borrowed, once the validator accepts
+    /// it (reset!). Returns the old value, owned.
+    pub unsafe fn reset(&self, new_val: *mut Value) -> Result<*mut Value, *mut Value> {
+        self.reference.validate(new_val)?;
         if !new_val.is_null() {
             clorus_retain(new_val);
-            clorus_retain(new_val);
         }
-        let old = std::mem::replace(&mut self.slot().0, new_val);
-        if !old.is_null() {
-            clorus_release(old);
-        }
-        new_val
+        Ok(std::mem::replace(&mut self.slot().0, new_val))
     }
 
     /// `(swap-vals! atom f & args)`: the value becomes `(f old args...)`,
@@ -82,6 +79,10 @@ impl ClorusAtom {
                     clorus_release(current);
                 }
                 return Err(new_val);
+            }
+            if let Err(invalid) = self.reference.validate(new_val) {
+                [current, new_val].into_iter().filter(|v| !v.is_null()).for_each(|v| clorus_release(v));
+                return Err(invalid);
             }
             if self.compare_and_set(current, new_val) {
                 return Ok((current, new_val));
@@ -220,12 +221,40 @@ unsafe fn old_and_new(old: *mut Value, new: *mut Value) -> *mut Value {
     result
 }
 
+/// Tells the watches of `atom_val` of its change from `old` to `new`
+/// (all borrowed): the exception a watch throws, or None.
+unsafe fn changed(atom_val: *mut Value, atom: &ClorusAtom, old: *mut Value, new: *mut Value) -> Option<*mut Value> {
+    atom.reference.notify(atom_val, old, new).err()
+}
+
+/// `atom` reset to `new_val`: the old value, owned, or the exception
+/// raised (the validator's, or a watch's once it has changed).
+unsafe fn reset_with(atom_val: *mut Value, new_val: *mut Value) -> Result<*mut Value, *mut Value> {
+    let atom = atom_of(atom_val)?;
+    let old = atom.reset(new_val)?;
+    if let Some(exception) = changed(atom_val, atom, old, new_val) {
+        if !old.is_null() {
+            clorus_release(old);
+        }
+        return Err(exception);
+    }
+    Ok(old)
+}
+
 /// `(reset! atom new)`: borrows `new_val`; returns it, owned.
 #[no_mangle]
 pub extern "C" fn clorus_reset(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
     unsafe {
-        match atom_of(atom_val) {
-            Ok(atom) => atom.reset(new_val),
+        match reset_with(atom_val, new_val) {
+            Ok(old) => {
+                if !old.is_null() {
+                    clorus_release(old);
+                }
+                if !new_val.is_null() {
+                    clorus_retain(new_val);
+                }
+                new_val
+            }
             Err(e) => e,
         }
     }
@@ -235,18 +264,15 @@ pub extern "C" fn clorus_reset(atom_val: *mut Value, new_val: *mut Value) -> *mu
 #[no_mangle]
 pub extern "C" fn clorus_reset_vals(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
     unsafe {
-        let atom = match atom_of(atom_val) {
-            Ok(atom) => atom,
-            Err(e) => return e,
-        };
-        if !new_val.is_null() {
-            clorus_retain(new_val);
+        match reset_with(atom_val, new_val) {
+            Ok(old) => {
+                if !new_val.is_null() {
+                    clorus_retain(new_val);
+                }
+                old_and_new(old, new_val)
+            }
+            Err(e) => e,
         }
-        let old = std::mem::replace(&mut atom.slot().0, new_val);
-        if !new_val.is_null() {
-            clorus_retain(new_val);
-        }
-        old_and_new(old, new_val)
     }
 }
 
@@ -257,7 +283,12 @@ unsafe fn swap_with(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> Re
     let extra = crate::function::realize_items(args)?;
     let result = atom.swap(f, &extra);
     extra.into_iter().for_each(|item| clorus_release(item));
-    result
+    let (old, new) = result?;
+    if let Some(exception) = changed(atom_val, atom, old, new) {
+        [old, new].into_iter().filter(|v| !v.is_null()).for_each(|v| clorus_release(v));
+        return Err(exception);
+    }
+    Ok((old, new))
 }
 
 /// `(swap! atom f & args)`: the new value, owned. Borrows its arguments.
@@ -291,9 +322,20 @@ pub extern "C" fn clorus_swap_vals(atom_val: *mut Value, f: *mut Value, args: *m
 #[no_mangle]
 pub extern "C" fn clorus_compare_and_set(atom_val: *mut Value, old_val: *mut Value, new_val: *mut Value) -> *mut Value {
     unsafe {
-        match atom_of(atom_val) {
-            Ok(atom) => Value::boolean(atom.compare_and_set(old_val, new_val)),
-            Err(e) => e,
+        let atom = match atom_of(atom_val) {
+            Ok(atom) => atom,
+            Err(e) => return e,
+        };
+        // The validator checks the new value first, as Clojure's does.
+        if let Err(invalid) = atom.reference.validate(new_val) {
+            return invalid;
+        }
+        if !atom.compare_and_set(old_val, new_val) {
+            return Value::boolean(false);
+        }
+        match changed(atom_val, atom, old_val, new_val) {
+            Some(exception) => exception,
+            None => Value::boolean(true),
         }
     }
 }

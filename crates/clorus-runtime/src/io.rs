@@ -55,6 +55,30 @@ fn write_stdout(text: &str, newline: bool) -> *mut Value {
 /// `(print x)`: x in display form, no newline.
 /// Nanoseconds on a monotonic clock, from an arbitrary origin: for
 /// measuring elapsed time, as the JVM's `System/nanoTime`.
+/// `(Thread/sleep ms)`: this thread waits `ms` milliseconds (borrowed).
+#[no_mangle]
+pub extern "C" fn clorus_sleep(ms: *mut Value) -> *mut Value {
+    unsafe {
+        let ms = match ms.as_ref().map(|m| m.tag()) {
+            Some(crate::value::ValueTag::Long) => (*ms).as_long() as f64,
+            Some(crate::value::ValueTag::Double) => (*ms).as_double(),
+            _ => return crate::error::cast(ms, "java.lang.Number"),
+        };
+        if ms < 0.0 {
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "timeout value is negative");
+        }
+        std::thread::sleep(std::time::Duration::from_secs_f64(ms / 1000.0));
+        Value::nil()
+    }
+}
+
+/// `(System/currentTimeMillis)`: milliseconds since the Unix epoch.
+#[no_mangle]
+pub extern "C" fn clorus_current_time_millis() -> *mut Value {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    Value::long(since.as_millis() as i64)
+}
+
 #[no_mangle]
 pub extern "C" fn clorus_nano_time() -> *mut Value {
     static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

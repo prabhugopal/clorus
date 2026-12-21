@@ -130,7 +130,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.collect_free_vars(elem, free_vars, seen, bound);
                 }
             }
-            Expr::Do { exprs } | Expr::Dosync { exprs } => {
+            Expr::Do { exprs } => {
                 for e in exprs {
                     self.collect_free_vars(e, free_vars, seen, bound);
                 }

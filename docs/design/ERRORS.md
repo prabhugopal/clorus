@@ -91,7 +91,11 @@ error[E0302]: inc expects a number, got nil
 Each error the runtime raises has a kind, which `(ex-kind e)` returns:
 `:cast`, `:arity`, `:index`, `:arithmetic` (overflow, divide by zero),
 `:illegal-argument`, `:illegal-state`, `:unsupported`, `:nil` (calling or
-using nil where a value is needed), `:io`, `:assertion`. An `ex-info` has no
+using nil where a value is needed), `:io`, `:assertion`, `:runtime` for
+what Clojure throws as a plain `RuntimeException` (a failed agent, a
+transaction out of retries), and `:execution` for `deref` of a future whose
+code threw (Java's `ExecutionException`, caused by what it threw, and like
+it not a `RuntimeException`). An `ex-info` has no
 kind; `ex-data` stays as Clojure has it (nil for every error but an
 `ex-info`), so `(if (ex-data e) ...)` keeps telling them apart.
 

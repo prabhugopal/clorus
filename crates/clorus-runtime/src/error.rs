@@ -42,10 +42,17 @@ pub enum Kind {
     /// Code `eval` or `load-string` can't compile (Clojure's
     /// CompilerException, a RuntimeException).
     Compile,
+    /// What Clojure throws as a plain RuntimeException: a failed agent, a
+    /// transaction out of retries.
+    Runtime,
+    /// A future's code threw: deref throws this, caused by what it threw
+    /// (Java's ExecutionException, an Exception but not a
+    /// RuntimeException).
+    Execution,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 15] = [
         Kind::Cast,
         Kind::Nil,
         Kind::Arithmetic,
@@ -59,6 +66,8 @@ impl Kind {
         Kind::Assertion,
         Kind::Read,
         Kind::Compile,
+        Kind::Runtime,
+        Kind::Execution,
     ];
 
     /// The kind's name, as `ex-kind` returns it (a keyword without `:`).
@@ -77,6 +86,8 @@ impl Kind {
             Kind::Assertion => "assertion",
             Kind::Read => "read",
             Kind::Compile => "compile",
+            Kind::Runtime => "runtime",
+            Kind::Execution => "execution",
         }
     }
 
@@ -89,9 +100,10 @@ impl Kind {
         !matches!(self, Kind::Assertion | Kind::IllegalAccess)
     }
 
-    /// Whether Java's `RuntimeException` covers it: all exceptions but I/O.
+    /// Whether Java's `RuntimeException` covers it: all exceptions but
+    /// I/O and a failed future's.
     fn is_runtime(self) -> bool {
-        self.is_exception() && self != Kind::Io
+        self.is_exception() && !matches!(self, Kind::Io | Kind::Execution)
     }
 }
 
@@ -217,6 +229,10 @@ pub fn expected_noun(class: &str) -> String {
         "Entry" | "MapEntry" => "a map entry",
         "IDeref" => "something to deref (an atom, var, delay, future or promise)",
         "IAtom" => "an atom",
+        "IRef" | "IReference" => "a reference (an atom, ref, agent or var)",
+        "Ref" => "a ref",
+        "Agent" => "an agent",
+        "BlockingQueue" => "a channel",
         "IObj" | "IMeta" => "a value that can have metadata",
         "Var" => "a var",
         "Sorted" => "a sorted map or set",
@@ -350,6 +366,7 @@ const CLASSES: &[(&str, Catches)] = &[
     ("IllegalAccessError", Catches::Kinds(&[Kind::IllegalAccess])),
     ("ReaderException", Catches::Kinds(&[Kind::Read])),
     ("CompilerException", Catches::Kinds(&[Kind::Compile])),
+    ("ExecutionException", Catches::Kinds(&[Kind::Execution])),
 ];
 
 /// The number the compiled code passes to `clorus_catches` for a `catch`
@@ -398,6 +415,12 @@ enum Thrown {
 
 /// Is `payload` (borrowed) an exception as `catch` binds one: a map made
 /// by `ex-info`, or an error the runtime raised?
+/// Whether `value` is a raised exception, which a runtime function
+/// returns in place of its result.
+pub(crate) fn is_exception(value: *mut Value) -> bool {
+    !value.is_null() && unsafe { (*value).header().tag() } == crate::value::ValueTag::Exception
+}
+
 pub fn is_exception_payload(payload: *mut Value) -> bool {
     !matches!(thrown_kind(payload), Thrown::Value)
 }

@@ -269,7 +269,12 @@ pub(crate) unsafe fn deref(d: &Deferred, timeout: Option<Duration>) -> Result<Op
             if *cancelled.lock().unwrap_or_else(|e| e.into_inner()) {
                 return Err(raise(Kind::IllegalState, "the future was cancelled"));
             }
-            Ok(slot.wait(timeout))
+            match slot.wait(timeout) {
+                // Its code threw: as Java's Future, an ExecutionException
+                // caused by what it threw.
+                Some(v) if crate::error::is_exception(v) => Err(crate::error::wrapping(Kind::Execution, v)),
+                result => Ok(result),
+            }
         }
         Deferred::Volatile(slot) => {
             let v = *slot.lock().unwrap_or_else(|e| e.into_inner());

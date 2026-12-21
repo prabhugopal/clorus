@@ -48,7 +48,6 @@
         for (body, expected) in [
             ("(try (<! ch) (finally nil))", "not implemented yet"),
             ("(binding [*x* 1] (<! ch))", "not implemented yet"),
-            ("(dosync (<! ch))", "not implemented yet"),
             ("(loop [x 1] (+ (recur x) 1))", "tail position"),
             ("(recur 1)", "enclosing loop"),
         ] {

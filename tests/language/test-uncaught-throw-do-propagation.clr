@@ -17,7 +17,7 @@
           (swap! log conj :before)
           (throw "boom")
           (swap! log conj :after-should-not-run))
-        (catch e e)))
+        (catch Throwable e e)))
     (if (not (= @log [:before]))
       (throw (str "do did not stop at throw: log=" @log))
       nil)

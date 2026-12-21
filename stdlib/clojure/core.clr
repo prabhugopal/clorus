@@ -253,6 +253,15 @@
 
 ;; Atoms
 
+(declare __clorus-setup-reference)
+
+(defn atom
+  "An atom of x: a reference changed with swap!, reset! and
+  compare-and-set!. Options: :meta, its metadata map; :validator, a
+  function each new value must pass (as must x)."
+  ([x] (__clorus_atom x))
+  ([x & options] (__clorus-setup-reference (__clorus_atom x) options)))
+
 (defn reset!
   "Sets the value of atom a to v; returns v."
   [a v]
@@ -3057,7 +3066,10 @@
 (defn meta [x] (meta x))
 (defn with-meta [x m] (with-meta x m))
 (defn vary-meta [x f & args] (with-meta x (apply f (meta x) args)))
-(defn reset-meta! [r m] (reset-meta! r m))
+(defn reset-meta!
+  "Sets the metadata of an atom, ref, agent or var to m. Returns m."
+  [r m]
+  (__clorus_reset_meta r m))
 (defn alter-meta! [r f & args] (reset-meta! r (apply f (meta r) args)))
 (defn derive [tag parent] (derive tag parent))
 (defn underive [tag parent] (underive tag parent))
@@ -3065,27 +3077,252 @@
 (defn parents [tag] (parents tag))
 (defn ancestors [tag] (ancestors tag))
 (defn descendants [tag] (descendants tag))
-(defn atom [x] (atom x))
 (defn deref
   ([r] @r)
   ([r timeout-ms timeout-val] (__clorus_deref_timeout r timeout-ms timeout-val)))
-(defn ref [x] (ref x))
-(defn ref-set [r v] (ref-set r v))
-(defn ensure [r] (ensure r))
+;; ---------------------------------------------------------------------------
+;; References: atoms, refs, agents and vars, as Clojure's. Each has a
+;; validator and watches (the runtime kernel: clorus-runtime/src/reference.rs).
+;; ---------------------------------------------------------------------------
+
+(defn __clorus-option
+  "The value of the option k among options, keys and values in turn: the
+  last given, or nil."
+  [options k]
+  (loop [os (seq options) found nil]
+    (if os
+      (recur (next (next os)) (if (= (first os) k) (first (next os)) found))
+      found)))
+
+(defn __clorus-setup-reference
+  "Applies the :meta and :validator options to the reference r."
+  [r options]
+  (let [m (__clorus-option options :meta)
+        v (__clorus-option options :validator)]
+    (when m (reset-meta! r m))
+    (when v (__clorus_set_validator r v))
+    r))
+
+(defn add-watch
+  "Adds a watch function to an atom, ref, agent or var: (f key reference
+  old-state new-state), called after each change. A key added again
+  replaces its function. Returns the reference."
+  [reference key f]
+  (__clorus_add_watch reference key f))
+
+(defn remove-watch
+  "Removes the watch of key from reference. Returns the reference."
+  [reference key]
+  (__clorus_remove_watch reference key))
+
+(defn set-validator!
+  "Sets the validator of an atom, ref, agent or var: a function of one
+  argument each new value must pass (returning false or throwing rejects
+  it), nil for none. The current value must pass it. Returns nil."
+  [reference f]
+  (__clorus_set_validator reference f))
+
+(defn get-validator
+  "The validator of reference, or nil."
+  [reference]
+  (__clorus_get_validator reference))
+
+;; Refs and transactions.
+
+(defn ref
+  "A ref of x: a reference changed in transactions (dosync), with ref-set,
+  alter and commute. Options: :meta, :validator, :min-history and
+  :max-history."
+  ([x] (__clorus_ref x))
+  ([x & options]
+   (let [r (__clorus-setup-reference (__clorus_ref x) options)
+         least (__clorus-option options :min-history)
+         most (__clorus-option options :max-history)]
+     (when least (__clorus_ref_history r false least))
+     (when most (__clorus_ref_history r true most))
+     r)))
+
+(defn ref-set
+  "Sets the value of ref in the running transaction. Returns val."
+  [ref val]
+  (__clorus_ref_set ref val))
+
 (defn alter
-  ([r f] (alter r f))
-  ([r f & args] (alter r (fn [v] (apply f v args)))))
+  "Sets the value of ref in the running transaction to (apply fun value
+  args). Returns the new value."
+  [ref fun & args]
+  (__clorus_alter ref fun args))
+
 (defn commute
-  ([r f] (commute r f))
-  ([r f & args] (commute r (fn [v] (apply f v args)))))
-(defn agent [state] (agent state))
+  "Sets the value of ref in the running transaction to (apply fun value
+  args), and at commit applies fun again to the value committed by then,
+  so concurrent commutes don't conflict. Returns the value here."
+  [ref fun & args]
+  (__clorus_commute ref fun args))
+
+(defn ensure
+  "The value of ref in the running transaction; no other transaction may
+  change it before this one commits."
+  [ref]
+  (__clorus_ensure ref))
+
+(defn ref-history-count
+  "How many past values ref keeps: always 0, since a Clorus transaction
+  that conflicts runs again rather than reading a past value."
+  [ref]
+  (__clorus_ref_history_count ref))
+
+(defn ref-min-history
+  "The min-history of ref, or sets it to n and returns ref."
+  ([ref] (__clorus_ref_history ref false nil))
+  ([ref n] (__clorus_ref_history ref false n)))
+
+(defn ref-max-history
+  "The max-history of ref, or sets it to n and returns ref."
+  ([ref] (__clorus_ref_history ref true nil))
+  ([ref n] (__clorus_ref_history ref true n)))
+
+(defmacro sync
+  "Runs body in a transaction, as dosync does (flags are ignored, as
+  Clojure ignores them)."
+  [flags-ignored-for-now & body]
+  `(__clorus_run_in_transaction (fn [] ~@body)))
+
+(defmacro dosync
+  "Runs exprs in a transaction: their changes to refs are made all at once
+  or not at all; when another transaction changed a ref they read, they
+  run again. Within a running transaction, it joins it."
+  [& exprs]
+  `(sync nil ~@exprs))
+
+(defmacro io!
+  "Runs body, unless in a transaction, where it throws (with the message
+  given first, if any): for code a transaction must not run again."
+  [& body]
+  (let [message (when (string? (first body)) (first body))
+        body (if message (next body) body)]
+    `(if (__clorus_in_transaction)
+       (throw (__clorus_error :illegal-state ~(or message "I/O in transaction")))
+       (do ~@body))))
+
+;; Agents.
+
+(def ^:dynamic *agent*
+  "The agent whose action is running on this thread, or nil."
+  nil)
+
+(defn agent
+  "An agent of state: a reference changed by the actions sent to it, run
+  one at a time on other threads. Options: :meta, :validator,
+  :error-handler (fn [agent error]), :error-mode (:continue or :fail;
+  :continue when there is a handler)."
+  [state & options]
+  (let [a (__clorus-setup-reference (__clorus_agent state) options)
+        handler (__clorus-option options :error-handler)
+        mode (__clorus-option options :error-mode)]
+    (when handler (__clorus_set_error_handler a handler))
+    (__clorus_set_error_mode a (or mode (if handler :continue :fail)))
+    a))
+
 (defn send
-  ([a f] (send a f))
-  ([a f & args] (send a (fn [v] (apply f v args)))))
-(defn await [& agents] (doseq [a agents] (await a)))
-(defn await-for [timeout-ms & agents]
-  (every? identity (doall (map (fn [a] (__clorus_await_for timeout-ms a)) agents))))
-(defn agent-error [a] (agent-error a))
+  "Sends the action (apply f state args) to agent a, to run on the fixed
+  pool. Returns a."
+  [a f & args]
+  (__clorus_send a f args false))
+
+(defn send-off
+  "Sends the action (apply f state args) to agent a, to run on a thread of
+  its own (for actions that block). Returns a."
+  [a f & args]
+  (__clorus_send a f args true))
+
+(defn release-pending-sends
+  "Sends now the actions the running action has sent (else sent when it
+  finishes). Returns how many; 0 outside an action."
+  []
+  (__clorus_release_pending_sends))
+
+(defn agent-error
+  "The error agent a failed with, or nil."
+  [a]
+  (__clorus_agent_error a))
+
+(defn agent-errors
+  "DEPRECATED: use agent-error. A seq of the error of agent a, or nil."
+  [a]
+  (when-let [e (agent-error a)]
+    (list e)))
+
+(defn restart-agent
+  "Restarts the failed agent a with new-state, running its queued actions
+  (dropped with :clear-actions true). Returns new-state."
+  [a new-state & options]
+  (__clorus_restart_agent a new-state (__clorus-option options :clear-actions)))
+
+(defn clear-agent-errors
+  "DEPRECATED: use restart-agent. Restarts a with its current state."
+  [a]
+  (restart-agent a (deref a)))
+
+(defn set-error-handler!
+  "Sets the function agent a calls with itself and an action's error."
+  [a handler-fn]
+  (__clorus_set_error_handler a handler-fn))
+
+(defn error-handler
+  "The error handler of agent a, or nil."
+  [a]
+  (__clorus_error_handler a))
+
+(defn set-error-mode!
+  "Sets what agent a does when an action fails: :continue with the next,
+  or :fail, keeping the error until restart-agent."
+  [a mode-keyword]
+  (__clorus_set_error_mode a mode-keyword))
+
+(defn error-mode
+  "The error mode of agent a: :continue or :fail."
+  [a]
+  (__clorus_error_mode a))
+
+(declare promise deliver)
+
+(defn __clorus-await-promises
+  "Sends each agent an action delivering a promise once the actions sent
+  before it have run; the promises."
+  [agents]
+  (when *agent*
+    (throw (__clorus_error :runtime "Can't await in agent action")))
+  (mapv (fn [a]
+          (let [p (promise)]
+            (send a (fn [state] (deliver p true) state))
+            p))
+        agents))
+
+(defn await
+  "Blocks until each agent has run the actions sent to it so far (by this
+  thread or agent). Not in an agent action."
+  [& agents]
+  (doseq [p (__clorus-await-promises agents)]
+    @p)
+  nil)
+
+(defn await1
+  "Awaits agent a, if it has actions queued. Returns a."
+  [a]
+  (when (pos? (__clorus_agent_queue_count a))
+    (await a))
+  a)
+
+(defn await-for
+  "As await, waiting at most timeout-ms in all: true if every agent got
+  there, false if the time ran out."
+  [timeout-ms & agents]
+  (let [deadline (+ (__clorus_nano_time) (* timeout-ms 1000000))]
+    (every? (fn [p]
+              (let [left (quot (- deadline (__clorus_nano_time)) 1000000)]
+                (not= ::timed-out (deref p (max left 0) ::timed-out))))
+            (__clorus-await-promises agents))))
 (defn chan
   ([] (chan))
   ([n] (chan n)))
@@ -3920,6 +4157,106 @@
   futures' threads are doing, so there is nothing to shut down."
   []
   nil)
+
+(defn __clorus-sleep
+  "(Thread/sleep ms): this thread waits ms milliseconds."
+  [ms]
+  (__clorus_sleep ms))
+
+(defn __clorus-nano-time
+  "(System/nanoTime): a nanosecond clock, for measuring elapsed time."
+  []
+  (__clorus_nano_time))
+
+(defn __clorus-current-time-millis
+  "(System/currentTimeMillis): milliseconds since the Unix epoch."
+  []
+  (__clorus_current_time_millis))
+
+(deftype HostObject [])
+
+(defn __clorus-new-object
+  "(Object.): a value with an identity of its own and nothing else, as a
+  lock for locking."
+  []
+  (HostObject.))
+
+(defmacro locking
+  "Runs body holding the monitor of x, which one thread at a time may hold
+  (the same thread again, nested)."
+  [x & body]
+  `(__clorus_locking ~x (fn [] ~@body)))
+
+(defn pmap
+  "As map, but f is applied in parallel, a few items ahead of the
+  consumer: for when f is expensive enough to outweigh the coordination."
+  ([f coll]
+   (let [n (+ 2 (__clorus_available_processors))
+         rets (map #(future (f %)) coll)
+         step (fn step [[x & xs :as vs] fs]
+                (lazy-seq
+                 (if-let [s (seq fs)]
+                   (cons (deref x) (step xs (rest s)))
+                   (map deref vs))))]
+     (step rets (drop n rets))))
+  ([f coll & colls]
+   (let [step (fn step [cs]
+                (lazy-seq
+                 (let [ss (map seq cs)]
+                   (when (every? identity ss)
+                     (cons (map first ss) (step (map rest ss)))))))]
+     (pmap #(apply f %) (step (cons coll colls))))))
+
+(defn pcalls
+  "A lazy seq of the values of the functions fns, called in parallel."
+  [& fns]
+  (pmap #(%) fns))
+
+(defmacro pvalues
+  "A lazy seq of the values of exprs, evaluated in parallel."
+  [& exprs]
+  `(pcalls ~@(map #(list `fn [] %) exprs)))
+
+(deftype SequeMark [])
+
+(defn seque
+  "A seq of the items of s, read ahead of the consumer on another thread,
+  at most n items (100 by default) ahead."
+  ([s] (seque 100 s))
+  ([n s]
+   (let [q (chan n)
+         nil-mark (SequeMark.)
+         end-mark (SequeMark.)
+         agt (agent (lazy-seq s))
+         log-error (fn [e]
+                     (if (__clorus_chan_offer q end-mark)
+                       (throw e)
+                       e))
+         fill (fn [s]
+                (when s
+                  (if (instance? SequeMark s)
+                    s
+                    (try
+                      (loop [[x & xs :as s] (seq s)]
+                        (if s
+                          (if (__clorus_chan_offer q (if (nil? x) nil-mark x))
+                            (recur xs)
+                            s)
+                          (when-not (__clorus_chan_offer q end-mark)
+                            ())))
+                      (catch Exception e
+                        (log-error e))))))
+         drain (fn drain []
+                 (lazy-seq
+                  (let [x (<!! q)]
+                    (if (identical? x end-mark)
+                      nil
+                      (do
+                        (send-off agt fill)
+                        (release-pending-sends)
+                        (cons (if (identical? x nil-mark) nil x) (drain)))))))]
+     (send-off agt fill)
+     (drain))))
 
 ;; ============================================================================
 ;; Transients

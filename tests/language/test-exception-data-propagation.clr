@@ -25,7 +25,7 @@
   (let [ex (build-ex)
         caught (try
                  (rethrow-once ex)
-                 (catch e e))]
+                 (catch Throwable e e))]
     (assert-eq "exception? true" (exception? caught) true)
     (assert-eq "outer message" (ex-message caught) "request failed")
     (assert-eq "outer data code" (get (ex-data caught) :code nil) 502)
