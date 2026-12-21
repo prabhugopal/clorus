@@ -43,6 +43,16 @@ qualified symbols.
   Text is UTF-8. Missing: `input-stream`, `output-stream`, `as-url`,
   `resource` and the `IOFactory` and `Coercions` protocols: Clorus has
   no byte streams, URLs or classpath resources yet.
+- `clojure.core.async`: core.async 1.6's channels and buffers (fixed,
+  sliding, dropping, promise), transducers on channels with `ex-handler`,
+  `go`, `go-loop`, `<!`, `>!`, `alts!`, `alt!` and their blocking forms,
+  `offer!`, `poll!`, `put!`, `take!`, `timeout`, `thread`, `onto-chan!`,
+  `to-chan!`, `into`, `reduce`, `transduce`, `pipe`, `take`, `split`,
+  `merge`, `map`, `pipeline` (and `-blocking`, `-async`), `mult`, `pub`
+  and `mix` (`stdlib/clojure/core/async.clr`, `tests/stdlib/test-core-async.clr`).
+  Go blocks are compiled state machines. Differences:
+  `<!`, `>!` and `alts!` outside a go block are a compile error, not an
+  `AssertionError` when run.
 - `clojure.test`: all its public vars (`deftest`, `is`, `are`, `testing`,
   fixtures, `run-tests` and the rest, with the `report` and `assert-expr`
   multimethods to extend), with Clojure's report maps and summary

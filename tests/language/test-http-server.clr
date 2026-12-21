@@ -66,5 +66,30 @@
     (tcp-close client3)
     (assert-eq "GET /nope status" (str/index-of resp3 "HTTP/1.1 404 Not Found") 0)
 
+    ;; Requests are served concurrently: five requests to a handler that
+    ;; takes 300ms each finish together, not one after another.
+    (def slow (http/start-server 18082 (fn [_] (Thread/sleep 300) {:status 200 :body "é"})))
+    (def started (System/currentTimeMillis))
+    (def responses
+      (doall
+       (map deref
+            (doall
+             (for [_ (range 5)]
+               (future
+                 (let [c (tcp-connect "127.0.0.1" 18082)]
+                   (tcp-write c "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                   (let [resp (loop [buf ""]
+                                (let [chunk (tcp-read c 4096)]
+                                  (if (or (nil? chunk) (= chunk ""))
+                                    buf
+                                    (recur (str buf chunk)))))]
+                     (tcp-close c)
+                     resp))))))))
+    (def elapsed (- (System/currentTimeMillis) started))
+    (assert-eq "all five served" (count (filter #(str/starts-with? % "HTTP/1.1 200 OK") responses)) 5)
+    (assert-eq "Content-Length counts UTF-8 bytes" (boolean (str/index-of (first responses) "Content-Length: 2")) true)
+    (assert-eq "served concurrently" (< elapsed 1200) true)
+    (http/stop-server slow)
+
     (http/stop-server listener)
     (println "HTTP server end-to-end test passed!")))

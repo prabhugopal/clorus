@@ -1,11 +1,11 @@
 ;; More pending selects than scheduler workers. Every selection has a losing
 ;; registration which must be removed, and resumes compiled capture access.
-(ns tests.language.test-go-parking-alts-stress)
+(ns tests.language.test-go-parking-alts-stress (:require [clojure.core.async :refer [chan go <!! >!! alts! close!]]))
 
 (defn -main [& _args]
   (let [task-count 1024
-        input (chan 0)
-        unused (chan 0)
+        input (chan)
+        unused (chan)
         tasks (loop [index 0 tasks []]
                 (if (< index task-count)
                   (recur (+ index 1)

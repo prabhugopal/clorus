@@ -1,19 +1,28 @@
-;; A close must wake a parked go take and deliver nil to its result channel.
+;; Closing a channel, as core.async: a parked go take is woken with nil; a
+;; put to a channel already closed is false; a put parked when the channel
+;; closes is still delivered to a take, and then completes with true.
 
-(ns tests.language.test-go-parking-close)
+(ns tests.language.test-go-parking-close (:require [clojure.core.async :refer [chan go <! >! <!! close!]]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
 
 (defn -main [& _args]
-  (do
-    (let [ch (chan 0)
-          task (go (<! ch))]
-      (close! ch)
-      (if (not (= (<!! task) nil))
-        (throw "closed go take did not return nil")
-        true))
-    (let [ch (chan 0)
-          task (go (>! ch :value))]
-      (close! ch)
-      (if (not (= (<!! task) false))
-        (throw "closed go put did not return false")
-        true))
-    (println "go parking close test passed")))
+  (let [ch (chan)
+        task (go (<! ch))]
+    (close! ch)
+    (assert-eq "closed go take" (<!! task) nil))
+  (let [ch (chan)]
+    (close! ch)
+    (assert-eq "go put to a closed channel" (<!! (go (>! ch :value))) false))
+  (let [ch (chan)
+        parked (promise)
+        task (go (deliver parked true) (>! ch :value))]
+    @parked
+    (Thread/sleep 50)
+    (close! ch)
+    (assert-eq "put parked at close is taken" (<!! ch) :value)
+    (assert-eq "then completes" (<!! task) true)
+    (assert-eq "then the channel is drained" (<!! ch) nil))
+  (println "go parking close test passed"))

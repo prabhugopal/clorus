@@ -12,7 +12,7 @@
 ;; Example 1: Basic Go Blocks with Return Channels
 ;; Go blocks return a channel containing the result
 
-(def task (go (+ 100 200)))
+(require '[clojure.core.async :as a :refer [chan go <!! >!! alts!!]]) (def task (go (+ 100 200)))
 (def result (<!! task))
 ;; result = 300
 
@@ -83,13 +83,12 @@
 (def job2 (go (* base base base)))   ;; 125
 (def job3 (go (+ base (* base 10)))) ;; 55
 
-;; Use alts!! to collect results as they complete
-(def final1 (alts!! [job1 job2 job3]))
-(def final2 (alts!! [job1 job2 job3]))
-(def final3 (alts!! [job1 job2 job3]))
+;; A go block's channel closes after its result, so collect the results
+;; as they complete by merging the three channels
+(def finals (<!! (a/into [] (a/merge [job1 job2 job3]))))
 
 ;; Sum: 25 + 125 + 55 = 205
-(+ (+ (nth final1 0) (nth final2 0)) (nth final3 0))
+(reduce + finals)
 
 ;; ============================================================================
 ;; This demonstrates a fully functional CSP implementation in Clorus!

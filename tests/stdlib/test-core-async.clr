@@ -1,0 +1,133 @@
+;; clojure.core.async, as core.async 1.6 has it: channels and their
+;; buffers and transducers, go blocks, alts and alt, timeouts, threads and
+;; callbacks, and the functions over channels (into, reduce, merge, pipe,
+;; map, split, pipeline, mult, pub). Every expected value is core.async's;
+;; the file runs unchanged on Clojure with core.async.
+(ns tests.stdlib.test-core-async
+  (:require [clojure.core.async :as a
+             :refer [chan go go-loop <! >! <!! >!! alts! alts!! alt! alt!! close!
+                     timeout thread put! take! offer! poll! promise-chan]]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defmacro throws-kind [label expr class]
+  `(assert-eq ~label (try ~expr :no-throw (catch ~class _# :thrown)) :thrown))
+
+(defn -main [& _]
+  ;; Channels and buffers.
+  (assert-eq "unbuffered go" (let [c (chan)] (go (>! c 1)) (<!! c)) 1)
+  (assert-eq "buffered" (let [c (chan 2)] (>!! c 1) (>!! c 2) [(<!! c) (<!! c)]) [1 2])
+  (assert-eq "closed take" (let [c (chan)] (close! c) (<!! c)) nil)
+  (assert-eq "put on closed" (let [c (chan)] (close! c) (>!! c 1)) false)
+  (throws-kind "put nil" (>!! (chan 1) nil) IllegalArgumentException)
+  (throws-kind "chan 0" (chan 0) AssertionError)
+  (throws-kind "chan negative" (chan -1) AssertionError)
+  (assert-eq "close keeps buffered and waiting puts"
+             (let [c (chan 1)
+                   _ (>!! c 1)
+                   p (go (>! c 2))]
+               (Thread/sleep 50)
+               (close! c)
+               [(<!! c) (<!! c) (<!! c) (<!! p)])
+             [1 2 nil true])
+  (assert-eq "offer! poll!" (let [c (chan 1)] [(offer! c 1) (offer! c 2) (poll! c) (poll! c)]) [true nil 1 nil])
+  (assert-eq "offer! closed" (let [c (chan 1)] (close! c) (offer! c 1)) false)
+  (assert-eq "offer! unbuffered" (offer! (chan) 1) nil)
+  (assert-eq "poll! closed" (let [c (chan 1)] (close! c) (poll! c)) nil)
+  (assert-eq "sliding" (let [c (chan (a/sliding-buffer 2))] (>!! c 1) (>!! c 2) (>!! c 3) [(<!! c) (<!! c)]) [2 3])
+  (assert-eq "dropping" (let [c (chan (a/dropping-buffer 2))] (>!! c 1) (>!! c 2) (>!! c 3) [(<!! c) (<!! c)]) [1 2])
+  (assert-eq "unblocking-buffer?" (mapv a/unblocking-buffer? [(a/buffer 1) (a/sliding-buffer 1) (a/dropping-buffer 1)])
+             [false true true])
+  (assert-eq "promise-chan" (let [p (promise-chan)] (>!! p 1) (>!! p 2) [(<!! p) (<!! p)]) [1 1])
+  (assert-eq "promise-chan closed" (let [p (promise-chan)] (>!! p 1) (close! p) [(<!! p) (<!! p)]) [1 1])
+  ;; Transducers on channels.
+  (assert-eq "xform map" (let [c (chan 3 (map inc))] (>!! c 1) (>!! c 2) [(<!! c) (<!! c)]) [2 3])
+  (assert-eq "xform filter" (let [c (chan 10 (filter odd?))] (>!! c 1) (>!! c 2) (>!! c 3) (close! c) [(<!! c) (<!! c) (<!! c)])
+             [1 3 nil])
+  (assert-eq "xform partition-all flushes on close"
+             (let [c (chan 10 (partition-all 2))] (>!! c 1) (>!! c 2) (>!! c 3) (close! c) [(<!! c) (<!! c) (<!! c)])
+             [[1 2] [3] nil])
+  (assert-eq "xform take closes" (let [c (chan 10 (take 2))] [(>!! c 1) (>!! c 2) (>!! c 3) (<!! c) (<!! c) (<!! c)])
+             [true true false 1 2 nil])
+  (assert-eq "xform mapcat" (let [c (chan 1 (mapcat (fn [x] [x x x])))] (>!! c 1) [(<!! c) (<!! c) (<!! c)]) [1 1 1])
+  (assert-eq "xform ex-handler" (let [c (chan 10 (map (fn [x] (/ 1 x))) (fn [_] :oops))] (>!! c 0) (>!! c 2) [(<!! c) (<!! c)])
+             [:oops 1/2])
+  (throws-kind "xform without buffer" (chan nil (map inc)) AssertionError)
+  (assert-eq "xform go puts" (let [c (chan 1 (map inc))] (dotimes [i 5] (go (>! c i))) (sort [(<!! c) (<!! c) (<!! c) (<!! c) (<!! c)]))
+             [1 2 3 4 5])
+  ;; Go blocks.
+  (assert-eq "go returns chan" (<!! (go (+ 1 2))) 3)
+  (assert-eq "go nil result" (<!! (go nil)) nil)
+  (assert-eq "go-loop" (let [c (chan)] (go-loop [i 0] (when (< i 3) (>! c i) (recur (inc i)))) [(<!! c) (<!! c) (<!! c)])
+             [0 1 2])
+  (assert-eq "many gos" (let [c (chan 100)] (dotimes [i 1000] (go (>! c i))) (reduce + (repeatedly 1000 (fn [] (<!! c)))))
+             499500)
+  ;; alts and alt.
+  (assert-eq "alts!! ready" (let [c1 (chan 1) c2 (chan 1)] (>!! c2 :b) (let [[v p] (alts!! [c1 c2])] [v (= p c2)])) [:b true])
+  (assert-eq "alts!! default" (alts!! [(chan)] :default :none) [:none :default])
+  (assert-eq "alts!! default not taken" (let [c (chan 1)] (>!! c 1) (first (alts!! [c] :default :d))) 1)
+  (assert-eq "alts!! put" (let [c (chan 1)] (let [[v _] (alts!! [[c 5]])] [v (<!! c)])) [true 5])
+  (assert-eq "alts!! priority" (let [x (chan 1) y (chan 1)] (>!! x :x) (>!! y :y) (first (alts!! [y x] :priority true))) :y)
+  (assert-eq "alts!! closed" (let [c (chan)] (close! c) (let [[v p] (alts!! [c])] [v (= p c)])) [nil true])
+  (assert-eq "alts!! waits" (let [c (chan)] (go (<! (timeout 20)) (>! c 4)) (first (alts!! [c (timeout 2000)]))) 4)
+  (assert-eq "alts! in go" (<!! (go (let [c (chan 1)] (>! c 7) (first (alts! [c]))))) 7)
+  (assert-eq "alts! default in go" (<!! (go (alts! [(chan)] :default 9))) [9 :default])
+  (assert-eq "alt!! bind" (let [c (chan 1)] (>!! c 3) (alt!! c ([v] (* v 10)) (timeout 1000) :timed-out)) 30)
+  (assert-eq "alt!! port" (let [c (chan 1)] (>!! c 3) (alt!! [c] ([v p] [v (= p c)]))) [3 true])
+  (assert-eq "alt!! default" (alt!! (chan) :got :default :nothing) :nothing)
+  (assert-eq "alt!! put" (let [c (chan 1)] [(alt!! [[c 8]] :put) (<!! c)]) [:put 8])
+  (assert-eq "alt! in go" (<!! (go (let [c (chan 1)] (>! c 1) (alt! c ([v] (inc v)))))) 2)
+  ;; Timeouts, threads and callbacks.
+  (assert-eq "timeout" (let [s (System/currentTimeMillis)] (<!! (timeout 50)) (>= (- (System/currentTimeMillis) s) 45)) true)
+  (assert-eq "timeout value" (<!! (timeout 10)) nil)
+  (assert-eq "timeout not closed early" (poll! (timeout 1000)) nil)
+  (assert-eq "thread" (<!! (thread (* 6 7))) 42)
+  (assert-eq "put! take!" (let [c (chan 1) p (promise)] (put! c 3) (take! c (fn [v] (deliver p v))) (deref p 1000 :timeout)) 3)
+  (assert-eq "put! closed" (let [c (chan 1)] (close! c) (put! c 1)) false)
+  (assert-eq "put! open" (put! (chan 1) 1) true)
+  (assert-eq "take! returns" (take! (chan 1) identity) nil)
+  ;; Functions over channels.
+  (assert-eq "to-chan! into" (<!! (a/into [] (a/to-chan! [1 2 3]))) [1 2 3])
+  (assert-eq "to-chan! empty" (<!! (a/into [] (a/to-chan! []))) [])
+  (assert-eq "into set" (<!! (a/into #{} (a/to-chan! [1 2 2]))) #{1 2})
+  (assert-eq "onto-chan!" (let [c (chan 5)] (<!! (a/onto-chan! c [1 2])) [(<!! c) (<!! c) (<!! c)]) [1 2 nil])
+  (assert-eq "onto-chan! no close" (let [c (chan 5)] (<!! (a/onto-chan! c [1] false)) [(<!! c) (poll! c)]) [1 nil])
+  (assert-eq "reduce" (<!! (a/reduce + 0 (a/to-chan! [1 2 3]))) 6)
+  (assert-eq "transduce" (<!! (a/transduce (map inc) + 0 (a/to-chan! [1 2 3]))) 9)
+  (assert-eq "merge" (set (<!! (a/into [] (a/merge [(a/to-chan! [1 2]) (a/to-chan! [3])])))) #{1 2 3})
+  (assert-eq "pipe" (let [to (chan 5)] (a/pipe (a/to-chan! [1 2]) to) [(<!! to) (<!! to) (<!! to)]) [1 2 nil])
+  (assert-eq "map" (<!! (a/into [] (a/map + [(a/to-chan! [1 2]) (a/to-chan! [10 20])]))) [11 22])
+  (assert-eq "take" (<!! (a/into [] (a/take 2 (a/to-chan! [1 2 3])))) [1 2])
+  (assert-eq "split" (let [[e o] (a/split even? (a/to-chan! [1 2 3 4]) 10 10)] [(<!! (a/into [] e)) (<!! (a/into [] o))])
+             [[2 4] [1 3]])
+  (assert-eq "pipeline" (let [out (chan 10)] (a/pipeline 2 out (map inc) (a/to-chan! [1 2 3])) (<!! (a/into [] out))) [2 3 4])
+  (assert-eq "pipeline mapcat" (let [out (chan 10)] (a/pipeline 3 out (mapcat (fn [x] [x x])) (a/to-chan! [1 2])) (<!! (a/into [] out)))
+             [1 1 2 2])
+  (assert-eq "pipeline-async" (let [out (chan 10)]
+                                (a/pipeline-async 2 out (fn [v res] (go (>! res (* v 10)) (close! res))) (a/to-chan! [1 2 3]))
+                                (<!! (a/into [] out)))
+             [10 20 30])
+  (assert-eq "mult tap" (let [src (chan) m (a/mult src) t1 (chan 1) t2 (chan 1)] (a/tap m t1) (a/tap m t2) (>!! src 5) [(<!! t1) (<!! t2)])
+             [5 5])
+  (assert-eq "mult closes taps" (let [src (chan) m (a/mult src) t (chan 1)] (a/tap m t) (close! src) (<!! t)) nil)
+  (assert-eq "pub sub" (let [src (chan) p (a/pub src :t) s (chan 1)] (a/sub p :x s) (>!! src {:t :x :v 1}) (<!! s)) {:t :x :v 1})
+  (assert-eq "pub topics" (let [src (chan) p (a/pub src :t) x (chan 5) y (chan 5)]
+                            (a/sub p :x x) (a/sub p :y y)
+                            (>!! src {:t :x}) (>!! src {:t :y}) (>!! src {:t :x})
+                            [(<!! x) (<!! y) (<!! x)])
+             [{:t :x} {:t :y} {:t :x}])
+  ;; Mix.
+  (assert-eq "mix" (let [out (chan 10) m (a/mix out) x (chan) y (chan)] (a/admix m x) (a/admix m y) (>!! x 1) (>!! y 2) (sort [(<!! out) (<!! out)]))
+             [1 2])
+  (assert-eq "mix mute" (let [out (chan 10) m (a/mix out) x (chan) y (chan)]
+                          (a/admix m x) (a/admix m y) (a/toggle m {x {:mute true}}) (>!! x 1) (>!! y 2)
+                          [(<!! out) (poll! out)])
+             [2 nil])
+  (assert-eq "mix solo" (let [out (chan 10) m (a/mix out) x (chan 1) y (chan 1)]
+                          (a/toggle m {x {:solo true} y {}}) (>!! y 2) (>!! x 1)
+                          [(<!! out) (do (<!! (timeout 50)) (poll! out))])
+             [1 nil])
+  (throws-kind "mix bad mode" (a/solo-mode (a/mix (chan)) :bogus) AssertionError)
+  (println "PASS core.async"))

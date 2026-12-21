@@ -77,10 +77,20 @@ const HOST_PACKAGES: &[&str] = &["java.", "javax.", "clojure.lang."];
 /// namespace. None for a symbol that is not a class name (no dot, or a
 /// namespace-qualified var).
 pub fn class_name(symbol: &str) -> Option<String> {
+    if let Some(class) = host_class_name(symbol) {
+        return Some(class);
+    }
+    is_dotted_class(symbol).then(|| symbol.to_string())
+}
+
+/// The run-time name of a host class `symbol` names: one the class table
+/// has, or one in a host package (see `class_name`). None for a record's
+/// or type's name, or a symbol that is not a class name.
+pub fn host_class_name(symbol: &str) -> Option<String> {
     if let Some(class) = crate::classes::imported(symbol) {
         return Some(class.name.to_string());
     }
-    if symbol.contains('/') || !symbol.contains('.') || symbol.starts_with('.') || symbol.ends_with('.') {
+    if !is_dotted_class(symbol) {
         return None;
     }
     // A class the class table has is its simple name, however it is
@@ -92,7 +102,12 @@ pub fn class_name(symbol: &str) -> Option<String> {
     if HOST_PACKAGES.iter().any(|package| symbol.starts_with(package)) {
         return symbol.rsplit_once('.').map(|(_, simple)| simple.to_string());
     }
-    Some(symbol.to_string())
+    None
+}
+
+/// Whether `symbol` has a class name's shape: dotted, not qualified.
+fn is_dotted_class(symbol: &str) -> bool {
+    !symbol.contains('/') && symbol.contains('.') && !symbol.starts_with('.') && !symbol.ends_with('.')
 }
 
 /// The value of a static field of a `java.lang` class that Clojure code

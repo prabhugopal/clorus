@@ -8,9 +8,10 @@
 //!   free is a compiler or runtime bug, never something to tolerate);
 //! - `CLORUS_DEBUG_RELEASE=1` logs every release and keeps first-free
 //!   records; `CLORUS_DEBUG_RELEASE_BT=1` adds backtraces;
-//! - `CLORUS_DEBUG_ALLOC_BT=1` records an allocation backtrace per value;
+//! - `CLORUS_DEBUG_ALLOC_BT=1` records an allocation backtrace per value,
+//!   and prints it for the values traced;
 //! - `CLORUS_DEBUG_PTR=0x...` and/or `CLORUS_DEBUG_TAG=Vector` trace the
-//!   retains and releases of matching values;
+//!   allocations, retains and releases of matching values;
 //! - `CLORUS_SAFE_VALUE=1` never frees, to keep a crashing program alive
 //!   while investigating.
 //!
@@ -163,6 +164,11 @@ mod hooks {
         tracker.freed.remove(&(val as usize));
         if settings().alloc_backtraces {
             tracker.allocated.insert(val as usize, record(tag, true));
+        }
+        drop(tracker);
+        trace("alloc", val);
+        if settings().alloc_backtraces && traced(val) {
+            eprintln!("[clorus] allocated at:\n{}", Backtrace::force_capture());
         }
     }
 

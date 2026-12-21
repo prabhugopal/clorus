@@ -1,7 +1,7 @@
 ;; Three parking states must preserve values used by both the next operation
 ;; and the final expression.
 
-(ns tests.language.test-go-parking-chain)
+(ns tests.language.test-go-parking-chain (:require [clojure.core.async :refer [chan go <! >! <!! >!!]]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -9,9 +9,9 @@
     (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
 
 (defn -main [& _args]
-  (let [input (chan 0)
-        output (chan 0)
-        gate (chan 0)
+  (let [input (chan)
+        output (chan)
+        gate (chan)
         offset 8
         task (go
                (<! input)

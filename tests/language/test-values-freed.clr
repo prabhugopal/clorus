@@ -3,7 +3,8 @@
 ;; of live values exists in debug-rc builds; elsewhere this test passes
 ;; without measuring.
 (ns tests.language.test-values-freed
-  (:require [clojure.java.io]))
+  (:require [clojure.java.io]
+            [clojure.core.async :as a]))
 
 (defn f [x] (inc x))
 (defn g2 [a b] b)
@@ -70,7 +71,18 @@
    ["destructure" (fn [] (let [[x & more] [1 2 3] {:keys [k]} {:k 1}] [x more k]))]
    ["quoted data" (fn [] ['(1 2) '[a b] '{a 1}])]
    ["syntax-quote splice" (fn [] `(1 ~@[2 3]))]
-   ["pr-str" (fn [] (pr-str [1 2]))]])
+   ["pr-str" (fn [] (pr-str [1 2]))]
+   ["channel put take close" (fn [] (let [c (a/chan 2)] (a/>!! c [1]) (a/>!! c [2]) (a/close! c) [(a/<!! c) (a/<!! c) (a/<!! c)]))]
+   ["sliding channel drops" (fn [] (let [c (a/chan (a/sliding-buffer 1))] (a/>!! c [1]) (a/>!! c [2]) (a/<!! c)))]
+   ["dropping channel drops" (fn [] (let [c (a/chan (a/dropping-buffer 1))] (a/>!! c [1]) (a/>!! c [2]) (a/<!! c)))]
+   ["promise channel" (fn [] (let [c (a/promise-chan)] (a/>!! c [1]) [(a/<!! c) (a/<!! c)]))]
+   ["channel transducer" (fn [] (let [c (a/chan 4 (comp (map vector) (partition-all 2)))] (a/>!! c 1) (a/>!! c 2) (a/>!! c 3) (a/close! c) [(a/<!! c) (a/<!! c)]))]
+   ["channel transducer take" (fn [] (let [c (a/chan 4 (take 1))] (a/>!! c [1]) (a/>!! c [2]) (a/<!! c)))]
+   ["closed with values left" (fn [] (let [c (a/chan 2)] (a/>!! c [1]) (a/close! c)))]
+   ["offer poll" (fn [] (let [c (a/chan 1)] (a/offer! c [1]) (a/offer! c [2]) (a/poll! c)))]
+   ["alts!! now" (fn [] (let [x (a/chan 1) y (a/chan 1)] (a/>!! y [2]) (a/alts!! [x y] :priority true)))]
+   ["alts!! default" (fn [] (a/alts!! [(a/chan)] :default [0]))]
+   ["go block" (fn [] (a/<!! (a/go [(inc 1)])))]])
 
 (defn assert-eq [label actual expected]
   (when-not (= actual expected)

@@ -16,20 +16,20 @@
     #[test]
     fn test_go_graph_nested_control_flow_verifies() {
         for body in [
-            "(let [x 1 y (<! ch) z (<! ch)] (+ x y z))",
-            "(if (<! ch) (let [x (<! ch)] (+ x 1)) 9)",
-            "(+ 1 (<! ch))",
-            "(let [x 1] [(let [x 2] (<! ch) x) x])",
-            "(loop [i 0 sum 0] (if (< i 5) (recur (+ i 1) (+ sum (<! ch))) sum))",
-            "(loop [[x y] [1 2]] (if (<! ch) (recur [y x]) x))",
-            "(let [[value source] (alts! [ch])] value)",
-            "[{:value (<! ch)} (<! ch)]",
-            "(:value (<! ch))",
-            "((fn [x] (+ x 1)) (<! ch))",
-            "(let [x 1] (set! x (<! ch)) x)",
-            "(let [nested (go (<! ch))] (<! nested))",
+            "(let [x 1 y (__clorus-park-take ch) z (__clorus-park-take ch)] (+ x y z))",
+            "(if (__clorus-park-take ch) (let [x (__clorus-park-take ch)] (+ x 1)) 9)",
+            "(+ 1 (__clorus-park-take ch))",
+            "(let [x 1] [(let [x 2] (__clorus-park-take ch) x) x])",
+            "(loop [i 0 sum 0] (if (< i 5) (recur (+ i 1) (+ sum (__clorus-park-take ch))) sum))",
+            "(loop [[x y] [1 2]] (if (__clorus-park-take ch) (recur [y x]) x))",
+            "(let [[value source] (__clorus-park-alts [ch])] value)",
+            "[{:value (__clorus-park-take ch)} (__clorus-park-take ch)]",
+            "(:value (__clorus-park-take ch))",
+            "((fn [x] (+ x 1)) (__clorus-park-take ch))",
+            "(let [x 1] (set! x (__clorus-park-take ch)) x)",
+            "(let [nested (__clorus-go (__clorus-park-take ch))] (__clorus-park-take nested))",
         ] {
-            let source = format!("(let [ch (chan 0)] (go {body}))");
+            let source = format!("(let [ch (__clorus_chan_new nil :fixed nil nil)] (__clorus-go {body}))");
             let context = Context::create();
             let mut codegen = CodeGen::new(&context, "go_graph");
             // The code generator takes expanded forms, with destructuring
@@ -46,15 +46,15 @@
     #[test]
     fn test_go_graph_rejects_cleanup_crossing_and_invalid_recur() {
         for (body, expected) in [
-            ("(try (<! ch) (finally nil))", "not implemented yet"),
-            ("(binding [*x* 1] (<! ch))", "not implemented yet"),
+            ("(try (__clorus-park-take ch) (finally nil))", "not implemented yet"),
+            ("(binding [*x* 1] (__clorus-park-take ch))", "not implemented yet"),
             // A function body is not the go block's own code, as in
-            // core.async: this is what (dosync (<! ch)) expands to.
-            ("((fn [] (<! ch)))", "only valid as a parking operation inside a go block"),
+            // core.async: this is what (dosync (__clorus-park-take ch)) expands to.
+            ("((fn [] (__clorus-park-take ch)))", "only valid as a parking operation inside a go block"),
             ("(loop [x 1] (+ (recur x) 1))", "tail position"),
             ("(recur 1)", "enclosing loop"),
         ] {
-            let source = format!("(let [ch (chan 0)] (go {body}))");
+            let source = format!("(let [ch (__clorus_chan_new nil :fixed nil nil)] (__clorus-go {body}))");
             let context = Context::create();
             let mut codegen = CodeGen::new(&context, "go_graph_invalid");
             let expressions = parse(&source).unwrap();
@@ -66,10 +66,10 @@
     #[test]
     fn test_parking_select_uses_continuations_for_supported_shapes() {
         for source in [
-            "(let [a (chan 0) b (chan 0)] (go (alts! [a b])))",
-            "(let [a (chan 0) b (chan 0)] (go (let [choice (alts! [a [b 3]])] (nth choice 0))))",
-            "(let [a (chan 0) b (chan 0)] (go (<! a) (alts! [a b]) (>! b 4) 5))",
-            "(let [a (chan 0) b (chan 0)] (go (if false (alts! [a b]) (<! b))))",
+            "(let [a (__clorus_chan_new nil :fixed nil nil) b (__clorus_chan_new nil :fixed nil nil)] (__clorus-go (__clorus-park-alts [a b])))",
+            "(let [a (__clorus_chan_new nil :fixed nil nil) b (__clorus_chan_new nil :fixed nil nil)] (__clorus-go (let [choice (__clorus-park-alts [a [b 3]])] (nth choice 0))))",
+            "(let [a (__clorus_chan_new nil :fixed nil nil) b (__clorus_chan_new nil :fixed nil nil)] (__clorus-go (__clorus-park-take a) (__clorus-park-alts [a b]) (__clorus-park-put b 4) 5))",
+            "(let [a (__clorus_chan_new nil :fixed nil nil) b (__clorus_chan_new nil :fixed nil nil)] (__clorus-go (if false (__clorus-park-alts [a b]) (__clorus-park-take b))))",
         ] {
             let context = Context::create();
             let mut codegen = CodeGen::new(&context, "parking_select");
@@ -87,9 +87,9 @@
     #[test]
     fn test_parking_select_rejects_unsupported_options_and_outside_go() {
         for (source, error) in [
-            ("(go (alts! [] :priority true))", "alts! requires 1 argument"),
-            ("(go (alts!))", "alts! requires 1 argument"),
-            ("(alts! [])", "alts!"),
+            ("(__clorus-go (__clorus-park-alts [] :priority true))", "alts! requires 1 argument"),
+            ("(__clorus-go (__clorus-park-alts))", "alts! requires 1 argument"),
+            ("(__clorus-park-alts [])", "alts!"),
         ] {
             let context = Context::create();
             let mut codegen = CodeGen::new(&context, "invalid_select");

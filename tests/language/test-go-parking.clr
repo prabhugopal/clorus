@@ -1,7 +1,7 @@
 ;; Direct parking operations complete a go result through a continuation,
 ;; rather than occupying a worker in a blocking <!! or >!! call.
 
-(ns tests.language.test-go-parking)
+(ns tests.language.test-go-parking (:require [clojure.core.async :refer [chan go <! >! <!! >!! close!]]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -20,7 +20,7 @@
     (assert-eq "parked put value" (<!! ch) 55)
     (assert-eq "parked put completion" (<!! task) true))
 
-  (let [ch (chan 0)
+  (let [ch (chan)
         offset 8
         task (go
                (<! ch)
@@ -31,7 +31,7 @@
   ;; The normal core.async shape binds a parked take in a nested let.  Both
   ;; the resumed value and the enclosing lexical capture must be valid after
   ;; the original go frame has been discarded.
-  (let [ch (chan 0)
+  (let [ch (chan)
         offset 7
         task (go
                (let [value (<! ch)]
@@ -39,8 +39,8 @@
     (>!! ch 5)
     (assert-eq "nested let parked take" (<!! task) 12))
 
-  (let [input (chan 0)
-        output (chan 0)
+  (let [input (chan)
+        output (chan)
         offset 7
         task (go
                (let [value (<! input)]
@@ -51,20 +51,20 @@
     (assert-eq "nested let chained result" (<!! task) 6))
 
   ;; Both truthy and false branches must select the intended channel.
-  (let [selected (chan 0)
-        unselected (chan 0)
+  (let [selected (chan)
+        unselected (chan)
         task (go (if true (<! selected) (<! unselected)))]
     (>!! selected 71)
     (assert-eq "if parked branch" (<!! task) 71))
 
-  (let [left (chan 0)
-        right (chan 0)
+  (let [left (chan)
+        right (chan)
         task (go (if false (<! left) (<! right)))]
     (>!! right 72)
     (assert-eq "if else parked branch" (<!! task) 72))
 
-  (let [input (chan 0)
-        output (chan 0)
+  (let [input (chan)
+        output (chan)
         task (go
                (<! input)
                (>! output 12)
@@ -75,9 +75,9 @@
 
   ;; Keep the three-state chain and close in the same process as the other
   ;; cases. The producer can reach gate before its parked take registers.
-  (let [input (chan 0)
-        output (chan 0)
-        gate (chan 0)
+  (let [input (chan)
+        output (chan)
+        gate (chan)
         offset 8
         task (go (<! input) (>! output (+ offset 4)) (<! gate) (+ offset 1))]
     (>!! input :ready)
@@ -85,7 +85,7 @@
     (>!! gate :continue)
     (assert-eq "combined chain result" (<!! task) 9))
 
-  (let [ch (chan 0)
+  (let [ch (chan)
         task (go (<! ch))]
     (close! ch)
     (assert-eq "combined closed take" (<!! task) nil))

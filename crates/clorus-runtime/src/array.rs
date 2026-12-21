@@ -463,6 +463,11 @@ pub(crate) fn char_array(chars: Vec<char>) -> *mut Value {
     new_value(Array::with(Elements::Char(chars.into()), None))
 }
 
+/// A byte array of `bytes`, as Java's (signed) bytes.
+pub(crate) fn byte_array(bytes: &[u8]) -> *mut Value {
+    new_value(Array::with(Elements::Byte(bytes.iter().map(|b| *b as i8).collect()), None))
+}
+
 /// An array of `values` (owned), of objects of `element_class`.
 pub(crate) fn object_array(values: Vec<*mut Value>, element_class: &str) -> *mut Value {
     new_value(Array::with(Elements::Object(values.into()), Some(element_class.to_string())))

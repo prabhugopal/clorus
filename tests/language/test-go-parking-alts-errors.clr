@@ -1,4 +1,4 @@
-(ns tests.language.test-go-parking-alts-errors)
+(ns tests.language.test-go-parking-alts-errors (:require [clojure.core.async :refer [chan go <! >! <!! >!! alts! close!]]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -22,7 +22,7 @@
       (close! effects)
       (assert-eq "ordinary suffix did not execute" (<!! effects) nil))
 
-    (let [gate (chan 0)
+    (let [gate (chan)
           effects (chan 1)
           task (go (<! gate) (alts! []) (>! effects :ran) 42)]
       (>!! gate :start)

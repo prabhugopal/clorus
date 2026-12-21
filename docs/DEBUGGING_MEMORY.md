@@ -33,9 +33,9 @@ Programs compiled by `target/debug-rc/release/clorus` (both engines) then:
 |---|---|
 | `CLORUS_DEBUG_RELEASE=1` | Log every release |
 | `CLORUS_DEBUG_RELEASE_BT=1` | Record a backtrace for each free (shown on a double free) |
-| `CLORUS_DEBUG_ALLOC_BT=1` | Record an allocation backtrace for each value |
+| `CLORUS_DEBUG_ALLOC_BT=1` | Record an allocation backtrace for each value, and print it for traced values (slow: use with `CLORUS_DEBUG_PTR`) |
 | `CLORUS_DEBUG_PTR=0x…` | Trace retains, releases and the free of one pointer |
-| `CLORUS_DEBUG_TAG=Vector` | Trace values of one kind (`Long`, `Vector`, `HashMap`, …) |
+| `CLORUS_DEBUG_TAG=Vector` | Trace the allocations, retains and releases of values of one kind (`Long`, `Vector`, `HashMap`, …): a value allocated and never deallocated is a leak |
 | `CLORUS_SAFE_VALUE=1` | Never free: keeps a crashing program alive while you investigate |
 
 Run the whole suite this way:

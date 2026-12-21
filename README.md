@@ -87,6 +87,7 @@ Clorus targets close to full Clojure parity — s-expressions, immutable persist
   (hello [this] (str "Hi, " (:name this))))
 (hello (->Person "Ada"))          ; => "Hi, Ada"
 
+(require '[clojure.core.async :refer [go <!!]])
 (def task (go (+ 100 200)))
 (<!! task)                        ; => 300
 ```
@@ -116,7 +117,7 @@ This is a generated, AST-driven bridge (not a hand-maintained per-type list), wh
 This is an honest list, not a comprehensive changelog — see [`docs/PRODUCTION_PLAN.md`](docs/PRODUCTION_PLAN.md) and [`docs/generated/PARITY_STATUS.md`](docs/generated/PARITY_STATUS.md) for the canonical, continuously-updated status.
 
 - **No BigDecimal.** Numbers are Clojure's longs, doubles, BigInts (`1N`) and ratios (`22/7`), with Clojure's arithmetic; `1.5M` literals and `bigdec` are not implemented.
-- **Concurrency is real but not `core.async`-grade yet.** Atoms, refs/STM, agents, channels, `go`, and `alts!!` all work, and STM (`dosync`/`alter`/`commute`) conflict detection under real concurrent contention was verified with a multi-threaded stress test. `go` blocks still run on a fixed-size worker pool (sized to CPU count) rather than as lightweight suspended state machines — a program with more concurrently-blocked `go` blocks than CPU cores can exhaust the pool — and the STM retry loop has no backoff yet, so heavy contention means a CPU-spin rather than a crash.
+- **Concurrency follows Clojure.** Atoms, refs/STM, agents, futures and promises are in `clojure.core`; channels and go blocks are `clojure.core.async`, with core.async's API (buffers, transducers on channels, `alts!`/`alt!`, `timeout`, `pipeline`, `mult`/`pub`). A go block compiles to a native state machine that parks at `<!`, `>!` and `alts!` without holding a thread. The STM retry loop has no backoff yet, so heavy contention spins the CPU.
 - **Rust interop doesn't yet cover generics, trait objects, closures/fn-pointers, by-value structs, or standard collections** (`Vec`, `HashMap`) across the FFI boundary — only the shapes listed above are auto-bridged.
 - **The REPL recompiles its entire session history on every evaluated form** (O(n²)) — sessions on nontrivial projects slow down, and can effectively hang, as history grows. The fix is architecturally trickier than it looks (see `docs/PRODUCTION_PLAN.md` P0-3) and is not yet done.
 

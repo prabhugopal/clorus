@@ -254,17 +254,20 @@ Asynchronous state updates:
 @logger  ; => ["event"]
 ```
 
-### Channels (CSP) 🟡 Partial
-Blocking channel baseline:
+### Channels (CSP) ✅
+Channels and go blocks are `clojure.core.async`, as core.async's:
 ```clojure
+(require '[clojure.core.async :as a :refer [chan go <! >! <!! >!! close!]])
 (def ch (chan 10))
 (>!! ch "value")
-(println (<!!, ch))  ; => "value"
-(close! ch)
+(<!! ch)                          ; => "value"
+(<!! (go (let [c (chan)] (go (>! c 1)) (<! c))))  ; => 1
+(<!! (a/into [] (a/to-chan! [1 2 3])))             ; => [1 2 3]
 ```
 
-`go` executes on a fixed worker pool, rather than as a parking state machine;
-do not treat this as `core.async` parity.
+A go block is compiled to a state machine that parks at `<!`, `>!` and
+`alts!` without holding a thread. `<!`, `>!` and `alts!` outside a go block
+are a compile error at the form.
 
 **Detailed docs:** `docs/generated/PARITY_STATUS.md`
 
@@ -547,12 +550,10 @@ clorus repl
 ## Not Implemented
 
 ### Data Types
-- ❌ Rationals
-- ❌ BigInt/BigDecimal
+- ❌ BigDecimal
 
 ### Advanced Features
-- ❌ `eval`
-- ❌ `core.async` parking semantics (blocking channels and a fixed-pool `go` baseline exist)
+- ❌ `eval` in programs built ahead of time (`clorus run` and the REPL have it)
 - ❌ clojure.spec
 
 ### Stdlib Gaps

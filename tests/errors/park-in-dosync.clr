@@ -1,6 +1,6 @@
 ;; A transaction can rerun, so it cannot park: <! inside dosync, even in a
 ;; go block, is outside the go block's own code, as in core.async.
-(ns user)
+(ns user (:require [clojure.core.async :refer [chan go <!]]))
 (defn -main []
   (let [ch (chan 1) r (ref 0)]
     (go (dosync (ref-set r (<! ch))))))

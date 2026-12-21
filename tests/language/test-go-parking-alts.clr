@@ -1,6 +1,6 @@
 ;; Parking selects use one continuation for all alternatives. Exercise direct,
 ;; bound, chained, and conditional shapes in both JIT and AOT.
-(ns tests.language.test-go-parking-alts)
+(ns tests.language.test-go-parking-alts (:require [clojure.core.async :refer [chan go <! >! <!! >!! alts! close!]]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -9,8 +9,8 @@
 
 (defn -main [& _args]
   (do
-    (let [a (chan 0)
-          b (chan 0)
+    (let [a (chan)
+          b (chan)
           task (go (alts! [a b]))]
       (>!! b 41)
       (let [choice (<!! task)]
@@ -20,8 +20,8 @@
         (assert-eq "selected channel identity" (>!! b 42) false))
       (close! a))
 
-    (let [a (chan 0)
-          b (chan 0)
+    (let [a (chan)
+          b (chan)
           offset 7
           task (go (let [choice (alts! [a b])] (+ (nth choice 0) offset)))]
       (>!! a 5)
@@ -29,8 +29,8 @@
       (close! a)
       (close! b))
 
-    (let [a (chan 0)
-          b (chan 0)
+    (let [a (chan)
+          b (chan)
           task (go (alts! [[a 11] [b 22]]))]
       (assert-eq "selected put value" (<!! b) 22)
       (assert-eq "selected put acceptance" (nth (<!! task) 0) true)
@@ -38,17 +38,17 @@
       (assert-eq "losing put leaves no message" (<!! a) nil)
       (close! b))
 
-    (let [ch (chan 0)
+    (let [ch (chan)
           task (go (alts! [ch [ch 33]]))]
       (>!! ch 44)
       (assert-eq "mixed select cannot match itself" (nth (<!! task) 0) 44)
       (close! ch)
       (assert-eq "mixed loser cancelled" (<!! ch) nil))
 
-    (let [a (chan 0)
-          b (chan 0)
-          output (chan 0)
-          gate (chan 0)
+    (let [a (chan)
+          b (chan)
+          output (chan)
+          gate (chan)
           offset 8
           task (go (let [choice (alts! [a b])]
                      (>! output (+ offset (nth choice 0)))
@@ -63,9 +63,9 @@
       (close! output)
       (close! gate))
 
-    (let [a (chan 0)
-          b (chan 0)
-          unused (chan 0)
+    (let [a (chan)
+          b (chan)
+          unused (chan)
           task (go (if true (alts! [a b]) (<! unused)))]
       (close! unused)
       (>!! a 71)
@@ -73,15 +73,15 @@
       (close! a)
       (close! b))
 
-    (let [a (chan 0)
-          b (chan 0)
+    (let [a (chan)
+          b (chan)
           task (go (alts! [a b]))]
       (close! b)
       (assert-eq "closed take select" (nth (<!! task) 0) nil)
       (close! a))
 
-    (let [a (chan 0)
-          b (chan 0)
+    (let [a (chan)
+          b (chan)
           task (go (alts! [[a 1] [b 2]]))]
       (close! b)
       (assert-eq "closed put select" (nth (<!! task) 0) false)

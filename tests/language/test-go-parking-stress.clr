@@ -2,7 +2,7 @@
 ;; the go scheduler has workers, then drain every result through the compiler
 ;; generated continuation ABI.
 
-(ns tests.language.test-go-parking-stress)
+(ns tests.language.test-go-parking-stress (:require [clojure.core.async :refer [chan go <! <!! >!!]]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected)
@@ -11,7 +11,7 @@
 
 (defn -main [& _args]
   (let [task-count 128
-        input (chan 0)
+        input (chan)
         tasks (loop [index 0
                      tasks []]
                 (if (< index task-count)

@@ -3394,13 +3394,6 @@
               (let [left (quot (- deadline (__clorus_nano_time)) 1000000)]
                 (not= ::timed-out (deref p (max left 0) ::timed-out))))
             (__clorus-await-promises agents))))
-(defn chan
-  ([] (chan))
-  ([n] (chan n)))
-(defn >!! [c v] (>!! c v))
-(defn <!! [c] (<!! c))
-(defn alts!! [ports] (alts!! ports))
-(defn close! [c] (close! c))
 (defn tcp-listen [addr] (tcp-listen addr))
 (defn tcp-connect [host port] (tcp-connect host port))
 (defn tcp-accept [listener] (tcp-accept listener))
@@ -4379,13 +4372,13 @@
   `(pcalls ~@(map #(list `fn [] %) exprs)))
 
 (def ^:private tapset (atom #{}))
-(def ^:private tapq (chan 1024))
+(def ^:private tapq (__clorus_chan_new 1024 :fixed nil nil))
 
 (def ^:private tap-loop
   (delay
     (future
       (loop []
-        (let [t (<!! tapq)
+        (let [t (__clorus_chan_take tapq)
               x (if (identical? ::tap-nil t) nil t)]
           (doseq [tap @tapset]
             (try (tap x) (catch Throwable _)))
@@ -4419,7 +4412,7 @@
   at most n items (100 by default) ahead."
   ([s] (seque 100 s))
   ([n s]
-   (let [q (chan n)
+   (let [q (__clorus_chan_new n :fixed nil nil)
          nil-mark (SequeMark.)
          end-mark (SequeMark.)
          agt (agent (lazy-seq s))
@@ -4443,7 +4436,7 @@
                         (log-error e))))))
          drain (fn drain []
                  (lazy-seq
-                  (let [x (<!! q)]
+                  (let [x (__clorus_chan_take q)]
                     (if (identical? x end-mark)
                       nil
                       (do

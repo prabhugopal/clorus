@@ -1,4 +1,4 @@
-(ns tests.language.test-go-state-machine-errors)
+(ns tests.language.test-go-state-machine-errors (:require [clojure.core.async :refer [chan go <! >! <!! >!! close!]]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected) true
@@ -8,7 +8,7 @@
 
 (defn -main [& _args]
   (do
-    (let [gate (chan 0)
+    (let [gate (chan)
           effects (chan 1)
           task (go (<! gate)
                    (let [first (throw "failed binding")
@@ -32,7 +32,7 @@
       (close! effects)
       (assert-eq "later recur argument not evaluated" (<!! effects) nil))
 
-    (let [input (chan 0)
+    (let [input (chan)
           trace (chan 4)
           task (go [(do (>!! trace :before) 10)
                     (+ (<! input) (do (>!! trace :after) 20))])]

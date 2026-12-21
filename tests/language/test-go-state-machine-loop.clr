@@ -1,4 +1,4 @@
-(ns tests.language.test-go-state-machine-loop)
+(ns tests.language.test-go-state-machine-loop (:require [clojure.core.async :refer [chan go <! <!! >!!]]))
 
 (defn assert-eq [label actual expected]
   (if (= actual expected) true
@@ -6,7 +6,7 @@
 
 (defn -main [& _args]
   (do
-    (let [input (chan 0)
+    (let [input (chan)
           task (go (loop [index 0 sum 0]
                      (if (< index 128)
                        (let [value (<! input)]
@@ -17,7 +17,7 @@
       (assert-eq "repeated suspension in loop" (<!! task) 8128)
       (assert-eq "loop result closes" (<!! task) nil))
 
-    (let [input (chan 0)
+    (let [input (chan)
           task (go (loop [remaining 3 left 1 right 2]
                      (if (> remaining 0)
                        (do (<! input) (recur (- remaining 1) right left))
@@ -27,7 +27,7 @@
       (>!! input :tick)
       (assert-eq "recur swaps simultaneously" (<!! task) [2 1]))
 
-    (let [input (chan 0)
+    (let [input (chan)
           task (go (loop [[left right] [1 2] count 0]
                      (if (< count 2)
                        (recur [(<! input) left] (+ count 1))
@@ -36,7 +36,7 @@
       (>!! input 4)
       (assert-eq "destructuring repeated on recur" (<!! task) [4 3]))
 
-    (let [input (chan 0)
+    (let [input (chan)
           task (go (loop [outer 0 total 0]
                      (if (< outer 2)
                        (let [part (loop [inner 0 subtotal 0]

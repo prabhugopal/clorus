@@ -1,7 +1,7 @@
 ;; Test channels (CSP-style message passing)
 
 ;; Test 1: Basic channel creation
-(def ch (chan 10))
+(require '[clojure.core.async :refer [chan go >! <!! >!! close!]]) (def ch (chan 10))
 (println "Created channel:" ch)
 
 ;; Test 2: Put and take operations
@@ -27,13 +27,13 @@
 (close! ch2)
 (println "Closed channel")
 
-;; Taking from closed channel returns nil
+;; A closed channel still gives the values buffered in it, then nil
 (def val2 (<!! ch2))
-(println "Took from closed empty channel:" val2)
+(println "Took from closed channel:" val2)
 
-;; Test 5: Unbounded channel
-(def ch3 (chan))  ; Unbounded
-(>!! ch3 "unbounded")
-(println "Unbounded channel value:" (<!! ch3))
+;; Test 5: Unbuffered channel: a put waits for a take
+(def ch3 (chan))
+(go (>! ch3 "rendezvous"))
+(println "Unbuffered channel value:" (<!! ch3))
 
 (println "\nAll channel tests passed!")

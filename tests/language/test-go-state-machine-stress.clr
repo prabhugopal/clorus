@@ -1,10 +1,10 @@
 ;; Many tasks each cross several loop back-edges and parking boundaries.
-(ns tests.language.test-go-state-machine-stress)
+(ns tests.language.test-go-state-machine-stress (:require [clojure.core.async :refer [chan go <! <!! >!! close!]]))
 
 (defn -main [& _args]
   (let [task-count 256
         rounds 4
-        input (chan 0)
+        input (chan)
         tasks (loop [index 0 tasks []]
                 (if (< index task-count)
                   (recur (+ index 1)

@@ -34,7 +34,6 @@ use inkwell::values::{
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
 
 // Import namespace context
 use crate::namespace_context::NamespaceContext;
@@ -158,13 +157,6 @@ pub struct CodeGen<'ctx> {
     exception_handlers: Vec<ExceptionTarget<'ctx>>,
     /// Per-function exit that returns a raised exception to the caller.
     function_exception_exits: HashMap<FunctionValue<'ctx>, ExceptionTarget<'ctx>>,
-    /// Namespaces provided by .clip packages (Phase 4)
-    /// Compilation start time for timeout detection
-    compile_start: Instant,
-    /// Compilation timeout duration
-    compile_timeout: Duration,
-    /// Number of expressions compiled (for progress tracking)
-    expr_count: usize,
     /// Lazy global init function for top-level defs in REPL/JIT
     global_init_fn: Option<FunctionValue<'ctx>>,
     global_init_block: Option<BasicBlock<'ctx>>,
@@ -254,9 +246,6 @@ impl<'ctx> CodeGen<'ctx> {
             forward_declarations: HashSet::new(),
             exception_handlers: Vec::new(),
             function_exception_exits: HashMap::new(),
-            compile_start: Instant::now(),
-            compile_timeout: Duration::from_secs(60), // 60 second default timeout
-            expr_count: 0,
             global_init_fn: None,
             global_init_block: None,
             finished_symbols: HashSet::new(),
@@ -592,6 +581,14 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_getenv", "clorus_getenv", 1),
         ("__clorus_system_property", "clorus_system_property", 1),
         ("__clorus_exit", "clorus_exit", 1),
+        ("__clorus_chan_new", "clorus_chan_new", 4),
+        ("__clorus_chan_put", "clorus_chan_put", 2),
+        ("__clorus_chan_take", "clorus_chan_take", 1),
+        ("__clorus_chan_close", "clorus_chan_close", 1),
+        ("__clorus_chan_poll", "clorus_chan_poll", 1),
+        ("__clorus_chan_closed", "clorus_chan_closed", 1),
+        ("__clorus_chan_alts_now", "clorus_chan_alts_now", 1),
+        ("__clorus_timeout", "clorus_timeout", 1),
         ("__clorus_identity_hash_code", "clorus_identity_hash_code", 1),
         ("__clorus_current_time_millis", "clorus_current_time_millis", 0),
         ("__clorus_reset_meta", "clorus_reset_meta", 2),
@@ -849,17 +846,12 @@ impl<'ctx> CodeGen<'ctx> {
         "meta",
         "with-meta",
         "var",
-        // Channel operations (CSP)
-        "chan",
-        ">!!",
-        "<!!",
-        "<!",
-        ">!",
-        "alts!",
-        "close!",
-        "alts!!",
-        // Go blocks
-        "go",
+        // Go blocks and their parking operations, as clojure.core.async's
+        // macros expand them (see go_plan).
+        go_plan::GO,
+        go_plan::PARK_TAKE,
+        go_plan::PARK_PUT,
+        go_plan::PARK_ALTS,
         // String operations
         "str",
         "subs",
@@ -941,33 +933,6 @@ impl<'ctx> CodeGen<'ctx> {
         &mut self.namespace
     }
 
-    /// Set compilation timeout duration
-    pub fn set_timeout(&mut self, timeout: Duration) {
-        self.compile_timeout = timeout;
-    }
-
-    /// Reset compilation timer (call when starting a new compilation unit)
-    pub fn reset_timer(&mut self) {
-        self.compile_start = Instant::now();
-        self.expr_count = 0;
-    }
-
-    /// Check if compilation has exceeded timeout
-    /// Returns error if timeout exceeded
-    fn check_timeout(&self) -> Result<(), String> {
-        let elapsed = self.compile_start.elapsed();
-        if elapsed > self.compile_timeout {
-            return Err(format!(
-                "Compilation timeout after {} seconds.\n\
-                 Compiled {} expressions before timeout.\n\
-                 Possible infinite loop during compilation or overly complex code.\n\
-                 Hint: Check for infinite recursion or simplify complex expressions.",
-                elapsed.as_secs(),
-                self.expr_count
-            ));
-        }
-        Ok(())
-    }
 
 
     /// A stack slot for a Value* local; see `entry_alloca`.
@@ -1653,21 +1618,11 @@ impl<'ctx> CodeGen<'ctx> {
 
     fn compile_expr_inner(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
         // Check for compilation timeout
-        self.check_timeout()?;
 
-        // Increment expression counter for progress tracking
-        self.expr_count += 1;
 
         // Ensure we have an insertion point for top-level expressions (REPL/JIT).
         self.ensure_global_init_block();
 
-        // Show progress every 100 expressions (disabled for cleaner output)
-        // Uncomment for debugging large compilations
-        // if self.expr_count % 100 == 0 {
-        //     let elapsed = self.compile_start.elapsed();
-        //     eprintln!("   [PROGRESS] Compiled {} expressions ({:.1}s elapsed)",
-        //              self.expr_count, elapsed.as_secs_f32());
-        // }
 
         match expr {
             Expr::Long(n) => {
@@ -1900,7 +1855,7 @@ impl<'ctx> CodeGen<'ctx> {
                     } else if let Some(field) = clorus_syntax::protocols::host_static_field(name) {
                         // A host class's static field, as `Long/MAX_VALUE`.
                         self.compile_expr(&field)
-                    } else if let Some(class) = clorus_syntax::protocols::class_name(name) {
+                    } else if let Some(class) = self.class_named(name) {
                         // A dotted symbol naming no var is a class, as in
                         // Clojure: its value is the class's name, as
                         // `String` is `'String`.
@@ -3559,6 +3514,19 @@ impl<'ctx> CodeGen<'ctx> {
         } else {
             Self::qualified_symbol(namespace, name)
         }
+    }
+
+    /// The run-time name of the class `name` names: a host class, or a
+    /// record or type the program has defined (`my_ns.Point`). None for
+    /// any other symbol, which, as in Clojure, names no class.
+    fn class_named(&self, name: &str) -> Option<String> {
+        if let Some(class) = clorus_syntax::protocols::host_class_name(name) {
+            return Some(class);
+        }
+        let class = clorus_syntax::protocols::class_name(name)?;
+        let (namespace, simple) = name.rsplit_once('.')?;
+        let var = Self::mangle_symbol(namespace, simple);
+        (self.globals.contains_key(&var) || self.functions.contains_key(&var)).then_some(class)
     }
 
     /// `clorus_<ns>_<name>` with `.` and `-` mapped to `_`.

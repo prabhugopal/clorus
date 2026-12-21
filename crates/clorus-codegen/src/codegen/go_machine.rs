@@ -44,10 +44,15 @@ impl<'ctx> CodeGen<'ctx> {
             .into_pointer_value()
     }
 
+    /// Store a borrowed `value` in `slot`: the slot takes a reference of
+    /// its own.
     fn go_store(&self, slot: PointerValue<'ctx>, value: PointerValue<'ctx>) {
-        // compile_expr and destructuring can return borrowed values. Each
-        // machine slot owns its own reference independently of that contract.
         self.go_rc("clorus_retain", value);
+        self.go_take(slot, value);
+    }
+
+    /// Store an owned `value` in `slot`, which takes that reference.
+    fn go_take(&self, slot: PointerValue<'ctx>, value: PointerValue<'ctx>) {
         self.go_rc("clorus_release", self.go_load(slot));
         self.builder.build_store(slot, value).unwrap();
     }
@@ -213,9 +218,11 @@ impl<'ctx> CodeGen<'ctx> {
                         next,
                     } => {
                         self.go_scope(scope, &slots);
-                        // compile_expr routes a raise to `finish`.
+                        // compile_expr routes a raise to `finish`. Its value
+                        // is owned unless the expression borrows it.
                         let value = self.compile_expr(expression)?;
-                        self.go_store(slots[*destination], value);
+                        self.retain_if_bare_symbol_alias(expression, value)?;
+                        self.go_take(slots[*destination], value);
                         self.builder
                             .build_unconditional_branch(blocks[*next])
                             .unwrap();

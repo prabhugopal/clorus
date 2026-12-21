@@ -505,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn close_selects_nil_take_or_false_put_and_cleans_losers() {
+    fn close_selects_nil_take_or_delivers_pending_put_and_cleans_losers() {
         for put in [false, true] {
             for already_closed in [false, true] {
                 let a = Owned::channel(0);
@@ -526,10 +526,17 @@ mod tests {
                 if !already_closed {
                     b.chan().close();
                 }
+                // A put waiting when its channel closes is still delivered,
+                // as core.async's: taking it completes the selection with
+                // true. A put to a channel already closed is false.
+                let delivered = put && !already_closed;
+                if delivered {
+                    assert_eq!(b.receive().as_long(), 2);
+                }
                 let value = pair(&result, &b);
                 if put {
                     assert_eq!(value.tag(), ValueTag::Bool);
-                    assert!(!value.as_bool());
+                    assert_eq!(value.as_bool(), delivered);
                 } else {
                     assert_eq!(value.tag(), ValueTag::Nil);
                 }

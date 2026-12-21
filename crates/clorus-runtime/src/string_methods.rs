@@ -82,6 +82,9 @@ pub(crate) unsafe fn call(s: &str, name: &str, args: &[*mut Value]) -> Option<*m
         ("hashCode", []) => Value::long(java_hash(s) as i64),
         ("intern" | "toString", []) => Value::string(s),
         ("toCharArray", []) => crate::array::char_array(chars()),
+        // Text is UTF-8: its bytes, with no charset or "UTF-8" named.
+        ("getBytes", []) => crate::array::byte_array(s.as_bytes()),
+        ("getBytes", [charset]) if is_utf8(*charset) => crate::array::byte_array(s.as_bytes()),
         _ => return None,
     })
 }
@@ -247,4 +250,11 @@ unsafe fn split(s: &str, pattern: *mut Value, limit: i64) -> Option<*mut Value> 
     }
     let strings: Vec<*mut Value> = parts.iter().map(|part| Value::string(part)).collect();
     Some(crate::array::object_array(strings, "String"))
+}
+
+/// Whether `charset`, a string, names UTF-8.
+unsafe fn is_utf8(charset: *mut Value) -> bool {
+    !charset.is_null()
+        && (*charset).tag() == ValueTag::String
+        && crate::string::value_to_rust_string(charset).eq_ignore_ascii_case("utf-8")
 }

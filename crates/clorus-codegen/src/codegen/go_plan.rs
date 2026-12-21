@@ -17,13 +17,41 @@ pub(super) enum ParkingOperation {
     Alts,
 }
 
+/// The form clojure.core.async's `go` macro expands to; the compiler
+/// turns its body into a state machine.
+pub(crate) const GO: &str = "__clorus-go";
+/// The forms its `<!`, `>!` and `alts!` macros expand to.
+pub(crate) const PARK_TAKE: &str = "__clorus-park-take";
+pub(crate) const PARK_PUT: &str = "__clorus-park-put";
+pub(crate) const PARK_ALTS: &str = "__clorus-park-alts";
+
+/// A call's name without `clojure.core/`, as the compiler's own forms are
+/// written by the macros that expand to them.
+pub(crate) fn intrinsic(func: &str) -> &str {
+    func.strip_prefix("clojure.core/").unwrap_or(func)
+}
+
+/// Whether `func` is a go block.
+pub(crate) fn is_go(func: &str) -> bool {
+    intrinsic(func) == GO
+}
+
 impl ParkingOperation {
-    fn named(name: &str) -> Option<Self> {
-        match name {
-            "<!" => Some(Self::Take),
-            ">!" => Some(Self::Put),
-            "alts!" => Some(Self::Alts),
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match intrinsic(name) {
+            PARK_TAKE => Some(Self::Take),
+            PARK_PUT => Some(Self::Put),
+            PARK_ALTS => Some(Self::Alts),
             _ => None,
+        }
+    }
+
+    /// The name a program writes it by: `<!`, `>!`, `alts!`.
+    pub(crate) fn written(self) -> &'static str {
+        match self {
+            Self::Take => "<!",
+            Self::Put => ">!",
+            Self::Alts => "alts!",
         }
     }
     pub fn runtime_name(self) -> &'static str {
@@ -284,7 +312,7 @@ impl GoPlan {
                 if args.len() != operation.arity() {
                     return Err(format!(
                         "{} requires {} argument(s)",
-                        func,
+                        operation.written(),
                         operation.arity()
                     ));
                 }
@@ -304,7 +332,7 @@ impl GoPlan {
                 Ok(entry)
             }
             // These expressions establish independent execution boundaries.
-            Expr::Call { func, .. } if func == "go" || func == "lazy-seq" => {
+            Expr::Call { func, .. } if is_go(func) || func == "lazy-seq" => {
                 self.eval(expression.clone(), scope.clone(), result, next)
             }
             Expr::Call { func, args, pos } if args.iter().any(needs_lowering) => {
@@ -503,7 +531,7 @@ fn needs_lowering(expr: &Expr) -> bool {
         | Expr::Recur { .. }
         | Expr::SetBang { .. } => true,
         Expr::Call { func, args, .. } => {
-            func != "go"
+            !is_go(func)
                 && func != "lazy-seq"
                 && (ParkingOperation::named(func).is_some() || args.iter().any(needs_lowering))
         }
@@ -522,7 +550,7 @@ fn needs_lowering(expr: &Expr) -> bool {
 pub(super) fn contains_parking(expr: &Expr) -> bool {
     match expr {
         Expr::Call { func, args, .. } => {
-            if func == "go" || func == "lazy-seq" {
+            if is_go(func) || func == "lazy-seq" {
                 false
             } else {
                 ParkingOperation::named(func).is_some() || args.iter().any(contains_parking)
@@ -580,24 +608,24 @@ mod tests {
     #[test]
     fn nested_parking_respects_execution_boundaries() {
         for source in [
-            "(let [a 1 b (<! ch)] b)",
-            "(loop [x 0] (if (< x 3) (recur (<! ch)) x))",
-            "(+ 1 (<! ch))",
+            "(let [a 1 b (__clorus-park-take ch)] b)",
+            "(loop [x 0] (if (< x 3) (recur (__clorus-park-take ch)) x))",
+            "(+ 1 (__clorus-park-take ch))",
         ] {
             assert!(contains_parking(&parse(source).unwrap()[0]), "{source}");
         }
         for source in [
-            "(fn [] (<! ch))",
-            "(go (<! ch))",
-            "'(<! ch)",
-            "(lazy-seq (<! ch))",
+            "(fn [] (__clorus-park-take ch))",
+            "(__clorus-go (__clorus-park-take ch))",
+            "'(__clorus-park-take ch)",
+            "(lazy-seq (__clorus-park-take ch))",
         ] {
             assert!(!contains_parking(&parse(source).unwrap()[0]), "{source}");
         }
     }
     #[test]
     fn loop_has_a_simultaneous_copy_back_edge() {
-        let forms = parse("(loop [x 1 y 2] (do (<! ch) (recur y x)))").unwrap();
+        let forms = parse("(loop [x 1 y 2] (do (__clorus-park-take ch) (recur y x)))").unwrap();
         let plan = GoPlan::build(&forms, vec!["ch".into()]).unwrap();
         let copies: Vec<_> = plan
             .nodes
@@ -621,8 +649,8 @@ mod tests {
             ("(recur 1)", "enclosing loop"),
             ("(loop [x 0] (do (recur 1) x))", "tail position"),
             ("(loop [x 0] (recur))", "argument count mismatch"),
-            ("(try (<! ch) (finally nil))", "not implemented yet"),
-            ("(binding [*x* 1] (<! ch))", "not implemented yet"),
+            ("(try (__clorus-park-take ch) (finally nil))", "not implemented yet"),
+            ("(binding [*x* 1] (__clorus-park-take ch))", "not implemented yet"),
         ] {
             assert!(
                 GoPlan::build(&parse(source).unwrap(), vec!["ch".into()])

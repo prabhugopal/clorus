@@ -63,11 +63,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_deref", 1);
 
         // ===== Channel Functions =====
-        self.declare_i64_to_value_fn("clorus_chan");
-        self.declare_value_fn("clorus_chan_put", 2);
-        self.declare_value_fn("clorus_chan_take", 1);
-        self.declare_value_fn("clorus_chan_close", 1);
-        self.declare_value_fn("clorus_alts", 1);
         // Parking continuations use the same opaque Value* representation for
         // the channel, compiled function pointer, captures, and result channel.
         self.declare_value_fn("clorus_chan_park_take", 4);

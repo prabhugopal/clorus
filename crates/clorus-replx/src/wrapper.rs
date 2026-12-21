@@ -68,7 +68,7 @@ impl AdaptiveWrapper {
 
                 AdaptationLevel::Warn => {
                     println!("⚠️  Warning: {} may block the REPL", metadata.name);
-                    println!("💡 Suggestion: Use (go {}) for background execution", expr);
+                    println!("💡 Suggestion: Use (go {}) from clojure.core.async for background execution", expr);
                     (expr.to_string(), false)
                 }
 
@@ -77,13 +77,13 @@ impl AdaptiveWrapper {
                     println!("✓ Auto-adapted: Running in go block");
 
                     // Transform: (server/listen) -> (go (server/listen))
-                    let wrapped = format!("(go {})", expr);
+                    let wrapped = format!("(clojure.core/__clorus-go {})", expr);
                     (wrapped, true)
                 }
 
                 AdaptationLevel::Silent => {
                     // Auto-adapt silently
-                    let wrapped = format!("(go {})", expr);
+                    let wrapped = format!("(clojure.core/__clorus-go {})", expr);
                     (wrapped, true)
                 }
             }
@@ -99,7 +99,7 @@ impl AdaptiveWrapper {
 
                 AdaptationLevel::Warn => {
                     println!("⚠️  Warning: {} may block the REPL", metadata.name);
-                    println!("💡 Suggestion: Use (go {}) for background execution", expr);
+                    println!("💡 Suggestion: Use (go {}) from clojure.core.async for background execution", expr);
                     (expr.to_string(), false)
                 }
 
@@ -107,12 +107,12 @@ impl AdaptiveWrapper {
                     println!("⚡ Detected: Blocking function");
                     println!("✓ Auto-adapted: Running in go block");
 
-                    let wrapped = format!("(go {})", expr);
+                    let wrapped = format!("(clojure.core/__clorus-go {})", expr);
                     (wrapped, true)
                 }
 
                 AdaptationLevel::Silent => {
-                    let wrapped = format!("(go {})", expr);
+                    let wrapped = format!("(clojure.core/__clorus-go {})", expr);
                     (wrapped, true)
                 }
             }
