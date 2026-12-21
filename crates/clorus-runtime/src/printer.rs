@@ -332,6 +332,7 @@ impl Printer {
             ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
             ValueTag::Long => (*val).as_long().to_string(),
             ValueTag::BigInt | ValueTag::Ratio => crate::bignum::printed(val),
+            ValueTag::Decimal => crate::decimal::printed(val),
             ValueTag::Double => {
                 // Printed forms use the reader's symbolic values.
                 let d = (*val).as_double();
@@ -478,6 +479,21 @@ unsafe fn shared_namespace(entries: &[(*mut Value, *mut Value)]) -> Option<Strin
         }
     }
     shared.map(str::to_string)
+}
+
+/// The namespace every key of the map `m` shares, as a string, or nil:
+/// what clojure.core's private `lift-ns` lifts (which pprint calls), by the
+/// printer's own rule. Borrows `m`.
+#[no_mangle]
+pub extern "C" fn clorus_map_shared_namespace(m: *mut Value) -> *mut Value {
+    unsafe {
+        if m.is_null() || (*m).tag() != ValueTag::HashMap {
+            return Value::nil();
+        }
+        let map_ptr = (*m).as_ptr() as *const crate::map::ClorusHashMap;
+        let entries = (*map_ptr).entries_iter();
+        shared_namespace(&entries).map_or_else(Value::nil, |ns| Value::string(&ns))
+    }
 }
 
 /// A keyword or symbol key printed without its namespace, as a lifted

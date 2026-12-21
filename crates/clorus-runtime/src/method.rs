@@ -56,6 +56,11 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
             return Some(result);
         }
     }
+    if (*target).tag() == ValueTag::Decimal {
+        if let Some(result) = crate::decimal::method(target, name, args) {
+            return Some(result);
+        }
+    }
     if let Some(writer) = crate::writer::writer_of(target) {
         match (name, args) {
             // Writer.write takes a string, or a character as its code.

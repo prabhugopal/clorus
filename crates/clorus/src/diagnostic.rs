@@ -17,6 +17,36 @@ use clorus_syntax::pos::Pos;
 
 pub use clorus_runtime::diagnostic::{Diagnostic, Mark};
 
+/// An error placed in the source: its message, where it is, and how it is
+/// shown (`report`).
+#[derive(Debug, Clone)]
+pub struct Located {
+    pub message: String,
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+    pub report: String,
+}
+
+impl Located {
+    fn of(diagnostic: Diagnostic, source: Option<&str>) -> Located {
+        Located {
+            report: diagnostic.render(source),
+            line: diagnostic.mark.line,
+            column: diagnostic.mark.column,
+            message: diagnostic.message,
+            file: diagnostic.file,
+        }
+    }
+
+    /// The error raised as an exception, for code that compiles code as
+    /// it runs (`load`, `eval`): it says the message, and is shown, when
+    /// nothing catches it, as `report`.
+    pub fn raise(&self) -> *mut clorus_runtime::value::Value {
+        clorus_runtime::error::raise_compile(&self.message, &self.file, self.line, self.column, &self.report)
+    }
+}
+
 /// An error compiling the top-level form at `form_at` (`path:line:column`)
 /// in `source` (read from the path when not given): placed at the
 /// innermost call with a position around what raised it, and at what in
@@ -27,7 +57,7 @@ pub fn compiling(
     message: &str,
     place: Option<clorus_codegen::ErrorPlace>,
     help: Vec<String>,
-) -> String {
+) -> Located {
     let (file, form) = split_location(form_at);
     let read = source.map(str::to_string).or_else(|| std::fs::read_to_string(&file).ok());
     let pos = place.as_ref().map_or(form, |p| p.pos.or(form));
@@ -38,19 +68,20 @@ pub fn compiling(
         |source| mark(source, pos, symbol),
     );
     at.label = subject.and_then(|s| s.label.clone());
-    Diagnostic { message: message.to_string(), file, mark: at, form_line: form.line as usize, notes: Vec::new(), help }
-        .render(read.as_deref())
+    let diagnostic = Diagnostic { message: message.to_string(), file, mark: at, form_line: form.line as usize, notes: Vec::new(), help };
+    Located::of(diagnostic, read.as_deref())
 }
 
 /// An error reading source at `at` (`path:line:column`) in `source` (read
 /// from the path when not given), in a form that starts on `form_line`
 /// (context is shown from there).
-pub fn reading(at: &str, source: Option<&str>, message: &str, form_line: usize) -> String {
+pub fn reading(at: &str, source: Option<&str>, message: &str, form_line: usize) -> Located {
     let (file, pos) = split_location(at);
     let read = source.map(str::to_string).or_else(|| std::fs::read_to_string(&file).ok());
     let mark = Mark { line: pos.line as usize, column: pos.column as usize, width: 1, label: None };
     let form_line = if form_line == 0 { pos.line as usize } else { form_line };
-    Diagnostic { message: message.to_string(), file, mark, form_line, notes: Vec::new(), help: Vec::new() }.render(read.as_deref())
+    let diagnostic = Diagnostic { message: message.to_string(), file, mark, form_line, notes: Vec::new(), help: Vec::new() };
+    Located::of(diagnostic, read.as_deref())
 }
 
 /// An error as it is shown: a diagnostic as it is, any other message

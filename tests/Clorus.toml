@@ -4,6 +4,7 @@ version = "0.1.0"
 
 [build]
 entry = "test-summary.clr"
+src = ["."]  # tests/ itself, so error snapshots can require fixtures/
 
 [link]
 libraries = []

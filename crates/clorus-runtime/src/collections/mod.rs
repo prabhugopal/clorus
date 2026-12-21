@@ -66,7 +66,7 @@ pub extern "C" fn clorus_seq_to_map(s: *mut Value) -> *mut Value {
 /// `(assoc coll k v)`.
 #[no_mangle]
 pub extern "C" fn clorus_assoc(coll: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
-    unsafe { raised(interfaces::assoc(coll, k, v)) }
+    unsafe { crate::value::keeping_meta(coll, raised(interfaces::assoc(coll, k, v))) }
 }
 
 /// `(get coll key)`.
@@ -191,7 +191,7 @@ pub extern "C" fn clorus_empty(coll: *mut Value) -> *mut Value {
 /// `(conj coll x)`.
 #[no_mangle]
 pub extern "C" fn clorus_conj(coll: *mut Value, elem: *mut Value) -> *mut Value {
-    unsafe { raised(interfaces::conj(coll, elem)) }
+    unsafe { crate::value::keeping_meta(coll, raised(interfaces::conj(coll, elem))) }
 }
 
 /// The `count` values at `items`, borrowed. Null `items` is no values.

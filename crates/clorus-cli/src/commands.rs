@@ -414,7 +414,7 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
         codegen.set_source_file(clorus::diagnostic::file_of(&form.location));
         codegen
             .wrap_in_function(&form.expr, &fn_name)
-            .map_err(|e| clorus::diagnostic::compiling(&form.location, None, &e, codegen.take_error_place(), Vec::new()))?;
+            .map_err(|e| clorus::diagnostic::compiling(&form.location, None, &e, codegen.take_error_place(), Vec::new()).report)?;
         function_names.push(fn_name);
     }
     // `-main` is the entry file's.

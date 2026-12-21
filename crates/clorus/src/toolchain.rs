@@ -214,12 +214,13 @@ pub fn stdlib_file(relative: &str) -> Result<PathBuf, String> {
 
 /// `clorus.string.utils` -> `clorus/string/utils.clr`.
 pub fn stdlib_relative_path(namespace: &str) -> String {
-    format!("{}.clr", namespace.replace('.', "/"))
+    // As Clojure munges a namespace into its file: a-b.c-d is a_b/c_d.
+    format!("{}.clr", namespace.replace('.', "/").replace('-', "_"))
 }
 
 /// The namespace a stdlib file (`clojure/core.clr`) defines.
 pub fn namespace_of_stdlib_file(relative: &str) -> String {
-    relative.trim_end_matches(".clr").replace('/', ".")
+    relative.trim_end_matches(".clr").replace('/', ".").replace('_', "-")
 }
 
 /// Every namespace a program can require: the stdlib's and those of the
@@ -310,6 +311,8 @@ mod tests {
     #[test]
     fn namespace_maps_to_nested_stdlib_file() {
         assert_eq!(stdlib_relative_path("clorus.string.utils"), "clorus/string/utils.clr");
+        assert_eq!(stdlib_relative_path("clojure.pprint.column-writer"), "clojure/pprint/column_writer.clr");
+        assert_eq!(namespace_of_stdlib_file("clojure/pprint/column_writer.clr"), "clojure.pprint.column-writer");
     }
 
     #[test]

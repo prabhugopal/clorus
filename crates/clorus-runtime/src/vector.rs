@@ -786,7 +786,7 @@ pub extern "C" fn clorus_vector_pop(vec_val: *mut Value) -> *mut Value {
     unsafe {
         let vec_ptr = (*vec_val).as_ptr() as *mut PersistentVector;
         match PersistentVector::pop(vec_ptr) {
-            Some(popped) => Value::from_ptr(ValueTag::Vector, popped as *mut u8),
+            Some(popped) => crate::value::keeping_meta(vec_val, Value::from_ptr(ValueTag::Vector, popped as *mut u8)),
             None => crate::error::raise(crate::error::Kind::IllegalState, "Can't pop empty vector"),
         }
     }

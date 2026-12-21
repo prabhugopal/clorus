@@ -148,6 +148,26 @@ pub fn raise_with(kind: Kind, message: &str, data: *mut Value) -> *mut Value {
     thrown(exception_of(kind.class(), Value::string(message), data, Value::nil()))
 }
 
+/// A compile error: `message`, found at `source:line:column`, which
+/// `report` shows as Clorus shows errors (the source there, marked). Its
+/// data has Clojure's keys for where (`:clojure.error/source`, `/line`,
+/// `/column`, `/phase`), and an uncaught one is reported as `report`.
+pub fn raise_compile(message: &str, source: &str, line: usize, column: usize, report: &str) -> *mut Value {
+    let data = crate::value::keyword_map(&[
+        ("clojure.error/phase", Value::keyword("compilation")),
+        ("clojure.error/source", Value::string(source)),
+        ("clojure.error/line", Value::long(line as i64)),
+        ("clojure.error/column", Value::long(column as i64)),
+    ]);
+    let payload = exception_of(Kind::Compile.class(), Value::string(message), data, Value::nil());
+    let (key, value) = (Value::keyword("report"), Value::string(report));
+    let reported = crate::map::clorus_map_assoc(payload, key, value);
+    for taken in [key, value, payload] {
+        clorus_release(taken);
+    }
+    thrown(reported)
+}
+
 /// An error of the throwable class named `class` (its kind is the
 /// nearest kind of its class or superclasses), for an error Clojure code
 /// catches by a class more specific than its kind's

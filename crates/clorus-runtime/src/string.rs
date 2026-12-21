@@ -111,6 +111,7 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
         // Their toString, which no print setting changes.
         ValueTag::Long => (*val).as_long().to_string(),
         ValueTag::BigInt | ValueTag::Ratio => crate::bignum::text(val),
+        ValueTag::Decimal => crate::decimal::text(val),
         ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
         ValueTag::Keyword => format!(":{}", (*val).as_keyword()),
         ValueTag::Symbol => (*val).as_symbol().to_string(),
@@ -614,6 +615,7 @@ unsafe fn number_index(key: *mut Value) -> Option<i64> {
         ValueTag::Double => Some((*key).as_double() as i64),
         ValueTag::BigInt => Some(crate::bignum::low_bits(crate::bignum::as_bigint(key))),
         ValueTag::Ratio => Some(crate::bignum::low_bits(&crate::bignum::as_ratio(key).trunc().to_integer())),
+        ValueTag::Decimal => Some(crate::bignum::low_bits(&crate::decimal::as_decimal(key).to_bigint())),
         _ => None,
     }
 }

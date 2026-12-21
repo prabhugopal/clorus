@@ -210,13 +210,33 @@ fn round_half_up(mut digits: Vec<u8>, mut exp: i32, keep: i32) -> (Vec<u8>, i32)
     (digits, exp)
 }
 
-/// `x` (>= 0, finite) with `precision` digits after the point: the integer
-/// digits and the fraction digits.
-fn fixed(x: f64, precision: usize) -> (String, String) {
-    if x == 0.0 {
-        return ("0".into(), "0".repeat(precision));
+/// A number's magnitude as decimal digits: the digits (most significant
+/// first, the first not zero) and the exponent of the first, so 12.5 is
+/// `[1, 2, 5]` and 1. None for zero.
+type Digits = Option<(Vec<u8>, i32)>;
+
+/// The digits of a double (>= 0, finite): its shortest decimal, as Java's
+/// formatter rounds from.
+fn double_digits(x: f64) -> Digits {
+    (x != 0.0).then(|| shortest_digits(x))
+}
+
+/// The digits of a BigDecimal's magnitude: exactly its own.
+fn decimal_digits(d: &crate::decimal::Decimal) -> Digits {
+    if d.is_zero() {
+        return None;
     }
-    let (digits, exp) = shortest_digits(x);
+    let text = d.unscaled.magnitude().to_string();
+    let exp = text.len() as i32 - 1 - d.scale;
+    Some((text.bytes().map(|b| b - b'0').collect(), exp))
+}
+
+/// A magnitude with `precision` digits after the point: the integer digits
+/// and the fraction digits.
+fn fixed(magnitude: &Digits, precision: usize) -> (String, String) {
+    let Some((digits, exp)) = magnitude.clone() else {
+        return ("0".into(), "0".repeat(precision));
+    };
     let keep = exp + 1 + precision as i32;
     let (digits, exp) = if keep <= 0 {
         // Below the last place kept: it rounds to zero, or up to one unit.
@@ -242,14 +262,13 @@ fn fixed(x: f64, precision: usize) -> (String, String) {
     (if integer.is_empty() { "0".into() } else { integer.into() }, fraction)
 }
 
-/// `x` (>= 0, finite) in scientific notation with `precision` digits after
-/// the point: `d.ddd` and the exponent.
-fn scientific(x: f64, precision: usize) -> (String, i32) {
-    if x == 0.0 {
+/// A magnitude in scientific notation with `precision` digits after the
+/// point: `d.ddd` and the exponent.
+fn scientific(magnitude: &Digits, precision: usize) -> (String, i32) {
+    let Some((digits, exp)) = magnitude.clone() else {
         let fraction = "0".repeat(precision);
         return (if precision > 0 { format!("0.{fraction}") } else { "0".into() }, 0);
-    }
-    let (digits, exp) = shortest_digits(x);
+    };
     let (digits, exp) = round_half_up(digits, exp, precision as i32 + 1);
     let text: String = digits.iter().map(|d| (b'0' + d) as char).collect();
     let mantissa = if precision > 0 { format!("{}.{}", &text[..1], &text[1..]) } else { text };
@@ -278,15 +297,21 @@ unsafe fn number(spec: &Spec, val: *mut Value) -> Result<String, String> {
             let body = if spec.zero { signed(spec, false, body) } else { pad(spec, body) };
             Ok(upper_if(spec, body))
         }
-        ('e' | 'f' | 'g', ValueTag::Double) => {
-            let x = (*val).as_double();
-            if x.is_nan() || x.is_infinite() {
-                let text = if x.is_nan() { "NaN" } else { "Infinity" };
-                let spec_without_zero = Spec { zero: false, ..clone_spec(spec) };
-                return Ok(signed(&spec_without_zero, x < 0.0, text.into()));
-            }
+        ('e' | 'f' | 'g', ValueTag::Double | ValueTag::Decimal) => {
+            let (negative, magnitude) = if tag == ValueTag::Decimal {
+                let d = crate::decimal::as_decimal(val);
+                (d.signum() < 0, decimal_digits(d))
+            } else {
+                let x = (*val).as_double();
+                if x.is_nan() || x.is_infinite() {
+                    let text = if x.is_nan() { "NaN" } else { "Infinity" };
+                    let spec_without_zero = Spec { zero: false, ..clone_spec(spec) };
+                    return Ok(signed(&spec_without_zero, x < 0.0, text.into()));
+                }
+                (x.is_sign_negative() && x != 0.0, double_digits(x.abs()))
+            };
+            let magnitude = &magnitude;
             let precision = spec.precision.unwrap_or(6);
-            let magnitude = x.abs();
             let body = match conversion {
                 'f' => float_fixed(spec, magnitude, precision),
                 'e' => {
@@ -298,8 +323,8 @@ unsafe fn number(spec: &Spec, val: *mut Value) -> Result<String, String> {
                     // rounded value is in [10^-4, 10^precision), else
                     // scientific.
                     let p = precision.max(1);
-                    let (_, exp) = if magnitude == 0.0 { (String::new(), 0) } else { scientific(magnitude, p - 1) };
-                    if magnitude == 0.0 || (-4..p as i32).contains(&exp) {
+                    let (_, exp) = scientific(magnitude, p - 1);
+                    if magnitude.is_none() || (-4..p as i32).contains(&exp) {
                         float_fixed(spec, magnitude, (p as i32 - 1 - exp).max(0) as usize)
                     } else {
                         let (mantissa, exp) = scientific(magnitude, p - 1);
@@ -307,13 +332,13 @@ unsafe fn number(spec: &Spec, val: *mut Value) -> Result<String, String> {
                     }
                 }
             };
-            Ok(upper_if(spec, signed(spec, x.is_sign_negative() && x != 0.0, body)))
+            Ok(upper_if(spec, signed(spec, negative, body)))
         }
         _ => Err(mismatch(spec.conversion, val)),
     }
 }
 
-fn float_fixed(spec: &Spec, magnitude: f64, precision: usize) -> String {
+fn float_fixed(spec: &Spec, magnitude: &Digits, precision: usize) -> String {
     let (integer, fraction) = fixed(magnitude, precision);
     let integer = if spec.group { group(&integer) } else { integer };
     if precision == 0 && !spec.alternate {

@@ -171,6 +171,11 @@ pub extern "C" fn clorus_exception_report(caught: *mut Value) -> *mut Value {
 /// library are counted, not listed, unless `CLORUS_BACKTRACE=full`.
 pub fn report(exception: *mut Value) -> String {
     let payload = clorus_exception_payload(exception);
+    // A compile error is shown where in the source it is, as compiling
+    // showed it.
+    if let Some(report) = field(payload, "report") {
+        return report;
+    }
     let full = std::env::var("CLORUS_BACKTRACE").is_ok_and(|v| v == "full");
     let frames = frames(payload);
     let message = field(payload, "message").unwrap_or_else(|| printed(payload));

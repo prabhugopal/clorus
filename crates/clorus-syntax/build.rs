@@ -10,12 +10,24 @@ fn namespaces(root: &Path, dir: &Path, out: &mut Vec<String>) {
         let path = entry.path();
         if path.is_dir() {
             namespaces(root, &path, out);
-        } else if path.extension().is_some_and(|e| e == "clr") {
+        } else if path.extension().is_some_and(|e| e == "clr") && declares_namespace(&path) {
             let relative = path.strip_prefix(root).unwrap().with_extension("");
             let parts: Vec<_> = relative.iter().map(|p| p.to_string_lossy().replace('_', "-")).collect();
             out.push(parts.join("."));
         }
     }
+}
+
+/// Whether the file's first form is an `ns` form: a namespace's file, not
+/// one a namespace `load`s (whose first form is `in-ns`).
+fn declares_namespace(path: &Path) -> bool {
+    let Ok(source) = std::fs::read_to_string(path) else { return false };
+    let code = source
+        .lines()
+        .map(str::trim_start)
+        .find(|line| !line.is_empty() && !line.starts_with(';'))
+        .unwrap_or_default();
+    code.strip_prefix("(ns").is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }
 
 fn main() {

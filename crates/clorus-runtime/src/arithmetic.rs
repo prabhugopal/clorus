@@ -1,9 +1,11 @@
-//! Numbers, as Clojure's: longs, doubles, BigInts and ratios.
+//! Numbers, as Clojure's: longs, doubles, BigInts, ratios and BigDecimals.
 //!
 //! - An operation works in the widest kind of its operands, ranked as
-//!   Clojure's `Numbers.ops`: long < BigInt < ratio < double. So long op
-//!   long stays a long, a BigInt makes the result a BigInt (`(+ 1N 2)` is
-//!   `3N`), a ratio a ratio (a whole one a BigInt), a double a double.
+//!   Clojure's `Numbers.ops`: long < BigInt < ratio < BigDecimal < double.
+//!   So long op long stays a long, a BigInt makes the result a BigInt
+//!   (`(+ 1N 2)` is `3N`), a ratio a ratio (a whole one a BigInt), a
+//!   BigDecimal a BigDecimal (in `*math-context*`, see crate::decimal), a
+//!   double a double.
 //! - Long `+ - *` (and `inc`, `dec`, negation) throw "long overflow"
 //!   instead of wrapping, as Clojure's default (checked) arithmetic does;
 //!   the promoting forms (`+'` and the rest) give a BigInt instead.
@@ -20,6 +22,7 @@
 //! take the variadic calling convention (a vector of arguments plus an
 //! unused environment pointer) and borrow the vector.
 
+use crate::decimal::{Decimal, MathContext};
 use crate::error::{raise, Kind};
 use crate::value::{Value, ValueTag};
 use num_bigint::BigInt;
@@ -32,6 +35,7 @@ pub(crate) enum Num {
     Long(i64),
     Big(BigInt),
     Ratio(BigRational),
+    Decimal(Decimal),
     Double(f64),
 }
 
@@ -42,7 +46,8 @@ impl Num {
             Num::Long(_) => 0,
             Num::Big(_) => 1,
             Num::Ratio(_) => 2,
-            Num::Double(_) => 3,
+            Num::Decimal(_) => 3,
+            Num::Double(_) => 4,
         }
     }
 
@@ -51,6 +56,7 @@ impl Num {
             Num::Long(n) => *n as f64,
             Num::Big(n) => n.to_f64().unwrap_or(f64::NAN),
             Num::Ratio(r) => r.to_f64().unwrap_or(f64::NAN),
+            Num::Decimal(d) => d.to_f64(),
             Num::Double(d) => *d,
         }
     }
@@ -72,11 +78,25 @@ impl Num {
         }
     }
 
+    /// As a decimal (the number is not a double), as Clojure's
+    /// `toBigDecimal`: a ratio divided out in the math context `mc`, so one
+    /// with no finite expansion raises without a precision.
+    fn as_decimal(&self, mc: Option<MathContext>) -> Raises<Decimal> {
+        match self {
+            Num::Decimal(d) => Ok(d.clone()),
+            Num::Ratio(r) => Decimal::of_integer(r.numer().clone())
+                .divide(&Decimal::of_integer(r.denom().clone()), mc)
+                .map_err(crate::decimal::arithmetic),
+            integer => Ok(Decimal::of_integer(integer.as_big())),
+        }
+    }
+
     fn boxed(self) -> *mut Value {
         match self {
             Num::Long(n) => Value::long(n),
             Num::Big(n) => crate::bignum::bigint(n),
             Num::Ratio(r) => crate::bignum::rational(r),
+            Num::Decimal(d) => crate::decimal::decimal(d),
             Num::Double(d) => Value::double(d),
         }
     }
@@ -96,6 +116,7 @@ pub(crate) unsafe fn num(val: *mut Value) -> Result<Num, *mut Value> {
         ValueTag::Double => Ok(Num::Double((*val).as_double())),
         ValueTag::BigInt => Ok(Num::Big(crate::bignum::as_bigint(val).clone())),
         ValueTag::Ratio => Ok(Num::Ratio(crate::bignum::as_ratio(val).clone())),
+        ValueTag::Decimal => Ok(Num::Decimal(crate::decimal::as_decimal(val).clone())),
         _ => Err(not_a_number(val)),
     }
 }
@@ -123,6 +144,8 @@ struct Ops {
     long: fn(i64, i64) -> Raises<Num>,
     big: fn(&BigInt, &BigInt) -> Raises<Num>,
     ratio: fn(&BigRational, &BigRational) -> Raises<Num>,
+    /// In the math context, which the result is rounded to.
+    decimal: fn(&Decimal, &Decimal, Option<MathContext>) -> Raises<Num>,
     double: fn(f64, f64) -> Raises<Num>,
 }
 
@@ -153,6 +176,10 @@ unsafe fn apply(a: *mut Value, b: *mut Value, ops: &Ops) -> Raises<Num> {
         },
         1 => (ops.big)(&x.as_big(), &y.as_big()),
         2 => (ops.ratio)(&x.as_ratio(), &y.as_ratio()),
+        3 => {
+            let mc = crate::decimal::context();
+            (ops.decimal)(&x.as_decimal(mc)?, &y.as_decimal(mc)?, mc)
+        }
         _ => (ops.double)(x.as_f64(), y.as_f64()),
     }
 }
@@ -179,6 +206,11 @@ fn double(d: f64) -> Raises<Num> {
     Ok(Num::Double(d))
 }
 
+/// A decimal result, rounded to the math context.
+fn decimal(d: Result<Decimal, String>, mc: Option<MathContext>) -> Raises<Num> {
+    d.and_then(|d| d.round(mc)).map(Num::Decimal).map_err(crate::decimal::arithmetic)
+}
+
 // ============================================================================
 // Arithmetic
 // ============================================================================
@@ -187,6 +219,7 @@ const ADD: Ops = Ops {
     long: |x, y| checked(x.checked_add(y)),
     big: |x, y| big(x + y),
     ratio: |x, y| ratio(x + y),
+    decimal: |x, y, mc| decimal(Ok(x.add(y)), mc),
     double: |x, y| double(x + y),
 };
 
@@ -194,6 +227,7 @@ const SUB: Ops = Ops {
     long: |x, y| checked(x.checked_sub(y)),
     big: |x, y| big(x - y),
     ratio: |x, y| ratio(x - y),
+    decimal: |x, y, mc| decimal(Ok(x.subtract(y)), mc),
     double: |x, y| double(x - y),
 };
 
@@ -201,6 +235,7 @@ const MUL: Ops = Ops {
     long: |x, y| checked(x.checked_mul(y)),
     big: |x, y| big(x * y),
     ratio: |x, y| ratio(x * y),
+    decimal: |x, y, mc| decimal(x.multiply(y), mc),
     double: |x, y| double(x * y),
 };
 
@@ -260,6 +295,10 @@ pub extern "C" fn clorus_div(a: *mut Value, b: *mut Value) -> *mut Value {
             true => Err(divide_by_zero()),
             false => ratio(x / y),
         },
+        decimal: |x, y, mc| match y.is_zero() {
+            true => Err(divide_by_zero()),
+            false => decimal(x.divide(y, mc), None),
+        },
         double: |x, y| double(x / y),
     };
     unsafe { binary(a, b, &OPS) }
@@ -281,6 +320,10 @@ pub extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value {
         ratio: |x, y| match y.is_zero() {
             true => Err(divide_by_zero()),
             false => big((x / y).trunc().to_integer()),
+        },
+        decimal: |x, y, mc| match y.is_zero() {
+            true => Err(divide_by_zero()),
+            false => decimal(x.divide_to_integral(y, mc), None),
         },
         double: |x, y| match y == 0.0 {
             true => Err(divide_by_zero()),
@@ -310,6 +353,10 @@ const REM: Ops = Ops {
         true => Err(divide_by_zero()),
         false => ratio(x - (x / y).trunc() * y),
     },
+    decimal: |x, y, mc| match y.is_zero() {
+        true => Err(divide_by_zero()),
+        false => decimal(x.remainder(y, mc), None),
+    },
     double: |x, y| match y == 0.0 {
         true => Err(divide_by_zero()),
         false => double(x % y),
@@ -336,6 +383,11 @@ pub extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
             let Num::Ratio(r) = (REM.ratio)(x, y)? else { unreachable!() };
             ratio(if !r.is_zero() && r.is_negative() != y.is_negative() { r + y } else { r })
         },
+        decimal: |x, y, mc| {
+            let Num::Decimal(r) = (REM.decimal)(x, y, mc)? else { unreachable!() };
+            let crosses = !r.is_zero() && (r.signum() < 0) != (y.signum() < 0);
+            decimal(Ok(if crosses { r.add(y) } else { r }), mc)
+        },
         double: |x, y| {
             let Num::Double(r) = (REM.double)(x, y)? else { unreachable!() };
             double(if r != 0.0 && (r < 0.0) != (y < 0.0) { r + y } else { r })
@@ -352,6 +404,7 @@ pub extern "C" fn clorus_abs(a: *mut Value) -> *mut Value {
             Ok(Num::Long(n)) => Value::long(n.wrapping_abs()),
             Ok(Num::Big(n)) => crate::bignum::bigint(n.abs()),
             Ok(Num::Ratio(r)) => crate::bignum::rational(r.abs()),
+            Ok(Num::Decimal(d)) => crate::decimal::decimal(d.abs()),
             Ok(Num::Double(d)) => Value::double(d.abs()),
             Err(e) => e,
         }
@@ -369,6 +422,7 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Raises<Option<std:
         long: |x, y| Ok(Num::Long(x.cmp(&y) as i64)),
         big: |x, y| Ok(Num::Long(x.cmp(y) as i64)),
         ratio: |x, y| Ok(Num::Long(x.cmp(y) as i64)),
+        decimal: |x, y, _| Ok(Num::Long(x.compare(y) as i64)),
         // NaN is unordered: 2 stands for it.
         double: |x, y| Ok(Num::Long(x.partial_cmp(&y).map_or(2, |o| o as i64))),
     };
@@ -759,6 +813,13 @@ mod tests {
 unsafe fn integral(val: *mut Value, type_name: &str, min: i64, max: i64) -> Result<i64, *mut Value> {
     let out_of_range = |shown: String| raise(Kind::IllegalArgument, &format!("Value out of range for {type_name}: {shown}"));
     let tag = if val.is_null() { ValueTag::Nil } else { (*val).tag() };
+    if tag == ValueTag::Decimal {
+        // As Clojure's casts: through its double.
+        let double = Value::double(crate::decimal::as_decimal(val).to_f64());
+        let result = integral(double, type_name, min, max);
+        crate::value::clorus_release(double);
+        return result;
+    }
     let whole = match tag {
         ValueTag::BigInt => Some(crate::bignum::as_bigint(val).clone()),
         ValueTag::Ratio => Some(crate::bignum::as_ratio(val).trunc().to_integer()),
@@ -891,6 +952,7 @@ pub extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
             ValueTag::Char => Value::long((*x).as_char() as i64),
             ValueTag::BigInt => Value::long(crate::bignum::low_bits(crate::bignum::as_bigint(x))),
             ValueTag::Ratio => Value::long(crate::bignum::low_bits(&crate::bignum::as_ratio(x).trunc().to_integer())),
+            ValueTag::Decimal => Value::long(crate::bignum::low_bits(&crate::decimal::as_decimal(x).to_bigint())),
             _ => not_a_number(x),
         }
     }

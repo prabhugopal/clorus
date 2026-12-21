@@ -132,7 +132,8 @@ impl FileNamespace {
         let Form::List(items, ..) = form else { return };
         let mut state = self.state.borrow_mut();
         match items.as_slice() {
-            [Form::Symbol(head), Form::Symbol(name), clauses @ ..] if head == "ns" => {
+            [Form::Symbol(head), name, clauses @ ..] if head == "ns" && matches!(without_meta(name), Form::Symbol(_)) => {
+                let Form::Symbol(name) = without_meta(name) else { unreachable!() };
                 state.name = crate::parser::canonical_namespace(name);
                 state.aliases.clear();
                 state.refers.clear();
@@ -952,7 +953,7 @@ fn same_value(a: &Form, b: &Form) -> bool {
 }
 
 /// `form` without the metadata around it.
-fn without_meta(mut form: &Form) -> &Form {
+pub fn without_meta(mut form: &Form) -> &Form {
     while let Form::Meta { form: inner, .. } = form {
         form = inner;
     }

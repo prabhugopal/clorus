@@ -437,7 +437,9 @@ pub(crate) unsafe fn conj(x: *mut Value, item: *mut Value) -> Raises<*mut Value>
 /// a collection.
 pub(crate) unsafe fn empty(x: *mut Value) -> Raises<*mut Value> {
     match type_of(x).collection() {
-        Some(c) if !is_nil(x) => c.empty(x),
+        // An empty collection of x's own kind keeps x's metadata, as each
+        // of Clojure's persistent collections does; a seq's is () without.
+        Some(c) if !is_nil(x) => Ok(crate::value::keeping_meta(x, c.empty(x)?)),
         _ => Ok(Value::nil()),
     }
 }

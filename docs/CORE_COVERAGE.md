@@ -9,9 +9,9 @@ counts below.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 614 |
+| Present in Clorus | 619 |
 | Missing, to implement | 0 |
-| Missing, JVM-only (excluded) | 65 |
+| Missing, JVM-only (excluded) | 60 |
 
 Present does not yet mean correct: each present var still needs parity
 cases run against JVM Clojure (see `tests/parity/`). Known defects in
@@ -30,7 +30,8 @@ qualified symbols.
 - `clojure.string`: all 21 public vars, with Java's `split` and
   replacement (`$1`) rules (`stdlib/clojure/string.clr`,
   `tests/stdlib/test-clojure-string.clr`).
-- `clojure.set`, `clojure.walk`: present, not yet audited var by var.
+- `clojure.set`, `clojure.walk`: Clojure 1.12's own source, unchanged
+  (`tests/stdlib/test-clojure-set-walk.clr`, answers recorded from Clojure).
 - `clojure.edn`: `read-string` and `read` (from a reader), with `:eof`,
   `:readers` and `:default` (`stdlib/clojure/edn.clr`,
   `tests/language/test-read-string.clr`, `tests/language/test-read-streams.clr`).
@@ -66,7 +67,11 @@ qualified symbols.
 - `clojure.math`: all its public vars, as Clojure 1.11's: Java's `Math`
   functions on doubles (`stdlib/clojure/math.clr`,
   `tests/language/test-host-methods.clr`).
-- `clojure.pprint`, `clojure.data`: missing.
+- `clojure.data`: `diff` and its protocols, ported from Clojure's source
+  (`stdlib/clojure/data.clr`, `tests/stdlib/test-clojure-data.clr`).
+- `clojure.pprint`: Clojure 1.12's own source, unchanged (`pprint`, `cl-format`,
+  `print-table`, `pp`, `write` and the dispatch tables;
+  `tests/stdlib/test-clojure-pprint.clr`, answers recorded from Clojure).
 
 ## Host classes
 
@@ -101,11 +106,11 @@ These name Java classes, JVM compilation or JVM-specific machinery, and
 have no meaning in a native language. Typed arrays are *not* excluded:
 they are listed above, backed by native buffers.
 
-- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `add-classpath` `bean` `construct-proxy` `definterface` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `init-proxy` `iterator-seq` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
+- **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `add-classpath` `bean` `construct-proxy` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `init-proxy` `iterator-seq` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
 - **JVM compilation and class loading:** `*allow-unresolved-vars*` `*compile-files*` `*compile-path*` `*compiler-options*` `*fn-loader*` `*source-path*` `*use-context-classloader*` `*verbose-defrecords*` `compile` `with-loading-context` `load-reader`
 - **Chunked sequences (a JVM performance detail):** `chunk` `chunk-append` `chunk-buffer` `chunk-cons` `chunk-first` `chunk-next` `chunk-rest` `chunked-seq?`
 - **Java streams and executors:** `stream-into!` `stream-reduce!` `stream-seq!` `stream-transduce!` `set-agent-send-executor!` `set-agent-send-off-executor!` `send-via`
-- **Java numeric tower (BigDecimal, MathContext):** `*math-context*` `bigdec` `biginteger` `decimal?` `with-precision`
+- **Java's BigInteger:** `biginteger` (Clorus's big integers are Clojure's BigInts, `1N`)
 
 ## Known defects in present vars
 
@@ -124,13 +129,16 @@ they are listed above, backed by native buffers.
   Clojure code uses them; other static methods and constructors of
   `java.lang` classes do not.
 
-- Numbers are Clojure's longs, doubles, BigInts (`1N`) and ratios (`1/2`),
-  with Clojure's result kinds and promotion (`tests/language/test-numbers-exact.clr`).
-  There is no BigDecimal (`1.5M` is a read error; `bigdec`, `decimal?`
-  are excluded), no `Integer` or `Float` (an `int` or `float` is a long or
-  a double), and no `BigInteger`: `numerator` and `denominator` give a
-  long when it fits, else a BigInt, where Clojure's give a BigInteger
-  (printed without `N`). Reading a ratio with a zero denominator (`1/0`)
+- Numbers are Clojure's longs, doubles, BigInts (`1N`), ratios (`1/2`)
+  and BigDecimals (`1.5M`), with Clojure's result kinds and promotion
+  (`tests/language/test-numbers-exact.clr`). BigDecimals are Java's: their
+  scales, text, exact division, `with-precision` rounding, `MathContext`
+  and `RoundingMode`, and the methods Clojure code calls
+  (`tests/language/test-bigdecimal.clr`); their class is named
+  `BigDecimal`. There is no `Integer` or `Float` (an `int` or `float` is a
+  long or a double), and no `BigInteger`: `numerator`, `denominator` and
+  a BigDecimal's `.unscaledValue` give a long when it fits, else a BigInt,
+  where Clojure's give a BigInteger (printed without `N`). Reading a ratio with a zero denominator (`1/0`)
   is a read error; Clojure's reader throws the ArithmeticException.
 - `read-string`, `read` and `read+string` have no
   `{:read-cond :preserve}` (Clorus has no reader-conditional values to

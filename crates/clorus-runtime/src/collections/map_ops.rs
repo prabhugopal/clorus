@@ -30,7 +30,7 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
             !(t.kind == crate::map::TypeKind::Record && field)
         });
         match ClorusHashMap::dissoc(map_ptr, key, type_info.cloned()) {
-            Ok(map) => Value::from_ptr(ValueTag::HashMap, map as *mut u8),
+            Ok(map) => crate::value::keeping_meta(map_val, Value::from_ptr(ValueTag::HashMap, map as *mut u8)),
             Err(e) => e,
         }
     }

@@ -134,27 +134,10 @@ pub extern "C" fn clorus_text_split(s: *mut Value, re: *mut Value, limit: *mut V
             return expected("split", "a regex pattern", re);
         };
         let limit = if limit.is_null() || (*limit).tag() != ValueTag::Long { 0 } else { (*limit).as_long() };
-        let mut parts: Vec<&str> = Vec::new();
-        let mut last = 0;
-        for m in pattern.regex.find_iter(s) {
-            if limit > 0 && parts.len() as i64 == limit - 1 {
-                break;
-            }
-            if m.end() == 0 {
-                continue; // zero-width match at the start: no leading ""
-            }
-            parts.push(&s[last..m.start()]);
-            last = m.end();
-        }
-        parts.push(&s[last..]);
-        if limit == 0 {
-            while parts.len() > 1 && parts.last() == Some(&"") {
-                parts.pop();
-            }
-            if parts == [""] && !s.is_empty() {
-                parts.clear();
-            }
-        }
+        let parts = match pattern.split(s, limit) {
+            Ok(parts) => parts,
+            Err(e) => return crate::regex::match_failed(e),
+        };
         let mut out = crate::vector::clorus_vector_empty();
         for part in parts {
             let v = Value::string(part);
@@ -165,39 +148,6 @@ pub extern "C" fn clorus_text_split(s: *mut Value, re: *mut Value, limit: *mut V
         }
         out
     }
-}
-
-/// Expand `$1`, `${name}` and `\$` in a regex replacement, as Java does.
-fn expand_replacement(template: &str, caps: &regex_lite::Captures<'_>) -> Result<String, String> {
-    let mut out = String::new();
-    let mut chars = template.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some(escaped) => out.push(escaped),
-                None => return Err("character to be escaped is missing".to_string()),
-            },
-            '$' => {
-                let mut digits = String::new();
-                while let Some(d) = chars.peek().filter(|d| d.is_ascii_digit()) {
-                    digits.push(*d);
-                    chars.next();
-                }
-                if digits.is_empty() {
-                    return Err("Illegal group reference".to_string());
-                }
-                let group: usize = digits.parse().map_err(|_| "Illegal group reference".to_string())?;
-                if group >= caps.len() {
-                    return Err(format!("No group {group}"));
-                }
-                if let Some(m) = caps.get(group) {
-                    out.push_str(m.as_str());
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    Ok(out)
 }
 
 /// `(replace s match replacement)` (`all` true) and `replace-first`:
@@ -217,33 +167,24 @@ pub extern "C" fn clorus_text_replace(
         if let Some(pattern) = pattern_of(target) {
             // A string is a template; anything else is called with the match.
             let template = text(replacement);
-            let mut out = String::new();
-            let mut last = 0;
-            for caps in pattern.regex.captures_iter(s) {
-                let m = caps.get(0).expect("whole match");
-                out.push_str(&s[last..m.start()]);
-                if template.is_none() {
-                    let matched = match_value(&caps);
+            let limit = if all { usize::MAX } else { 1 };
+            let replaced = pattern.replace(s, limit, |groups| match template {
+                Some(template) => pattern
+                    .expand(template, s, groups)
+                    .map_err(|message| crate::error::raise(crate::error::Kind::IllegalArgument, &message)),
+                None => {
+                    let matched = match_value(s, groups);
                     let result = crate::function::clorus_function_call(replacement, &matched, 1);
                     clorus_release(matched);
                     if !result.is_null() && (*result).tag() == ValueTag::Exception {
-                        return result;
+                        return Err(result);
                     }
-                    out.push_str(&crate::string::value_to_rust_string(result));
+                    let text = crate::string::value_to_rust_string(result);
                     clorus_release(result);
-                } else {
-                    match expand_replacement(template.expect("checked above"), &caps) {
-                        Ok(expanded) => out.push_str(&expanded),
-                        Err(message) => return crate::error::raise(crate::error::Kind::IllegalArgument, &message),
-                    }
+                    Ok(text)
                 }
-                last = m.end();
-                if !all {
-                    break;
-                }
-            }
-            out.push_str(&s[last..]);
-            return Value::string(&out);
+            });
+            return replaced.map_or_else(|e| e, |out| Value::string(&out));
         }
         let target = try_arg!(string_or_char("replace", target));
         let replacement = try_arg!(string_or_char("replace", replacement));
@@ -296,13 +237,5 @@ mod tests {
             let error = clorus_text_upper_case(Value::long(1));
             assert_eq!((*error).tag(), ValueTag::Exception);
         }
-    }
-
-    #[test]
-    fn replacement_groups() {
-        let re = regex_lite::Regex::new("(a)(b)").unwrap();
-        let caps = re.captures("ab").unwrap();
-        assert_eq!(expand_replacement("$2$1\\$", &caps).unwrap(), "ba$");
-        assert!(expand_replacement("$3", &caps).is_err());
     }
 }

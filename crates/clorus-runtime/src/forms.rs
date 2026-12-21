@@ -167,6 +167,7 @@ pub fn from_value(value: *mut Value) -> Result<Form, String> {
             ValueTag::Long => Form::Long(v.as_long()),
             ValueTag::Double => Form::Double(v.as_double()),
             ValueTag::BigInt | ValueTag::Ratio => Form::BigNum(crate::bignum::printed(value)),
+            ValueTag::Decimal => Form::BigNum(crate::decimal::printed(value)),
             ValueTag::String => Form::String(v.as_string().to_string()),
             ValueTag::Char => Form::Char(v.as_char()),
             ValueTag::Symbol => Form::Symbol(v.as_symbol().to_string()),

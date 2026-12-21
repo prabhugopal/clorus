@@ -235,8 +235,18 @@ impl Lexer {
             "tab" => '\t',
             "backspace" => '\u{0008}',
             "formfeed" => '\u{000C}',
-            "o" => return Err("Octal character literals are not supported; use \\uXXXX".to_string()),
-            value if value.starts_with('u') => {
+            // \o101 is octal, up to \o377, as Clojure's; \o alone is o.
+            value if value.len() > 1 && value.starts_with('o') => {
+                let digits = &value[1..];
+                if let Some(bad) = digits.chars().find(|c| !c.is_digit(8)) {
+                    return Err(format!("Invalid digit: {bad}, in the octal character literal \\{value}"));
+                }
+                let code = u32::from_str_radix(digits, 8).ok().filter(|code| digits.len() <= 3 && *code <= 0o377);
+                let code = code.ok_or_else(|| format!("Octal escape sequence must be in range [0, 377], not \\{value}"))?;
+                char::from_u32(code).expect("an octal escape is a character")
+            }
+            // \u0041 is unicode; \u alone is u.
+            value if value.len() > 1 && value.starts_with('u') => {
                 let hex = &value[1..];
                 if hex.len() != 4 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
                     return Err(format!("Invalid Unicode character literal: \\{}", value));
@@ -620,7 +630,7 @@ impl Lexer {
 pub enum Number {
     Long(i64),
     Double(f64),
-    /// A BigInt or a ratio, as its canonical printed text (`12N`, `1/2`).
+    /// A BigInt, ratio or BigDecimal, as its text (`12N`, `1/2`, `1.50M`).
     Big(String),
 }
 
@@ -629,8 +639,8 @@ pub enum Number {
 /// optional `N`; floats with an optional exponent; and ratios. An integer
 /// with `N`, or beyond a long, is a BigInt; a ratio is reduced, and is a
 /// long when its parts are longs and it divides evenly (`4/2`), a BigInt
-/// when it is whole otherwise. A float with `M` (a BigDecimal) is an error,
-/// never a different number.
+/// when it is whole otherwise. A number with `M` (`1.5M`, `1M`, `1e3M`) is a
+/// BigDecimal, kept as its text.
 pub fn number(text: &str) -> Result<Number, String> {
     let invalid = || format!("Invalid number: {text}");
     let (negative, body) = match text.as_bytes().first() {
@@ -689,7 +699,8 @@ pub fn number(text: &str) -> Result<Number, String> {
         return Err(invalid());
     }
     if float.len() != body.len() {
-        return Err(format!("{text}: BigDecimal literals are not supported yet"));
+        // As Java reads it: its digits and scale are the literal's.
+        return Ok(Number::Big(text.strip_prefix('+').unwrap_or(text).to_string()));
     }
     text.parse::<f64>().map(Number::Double).map_err(|_| invalid())
 }
@@ -766,13 +777,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_what_is_not_a_number_or_has_no_type_yet() {
+    fn reads_bigdecimals_as_their_text() {
+        for (text, read) in [("1.5M", "1.5M"), ("1M", "1M"), ("-1.50M", "-1.50M"), ("+2e3M", "2e3M")] {
+            assert_eq!(number(text), Ok(Number::Big(read.to_string())), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_what_is_not_a_number() {
         for invalid in ["1abc", "08", "0x", "1r5", "37r1", "1.2.3", "1e", "1/x"] {
             assert_eq!(number(invalid), Err(format!("Invalid number: {invalid}")), "{invalid}");
         }
         assert!(number("1/0").unwrap_err().contains("Divide by zero"));
-        assert!(number("1.5M").unwrap_err().contains("BigDecimal"));
-        for invalid in ["1.5N", "0x1G", "2r2", "1N/2"] {
+        for invalid in ["1.5N", "0x1G", "2r2", "1N/2", "0x1M", "1/2M", "1.5MM"] {
             assert_eq!(number(invalid), Err(format!("Invalid number: {invalid}")), "{invalid}");
         }
     }
@@ -851,9 +868,18 @@ mod tests {
     }
 
     #[test]
+    fn octal_and_lone_letter_characters_read_as_clojure() {
+        let tokens = Lexer::new(r#"\o \u \o101 \o7 \o377"#).tokenize().unwrap();
+        let chars: Vec<char> = tokens.iter().filter_map(|t| if let Token::Char(c, _) = t { Some(*c) } else { None }).collect();
+        assert_eq!(chars, vec!['o', 'u', 'A', '\u{7}', '\u{FF}']);
+    }
+
+    #[test]
     fn test_invalid_character_literal_is_rejected() {
         assert!(Lexer::new(r#"\unknown"#).tokenize().is_err());
         assert!(Lexer::new(r#"\uD800"#).tokenize().is_err());
+        assert!(Lexer::new(r#"\o400"#).tokenize().is_err());
+        assert!(Lexer::new(r#"\o18"#).tokenize().is_err());
     }
 
     #[test]

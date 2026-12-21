@@ -1,0 +1,4 @@
+;; A library that throws while it loads: the error is at its own form,
+;; reached from the require that loaded it.
+(ns errors.load-throws (:require [fixtures.throws-at-load]))
+(defn -main [& _] (prn :never))

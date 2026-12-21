@@ -8,10 +8,12 @@ use clorus_syntax::classes;
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
-/// A record's or type's direct parents and everything it inherits.
+/// A record's, type's or interface's direct parents and everything it
+/// inherits.
 struct Defined {
     bases: Vec<&'static str>,
     ancestors: Vec<&'static str>,
+    interface: bool,
 }
 
 fn defined() -> &'static RwLock<HashMap<String, Defined>> {
@@ -25,7 +27,32 @@ fn defined() -> &'static RwLock<HashMap<String, Defined>> {
 pub(crate) fn define(chain: &[&'static str], bases: Vec<&'static str>) {
     let Some((name, ancestors)) = chain.split_first() else { return };
     let mut defined = defined().write().unwrap_or_else(|e| e.into_inner());
-    defined.insert(name.to_string(), Defined { bases, ancestors: ancestors.to_vec() });
+    defined.insert(name.to_string(), Defined { bases, ancestors: ancestors.to_vec(), interface: false });
+}
+
+/// `(definterface Name ...)`: the interface `name` (a string, borrowed: its
+/// qualified name, `my_app.core.Flush`) defined, as types that list it
+/// implement it. Returns its class, the symbol naming it.
+#[no_mangle]
+pub extern "C" fn clorus_define_interface(name: *mut Value) -> *mut Value {
+    if name.is_null() || unsafe { (*name).tag() } != ValueTag::String {
+        return crate::error::expected_but(name, "a string");
+    }
+    let name = unsafe { (*name).as_string() };
+    let mut defined = defined().write().unwrap_or_else(|e| e.into_inner());
+    defined.insert(name.to_string(), Defined { bases: Vec::new(), ancestors: Vec::new(), interface: true });
+    Value::symbol(name)
+}
+
+/// Whether the class named `name` is an interface: a host one, or one a
+/// definterface defined.
+fn is_interface(name: &str) -> bool {
+    classes::find(name).map_or_else(|| is_defined_interface(name), |c| c.interface)
+}
+
+/// Whether definterface defined the interface `name` (qualified).
+pub(crate) fn is_defined_interface(name: &str) -> bool {
+    defined().read().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|d| d.interface)
 }
 
 /// The direct parents and ancestors of the class the symbol `c` names,
@@ -60,7 +87,7 @@ pub(crate) unsafe fn method(c: *mut Value, name: &str, args: &[*mut Value]) -> O
         ("getName" | "getCanonicalName" | "getTypeName", []) => Value::string(class),
         ("getSimpleName", []) => Value::string(simple),
         ("isArray", []) => Value::boolean(is_array),
-        ("isInterface", []) => Value::boolean(classes::find(class).is_some_and(|c| c.interface)),
+        ("isInterface", []) => Value::boolean(is_interface(class)),
         ("isInstance", [x]) => {
             let name = Value::string(class);
             let result = crate::protocols::clorus_instance_of(name, *x);

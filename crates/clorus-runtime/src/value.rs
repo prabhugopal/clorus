@@ -44,6 +44,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Double => "double",
         ValueTag::BigInt => "BigInt",
         ValueTag::Ratio => "ratio",
+        ValueTag::Decimal => "BigDecimal",
         ValueTag::Bool => "boolean",
         ValueTag::String => "string",
         ValueTag::Char => "char",
@@ -200,6 +201,8 @@ pub enum ValueTag {
     Ratio = 35,
     /// A host object: a regex matcher, a file, ... (see crate::host).
     Host = 36,
+    /// An exact decimal, Clojure's BigDecimal (see crate::decimal).
+    Decimal = 37,
 }
 
 /// Header for all heap-allocated values
@@ -960,7 +963,7 @@ pub extern "C" fn clorus_value_as_number(val: *mut Value) -> f64 {
         match (*val).header.tag() {
             ValueTag::Long => (*val).as_long() as f64,
             ValueTag::Double => (*val).as_double(),
-            ValueTag::BigInt | ValueTag::Ratio => {
+            ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => {
                 let d = crate::arithmetic::clorus_to_double(val);
                 let out = (*d).as_double();
                 clorus_release(d);
@@ -1054,6 +1057,29 @@ pub extern "C" fn clorus_value_is_nil(val: *mut Value) -> i32 {
 #[no_mangle]
 pub extern "C" fn clorus_value_meta(val: *mut Value) -> *mut Value {
     value_meta_get(val)
+}
+
+/// `result`, a collection `from` was updated to (by conj, assoc, dissoc,
+/// disj, pop or empty), with `from`'s metadata, as Clojure's persistent
+/// collections keep theirs through an update. A result of another kind
+/// (a seq's conj is a list) keeps none. Takes `result`; returns it, or the
+/// value that replaces it.
+pub(crate) fn keeping_meta(from: *mut Value, result: *mut Value) -> *mut Value {
+    unsafe {
+        let carries = !from.is_null()
+            && !result.is_null()
+            && result != from
+            && (*from).header().has_metadata()
+            && (*result).tag() == (*from).tag();
+        if !carries {
+            return result;
+        }
+        let meta = clorus_value_meta(from);
+        let with = clorus_value_with_meta(result, meta);
+        clorus_release(meta);
+        clorus_release(result);
+        with
+    }
 }
 
 /// `(with-meta val meta)`: a new value equal to `val` whose metadata is `meta`.
@@ -1270,6 +1296,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             crate::bignum::release(val);
             drop(Box::from_raw(val));
         }
+        ValueTag::Decimal => {
+            crate::decimal::release(val);
+            drop(Box::from_raw(val));
+        }
         ValueTag::Reader => {
             crate::input::release_reader_value(val);
             drop(Box::from_raw(val));
@@ -1341,7 +1371,7 @@ pub extern "C" fn clorus_is_number(val: *mut Value) -> bool {
     }
     unsafe {
         let tag = (*val).header().tag();
-        matches!(tag, ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio)
+        matches!(tag, ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal)
     }
 }
 
@@ -1652,6 +1682,10 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
 
             ValueTag::BigInt => crate::bignum::as_bigint(left) == crate::bignum::as_bigint(right),
             ValueTag::Ratio => crate::bignum::as_ratio(left) == crate::bignum::as_ratio(right),
+            // By value, whatever the scales ((= 1.0M 1.00M)), as Clojure's.
+            ValueTag::Decimal => {
+                crate::decimal::as_decimal(left).compare(crate::decimal::as_decimal(right)) == std::cmp::Ordering::Equal
+            }
 
             ValueTag::Symbol => {
                 let left_sym = (*left).as_symbol();

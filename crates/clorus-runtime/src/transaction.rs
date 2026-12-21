@@ -170,7 +170,11 @@ unsafe fn apply(f: &Owned, value: *mut Value, args: &[Owned]) -> Result<*mut Val
 }
 
 impl Transaction {
-    unsafe fn commit(self) -> Commit {
+    /// Commit: lock its refs, check and write them, unlock. Nothing is
+    /// freed while the locks are held: freeing a ref's last reference
+    /// locks that ref, so the transaction's own references to its refs and
+    /// the values the commit replaced are released after the unlock.
+    unsafe fn commit(mut self) -> Commit {
         let mut ids: Vec<RefId> = self.refs.keys().copied().collect();
         ids.sort_unstable();
         let mut guards = Vec::with_capacity(ids.len());
@@ -183,13 +187,22 @@ impl Transaction {
                 held.insert(*id, &mut **guard as *mut RefValue);
             }
         });
-        let outcome = self.commit_held(&mut guards);
+        let mut replaced = Vec::new();
+        let outcome = self.commit_held(&mut guards, &mut replaced);
         HELD.with(|held| held.borrow_mut().clear());
         drop(guards);
+        drop(replaced);
+        drop(self);
         outcome
     }
 
-    unsafe fn commit_held(self, guards: &mut [(RefId, std::sync::MutexGuard<'_, RefValue>)]) -> Commit {
+    /// The commit with its refs locked; the values it replaces (and does
+    /// not hand to watches) are put in `replaced`, to be released unlocked.
+    unsafe fn commit_held(
+        &mut self,
+        guards: &mut [(RefId, std::sync::MutexGuard<'_, RefValue>)],
+        replaced: &mut Vec<Owned>,
+    ) -> Commit {
         for (id, guard) in guards.iter() {
             if self.reads.get(id).is_some_and(|(version, _)| *version != guard.version) {
                 return Commit::Conflict;
@@ -224,10 +237,11 @@ impl Transaction {
             guard.version += 1;
             if ref_at(&self.refs[&id]).reference.has_watches() {
                 notify.push((self.refs[&id].clone(), old, value));
+            } else {
+                replaced.push(old);
             }
         }
-        let Transaction { sends, .. } = self;
-        Commit::Done(notify, sends)
+        Commit::Done(notify, std::mem::take(&mut self.sends))
     }
 }
 

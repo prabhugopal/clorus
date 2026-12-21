@@ -74,7 +74,10 @@ pub(crate) unsafe fn call(s: &str, name: &str, args: &[*mut Value]) -> Option<*m
         ("replaceAll", [pattern, replacement]) => replace(s, *pattern, *replacement, usize::MAX)?,
         ("replaceFirst", [pattern, replacement]) => replace(s, *pattern, *replacement, 1)?,
         ("matches", [pattern]) => match crate::regex::compile(string_arg(*pattern)?) {
-            Ok(pattern) => Value::boolean(pattern.whole.is_match(s)),
+            Ok(pattern) => match pattern.matches_whole(s) {
+                Ok(matched) => Value::boolean(matched),
+                Err(e) => crate::regex::match_failed(e),
+            },
             Err(e) => error::raise(Kind::IllegalArgument, &e),
         },
         ("split", [pattern]) => split(s, *pattern, 0)?,
@@ -169,52 +172,11 @@ unsafe fn replace(s: &str, pattern: *mut Value, replacement: *mut Value, limit: 
         Ok(pattern) => pattern,
         Err(e) => return Some(e),
     };
-    let replacement: Vec<char> = string_arg(replacement)?.chars().collect();
-    let mut out = String::new();
-    let mut last = 0;
-    for captures in pattern.regex.captures_iter(s).take(limit) {
-        let whole = captures.get(0).expect("group 0");
-        out.push_str(&s[last..whole.start()]);
-        let mut i = 0;
-        while i < replacement.len() {
-            match replacement[i] {
-                '\\' if i + 1 < replacement.len() => {
-                    out.push(replacement[i + 1]);
-                    i += 2;
-                }
-                '$' if i + 1 < replacement.len() && replacement[i + 1] == '{' => {
-                    let end = replacement[i..].iter().position(|&c| c == '}').map(|p| p + i)?;
-                    let name: String = replacement[i + 2..end].iter().collect();
-                    match captures.name(&name) {
-                        Some(group) => out.push_str(group.as_str()),
-                        None => {
-                            return Some(error::raise(Kind::IllegalArgument, &format!("no group named {name}")))
-                        }
-                    }
-                    i = end + 1;
-                }
-                '$' if i + 1 < replacement.len() && replacement[i + 1].is_ascii_digit() => {
-                    let digits: String = replacement[i + 1..].iter().take_while(|c| c.is_ascii_digit()).collect();
-                    let group: usize = digits.parse().ok()?;
-                    if group >= captures.len() {
-                        return Some(error::raise(Kind::Index, &format!("no group {group}")));
-                    }
-                    out.push_str(captures.get(group).map_or("", |m| m.as_str()));
-                    i += 1 + digits.len();
-                }
-                '$' | '\\' => {
-                    return Some(error::raise(Kind::IllegalArgument, "illegal replacement: a trailing $ or \\"))
-                }
-                c => {
-                    out.push(c);
-                    i += 1;
-                }
-            }
-        }
-        last = whole.end();
-    }
-    out.push_str(&s[last..]);
-    Some(Value::string(&out))
+    let replacement = string_arg(replacement)?;
+    let replaced = pattern.replace(s, limit, |groups| {
+        pattern.expand(replacement, s, groups).map_err(|message| error::raise(Kind::IllegalArgument, &message))
+    });
+    Some(replaced.map_or_else(|e| e, |out| Value::string(&out)))
 }
 
 /// Java's String.split: around matches of `pattern`, at most `limit`
@@ -225,29 +187,10 @@ unsafe fn split(s: &str, pattern: *mut Value, limit: i64) -> Option<*mut Value> 
         Ok(pattern) => pattern,
         Err(e) => return Some(e),
     };
-    let mut parts: Vec<&str> = Vec::new();
-    let mut last = 0;
-    if !s.is_empty() {
-        for m in pattern.regex.find_iter(s) {
-            if limit > 0 && parts.len() as i64 == limit - 1 {
-                break;
-            }
-            if m.end() == 0 {
-                continue;
-            }
-            parts.push(&s[last..m.start()]);
-            last = m.end();
-        }
-    }
-    parts.push(&s[last..]);
-    if limit == 0 {
-        while parts.len() > 1 && parts.last() == Some(&"") {
-            parts.pop();
-        }
-        if s.is_empty() {
-            parts = vec![""];
-        }
-    }
+    let parts = match pattern.split(s, limit) {
+        Ok(parts) => parts,
+        Err(e) => return Some(crate::regex::match_failed(e)),
+    };
     let strings: Vec<*mut Value> = parts.iter().map(|part| Value::string(part)).collect();
     Some(crate::array::object_array(strings, "String"))
 }

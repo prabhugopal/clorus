@@ -24,7 +24,7 @@
 *flush-on-newline*	core
 *fn-loader*	excluded
 *in*	core
-*math-context*	excluded
+*math-context*	core
 *ns*	core
 *out*	core
 *print-dup*	core
@@ -113,7 +113,7 @@ await-for	core
 await1	core
 bases	core
 bean	excluded
-bigdec	excluded
+bigdec	core
 bigint	core
 biginteger	excluded
 binding	form
@@ -190,12 +190,12 @@ create-struct	core
 cycle	core
 dec	core
 dec'	core
-decimal?	excluded
+decimal?	core
 declare	form
 dedupe	core
 default-data-readers	core
 definline	core
-definterface	excluded
+definterface	core
 defmacro	form
 defmethod	form
 defmulti	form
@@ -676,7 +676,7 @@ with-local-vars	core
 with-meta	core
 with-open	core
 with-out-str	core
-with-precision	excluded
+with-precision	core
 with-redefs	core
 with-redefs-fn	core
 xml-seq	core

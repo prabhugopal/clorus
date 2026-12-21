@@ -1067,6 +1067,18 @@ pub fn set_core_root(name: &str, value: *mut Value) {
     }
 }
 
+/// The value of the `clojure.core` var `name` in this thread (its binding,
+/// else its root), owned; nil when there is none.
+pub fn core_value(name: &str) -> *mut Value {
+    match crate::namespace::find_var(&format!("clojure.core/{name}")) {
+        Some(var) => {
+            let value = clorus_var_get(unsafe { (*var).as_var() });
+            if value.is_null() { Value::nil() } else { value }
+        }
+        None => Value::nil(),
+    }
+}
+
 /// The root of the `clojure.core` var `name`, owned; nil when there is none.
 pub fn core_root(name: &str) -> *mut Value {
     match crate::namespace::find_var(&format!("clojure.core/{name}")) {

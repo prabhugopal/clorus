@@ -13,8 +13,6 @@
   (try (f) :no-error (catch Throwable e [(error/kind e) (ex-message e)])))
 
 (defn -main [& _]
-  ;; No BigDecimal type (Clojure reads 1.5M as one).
-  (assert-eq "BigDecimal" (first (error-of #(read-string "1.5M"))) :read)
   ;; A ratio with a zero denominator is a read error; Clojure's reader
   ;; throws the ArithmeticException of dividing by it.
   (assert-eq "divide by zero" (error-of #(read-string "1/0")) [:read "1/0: Divide by zero"])

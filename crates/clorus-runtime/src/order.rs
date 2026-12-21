@@ -89,7 +89,7 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<i64, *mut V
     }
     let cast = |target: &str| Err(crate::protocols::cast_error(b, target));
     match at {
-        ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio => match (at, bt) {
+        ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => match (at, bt) {
             // Longs and doubles, the common case, directly.
             (ValueTag::Long, ValueTag::Long) => Ok(sign((*a).as_long().partial_cmp(&(*b).as_long()))),
             (ValueTag::Long | ValueTag::Double, ValueTag::Long | ValueTag::Double) => {

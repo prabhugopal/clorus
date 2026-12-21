@@ -168,7 +168,7 @@ impl<'ctx> Program<'ctx> {
         let mut lexer = Lexer::new(source);
         let tokens = lexer.tokenize().map_err(|e| {
             let (line, column) = lexer.location();
-            diagnostic::reading(&format!("REPL:{line}:{column}"), Some(source), &e, line)
+            diagnostic::reading(&format!("REPL:{line}:{column}"), Some(source), &e, line).report
         })?;
         let (file, namespace) = {
             let mut repl = self.repl.borrow_mut();
@@ -189,7 +189,7 @@ impl<'ctx> Program<'ctx> {
                 Ok(None) => break Ok(()),
                 Err(e) => {
                     let form_line = reader.form_start().line;
-                    break Err(diagnostic::reading(&location("REPL", reader.location()), Some(source), &e, form_line));
+                    break Err(diagnostic::reading(&location("REPL", reader.location()), Some(source), &e, form_line).report);
                 }
             };
             match self.eval_form(&form, &location("REPL", reader.form_start()), source, &file) {
@@ -298,12 +298,8 @@ impl<'ctx> Program<'ctx> {
             file.observe(form);
             let compiled = self.undoable(&file, || self.compile_form(path, at, form, &file, Record::No));
             if let Err(e) = compiled {
-                let message = match e {
-                    LoadError::Here(message) => message,
-                    located => located.message(),
-                };
                 self.codegen.borrow_mut().take_error_place();
-                return raise(Kind::Compile, &message);
+                return e.raise();
             }
             match self.take_pending() {
                 Ok(forms) => self.running(|| crate::load::run_forms_raw(&forms)),
@@ -317,18 +313,10 @@ impl<'ctx> Program<'ctx> {
             },
             clorus_runtime::eval::Input::Source(source) => self.evaluate_source(source, &file, eval_one),
             clorus_runtime::eval::Input::File(path) => self.evaluate_file(Path::new(path), &file),
-            clorus_runtime::eval::Input::Lib(lib) => {
-                // A lib's path names its namespace: clojure/set is clojure.set.
-                let lib = lib.trim_start_matches('/');
-                let namespace = lib.replace('/', ".").replace('_', "-");
-                match crate::toolchain::resolve_namespace(&namespace, &self.project_root, &self.source_dirs) {
-                    Ok(path) => self.evaluate_file(&path, &file),
-                    Err(_) => raise(
-                        Kind::Io,
-                        &format!("Could not locate {lib}.clr, {lib}.cljc or {lib}.clj in the source paths"),
-                    ),
-                }
-            }
+            clorus_runtime::eval::Input::Lib(lib) => match self.lib_file(lib) {
+                Ok(path) => self.evaluate_file(&path, &file),
+                Err(message) => raise(Kind::Io, &message),
+            },
         };
 
         self.codegen.borrow_mut().set_namespace(saved_namespace);
@@ -337,6 +325,47 @@ impl<'ctx> Program<'ctx> {
         *self.error_place.borrow_mut() = saved_place;
         *self.runtime_namespace.borrow_mut() = saved_runtime;
         result
+    }
+
+    /// The file of the lib at `lib`, a path in the source paths without
+    /// its extension (`/clojure/set`); a lib's path names its namespace.
+    fn lib_file(&self, lib: &str) -> Result<PathBuf, String> {
+        let lib = lib.trim_start_matches('/');
+        let namespace = lib.replace('/', ".").replace('_', "-");
+        crate::toolchain::resolve_namespace(&namespace, &self.project_root, &self.source_dirs)
+            .map_err(|_| format!("Could not locate {lib}.clr, {lib}.cljc or {lib}.clj in the source paths"))
+    }
+
+    /// The libs a top-level `(load "a" "b")` of string literals loads, as
+    /// `load` finds them: a path beginning with `/` is in the source paths,
+    /// another in the directory of the namespace it is called in. None when
+    /// `expr` is not one (`load` of computed paths loads when it runs).
+    fn loaded_libs(&self, expr: &Expr, file: &FileNamespace) -> Option<Vec<String>> {
+        let Expr::Call { func, args, .. } = expr else { return None };
+        let namespace = file.namespace();
+        let core = match func.as_str() {
+            "clojure.core/load" => true,
+            // Unless the namespace has a load of its own.
+            "load" => {
+                file.referred("load").is_none()
+                    && !self.vars.borrow().by_namespace.get(&namespace).is_some_and(|names| names.contains("load"))
+            }
+            _ => false,
+        };
+        if !core || args.is_empty() {
+            return None;
+        }
+        let directory = namespace.rsplit_once('.').map(|(dir, _)| dir.replace('.', "/").replace('-', "_"));
+        args.iter()
+            .map(|arg| match arg {
+                Expr::String(path) if path.starts_with('/') => Some(path.clone()),
+                Expr::String(path) => Some(match &directory {
+                    Some(dir) => format!("/{dir}/{path}"),
+                    None => format!("/{path}"),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// `load-file` and `load`: the file at `path` loaded as requiring it
@@ -358,7 +387,7 @@ impl<'ctx> Program<'ctx> {
         let result = match compiled {
             Err(e) => {
                 self.codegen.borrow_mut().take_error_place();
-                raise(Kind::Compile, &e.message())
+                e.raise()
             }
             Ok(()) => match self.take_pending() {
                 Ok(forms) => self.running(|| crate::load::run_forms_raw(&forms)),
@@ -735,6 +764,37 @@ impl<'ctx> Program<'ctx> {
     /// Load `path`. With `namespace`, its forms load into that namespace
     /// whatever its `ns` form says. Returns the namespace the file ends in.
     fn load_path(&self, path: &Path, namespace: Option<&str>) -> Result<String, LoadError> {
+        let initial = namespace.unwrap_or(USER_NAMESPACE);
+        let file = Rc::new(FileNamespace::new(initial));
+        self.load_source(path, NamespaceContext::new(initial), file, namespace.is_some()).map(|(ended, _)| ended)
+    }
+
+    /// `(load "lib")` at the top level, as Clojure's `load` evaluates the
+    /// file's forms before the next is compiled: the file at `path`,
+    /// compiled now in the namespace the form is in, read as `file` reads
+    /// it (`load` binds `*ns*`). What it adds to that namespace stays.
+    fn load_inline(&self, path: &Path, file: &FileNamespace) -> Result<(), LoadError> {
+        let start = self.codegen.borrow().get_namespace().clone();
+        let reading = Rc::new(FileNamespace::clone(file));
+        let (ended, context) = self.load_source(path, start.clone(), reading.clone(), false)?;
+        if ended == start.current {
+            self.codegen.borrow_mut().set_namespace(context);
+            file.restore(&reading);
+        }
+        Ok(())
+    }
+
+    /// The forms of the file at `path`, compiled starting in `context`
+    /// and read as `file` maps names, skipping its `ns` form when
+    /// `skip_ns`. Returns the namespace it ends in, and the compiler's
+    /// state of that namespace then; the compiler's own is as it was.
+    fn load_source(
+        &self,
+        path: &Path,
+        context: NamespaceContext,
+        file: Rc<FileNamespace>,
+        skip_ns: bool,
+    ) -> Result<(String, NamespaceContext), LoadError> {
         let shown = self.shown_path(path);
         let source = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {shown}: {e}"))?;
         let mut lexer = Lexer::new(&source);
@@ -746,29 +806,27 @@ impl<'ctx> Program<'ctx> {
         let saved = self.codegen.borrow().get_namespace().clone();
         let saved_file = std::mem::replace(&mut *self.codegen_source_file.borrow_mut(), shown.clone());
         self.codegen.borrow_mut().set_source_file(&shown);
-        let initial = namespace.unwrap_or(USER_NAMESPACE);
-        self.codegen.borrow_mut().set_namespace(NamespaceContext::new(initial));
-        let file = Rc::new(FileNamespace::new(initial));
+        self.codegen.borrow_mut().set_namespace(context);
         let resolver = Qualifier { file: file.clone(), vars: self.vars.clone() };
         let mut reader = Reader::new(tokens, &resolver);
 
         let result = loop {
             let form = match reader.read_top() {
                 Ok(Some(form)) => form,
-                Ok(None) => break Ok(file.namespace()),
+                Ok(None) => break Ok((file.namespace(), self.codegen.borrow().get_namespace().clone())),
                 Err(e) => {
                     let form_line = reader.form_start().line;
                     let at = location(&shown, reader.location());
                     break Err(LoadError::At(diagnostic::reading(&at, Some(&source), &e, form_line)));
                 }
             };
-            if namespace.is_some() && is_ns_form(&form) {
+            if skip_ns && is_ns_form(&form) {
                 continue;
             }
             file.observe(&form);
             let at = location(&shown, reader.form_start());
             if let Err(e) = self.set_runtime_file(path, &shown) {
-                break Err(LoadError::At(e));
+                break Err(self.locate(LoadError::Here(e), &at, Some(&source)));
             }
             if let Err(e) = self.load_form(path, &at, &form, &file) {
                 break Err(self.locate(e, &at, Some(&source)));
@@ -810,13 +868,28 @@ impl<'ctx> Program<'ctx> {
         let mut tokens = Vec::new();
         expanded.to_tokens(&mut tokens);
         tokens.push(Token::Eof(Span::dummy()));
-        let exprs = Parser::new(tokens).parse().map_err(|e| format!("{e}, in its expansion {expanded}"))?;
+        let context = self.codegen.borrow().get_namespace().clone();
+        let exprs = Parser::in_namespace(tokens, &context.current, context.aliases).parse().map_err(|e| {
+            // The form as macros expanded it, when they changed it: what the
+            // error is about.
+            if expanded == *form { e } else { format!("{e}, in its expansion {expanded}") }
+        })?;
         for mut expr in exprs {
             for module in required_namespaces(&expr) {
                 self.require(&module)?;
             }
+            // A top-level load compiles its files here, in order; the call
+            // is then the nil load returns.
+            if let Some(libs) = self.loaded_libs(&expr, file) {
+                for lib in libs {
+                    let lib_path = self.lib_file(&lib).map_err(LoadError::Here)?;
+                    self.load_inline(&lib_path, file)?;
+                }
+                expr = Expr::Nil;
+            }
             self.refer_all(&mut expr, file);
-            self.import_classes(&expr).map_err(LoadError::Here)?;
+            let defining: Vec<String> = defined_names(&expr).into_iter().map(|(name, _)| name).collect();
+            self.import_classes(&expr, &defining).map_err(LoadError::Here)?;
             // A namespace an `ns` form makes is loaded, as Clojure's `ns`
             // adds it to *loaded-libs*: requiring it does not look for a file.
             if let Expr::Ns { name, .. } = &expr {
@@ -914,17 +987,25 @@ impl<'ctx> Program<'ctx> {
     /// forms after it see them, as Clojure's import does: `(import ...)`
     /// imports each class it names, which must exist, and a record or
     /// type is imported into the namespace defining it.
-    fn import_classes(&self, expr: &Expr) -> Result<(), String> {
+    fn import_classes(&self, expr: &Expr, defining: &[String]) -> Result<(), String> {
         let namespace = self.codegen.borrow().get_namespace().current.clone();
         match expr {
             Expr::Defrecord { name, .. } | Expr::Deftype { name, .. } => {
                 clorus_syntax::classes::import(&namespace, &format!("{namespace}.{name}"))?;
             }
+            // A top-level do's forms are top-level forms (definterface's).
+            Expr::Do { exprs } => {
+                for expr in exprs {
+                    self.import_classes(expr, defining)?;
+                }
+            }
             Expr::Call { func, args, pos } if func.strip_prefix("clojure.core/").unwrap_or(func) == "__clorus_import" => {
                 let [Expr::Vector(names)] = args.as_slice() else { return Ok(()) };
                 for name in names {
                     let Expr::String(qualified) = name else { continue };
-                    let imported = self.check_type_class(qualified).and_then(|()| clorus_syntax::classes::import(&namespace, qualified));
+                    let imported = self
+                        .check_type_class(qualified, &namespace, defining)
+                        .and_then(|()| clorus_syntax::classes::import(&namespace, qualified));
                     if let Err(message) = imported {
                         // At the import, which a :import clause is.
                         *self.error_place.borrow_mut() = Some(ErrorPlace { pos: *pos, subject: None });
@@ -940,9 +1021,14 @@ impl<'ctx> Program<'ctx> {
     /// That `qualified`, when it is not a host class, names a record or
     /// type a loaded namespace defines (`my_app.geo.Point`), as Clojure
     /// finds a class only once the namespace defining it is loaded.
-    fn check_type_class(&self, qualified: &str) -> Result<(), String> {
+    /// A class the form being compiled defines (in `namespace`, the names
+    /// `defining`) is one too.
+    fn check_type_class(&self, qualified: &str, namespace: &str, defining: &[String]) -> Result<(), String> {
         let Some((package, name)) = qualified.rsplit_once('.') else { return Ok(()) };
         if clorus_syntax::classes::is_host_package(package) {
+            return Ok(());
+        }
+        if package == namespace.replace('-', "_") && defining.iter().any(|defined| defined == name) {
             return Ok(());
         }
         let vars = self.vars.borrow();
@@ -1202,9 +1288,10 @@ fn ns_forms(form: &Form) -> Option<Vec<Form>> {
         return None;
     }
     let (head, name) = (items.first()?, items.get(1)?);
-    let mut ns = vec![head.clone(), name.clone()];
+    // Metadata on the name (^{:author ...}) documents the namespace.
+    let mut changed = matches!(name, Form::Meta { .. });
+    let mut ns = vec![head.clone(), clorus_syntax::reader::without_meta(name).clone()];
     let mut after = Vec::new();
-    let mut changed = false;
     for item in &items[2..] {
         let clause = match item {
             Form::List(clause, at) => match clause.first() {
@@ -1217,8 +1304,10 @@ fn ns_forms(form: &Form) -> Option<Vec<Form>> {
             (Form::String(_) | Form::Map(_), _) => changed = true,
             // Each at its clause, for errors to point at.
             (_, Some((keyword @ ("refer-clojure" | "import" | "load"), args, at))) => {
+                // Each argument quoted, as Clojure's ns writes the call:
+                // (:refer-clojure :exclude (deftype)) excludes, not calls.
                 let mut call = vec![Form::Symbol(format!("clojure.core/{keyword}"))];
-                call.extend(args.iter().cloned());
+                call.extend(args.iter().map(|arg| Form::List(vec![Form::Symbol("quote".into()), arg.clone()], arg.pos())));
                 after.push(Form::List(call, at));
                 changed = true;
             }
@@ -1235,8 +1324,8 @@ fn ns_forms(form: &Form) -> Option<Vec<Form>> {
 /// that file's form, and the files requiring it leave it as it is.
 #[derive(Debug)]
 enum LoadError {
-    /// Located: the whole message, with where it happened.
-    At(String),
+    /// Located: the message, with where it happened.
+    At(diagnostic::Located),
     /// Not located yet: the form being loaded is where it happened.
     Here(String),
 }
@@ -1249,9 +1338,19 @@ impl From<String> for LoadError {
 
 impl LoadError {
 
+    /// The error as it is shown.
     fn message(self) -> String {
         match self {
-            LoadError::At(message) | LoadError::Here(message) => message,
+            LoadError::At(located) => located.report,
+            LoadError::Here(message) => message,
+        }
+    }
+
+    /// The error raised as an exception, by code compiling code as it runs.
+    fn raise(self) -> *mut Value {
+        match self {
+            LoadError::At(located) => located.raise(),
+            LoadError::Here(message) => clorus_runtime::error::raise(clorus_runtime::error::Kind::Compile, &message),
         }
     }
 }

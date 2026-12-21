@@ -1,0 +1,8 @@
+error: boom at load
+ --> fixtures/throws_at_load.clr:3:16
+  |
+3 | (defn boom [x] (throw (ex-info "boom at load" {:x x})))
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = data: {:x 1}
+  = in fixtures.throws-at-load/boom ← top level of fixtures.throws-at-load (fixtures/throws_at_load.clr:4:8)

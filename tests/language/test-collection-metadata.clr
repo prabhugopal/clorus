@@ -1,0 +1,25 @@
+;; Metadata through collection operations, as Clojure's: an update (conj,
+;; assoc, dissoc, disj, pop, empty, into, merge, update, select-keys) keeps
+;; the collection's metadata; a seq made from it (rest, a list's pop,
+;; subvec) and a transient have none. Answers are Clojure 1.12's.
+(ns tests.language.test-collection-metadata)
+
+(def v (with-meta [1 2] {:m 1}))
+(def l (with-meta '(1 2) {:m 1}))
+(def h (with-meta {:a 1} {:m 1}))
+(def s (with-meta #{1} {:m 1}))
+(def sm (with-meta (sorted-map 1 2) {:m 1}))
+(def ss (with-meta (sorted-set 1) {:m 1}))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn -main [& _]
+  (assert-eq "metadata 1" [(meta (conj v 3)) (meta (assoc v 0 9)) (meta (pop v)) (meta (subvec v 1)) (meta (into v [3])) (meta (into v (map inc) [3]))] '[{:m 1} {:m 1} {:m 1} nil {:m 1} {:m 1}])
+  (assert-eq "metadata 2" [(meta (conj l 3)) (meta (pop l)) (meta (rest l)) (meta (into l [3]))] '[{:m 1} nil nil {:m 1}])
+  (assert-eq "metadata 3" [(meta (conj h [:b 2])) (meta (assoc h :b 2)) (meta (dissoc h :a)) (meta (merge h {:c 1})) (meta (into h {:d 1})) (meta (update h :a inc)) (meta (select-keys h [:a]))] '[{:m 1} {:m 1} {:m 1} {:m 1} {:m 1} {:m 1} {:m 1}])
+  (assert-eq "metadata 4" [(meta (conj s 2)) (meta (disj s 1)) (meta (into s [3]))] '[{:m 1} {:m 1} {:m 1}])
+  (assert-eq "metadata 5" [(meta (assoc sm 3 4)) (meta (dissoc sm 1)) (meta (conj ss 2)) (meta (disj ss 1))] '[{:m 1} {:m 1} {:m 1} {:m 1}])
+  (assert-eq "metadata 6" [(meta (persistent! (transient v))) (meta (empty v)) (meta (vec v)) (meta (set s))] '[nil {:m 1} nil nil])
+  (println "collection metadata passed"))

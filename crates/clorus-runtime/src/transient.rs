@@ -124,7 +124,14 @@ pub extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
             }
             return crate::protocols::cast_error(coll, "clojure.lang.IEditableCollection");
         };
-        clorus_retain(coll);
+        // Without its metadata: a transient has none, and neither has the
+        // collection persistent! makes of it, as Clojure's.
+        let coll = if (*coll).header().has_metadata() {
+            crate::value::clorus_value_with_meta(coll, Value::nil())
+        } else {
+            clorus_retain(coll);
+            coll
+        };
         let t = Transient { kind, coll: Mutex::new(coll), live: AtomicBool::new(true) };
         Value::from_ptr(ValueTag::Transient, Arc::into_raw(Arc::new(t)) as *mut u8)
     }

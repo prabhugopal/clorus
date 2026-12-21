@@ -60,8 +60,11 @@ fn host_interface_has(interface: &str, method: &str) -> bool {
 
 /// The names a type was declared with, for the runtime to record the host
 /// classes among them (`instance?` of a declared interface is true).
+/// Each by the name its class has at run time (a type's or interface's
+/// qualified one, a host class's simple one), as instance? compares; a
+/// protocol by its name.
 fn declared_names(protocols: &[(String, Vec<ProtocolMethodImpl>)]) -> Expr {
-    Expr::Vector(protocols.iter().map(|(name, _)| Expr::String(name.clone())).collect())
+    Expr::Vector(protocols.iter().map(|(name, _)| Expr::String(class_name(name).unwrap_or_else(|| name.clone()))).collect())
 }
 
 /// Packages whose classes Clojure code names without the package, as
@@ -161,21 +164,33 @@ pub fn host_static_field(symbol: &str) -> Option<Expr> {
     }
 }
 
-/// The `java.lang` classes whose static methods Clojure code calls
-/// (`Math/floor`, `Character/isDigit`, `Integer/parseInt`).
-const STATIC_CLASSES: &[&str] = &["Math", "StrictMath", "Character", "Integer", "Long", "Double", "Boolean", "String", "System", "Thread"];
+/// The classes whose static members Clojure code uses (`Math/floor`,
+/// `Character/isDigit`, `Integer/parseInt`, `RoundingMode/HALF_UP`).
+const STATIC_CLASSES: &[&str] = &[
+    "Math", "StrictMath", "Character", "Integer", "Long", "Double", "Boolean", "String", "System", "Thread",
+    "BigDecimal", "MathContext", "RoundingMode", "MapEntry", "Var",
+];
 
 /// The prefix of the core functions that stand for static methods.
 pub const STATIC_PREFIX: &str = "__clorus-static-";
 
-/// The core function a static method of a `java.lang` class stands for:
-/// Clorus has no classes, so `(Math/floor x)` calls
-/// `clojure.core/__clorus-static-Math-floor`, which core defines for each
-/// method it has (and a call to one it lacks is an error naming the
-/// method). `StrictMath` is `Math`. `None` for any other symbol.
+/// The core var a static member of a host class stands for: Clorus has
+/// no classes, so `(Math/floor x)` calls `clojure.core/__clorus-static-Math-floor`,
+/// and `RoundingMode/HALF_UP` is the value of
+/// `clojure.core/__clorus-static-RoundingMode-HALF_UP`. Core defines one
+/// for each member it has (and using one it lacks is an error naming the
+/// member). The class is named as the namespace imports it (`java.lang`'s
+/// always, any by its full name); `StrictMath` is `Math`. `None` for any
+/// other symbol.
 pub fn host_static_method(symbol: &str) -> Option<String> {
     let (class, method) = symbol.split_once('/')?;
-    let class = class.strip_prefix("java.lang.").unwrap_or(class);
+    let class = match class.strip_prefix("java.lang.").unwrap_or(class) {
+        lang if STATIC_CLASSES.contains(&lang) && crate::classes::find(lang).map_or(true, |c| c.package == "java.lang") => {
+            lang.to_string()
+        }
+        other => host_class_name(other)?,
+    };
+    let class = class.as_str();
     if !STATIC_CLASSES.contains(&class) || method.is_empty() || method.contains('/') {
         return None;
     }
@@ -736,6 +751,11 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
         "extend-protocol" => extend_protocol(&args),
         "reify" => reify(&args),
         "proxy" => proxy(&args),
+        // (new T args*) is (T. args*), Clojure's special form.
+        "new" => match args.split_first() {
+            Some((Expr::Symbol(class), rest)) => lower_call(&format!("{class}."), rest.to_vec()),
+            _ => Err("new takes a class name, then its arguments: (new Classname args*)".to_string()),
+        },
         // (.-field x) reads a field.
         _ if func.starts_with(".-") && func.len() > 2 => match args.as_slice() {
             [target] => Ok(call(FIELD, vec![target.clone(), Expr::Keyword(func[2..].to_string())])),
@@ -776,13 +796,35 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
             Some((target, rest)) => Ok(method_call(target, &func[1..], rest)),
             None => Err(format!("Malformed member expression, expecting ({func} target ...)")),
         },
-        // (. target m args*) and (. target (m args*)), as Clojure's `.`.
-        "." => match args.as_slice() {
-            [target, Expr::Symbol(member), rest @ ..] => Ok(method_call(target, member, rest)),
-            [target, Expr::Call { func: member, args: rest, .. }] => Ok(method_call(target, member, rest)),
-            _ => Err("Malformed member expression, expecting (. target member ...)".to_string()),
-        },
+        // (. target m args*) and (. target (m args*)), as Clojure's `.`: a
+        // class's static member when the target names a class that has
+        // them ((. Math abs -1) is (Math/abs -1)), else a method of the
+        // target's value.
+        "." => {
+            let (target, member, rest) = match args.as_slice() {
+                [target, Expr::Symbol(member), rest @ ..] => (target, member, rest),
+                [target, Expr::Call { func: member, args: rest, .. }] => (target, member, rest.as_slice()),
+                _ => return Err("Malformed member expression, expecting (. target member ...)".to_string()),
+            };
+            let member = member_name(member);
+            if let Expr::Symbol(class) = target {
+                if let Some(core) = host_static_method(&format!("{class}/{member}")) {
+                    return Ok(call(&core, rest.to_vec()));
+                }
+            }
+            Ok(method_call(target, member, rest))
+        }
         _ => Ok(call(func, args)),
+    }
+}
+
+/// A member's name as `.` reads it: its name part, as Clojure's, so a
+/// method syntax-quote qualified (`clojure.pprint/pushThreadBindings`) is
+/// the method it names.
+fn member_name(member: &str) -> &str {
+    match member.split_once('/') {
+        Some((ns, name)) if !ns.is_empty() && !name.is_empty() => name,
+        _ => member,
     }
 }
 

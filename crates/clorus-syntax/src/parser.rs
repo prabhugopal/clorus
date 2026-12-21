@@ -84,13 +84,46 @@ pub const DEFONCE_VALUE: &str = "__clorus_defonce_value";
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
+        Parser::in_namespace(tokens, "user", std::collections::HashMap::new())
+    }
+
+    /// A parser of `tokens` read in `namespace`, with its aliases (until an
+    /// `ns` form among them names another).
+    pub fn in_namespace(tokens: Vec<Token>, namespace: &str, aliases: std::collections::HashMap<String, String>) -> Self {
         Parser {
             tokens,
             position: 0,
             eof_token: Token::Eof(Span::dummy()),
-            namespace: "user".to_string(),
-            aliases: std::collections::HashMap::new(),
+            namespace: namespace.to_string(),
+            aliases,
             unselected: 0,
+        }
+    }
+
+    /// The name of the var a defining form (`def`, `defn`, ...) defines,
+    /// read from the current token: a symbol, unqualified or qualified with
+    /// the current namespace or an alias of it, as Clojure's `def` takes
+    /// one, so a macro's `` `(def x ...) `` defines `x` where it expands.
+    /// A name in another namespace is an error, as Clojure's.
+    fn defined_name(&mut self, missing: &str) -> Result<String, String> {
+        let Token::Symbol(symbol, _) = self.current_token() else {
+            return Err(missing.to_string());
+        };
+        let symbol = symbol.clone();
+        self.advance();
+        match symbol.split_once('/') {
+            Some((ns, name)) if !ns.is_empty() && !name.is_empty() => {
+                let ns = self.aliases.get(ns).cloned().unwrap_or_else(|| canonical_namespace(ns));
+                if ns == self.namespace {
+                    Ok(name.to_string())
+                } else {
+                    Err(format!(
+                        "Can't create defs outside of current ns: {symbol} names a var of {ns}, and this namespace is {}",
+                        self.namespace
+                    ))
+                }
+            }
+            _ => Ok(symbol),
         }
     }
 
@@ -483,11 +516,13 @@ impl Parser {
     /// a value, in which case `expr` is not evaluated.
     fn parse_defonce(&mut self) -> Result<Expr, String> {
         self.advance(); // defonce
-        let Token::Symbol(name, _) = self.current_token() else {
-            return Err("defonce requires a name".to_string());
-        };
-        let name = name.clone();
-        self.advance();
+        // Metadata on the name (^:dynamic, ^:private), as def's.
+        let mut metadata = Vec::new();
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
+        }
+        let name = self.defined_name("defonce requires a name")?;
         let init = self.parse_expr()?;
         self.expect(Token::RParen(Span::dummy()))?;
         Ok(Expr::Def {
@@ -497,7 +532,7 @@ impl Parser {
                 args: vec![Expr::Symbol(name), init],
                 pos: Pos::NONE,
             })),
-            metadata: None,
+            metadata: (!metadata.is_empty()).then_some(metadata),
         })
     }
 
@@ -521,11 +556,7 @@ impl Parser {
         }
 
         // Get function name
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("defn requires a function name".to_string()),
-        };
-        self.advance();
+        let name = self.defined_name("defn requires a function name")?;
 
         // Optional docstring and attr-map metadata:
         // (defn f "doc" {:private true} [x] ...)
@@ -574,11 +605,7 @@ impl Parser {
         }
 
         // Get macro name
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("defmacro requires a macro name".to_string()),
-        };
-        self.advance();
+        let name = self.defined_name("defmacro requires a macro name")?;
 
         // Optional docstring and attr-map, as defn.
         if matches!(self.current_token(), Token::String(..)) {
@@ -786,7 +813,8 @@ impl Parser {
             }
         }
 
-        // Get protocol name
+        // Get protocol name; metadata on it (^{:added "1.3"}) documents it.
+        self.parse_tag()?;
         let name = match self.current_token() {
             Token::Symbol(s, _) => s.clone(),
             _ => return Err("defprotocol requires a protocol name".to_string()),
@@ -819,7 +847,9 @@ impl Parser {
             }
             self.advance(); // consume (
 
-            // Get method name
+            // Get method name, after any metadata on it (a return type
+            // hint, ^{:added "1.3"}).
+            self.parse_tag()?;
             let method_name = match self.current_token() {
                 Token::Symbol(s, _) => s.clone(),
                 _ => return Err("Protocol method name must be a symbol".to_string()),
@@ -926,15 +956,17 @@ impl Parser {
             }
         }
 
+        // Metadata on the name (^{:private true}), as defn's.
+        let mut metadata = Vec::new();
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
+        }
+
         // Get multimethod name
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("defmulti requires a multimethod name".to_string()),
-        };
-        self.advance();
+        let name = self.defined_name("defmulti requires a multimethod name")?;
 
         // Optional docstring and attr-map metadata, same surface as defn.
-        let mut metadata = Vec::new();
         if let Token::String(s, _) = self.current_token() {
             metadata.push((Expr::Keyword("doc".to_string()), Expr::String(s.clone())));
             self.advance();
@@ -1340,11 +1372,7 @@ impl Parser {
         }
 
         // Get variable name
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("def requires a symbol name".to_string()),
-        };
-        self.advance();
+        let name = self.defined_name("def requires a symbol name")?;
 
         // (def name "doc" init): a string followed by the value is the doc,
         // as Clojure's def reads it; a string alone is the value.
@@ -1856,7 +1884,8 @@ impl Parser {
 
         self.advance(); // Skip 'ns'
 
-        // Parse namespace name
+        // Parse namespace name, after any metadata documenting it.
+        self.parse_tag()?;
         let name = match self.current_token() {
             Token::Symbol(ns_name, _) => {
                 let name = ns_name.clone();
@@ -3460,6 +3489,21 @@ mod tests {
                         && *v == Expr::String("doc".to_string())));
             }
             other => panic!("Expected def, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn defprotocol_takes_metadata_on_its_name_and_methods() {
+        // As Clojure's clojure.data writes it.
+        let exprs = parse_str(r#"(defprotocol ^{:added "1.3"} Diff "doc" (^{:added "1.3"} diff-similar [a b] "d"))"#).unwrap();
+        match &exprs[0] {
+            Expr::Defprotocol { name, doc, methods } => {
+                assert_eq!(name, "Diff");
+                assert_eq!(doc.as_deref(), Some("doc"));
+                assert_eq!(methods.len(), 1);
+                assert_eq!(methods[0].name, "diff-similar");
+            }
+            other => panic!("Expected defprotocol, got {other:?}"),
         }
     }
 

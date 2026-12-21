@@ -1,8 +1,8 @@
-;; Clorus Standard Library - Core Utilities
-;; Pure Clorus implementations of essential utility functions
-;;
-;; This library provides function utilities, predicates, and collection helpers
-;; that can be implemented without runtime or compiler changes.
+;; clojure.core, as Clojure's: the functions and macros every namespace
+;; refers. Written in Clorus over the runtime's primitives (the __clorus_*
+;; functions); what Clojure's core has, and only that, is public.
+
+(ns clojure.core)
 
 ;; ============================================================================
 ;; Function Utilities
@@ -1918,13 +1918,16 @@
 
 ;; select-keys - Select subset of keys from map
 ;; Example: (select-keys {:a 1 :b 2 :c 3} [:a :c]) ; => {:a 1 :c 3}
-(defn select-keys [m keyseq]
+(defn select-keys
+  "A map of the entries of map whose keys are in keyseq, with map's
+  metadata."
+  [m keyseq]
   (let [m (ensure-map "select-keys" m)]
     (reduce (fn [result k]
             (if (contains? m k)
               (assoc result k (get m k))
               result))
-          {}
+          (with-meta {} (meta m))
           keyseq)))
 
 ;; ============================================================================
@@ -2699,6 +2702,22 @@
   program and the REPL run with it true, as clojure.main's do."
   false)
 
+(defn- strip-ns
+  "A keyword or symbol named as named is, without its namespace."
+  [named]
+  (if (symbol? named)
+    (symbol nil (name named))
+    (keyword nil (name named))))
+
+(defn- lift-ns
+  "[ns kvs]: the namespace every key of the map m shares and its entries
+  with the keys stripped of it, as a namespace map prints them; nil when
+  *print-namespace-maps* is off or the keys share none."
+  [m]
+  (when *print-namespace-maps*
+    (when-let [ns (__clorus_map_shared_namespace m)]
+      [ns (mapv (fn [[k v]] [(strip-ns k) v]) m)])))
+
 (def ^:dynamic *print-dup*
   "Whether pr prints through print-dup rather than print-method."
   false)
@@ -2812,9 +2831,12 @@
                            "' for dispatch value: " (pr-str dv))))
       (apply f args))))
 
+(declare __clorus-multi-methods)
+
 (defn __clorus_multi_new [mm-name dispatch-fn default hierarchy]
   (__clorus_new_instance
-   (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :hierarchy :state] nil
+   (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :hierarchy :state]
+                         (__clorus-multi-methods)
                          (fn [mf & args] (__clorus-multi-invoke mf args))
                          nil nil)
    {:name mm-name
@@ -2832,6 +2854,20 @@
 
 (defn __clorus_multi_add_method [mf dv method]
   (__clorus-multi-update mf (fn [s] (assoc s :methods (assoc (get s :methods) dv method)))))
+
+(declare methods get-method remove-method remove-all-methods prefers prefer-method)
+
+(defn __clorus-multi-methods
+  "MultiFn's Java methods, as Clojure code calls them ((.addMethod mf dv f)):
+  over the functions defmethod, remove-method and the others are."
+  []
+  {"clojure.lang.MultiFn/addMethod" (fn [mf dv f] (__clorus_multi_add_method mf dv f))
+   "clojure.lang.MultiFn/removeMethod" (fn [mf dv] (remove-method mf dv))
+   "clojure.lang.MultiFn/preferMethod" (fn [mf x y] (prefer-method mf x y))
+   "clojure.lang.MultiFn/getMethod" (fn [mf dv] (get-method mf dv))
+   "clojure.lang.MultiFn/getMethodTable" (fn [mf] (methods mf))
+   "clojure.lang.MultiFn/getPreferTable" (fn [mf] (prefers mf))
+   "clojure.lang.MultiFn/reset" (fn [mf] (remove-all-methods mf) (__clorus-multi-update mf (fn [s] (assoc s :prefers {}))))})
 
 (defn methods
   "The map of dispatch value to method of multimethod mf."
@@ -3541,10 +3577,15 @@
   [x]
   (__clorus_instance_of "Ratio" x))
 
-(defn rational?
-  "Whether x is a rational number: an integer or a ratio."
+(defn decimal?
+  "Whether x is a BigDecimal."
   [x]
-  (or (integer? x) (ratio? x)))
+  (__clorus_instance_of "BigDecimal" x))
+
+(defn rational?
+  "Whether x is a rational number: an integer, a ratio or a BigDecimal."
+  [x]
+  (or (integer? x) (ratio? x) (decimal? x)))
 
 (defn numerator
   "The numerator of the ratio r: a long when it fits, else a BigInt."
@@ -3563,10 +3604,34 @@
   (__clorus_bigint x))
 
 (defn rationalize
-  "x as an exact number: a double as the ratio of its decimal (0.1 is
-  1/10); an integer or ratio as it is."
+  "x as an exact number: a double or BigDecimal as the ratio of its
+  decimal (0.1 is 1/10); an integer or ratio as it is."
   [x]
   (__clorus_rationalize x))
+
+(defn bigdec
+  "x as a BigDecimal: an integer exactly, a double as its shortest decimal
+  ((bigdec 0.1) is 0.1M), a ratio divided out in *math-context*, a string
+  read as a decimal number."
+  [x]
+  (__clorus_bigdec x))
+
+(def ^:dynamic *math-context*
+  "The precision and rounding BigDecimal arithmetic rounds its results to,
+  as with-precision binds it; nil for exact results."
+  nil)
+
+(defmacro with-precision
+  "Runs body with BigDecimal arithmetic rounded to precision significant
+  digits: (with-precision 10 (/ 1M 3)), or with a rounding mode,
+  (with-precision 10 :rounding HALF_DOWN body): one of CEILING, FLOOR,
+  HALF_UP (the default), HALF_DOWN, HALF_EVEN, UP, DOWN and UNNECESSARY."
+  [precision & exprs]
+  (let [[body rounding] (if (= (first exprs) :rounding)
+                          [(nnext exprs) (second exprs)]
+                          [exprs 'HALF_UP])]
+    `(binding [*math-context* (__clorus_math_context ~precision (__clorus_rounding_mode ~(name rounding)))]
+       ~@body)))
 
 (defn +'
   "The sum of the numbers; (+') is 0. Long overflow gives a BigInt."
@@ -4143,6 +4208,21 @@
                                 (apply str))]
                    (str "/" dir (when (seq dir) "/") path)))]
       (__clorus_load_lib path))))
+
+(defmacro definterface
+  "Defines the interface name, whose methods are sigs ((method [args])
+  ...), as Clojure's: a deftype, reify or proxy implements it by listing
+  it, and its instances are instance? of it. Like a type's class, name names
+  it in its namespace, and other namespaces import it by its class name."
+  [name & sigs]
+  (doseq [sig sigs]
+    (when-not (and (seq? sig) (symbol? (first sig)) (every? vector? (rest sig)))
+      (throw (__clorus_error :illegal-argument
+                             (str "definterface " name ": a method is (name [args] ...), not " (pr-str sig))))))
+  (let [qualified (str (.replace (str (ns-name *ns*)) "-" "_") "." name)]
+    `(do (def ~name (__clorus_define_interface ~qualified))
+         (__clorus_import [~qualified])
+         ~name)))
 
 (defn alter-var-root
   "Makes the var's root (apply f root args), atomically; returns it."
@@ -5401,3 +5481,73 @@
   (if (or (nil? x) (instance? c x))
     x
     (__clorus_cast_error x (str c))))
+
+;; java.math's BigDecimal, MathContext and RoundingMode, as Clojure code uses
+;; them: the parser reads `RoundingMode/HALF_UP` as
+;; `clojure.core/__clorus-static-RoundingMode-HALF_UP`, and `(MathContext. 5)`
+;; as `(clojure.core/__clorus-new-MathContext 5)`.
+
+(def __clorus-static-RoundingMode-UP (__clorus_rounding_mode "UP"))
+(def __clorus-static-RoundingMode-DOWN (__clorus_rounding_mode "DOWN"))
+(def __clorus-static-RoundingMode-CEILING (__clorus_rounding_mode "CEILING"))
+(def __clorus-static-RoundingMode-FLOOR (__clorus_rounding_mode "FLOOR"))
+(def __clorus-static-RoundingMode-HALF_UP (__clorus_rounding_mode "HALF_UP"))
+(def __clorus-static-RoundingMode-HALF_DOWN (__clorus_rounding_mode "HALF_DOWN"))
+(def __clorus-static-RoundingMode-HALF_EVEN (__clorus_rounding_mode "HALF_EVEN"))
+(def __clorus-static-RoundingMode-UNNECESSARY (__clorus_rounding_mode "UNNECESSARY"))
+
+(defn __clorus-static-RoundingMode-valueOf
+  "The rounding mode named name, as RoundingMode.valueOf."
+  [name]
+  (__clorus_rounding_mode name))
+
+(defn __clorus-new-MathContext
+  "(MathContext. precision) and (MathContext. precision rounding-mode): a
+  precision in significant digits (0 is unlimited) and how to round to it,
+  HALF_UP by default."
+  ([precision] (__clorus_math_context precision nil))
+  ([precision rounding] (__clorus_math_context precision rounding)))
+
+(def __clorus-static-MathContext-UNLIMITED (__clorus_math_context 0 __clorus-static-RoundingMode-HALF_UP))
+(def __clorus-static-MathContext-DECIMAL32 (__clorus_math_context 7 __clorus-static-RoundingMode-HALF_EVEN))
+(def __clorus-static-MathContext-DECIMAL64 (__clorus_math_context 16 __clorus-static-RoundingMode-HALF_EVEN))
+(def __clorus-static-MathContext-DECIMAL128 (__clorus_math_context 34 __clorus-static-RoundingMode-HALF_EVEN))
+
+(defn __clorus-new-BigDecimal
+  "(BigDecimal. x): a string read as a decimal number, an integer exactly,
+  a double as its exact binary value (where bigdec gives its shortest
+  decimal); (BigDecimal. unscaled scale): unscaled × 10^-scale."
+  ([x] (if (double? x) (__clorus_decimal_exact x) (bigdec x)))
+  ([unscaled scale] (__clorus_decimal_of unscaled scale)))
+
+(def __clorus-static-BigDecimal-ZERO 0M)
+(def __clorus-static-BigDecimal-ONE 1M)
+(def __clorus-static-BigDecimal-TWO 2M)
+(def __clorus-static-BigDecimal-TEN 10M)
+
+(defn __clorus-static-BigDecimal-valueOf
+  "BigDecimal.valueOf: a long exactly, a double as its shortest decimal,
+  or (valueOf unscaled scale)."
+  ([x] (bigdec x))
+  ([unscaled scale] (__clorus_decimal_of unscaled scale)))
+
+(defn __clorus-static-MapEntry-create
+  "MapEntry/create: the map entry of key k and value v, as a map's seq
+  gives them."
+  [k v]
+  (__clorus_map_entry k v))
+
+(defn __clorus-static-Var-pushThreadBindings
+  "Var/pushThreadBindings: push-thread-bindings, as clojure.lang.Var's."
+  [bindings]
+  (push-thread-bindings bindings))
+
+(defn __clorus-static-Var-popThreadBindings
+  "Var/popThreadBindings: pop-thread-bindings, as clojure.lang.Var's."
+  []
+  (pop-thread-bindings))
+
+(defn __clorus-static-Var-getThreadBindings
+  "Var/getThreadBindings: get-thread-bindings, as clojure.lang.Var's."
+  []
+  (get-thread-bindings))

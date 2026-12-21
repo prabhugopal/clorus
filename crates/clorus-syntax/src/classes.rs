@@ -46,6 +46,7 @@ const LANG: &str = "java.lang";
 const CLJ: &str = "clojure.lang";
 const UTIL: &str = "java.util";
 const IO: &str = "java.io";
+const MATH: &str = "java.math";
 
 /// Every class Clorus knows, in no particular order.
 pub static CLASSES: &[Class] = &[
@@ -53,9 +54,14 @@ pub static CLASSES: &[Class] = &[
     class(LANG, "Number", &[]),
     class(LANG, "Long", &["Number", "Comparable"]),
     class(LANG, "Integer", &["Number", "Comparable"]),
+    class(LANG, "Short", &["Number", "Comparable"]),
+    class(LANG, "Byte", &["Number", "Comparable"]),
     class(LANG, "Double", &["Number", "Comparable"]),
     class(CLJ, "BigInt", &["Number"]),
     class(CLJ, "Ratio", &["Number", "Comparable"]),
+    class(MATH, "BigDecimal", &["Number", "Comparable"]),
+    class(MATH, "MathContext", &[]),
+    class(MATH, "RoundingMode", &["Comparable"]),
     class(LANG, "Boolean", &["Comparable"]),
     class(LANG, "String", &["CharSequence", "Comparable"]),
     class(LANG, "Character", &["Comparable"]),
@@ -87,13 +93,17 @@ pub static CLASSES: &[Class] = &[
     interface(CLJ, "IExceptionInfo", &[]),
     interface(UTIL, "Collection", &[]),
     interface(UTIL, "Map", &[]),
+    interface(UTIL, "Map$Entry", &[]),
+    interface(CLJ, "IMapEntry", &["Map$Entry"]),
     interface(UTIL, "Set", &["Collection"]),
-    class(CLJ, "PersistentVector", &["IPersistentVector", "IFn", "Collection"]),
-    class("clojure.core", "Vec", &["IPersistentVector", "IFn", "Collection", "Comparable"]),
-    class(CLJ, "PersistentList", &["IPersistentList", "ISeq", "Counted", "Collection"]),
-    class(CLJ, "LazySeq", &["ISeq", "Sequential", "Collection"]),
-    class(CLJ, "Cons", &["ISeq", "Sequential", "Collection"]),
-    class(CLJ, "PersistentVector$ChunkedSeq", &["ISeq", "Sequential", "Counted", "Collection"]),
+    interface(UTIL, "List", &["Collection"]),
+    class(CLJ, "PersistentVector", &["IPersistentVector", "IFn", "List"]),
+    class(CLJ, "MapEntry", &["IPersistentVector", "IMapEntry", "IFn", "List"]),
+    class("clojure.core", "Vec", &["IPersistentVector", "IFn", "List", "Comparable"]),
+    class(CLJ, "PersistentList", &["IPersistentList", "ISeq", "Counted", "List"]),
+    class(CLJ, "LazySeq", &["ISeq", "Sequential", "List"]),
+    class(CLJ, "Cons", &["ISeq", "Sequential", "List"]),
+    class(CLJ, "PersistentVector$ChunkedSeq", &["ISeq", "Sequential", "Counted", "List"]),
     class(CLJ, "PersistentArrayMap", &["IPersistentMap", "IFn", "Map"]),
     class(CLJ, "PersistentHashMap", &["IPersistentMap", "IFn", "Map"]),
     class(CLJ, "PersistentTreeMap", &["IPersistentMap", "Reversible", "Sorted", "IFn", "Map"]),

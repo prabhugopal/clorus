@@ -1,0 +1,41 @@
+;; clojure.pprint, as Clojure's (its source is Clojure's own): pprint's
+;; layouts, print-table, cl-format's directives, pp and write. Each answer
+;; is what Clojure 1.12 gives, printed.
+(ns tests.stdlib.test-clojure-pprint
+  (:require [clojure.pprint :as pp]))
+
+(defrecord P [x y])
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " expected ", got " actual) {}))))
+
+(defn -main [& _]
+  (assert-eq "pprint small" (pr-str (#(with-out-str (pp/pprint {:a 1 :b [1 2 3]})))) "\"{:a 1, :b [1 2 3]}\\n\"")
+  (assert-eq "pprint long map" (pr-str (#(with-out-str (pp/pprint (zipmap (map (fn [i] (keyword (str "key" i))) (range 12)) (range 12)))))) "\"{:key11 11,\\n :key3 3,\\n :key0 0,\\n :key2 2,\\n :key8 8,\\n :key6 6,\\n :key9 9,\\n :key7 7,\\n :key10 10,\\n :key4 4,\\n :key1 1,\\n :key5 5}\\n\"")
+  (assert-eq "pprint nested" (pr-str (#(with-out-str (pp/pprint {:users [{:name "alice" :roles #{:admin :dev} :tags ["a" "b" "c"]} {:name "bob" :roles #{:dev} :tags ["x" "y"]}] :count 2 :meta {:version "1.0.0" :generated "2026-12-21"}})))) "\"{:users\\n [{:name \\\"alice\\\", :roles #{:admin :dev}, :tags [\\\"a\\\" \\\"b\\\" \\\"c\\\"]}\\n  {:name \\\"bob\\\", :roles #{:dev}, :tags [\\\"x\\\" \\\"y\\\"]}],\\n :count 2,\\n :meta {:version \\\"1.0.0\\\", :generated \\\"2026-12-21\\\"}}\\n\"")
+  (assert-eq "pprint vec of 30" (pr-str (#(with-out-str (pp/pprint (vec (range 30)))))) "\"[0\\n 1\\n 2\\n 3\\n 4\\n 5\\n 6\\n 7\\n 8\\n 9\\n 10\\n 11\\n 12\\n 13\\n 14\\n 15\\n 16\\n 17\\n 18\\n 19\\n 20\\n 21\\n 22\\n 23\\n 24\\n 25\\n 26\\n 27\\n 28\\n 29]\\n\"")
+  (assert-eq "pprint list" (pr-str (#(with-out-str (pp/pprint '(defn f [x] (let [y (* x x) z (+ y 1)] (if (pos? z) (str "positive " z) (str "other " z)))))))) "\"(defn\\n f\\n [x]\\n (let\\n  [y (* x x) z (+ y 1)]\\n  (if (pos? z) (str \\\"positive \\\" z) (str \\\"other \\\" z))))\\n\"")
+  (assert-eq "pprint string" (pr-str (#(with-out-str (pp/pprint "hi\nthere")))) "\"\\\"hi\\\\nthere\\\"\\n\"")
+  (assert-eq "pprint nil" (pr-str (#(with-out-str (pp/pprint nil)))) "\"nil\\n\"")
+  (assert-eq "pprint record" (pr-str (#(with-out-str (pp/pprint (->P 1 2))))) "\"{:x 1, :y 2}\\n\"")
+  (assert-eq "pprint lazy" (pr-str (#(with-out-str (pp/pprint (map inc (range 40)))))) "\"(1\\n 2\\n 3\\n 4\\n 5\\n 6\\n 7\\n 8\\n 9\\n 10\\n 11\\n 12\\n 13\\n 14\\n 15\\n 16\\n 17\\n 18\\n 19\\n 20\\n 21\\n 22\\n 23\\n 24\\n 25\\n 26\\n 27\\n 28\\n 29\\n 30\\n 31\\n 32\\n 33\\n 34\\n 35\\n 36\\n 37\\n 38\\n 39\\n 40)\\n\"")
+  (assert-eq "pprint long string vec" (pr-str (#(with-out-str (pp/pprint (vec (repeat 5 "a fairly long string value here")))))) "\"[\\\"a fairly long string value here\\\"\\n \\\"a fairly long string value here\\\"\\n \\\"a fairly long string value here\\\"\\n \\\"a fairly long string value here\\\"\\n \\\"a fairly long string value here\\\"]\\n\"")
+  (assert-eq "pprint print-length" (pr-str (#(binding [*print-length* 3] (with-out-str (pp/pprint (range 10)))))) "\"(0 1 2 ...)\\n\"")
+  (assert-eq "pprint ns map" (pr-str (#(with-out-str (pp/pprint {:a/x 1 :a/y 2})))) "\"#:a{:x 1, :y 2}\\n\"")
+  (assert-eq "pprint right-margin" (pr-str (#(binding [pp/*print-right-margin* 20] (with-out-str (pp/pprint {:alpha 1 :beta 2 :gamma 3}))))) "\"{:alpha 1,\\n :beta 2,\\n :gamma 3}\\n\"")
+  (assert-eq "print-table" (pr-str (#(with-out-str (pp/print-table [{:a 1 :b "two"} {:a 33 :b "x"}])))) "\"\\n| :a |  :b |\\n|----+-----|\\n|  1 | two |\\n| 33 |   x |\\n\"")
+  (assert-eq "print-table ks" (pr-str (#(with-out-str (pp/print-table [:b :a] [{:a 1 :b "two"} {:a 33 :b "x"}])))) "\"\\n|  :b | :a |\\n|-----+----|\\n| two |  1 |\\n|   x | 33 |\\n\"")
+  (assert-eq "cl-format ~a" (pr-str (#(pp/cl-format nil "~a and ~s" "x" "x"))) "\"x and \\\"x\\\"\"")
+  (assert-eq "cl-format ~d" (pr-str (#(pp/cl-format nil "~d items, ~5d|" 3 42))) "\"3 items,    42|\"")
+  (assert-eq "cl-format ~{" (pr-str (#(pp/cl-format nil "~{~a~^, ~}" [1 2 3]))) "\"1, 2, 3\"")
+  (assert-eq "cl-format plural" (pr-str (#(pp/cl-format nil "~d item~:p" 2))) "\"2 items\"")
+  (assert-eq "cl-format ~%" (pr-str (#(pp/cl-format nil "a~%b"))) "\"a\\nb\"")
+  (assert-eq "cl-format ~r" (pr-str (#(pp/cl-format nil "~r" 42))) "\"forty-two\"")
+  (assert-eq "cl-format ~:d" (pr-str (#(pp/cl-format nil "~:d" 1234567))) "\"1,234,567\"")
+  (assert-eq "cl-format ~,2f" (pr-str (#(pp/cl-format nil "~,2f" 3.14159))) "\"3.14\"")
+  (assert-eq "cl-format ~[" (pr-str (#(pp/cl-format nil "~[zero~;one~;two~]" 1))) "\"one\"")
+  (assert-eq "pp macro" (pr-str (#(with-out-str (pp/pp)))) "\"nil\\n\"")
+  (assert-eq "write" (pr-str (#(with-out-str (pp/write {:a 1} :stream *out*)))) "\"{:a 1}\"")
+  (assert-eq "pprint-newline exists" (pr-str (#(fn? pp/pprint-newline))) "true")
+  (println "clojure.pprint passed"))

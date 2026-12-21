@@ -80,6 +80,7 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Long => "Long",
         ValueTag::BigInt => "BigInt",
         ValueTag::Ratio => "Ratio",
+        ValueTag::Decimal => "BigDecimal",
         ValueTag::Double => "Double",
         ValueTag::Bool => "Boolean",
         ValueTag::String => "String",
@@ -87,6 +88,8 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Keyword => "Keyword",
         ValueTag::Symbol => "Symbol",
         ValueTag::Vector if crate::vector::is_typed(val) => "Vec",
+        // An entry of a map (its seq, find): a vector of two, as Clojure's.
+        ValueTag::Vector if (*val).header().is_map_entry() => "MapEntry",
         ValueTag::Vector => "PersistentVector",
         ValueTag::List => "PersistentList",
         ValueTag::LazySeq => "LazySeq",
@@ -208,6 +211,7 @@ pub(crate) unsafe fn class_name(val: *mut Value) -> String {
         ValueTag::Long => "java.lang.Long",
         ValueTag::BigInt => "clojure.lang.BigInt",
         ValueTag::Ratio => "clojure.lang.Ratio",
+        ValueTag::Decimal => "java.math.BigDecimal",
         ValueTag::Double => "java.lang.Double",
         ValueTag::Bool => "java.lang.Boolean",
         ValueTag::String => "java.lang.String",
@@ -664,8 +668,22 @@ pub extern "C" fn clorus_instance_of(type_name: *mut Value, val: *mut Value) -> 
         if val.is_null() || (*val).tag() == ValueTag::Nil {
             return Value::boolean(false);
         }
-        Value::boolean(type_chain(val).contains(&type_name))
+        Value::boolean(type_chain(val).contains(&type_name) || is_narrow_integer(type_name, val))
     }
+}
+
+/// Whether `val` is an instance of Java's narrower integer box `class`
+/// (Integer, Short, Byte): Clorus has one integer type, so an int, short
+/// or byte is a long, and a long is one of them when it is in its range,
+/// as each of those boxes holds exactly the numbers in its range.
+unsafe fn is_narrow_integer(class: &str, val: *mut Value) -> bool {
+    let range = match class.strip_prefix("java.lang.").unwrap_or(class) {
+        "Integer" => i32::MIN as i64..=i32::MAX as i64,
+        "Short" => i16::MIN as i64..=i16::MAX as i64,
+        "Byte" => i8::MIN as i64..=i8::MAX as i64,
+        _ => return false,
+    };
+    (*val).tag() == ValueTag::Long && range.contains(&(*val).as_long())
 }
 
 /// A new type, as an empty instance of it: `kind` is `:record`, `:type` or
@@ -725,14 +743,16 @@ pub extern "C" fn clorus_define_type(
             });
         }
         types.resize(field_names.len(), FieldType::Object);
-        // The host classes among the names it was declared with (the others
-        // are protocols).
+        // The classes among the names it was declared with, host ones and
+        // those definterface defined (the others are protocols).
         let mut classes = Vec::new();
         for name in items_of(declared) {
-            if let Some(class) = string_of(name).and_then(clorus_syntax::classes::find) {
-                if !classes.contains(&class.name) {
-                    classes.push(class.name);
-                }
+            let class = string_of(name).and_then(|name| match clorus_syntax::classes::find(name) {
+                Some(class) => Some(class.name),
+                None => crate::classes::is_defined_interface(name).then(|| interned(name.to_string())),
+            });
+            if let Some(class) = class.filter(|class| !classes.contains(class)) {
+                classes.push(class);
             }
             clorus_release(name);
         }
@@ -842,7 +862,7 @@ mod tests {
             chain.sort();
             let mut was = vec![
                 "PersistentVector", "IPersistentVector", "Sequential", "Associative", "Indexed", "Reversible",
-                "Counted", "ILookup", "IFn", "IPersistentCollection", "Seqable", "Collection", "Object",
+                "Counted", "ILookup", "IFn", "IPersistentCollection", "Seqable", "Collection", "List", "Object",
             ];
             was.sort();
             assert_eq!(chain, was);

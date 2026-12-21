@@ -80,9 +80,12 @@ pub unsafe fn text(val: *mut Value) -> String {
     }
 }
 
-/// The value of a literal's canonical text (`12N`, `1/2`), as the reader
+/// The value of a literal's canonical text (`12N`, `1/2`, `1.5M`), as the reader
 /// gives it (see clorus_syntax::lexer::number). None if it is not one.
 pub fn literal(text: &str) -> Option<*mut Value> {
+    if text.ends_with('M') {
+        return crate::decimal::literal(text);
+    }
     if let Some(digits) = text.strip_suffix('N') {
         return digits.parse::<BigInt>().ok().map(bigint);
     }
@@ -105,7 +108,7 @@ pub extern "C" fn clorus_number_literal(text: *const std::os::raw::c_char) -> *m
 
 /// Java's `BigInteger.hashCode`: the magnitude's 32-bit words, most
 /// significant first, folded by 31, times the sign.
-fn java_biginteger_hash(n: &BigInt) -> i32 {
+pub(crate) fn java_biginteger_hash(n: &BigInt) -> i32 {
     let (sign, words) = n.to_u32_digits();
     let hash = words.iter().rev().fold(0i32, |h, word| h.wrapping_mul(31).wrapping_add(*word as i32));
     match sign {
@@ -167,7 +170,7 @@ fn number_format(message: &str) -> *mut Value {
 /// from its shortest repr (`Double.toString`): the unscaled digits and the
 /// scale, so the value is `unscaled / 10^scale` (0.1 is 1 and 1, not the
 /// binary value's 55 digits).
-fn java_decimal(d: f64) -> (BigInt, i64) {
+pub(crate) fn java_decimal(d: f64) -> (BigInt, i64) {
     let shown = crate::string::format_double(d);
     let (mantissa, exponent) = match shown.split_once('E') {
         Some((m, e)) => (m, e.parse::<i64>().unwrap_or(0)),
@@ -196,6 +199,7 @@ pub extern "C" fn clorus_bigint(x: *mut Value) -> *mut Value {
                 x
             }
             ValueTag::Ratio => bigint(as_ratio(x).trunc().to_integer()),
+            ValueTag::Decimal => bigint(crate::decimal::as_decimal(x).to_bigint()),
             ValueTag::Double => {
                 let d = (*x).as_double();
                 if !d.is_finite() {
@@ -228,6 +232,12 @@ pub extern "C" fn clorus_rationalize(x: *mut Value) -> *mut Value {
             ValueTag::Long | ValueTag::BigInt | ValueTag::Ratio => {
                 crate::value::clorus_retain(x);
                 x
+            }
+            // Its exact value: a ratio, or a BigInt when whole ((rationalize
+            // 1M) is 1N).
+            ValueTag::Decimal => {
+                let r = crate::decimal::as_decimal(x).to_rational();
+                if r.is_integer() { bigint(r.to_integer()) } else { rational(r) }
             }
             ValueTag::Double => {
                 let d = (*x).as_double();
