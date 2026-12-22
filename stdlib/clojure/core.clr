@@ -106,6 +106,9 @@
 ;; concat-step emits exactly one element from the current input collection.
 ;; When that collection is exhausted it advances to the next supplied
 ;; collection, without realizing either the current tail or later inputs.
+;; The last collection is returned as it is, not stepped through, as
+;; Clojure's concat does: a concat whose last collection is another concat
+;; (each step of a nested `for`) then costs nothing per element.
 (defn- concat-step [current remaining]
   (lazy-seq
     (let [current-seq (seq current)]
@@ -114,7 +117,9 @@
                            (concat-step (rest current-seq) remaining))
         (let [remaining-seq (seq remaining)]
           (if remaining-seq
-            (concat-step (first remaining-seq) (rest remaining-seq))
+            (if (seq (rest remaining-seq))
+              (concat-step (first remaining-seq) (rest remaining-seq))
+              (seq (first remaining-seq)))
             nil))))))
 
 ;; concat - The items of each collection in turn, lazily. Defined early:

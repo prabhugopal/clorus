@@ -29,4 +29,11 @@
     (assert-eq "partition-all final chunk size at scale" (count (last chunks)) 16)
     (assert-eq "concat count at scale" (count joined) (* n 2))
     (assert-eq "concat final item at scale" (last joined) (dec n))
+    ;; Each step of a nested for is a concat whose last collection is the
+    ;; rest of the for: linear only when concat hands that collection back
+    ;; as it is (360k elements; cubic, this took minutes).
+    (assert-eq "nested for at scale" (count (for [x (range 600) y (range 600)] [x y])) 360000)
+    (assert-eq "nested for with :when at scale"
+               (reduce + (for [x (range 600) y (range 600) :when (= x y)] 1)) 600)
+    (assert-eq "mapcat at scale" (count (mapcat (fn [x] (range 600)) (range 600))) 360000)
     0))
