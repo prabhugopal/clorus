@@ -748,23 +748,53 @@ impl<'ctx> CodeGen<'ctx> {
             return self.compile_expr(&Expr::Do { exprs });
         }
         let function = self.module.get_function(step).ok_or_else(|| format!("{step} not declared"))?;
-        let start = self.compile_argument(&args[0])?;
-        let items = self.compile_arguments(&args[1..])?;
+        // The step given the only reference to the collection, which it
+        // changes in place when nothing else refers to it.
+        let owned_step = match step {
+            "clorus_conj" => self.module.get_function("clorus_conj_owned"),
+            "clorus_assoc" => self.module.get_function("clorus_assoc_owned"),
+            _ => None,
+        };
+        // At a last read of a local (see `last_use`) the collection's
+        // reference moves here. The other arguments do not read the local,
+        // so they are computed first: a raise among them leaves the
+        // reference in the local, which releases it.
+        let (start, items, mut owned) = if owned_step.is_some() && self.last_uses.contains_key(&(&args[0] as *const Expr)) {
+            let items = self.compile_arguments(&args[1..])?;
+            match self.take_last_use(&args[0]) {
+                Some(start) => (start, items, true),
+                None => (self.compile_argument(&args[0])?, items, false),
+            }
+        } else {
+            let start = self.compile_argument(&args[0])?;
+            (start, self.compile_arguments(&args[1..])?, false)
+        };
         if items.is_empty() {
-            self.retain_all(&[start])?;
+            if !owned {
+                self.retain_all(&[start])?;
+            }
             return Ok(start);
         }
         let mut result = start;
         for group in items.chunks_exact(width) {
-            if result != start {
-                // An intermediate collection: pending until the call ends.
-                self.hold_temporary(result);
-            }
+            let call = match owned_step {
+                Some(owned_step) if owned => owned_step,
+                _ => {
+                    if owned {
+                        // An owned collection no step takes: pending until
+                        // the call ends.
+                        self.hold_temporary(result);
+                    }
+                    function
+                }
+            };
             let call_args: Vec<inkwell::values::BasicMetadataValueEnum> =
                 std::iter::once(result).chain(group.iter().copied()).map(Into::into).collect();
+            // Each step's result is a new reference, this code's own.
+            owned = true;
             result = self
                 .builder
-                .build_call(function, &call_args, &format!("{name}_call"))
+                .build_call(call, &call_args, &format!("{name}_call"))
                 .unwrap()
                 .try_as_basic_value()
                 .left()

@@ -78,6 +78,7 @@ impl<'ctx> CodeGen<'ctx> {
         // The form may have failed anywhere inside a function or a loop.
         self.loop_context = None;
         self.owned_locals.clear();
+        self.last_uses.clear();
         self.recur_barriers = 0;
         self.temporaries.clear();
         self.exception_handlers.clear();

@@ -345,6 +345,7 @@ impl<'ctx> CodeGen<'ctx> {
             temporaries: 0,
             recurred: recurred.clone(),
             function_params: Some(function_params),
+            slots: None,
         });
         let body = match (entry_kind, ret) {
             (Entry::Raw, Some(ret)) => self.compile_raw_return(arity.body, ret, body_ty),
@@ -728,11 +729,34 @@ impl<'ctx> CodeGen<'ctx> {
             phi.add_incoming(&[(init, before_loop)]);
             phi_nodes.push(phi);
         }
-        let current = Self::object_values(&phi_nodes, &prims);
         self.variables = saved_variables.clone();
         for (((pattern, _), phi), prim) in bindings.iter().zip(&phi_nodes).zip(&prims) {
             self.bind_loop_local(pattern, phi.as_basic_value(), *prim)?;
         }
+        // Each object binding is released from its slot, which a last read
+        // (see `last_use`) clears when it moves the value out. Bindings that
+        // share a name keep one slot between them: those release the phis'
+        // values, and nothing moves.
+        let names: Vec<&String> = bindings
+            .iter()
+            .zip(&prims)
+            .filter(|(_, prim)| prim.is_none())
+            .filter_map(|((pattern, _), _)| match pattern {
+                Pattern::Symbol(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let object_count = prims.iter().filter(|prim| prim.is_none()).count();
+        let distinct = names.len() == object_count
+            && names.iter().collect::<std::collections::HashSet<_>>().len() == names.len();
+        let slots: Option<Vec<PointerValue<'ctx>>> = distinct.then(|| names.iter().map(|name| self.variables[*name].slot).collect());
+        let mut last_reads = Vec::new();
+        if let Some(slots) = &slots {
+            for (name, slot) in names.iter().zip(slots) {
+                last_reads.extend(self.record_loop_last_uses(name, *slot, body));
+            }
+        }
+        let current = Self::object_values(&phi_nodes, &prims);
 
         let unwind = self.push_exception_handler("loop_unwind");
         let saved_loop = self.loop_context.replace(LoopContext {
@@ -744,8 +768,10 @@ impl<'ctx> CodeGen<'ctx> {
             temporaries: self.temporaries.len(),
             recurred: Rc::new(Cell::new(false)),
             function_params: None,
+            slots: slots.clone(),
         });
         let compiled = self.compile_expr(body);
+        self.forget_last_uses(&last_reads);
         self.exception_handlers.pop();
         self.loop_context = saved_loop;
 
@@ -755,6 +781,7 @@ impl<'ctx> CodeGen<'ctx> {
         let exited = compiled.and_then(|result| {
             if self.builder.get_insert_block().unwrap().get_terminator().is_none() {
                 self.retain_if_bare_symbol_alias(body, result)?;
+                let current = self.current_values(slots.as_deref(), &current);
                 self.release_all(&current)?;
                 incoming.push((result, self.builder.get_insert_block().unwrap()));
                 self.builder.build_unconditional_branch(loop_end).unwrap();
@@ -764,6 +791,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.variables = saved_variables;
         exited?;
         self.emit_unwind(unwind, loop_end, &mut incoming, |this| {
+            let current = this.current_values(slots.as_deref(), &current);
             this.release_all(&current).expect("clorus_release is declared");
         });
         for (count, init_unwind) in init_unwinds.into_iter().enumerate().rev() {
@@ -851,7 +879,8 @@ impl<'ctx> CodeGen<'ctx> {
             .map(|slot| self.builder.build_load(ptr, *slot, "recur_local").unwrap().into_pointer_value())
             .collect();
         self.release_all(&left)?;
-        self.release_all(&Self::object_values(&target.phi_nodes, &target.prims))?;
+        let current = self.current_values(target.slots.as_deref(), &Self::object_values(&target.phi_nodes, &target.prims));
+        self.release_all(&current)?;
 
         let block = self.builder.get_insert_block().unwrap();
         for (phi, value) in target.phi_nodes.iter().zip(&values) {
@@ -959,6 +988,17 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// The values of the bindings carried by `phi_nodes` that are objects
     /// (`prims` None): the ones a scope owns and releases.
+    /// A loop's current object values, which it owns: loaded from `slots`
+    /// when it has them (a moved value's slot is cleared), else `values`.
+    fn current_values(&self, slots: Option<&[PointerValue<'ctx>]>, values: &[PointerValue<'ctx>]) -> Vec<PointerValue<'ctx>> {
+        let Some(slots) = slots else { return values.to_vec() };
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        slots
+            .iter()
+            .map(|slot| self.builder.build_load(ptr, *slot, "loop_current").unwrap().into_pointer_value())
+            .collect()
+    }
+
     fn object_values(phi_nodes: &[PhiValue<'ctx>], prims: &[Option<Prim>]) -> Vec<PointerValue<'ctx>> {
         phi_nodes
             .iter()

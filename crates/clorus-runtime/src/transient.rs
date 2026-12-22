@@ -192,38 +192,10 @@ const ANY: &[Kind] = &[Kind::Vector, Kind::Map, Kind::Set];
 pub extern "C" fn clorus_transient_conj(t: *mut Value, x: *mut Value) -> *mut Value {
     unsafe {
         edit(t, ANY, "clojure.lang.ITransientCollection", |coll| {
-            // After its first edit a transient's vector is its own: add to
-            // it in place, as Clojure's transients do.
-            if let Some(vector) = crate::vector::owned_only(coll) {
-                crate::vector::PersistentVector::conj_mut(vector, x);
+            // After its first edit a transient's collection is its own:
+            // changed in place, as Clojure's transients are.
+            if crate::collections::in_place::conj(coll, x) {
                 return Edited::InPlace;
-            }
-            // A [key value] pair or map entry is assoc'ed; anything else
-            // (a map of entries, a wrong-sized vector) takes the persistent
-            // path, with its errors.
-            if (*coll).tag() == ValueTag::HashMap
-                && !x.is_null()
-                && (*x).tag() == ValueTag::Vector
-                && crate::vector::clorus_vector_count(x) == 2
-            {
-                if let Some(map) = crate::map::owned_only(coll) {
-                    let k = crate::vector::clorus_vector_nth(x, 0);
-                    let v = crate::vector::clorus_vector_nth(x, 1);
-                    crate::map::ClorusHashMap::assoc_mut(map, k, v);
-                    clorus_release(k);
-                    clorus_release(v);
-                    return Edited::InPlace;
-                }
-            }
-            // A set's element maps to itself; a set already holding an
-            // equal element keeps it, as Clojure's.
-            if (*coll).tag() == ValueTag::HashSet {
-                if let Some(set) = crate::map::owned_only(coll) {
-                    if !matches!((*set).lookup(x), Ok(Some(_))) {
-                        crate::map::ClorusHashMap::assoc_mut(set, x, x);
-                    }
-                    return Edited::InPlace;
-                }
             }
             Edited::New(crate::collections::clorus_conj(coll, x))
         })
@@ -235,11 +207,8 @@ pub extern "C" fn clorus_transient_conj(t: *mut Value, x: *mut Value) -> *mut Va
 pub extern "C" fn clorus_transient_assoc(t: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
     unsafe {
         edit(t, &[Kind::Vector, Kind::Map], "clojure.lang.ITransientAssociative", |coll| {
-            if (*coll).tag() == ValueTag::HashMap {
-                if let Some(map) = crate::map::owned_only(coll) {
-                    crate::map::ClorusHashMap::assoc_mut(map, k, if v.is_null() { Value::nil() } else { v });
-                    return Edited::InPlace;
-                }
+            if crate::collections::in_place::assoc(coll, k, v) {
+                return Edited::InPlace;
             }
             Edited::New(crate::collections::clorus_assoc(coll, k, v))
         })

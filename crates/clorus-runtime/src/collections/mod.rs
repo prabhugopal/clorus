@@ -6,6 +6,7 @@
 use crate::interfaces::{self, Raises};
 use crate::value::{Value, ValueTag};
 
+pub mod in_place;
 pub mod map_ops;
 pub mod sorted;
 

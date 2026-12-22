@@ -11,6 +11,7 @@ mod declarations;
 mod ffi_calls;
 mod functions;
 mod go_plan;
+mod last_use;
 mod go_machine;
 mod patterns;
 mod primitives;
@@ -83,6 +84,10 @@ struct LoopContext<'ctx> {
     /// loop's unboxed locals are found from every `recur`; a function's
     /// come from its hints, so a `recur` must pass each its own type.
     function_params: Option<Vec<String>>,
+    /// A loop's object bindings' slots, which `recur` releases (a last read
+    /// may have moved one out, clearing it); None to release the phis'
+    /// values, as a function's parameters are.
+    slots: Option<Vec<PointerValue<'ctx>>>,
 }
 
 /// Where a raised exception goes: store it in `slot`, branch to `block`.
@@ -130,6 +135,9 @@ pub struct CodeGen<'ctx> {
     /// Slots of the `let` and `letfn` locals in scope, which their scope
     /// owns, innermost last.
     owned_locals: Vec<PointerValue<'ctx>>,
+    /// The reads of owned locals in the scopes being compiled that are
+    /// their last, which move the local's reference (see `last_use`).
+    last_uses: last_use::LastUses<'ctx>,
     /// How many forms that `recur` may not cross (`try`, `binding`,
     /// `dosync`) enclose the code being compiled, in this function.
     recur_barriers: usize,
@@ -235,6 +243,7 @@ impl<'ctx> CodeGen<'ctx> {
             lambda_counter: 0,
             loop_context: None,
             owned_locals: Vec::new(),
+            last_uses: Default::default(),
             recur_barriers: 0,
             position: Pos::NONE,
             frame: String::new(),
@@ -2243,7 +2252,8 @@ impl<'ctx> CodeGen<'ctx> {
                 let owned_depth = self.owned_locals.len();
                 let mut local_vars = Vec::new();
                 let mut unwinds = Vec::new();
-                for (pattern, value_expr) in bindings {
+                let mut last_reads = Vec::new();
+                for (k, (pattern, value_expr)) in bindings.iter().enumerate() {
                     // A local bound to a number holds it unboxed.
                     let prim = if self.prims_enabled() {
                         self.let_local_prim(pattern, value_expr, bindings, body, &mut Vec::new())
@@ -2260,6 +2270,9 @@ impl<'ctx> CodeGen<'ctx> {
                         let value = self.compile_expr(value_expr)?;
                         self.retain_if_bare_symbol_alias(value_expr, value)?;
                         let pattern_bindings = self.destructure_pattern(pattern, value)?;
+                        for (name, slot) in &pattern_bindings {
+                            last_reads.extend(self.record_let_last_uses(name, *slot, &bindings[k + 1..], body));
+                        }
                         self.owned_locals.extend(pattern_bindings.iter().map(|(_, slot)| *slot));
                         local_vars.extend(pattern_bindings);
                         // A local bound to an array of longs or doubles is
@@ -2275,6 +2288,7 @@ impl<'ctx> CodeGen<'ctx> {
                 }
 
                 let body_result = self.compile_expr(body);
+                self.forget_last_uses(&last_reads);
                 for _ in &unwinds {
                     self.exception_handlers.pop();
                 }

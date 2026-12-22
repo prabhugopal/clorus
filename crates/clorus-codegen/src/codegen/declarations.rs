@@ -295,6 +295,10 @@ impl<'ctx> CodeGen<'ctx> {
 
         // ===== String Operations =====
         self.declare_value_fn("clorus_str", 1);
+        // conj and assoc given the only reference to their collection (see
+        // `last_use`).
+        self.declare_value_fn("clorus_conj_owned", 2);
+        self.declare_value_fn("clorus_assoc_owned", 3);
         self.declare_value_fn("clorus_rest_seq", 1);
         self.declare_value_fn("clorus_print_variadic", 1);
         for (_, runtime_name, arity) in Self::RUNTIME_PRIMITIVES {
