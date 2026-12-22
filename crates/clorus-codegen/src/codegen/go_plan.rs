@@ -591,10 +591,7 @@ pub(super) fn contains_parking(expr: &Expr) -> bool {
         Expr::Recur { args } => args.iter().any(contains_parking),
         Expr::Deref { expr }
         | Expr::Hinted { expr, .. }
-        | Expr::Throw { expr, .. }
-        | Expr::Unquote { expr }
-        | Expr::UnquoteSplicing { expr }
-        | Expr::SyntaxQuote { expr } => contains_parking(expr),
+        | Expr::Throw { expr, .. } => contains_parking(expr),
         Expr::SetBang { value, .. } | Expr::Def { value: Some(value), .. } => contains_parking(value),
         Expr::Def { value: None, .. } => false,
         _ => false,

@@ -54,8 +54,8 @@ trap 'rm -rf "$check"' EXIT
   cd "$check"
   "$install_dir/bin/clorus" new hello > /dev/null
   cd hello
-  cat > src/main.clrs <<'EOF'
-(ns main
+  cat > src/hello/core.clrs <<'EOF'
+(ns hello.core
   (:require [clojure.string :as str]))
 
 (defn -main [& args]

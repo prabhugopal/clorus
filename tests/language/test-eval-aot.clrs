@@ -1,0 +1,22 @@
+;; ENGINES: legacy
+;; A program built ahead of time does not include the compiler, so eval
+;; load-string, load-file and load raise an :unsupported error that says how to run code
+;; that needs them (test-eval covers them where the compiler is).
+(ns tests.language.test-eval-aot
+  (:require [clorus.error :as error]))
+
+(defn failure [f]
+  (try (f) :no-error
+       (catch UnsupportedOperationException e [(error/kind e) (ex-message e)])))
+
+(def needs-compiler
+  [:unsupported "eval needs the compiler, which a program built ahead of time does not include: run it with `clorus run`"])
+
+(defn -main []
+  (assert (= needs-compiler (failure #(eval '(+ 1 2)))))
+  (assert (= needs-compiler (failure #(load-string "(+ 1 2)"))))
+  (assert (= needs-compiler (failure #(load-file "tests/fixtures/loaded_by_load.clrs"))))
+  (assert (= needs-compiler (failure #(load "/fixtures/loaded_by_load"))))
+  ;; The rest of the program runs on: read-string needs only the reader.
+  (assert (= '(+ 1 2) (read-string "(+ 1 2)")))
+  (println "PASS eval without the compiler"))

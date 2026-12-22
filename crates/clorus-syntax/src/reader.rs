@@ -222,7 +222,8 @@ pub const SPECIAL_FORMS: &[&str] = &[
     "monitor-exit", "&", ".",
 ];
 
-/// The features `#?` selects, in order of preference after `:default`.
+/// The platform features `#?` selects, besides `:default`: Clorus is its
+/// own platform, as ClojureCLR (`:cljr`) and jank (`:jank`) are.
 pub const READER_FEATURES: &[&str] = &["clorus"];
 
 /// What `#?` does where it is read.
@@ -537,6 +538,21 @@ impl<'r> Reader<'r> {
             }
             Token::ReaderCond(_) => return self.conditional(false),
             Token::ReaderCondSplice(_) => return self.conditional(true),
+            Token::NamespacedMap(prefix, _) => {
+                let form = self.read()?;
+                if self.unselected > 0 {
+                    Form::Nil
+                } else {
+                    let Form::Map(entries) = form else {
+                        return Err("Namespaced map must specify a map".into());
+                    };
+                    let namespace = self.map_namespace(&prefix)?;
+                    let entries: Vec<(Form, Form)> =
+                        entries.into_iter().map(|(k, v)| (qualify_key(k, &namespace), v)).collect();
+                    check_distinct(entries.iter().map(|(k, _)| k))?;
+                    Form::Map(entries)
+                }
+            }
             Token::Tag(tag, _) => {
                 let form = self.read()?;
                 if self.unselected > 0 {
@@ -558,17 +574,33 @@ impl<'r> Reader<'r> {
                 let name = match index {
                     ShorthandParam::Rest => {
                         params.rest = true;
-                        params.rest_name.get_or_insert_with(|| fresh("rest")).clone()
+                        params.rest_name.get_or_insert_with(|| fresh_param("rest")).clone()
                     }
                     ShorthandParam::Index(n) => {
                         params.max = params.max.max(n);
-                        params.names.entry(n).or_insert_with(|| fresh(&format!("p{n}"))).clone()
+                        params.names.entry(n).or_insert_with(|| fresh_param(&format!("p{n}"))).clone()
                     }
                 };
                 return Ok(Form::Symbol(name));
             }
         }
         Ok(Form::Symbol(crate::parser::canonical_symbol(&s)))
+    }
+
+    /// The namespace of `#:ns{...}` (`ns`), `#::{...}` (the current one) or
+    /// `#::alias{...}` (the one `alias` names), from the prefix the lexer
+    /// read.
+    fn map_namespace(&self, prefix: &str) -> Result<String, String> {
+        let Some(auto) = prefix.strip_prefix(':') else {
+            return Ok(prefix.to_string());
+        };
+        if self.options.edn {
+            return Err(format!("Invalid token: #::{auto}"));
+        }
+        if auto.is_empty() {
+            return Ok(self.resolver.namespace());
+        }
+        self.resolver.alias(auto).ok_or_else(|| format!("Unknown auto-resolved namespace alias: {auto}"))
     }
 
     fn keyword(&self, text: &str) -> Result<String, String> {
@@ -600,7 +632,7 @@ impl<'r> Reader<'r> {
         let params = self.fn_params.take().expect("set above");
         let body = body?;
         let mut vector: Vec<Form> = (1..=params.max)
-            .map(|n| Form::Symbol(params.names.get(&n).cloned().unwrap_or_else(|| fresh(&format!("p{n}")))))
+            .map(|n| Form::Symbol(params.names.get(&n).cloned().unwrap_or_else(|| fresh_param(&format!("p{n}")))))
             .collect();
         if params.rest {
             vector.push(sym("&"));
@@ -793,10 +825,37 @@ fn quote(form: Form) -> Form {
 }
 
 /// A fresh symbol name, as Clojure's `name__123__auto__`.
-fn fresh(base: &str) -> String {
+/// A key of `#:ns{...}` in namespace `ns`, as Clojure's reader makes it: a
+/// keyword or symbol without a namespace gets `ns`, one in the namespace
+/// `_` gets none, and any other key is left as it is.
+fn qualify_key(key: Form, ns: &str) -> Form {
+    let qualify = |name: String| match name.strip_prefix("_/") {
+        Some(bare) => bare.to_string(),
+        None if !name.contains('/') || name == "/" => format!("{ns}/{name}"),
+        None => name,
+    };
+    match key {
+        Form::Keyword(name) => Form::Keyword(qualify(name)),
+        Form::Symbol(name) => Form::Symbol(qualify(name)),
+        other => other,
+    }
+}
+
+fn next_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!("{base}__{}__auto__", NEXT.fetch_add(1, Ordering::Relaxed))
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A syntax-quote gensym, `x#`: `x__12__auto__`, as Clojure's.
+fn fresh(base: &str) -> String {
+    format!("{base}__{}__auto__", next_id())
+}
+
+/// A `#()` parameter: `p1__12#` or `rest__13#`, as Clojure's reader names
+/// them.
+fn fresh_param(base: &str) -> String {
+    format!("{base}__{}#", next_id())
 }
 
 impl Form {
@@ -1030,6 +1089,32 @@ mod tests {
         }
     }
 
+    /// The keys of the map `src` reads as, as written.
+    fn map_keys(src: &str) -> Result<Vec<String>, String> {
+        match read_all(src, &Ns)?.as_slice() {
+            [Form::Map(entries)] => Ok(entries.iter().map(|(k, _)| k.to_string()).collect()),
+            other => panic!("not one map: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn namespaced_maps_qualify_their_keys_as_clojures() {
+        assert_eq!(map_keys("#:a{:b 1 :_/c 2 :x/d 3 e 4}").unwrap(), [":a/b", ":c", ":x/d", "a/e"]);
+        assert_eq!(map_keys("#::{:b 1}").unwrap(), [":my.ns/b"]);
+        assert_eq!(map_keys("#::str{:b 1}").unwrap(), [":clojure.string/b"]);
+        assert_eq!(map_keys("#:a {:b 1}").unwrap(), [":a/b"]);
+        assert_eq!(map_keys("#:a{\"s\" 1 2 3}").unwrap(), ["\"s\"", "2"]);
+    }
+
+    #[test]
+    fn bad_namespaced_maps_are_errors() {
+        assert_eq!(map_keys("#::nope{:b 1}").unwrap_err(), "Unknown auto-resolved namespace alias: nope");
+        assert_eq!(read_all("#:a[1 2]", &Ns).unwrap_err(), "Namespaced map must specify a map");
+        assert!(map_keys("#:a{:b 1 :a/b 2}").unwrap_err().starts_with(DUPLICATE_KEY));
+        // In a branch a reader conditional does not select, nothing is resolved.
+        assert!(read_all("#?(:nope #::nope{:b 1} :default 1)", &Ns).is_ok());
+    }
+
     fn read(src: &str) -> Vec<Form> {
         read_all(src, &Ns).unwrap()
     }
@@ -1102,89 +1187,6 @@ mod tests {
         assert_eq!(syms.len(), 3);
         assert!(text.starts_with("(clojure.core/apply clojure.core/vector"), "{text}");
         assert!(read_all("`~@x", &Ns).is_err());
-    }
-
-    /// Every Clorus source in the repository, read as forms and analyzed,
-    /// gives the AST the parser gives reading the text directly: the reader
-    /// loses nothing. Forms holding a syntax-quote differ by design (the
-    /// reader expands it), and so does `#()` (its parameters are fresh
-    /// symbols), so those are skipped.
-    #[test]
-    fn every_source_file_analyzes_the_same_through_the_reader() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut files = Vec::new();
-        for dir in ["stdlib", "tests", "examples"] {
-            collect(&root.join(dir), &mut files);
-        }
-        assert!(files.len() > 100, "found only {} files", files.len());
-        let (mut compared, mut failures) = (0, Vec::new());
-        for file in &files {
-            let source = std::fs::read_to_string(file).unwrap();
-            let Ok(direct) = crate::parse_str(&source) else { continue };
-            let Ok(tokens) = Lexer::new(&source).tokenize() else { continue };
-            let file_ns = FileNamespace::default();
-            let mut reader = Reader::new(tokens, &file_ns);
-            let mut index = 0;
-            while let Ok(Some(form)) = reader.read_top() {
-                file_ns.observe(&form);
-                let skip = has_reader_rewrite(&form);
-                let mut tokens = Vec::new();
-                form.to_tokens(&mut tokens);
-                tokens.push(Token::Eof(Span::dummy()));
-                let analyzed = crate::Parser::new(tokens).parse();
-                if !skip {
-                    match (&analyzed, direct.get(index)) {
-                        // Printed, so NaN literals compare equal.
-                        (Ok(a), Some(d)) if a.len() == 1 && format!("{:?}", a[0]) == format!("{d:?}") => {
-                            compared += 1
-                        }
-                        (got, want) => {
-                            let got = match got {
-                                Ok(forms) if forms.len() == 1 => format!("{:?}", forms[0]),
-                                other => format!("{other:?}"),
-                            };
-                            let want = want.map_or("nothing".to_string(), |d| format!("{d:?}"));
-                            let at = got.chars().zip(want.chars()).take_while(|(a, b)| a == b).count();
-                            let around = |t: &str| t.chars().skip(at.saturating_sub(80)).take(200).collect::<String>();
-                            failures.push(format!(
-                                "{} form {index}, from character {at}:\n  via reader: ...{}\n  direct:     ...{}",
-                                file.display(),
-                                around(&got),
-                                around(&want)
-                            ))
-                        }
-                    }
-                }
-                index += 1;
-            }
-        }
-        assert!(failures.is_empty(), "{} forms differ ({compared} match):\n{}", failures.len(), failures.join("\n"));
-        assert!(compared > 1000, "compared only {compared} forms");
-    }
-
-    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect(&path, out);
-            } else if matches!(path.extension().and_then(|e| e.to_str()), Some("clr" | "clrs")) {
-                out.push(path);
-            }
-        }
-    }
-
-    /// Whether the reader rewrites part of this form (a syntax-quote or
-    /// `#()`), so its analysis differs from the parser's by design.
-    fn has_reader_rewrite(form: &Form) -> bool {
-        match form {
-            Form::Symbol(s) => s.contains("__auto__") || s.starts_with("clojure.core/"),
-            Form::List(items, ..) | Form::Vector(items) | Form::Set(items) => items.iter().any(has_reader_rewrite),
-            Form::Map(entries) => entries.iter().any(|(k, v)| has_reader_rewrite(k) || has_reader_rewrite(v)),
-            Form::Meta { meta, form } => has_reader_rewrite(meta) || has_reader_rewrite(form),
-            Form::Tagged { form, .. } => has_reader_rewrite(form),
-            _ => false,
-        }
     }
 
     #[test]

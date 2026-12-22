@@ -5,7 +5,9 @@ edition = "2021"
 description = "Runtime library for Clorus - persistent data structures with reference counting"
 
 [lib]
-crate-type = ["cdylib", "staticlib", "rlib"]
+# staticlib: what `clorus build` links into executables; rlib: the compiler
+# links it in, so the JIT calls into the same process.
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 # Clojure's BigInt and Ratio (see crate::bignum).

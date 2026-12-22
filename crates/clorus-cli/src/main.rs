@@ -64,24 +64,24 @@ enum Command {
         /// Build all workspace members
         #[arg(long)]
         workspace: bool,
-        /// Enable debug mode (memory tracking)
+        /// Print what the build does: the Rust libraries it links, the
+        /// forms it compiles
         #[arg(short, long)]
-        debug: bool,
+        verbose: bool,
     },
-    /// Run the current project (JIT by default)
-    #[command(after_help = "EXAMPLES:\n    clorus run                  Run with JIT (default)\n    clorus run --legacy-run     Run with legacy compile+execute path\n    clorus run arg1 arg2        Run with arguments passed to -main\n    clorus run --debug          Run with memory tracking")]
+    /// Run the current project, compiled by the JIT
+    #[command(after_help = "EXAMPLES:\n    clorus run                  Run with the JIT\n    clorus run --aot            Build a native executable, then run it\n    clorus run arg1 arg2        Run with arguments passed to -main\n    clorus run src/other.clrs    Run another entry file\n    clorus run -- --port 80     Pass flags to -main")]
     Run {
-        /// Enable debug mode (memory tracking)
+        /// Print what the run does: the Rust libraries it loads, the
+        /// entry point it calls
         #[arg(short, long)]
-        debug: bool,
-        /// Use legacy compile+run path instead of JIT
-        #[arg(long = "legacy-run")]
-        legacy_run: bool,
-        /// Force JIT (the default; kept for backward compatibility)
+        verbose: bool,
+        /// Build a native executable, as `clorus build` does, and run it
         #[arg(long)]
-        jit: bool,
-        /// Entry file override and/or arguments passed to -main
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        aot: bool,
+        /// Entry file override and/or arguments passed to -main: after
+        /// the first, flags pass through too; after `--`, anything does
+        #[arg(trailing_var_arg = true)]
         args: Vec<String>,
     },
     /// Check syntax without building
@@ -100,12 +100,6 @@ enum Command {
     },
     /// Start an interactive REPL
     Repl,
-    /// Start extended REPL (smart, adaptive)
-    Replx {
-        /// --warn, --silent, --no-adapt, --no-gui-detach
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
     /// Package project as a .clip library
     #[command(after_help = "WORKSPACE EXAMPLES:\n    clorus pack --workspace     Package all libraries to dist/")]
     Pack {
@@ -154,24 +148,14 @@ fn main() -> ExitCode {
             };
             commands::new_with_template(&name, resolved_template)
         }
-        Command::Build { workspace, debug } => {
+        Command::Build { workspace, verbose } => {
             if workspace {
-                commands::build_workspace(debug)
+                commands::build_workspace(verbose)
             } else {
-                commands::build()
+                commands::build_with_verbose(verbose)
             }
         }
-        Command::Run {
-            debug,
-            legacy_run,
-            jit: _,
-            args,
-        } => {
-            // JIT is the default execution path; --legacy-run forces the
-            // pre-JIT compile+execute path. --jit is accepted for backward
-            // compatibility but is a no-op (it was always the default).
-            commands::run(debug, !legacy_run, args)
-        }
+        Command::Run { verbose, aot, args } => commands::run(verbose, !aot, args),
         Command::Check => commands::check(),
         Command::Test { namespaces } => commands::test(namespaces),
         Command::Clean { workspace } => {
@@ -182,7 +166,6 @@ fn main() -> ExitCode {
             }
         }
         Command::Repl => commands::repl(),
-        Command::Replx { args } => commands::replx(&args),
         Command::Pack { workspace, output } => {
             if workspace {
                 commands::pack_workspace(output)

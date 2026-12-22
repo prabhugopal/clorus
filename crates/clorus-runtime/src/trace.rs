@@ -123,7 +123,7 @@ pub fn frames(payload: *mut Value) -> Vec<Frame> {
 
 /// `(__clorus_exception_trace e)`: the places the exception `e` (as
 /// `catch` binds it, borrowed) passed, innermost first, as Clojure's
-/// `Throwable->map` gives its stack: `[user/f invoke "user.clr" 3]` for
+/// `Throwable->map` gives its stack: `[user/f invoke "user.clrs" 3]` for
 /// each, the file by its name alone, as Java's stack elements have it. A
 /// value that is not an exception is a cast error.
 #[no_mangle]

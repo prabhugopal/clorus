@@ -1,0 +1,9 @@
+;; Loaded by load and load-file (tests/language/test-load-file.clrs): every
+;; load runs it again.
+(ns fixtures.loaded-by-load)
+
+(defn twice [x] (* 2 x))
+
+(def answer (twice 21))
+
+answer

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! error: Unable to resolve symbol: hh in this context
-//!  --> src/area.clr:3:8
+//!  --> src/area.clrs:3:8
 //!   |
 //! 2 | (defn area [w h]
 //! 3 |   (* w hh))

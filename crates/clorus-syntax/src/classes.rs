@@ -67,6 +67,7 @@ pub static CLASSES: &[Class] = &[
     class(LANG, "Character", &["Comparable"]),
     interface(LANG, "Comparable", &[]),
     interface(LANG, "CharSequence", &[]),
+    class(LANG, "StringBuilder", &["CharSequence"]),
     interface(LANG, "AutoCloseable", &[]),
     interface(IO, "Closeable", &["AutoCloseable"]),
     interface(LANG, "Iterable", &[]),

@@ -333,7 +333,10 @@ impl<'ctx> Program<'ctx> {
         let lib = lib.trim_start_matches('/');
         let namespace = lib.replace('/', ".").replace('_', "-");
         crate::toolchain::resolve_namespace(&namespace, &self.project_root, &self.source_dirs)
-            .map_err(|_| format!("Could not locate {lib}.clr, {lib}.cljc or {lib}.clj in the source paths"))
+            .map_err(|_| {
+                let files: Vec<String> = clorus_syntax::source::EXTENSIONS.iter().map(|e| format!("{lib}.{e}")).collect();
+                format!("Could not locate {} in the source paths", files.join(" or "))
+            })
     }
 
     /// The libs a top-level `(load "a" "b")` of string literals loads, as
@@ -1071,7 +1074,7 @@ impl<'ctx> Program<'ctx> {
     }
 
     /// `path` as messages show it: relative to the project, or to the
-    /// standard library's directory (`clojure/core.clr`), when it is in one.
+    /// standard library's directory (`clojure/core.clrs`), when it is in one.
     fn shown_path(&self, path: &Path) -> String {
         let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         let absolute = canonical(path);
@@ -1104,7 +1107,7 @@ impl<'ctx> Program<'ctx> {
                  namespace its path names: declare (ns {namespace}) in it, or move it to \
                  {declared_path}.{} under a source directory and require {loaded_as}",
                 self.shown_path(&path),
-                path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "clr".into()),
+                path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| clorus_syntax::source::EXTENSION.into()),
             )));
         }
         self.loaded.borrow_mut().insert(namespace.to_string());

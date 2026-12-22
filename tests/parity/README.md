@@ -28,13 +28,13 @@ python3 tests/parity/run_core_parity.py --engines aot
 - Runs each expression in:
   - Clojure (`clj`)
   - Clorus JIT (`clorus run`)
-  - Clorus AOT (`clorus run --legacy-run`)
+  - Clorus AOT (`clorus run --aot`)
 - Compares printed value equality (`pr-str` in Clojure vs `=>` value from Clorus).
 
 ## Notes
 
 - This is intentionally a pure-expression contract suite; add cases
   incrementally. Namespace/module and exception behavior belongs in the
-  dual-engine `.clr` integration tests because those cases need files and
+  dual-engine `.clrs` integration tests because those cases need files and
   process-level setup.
 - Exclude JVM interop and host-specific behavior from this harness.

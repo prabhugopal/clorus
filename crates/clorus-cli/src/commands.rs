@@ -14,107 +14,95 @@ pub fn new(name: &str) -> Result<(), String> {
     new_with_template(name, NewTemplate::Basic)
 }
 
-pub fn new_with_template(name: &str, template: NewTemplate) -> Result<(), String> {
-    let project_path = Path::new(name);
-
+pub fn new_with_template(path: &str, template: NewTemplate) -> Result<(), String> {
+    let project_path = Path::new(path);
     if project_path.exists() {
-        return Err(format!("Directory '{}' already exists", name));
+        return Err(format!("Directory '{path}' already exists"));
     }
-
-    // Create project structure
-    fs::create_dir_all(project_path.join("src"))
-        .map_err(|e| format!("Failed to create directories: {}", e))?;
-    if template == NewTemplate::RustInterop {
-        fs::create_dir_all(project_path.join("interfaces"))
-            .map_err(|e| format!("Failed to create interfaces directory: {}", e))?;
+    // The package's name is the directory's, and its main namespace
+    // `name.core`, at src/name/core.clrs (as `lein new app` lays it out).
+    let name = project_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("'{path}' does not name a directory"))?;
+    let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid {
+        return Err(format!(
+            "'{name}' is not a valid project name: it names the project's namespaces, so it starts with a letter and has only letters, digits, - and _"
+        ));
     }
+    let dir = name.replace('-', "_");
+    let write = |relative: &str, content: &str| -> Result<(), String> {
+        let file = project_path.join(relative);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+        }
+        fs::write(&file, content).map_err(|e| format!("Failed to create {}: {e}", file.display()))
+    };
 
-    // Create Clorus.toml
-    let manifest_content = match template {
+    let entry = format!("src/{dir}/core.{}", clorus_syntax::source::EXTENSION);
+    let rust_dependencies = match template {
+        NewTemplate::Basic => String::new(),
+        NewTemplate::RustInterop => "\n[rust-dependencies]\nlibm = { version = \"0.2\", interface = \"interfaces/libm.clri\" }\n".to_string(),
+    };
+    write(
+        "Clorus.toml",
+        &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\nentry = \"{entry}\"\n{rust_dependencies}"),
+    )?;
+
+    let core = match template {
         NewTemplate::Basic => format!(
-            r#"[package]
-name = "{}"
-version = "0.1.0"
-authors = []
+            r#"(ns {name}.core)
 
-[build]
-entry = "src/main.clrs"
-"#,
-            name
+(defn greeting
+  "A greeting for `who`."
+  [who]
+  (str "Hello, " who "!"))
+
+(defn -main [& args]
+  (println (greeting (or (first args) "World"))))
+"#
         ),
         NewTemplate::RustInterop => format!(
-            r#"[package]
-name = "{}"
-version = "0.1.0"
-authors = []
-
-[build]
-entry = "src/main.clrs"
-
-[rust-dependencies]
-libm = {{ version = "0.2", interface = "interfaces/libm.clri" }}
-"#,
-            name
-        ),
-    };
-
-    fs::write(project_path.join("Clorus.toml"), manifest_content)
-        .map_err(|e| format!("Failed to create Clorus.toml: {}", e))?;
-
-    // Create src/main.clrs with modern namespace + -main entrypoint template.
-    let main_content = match template {
-        NewTemplate::Basic => format!(
-            r#"; {} entrypoint
-(ns main)
-
-(defn -main [& _args]
-  (println "Hello from {}!"))
-"#,
-            name, name
-        ),
-        NewTemplate::RustInterop => r#"; Rust interop starter template
-; Canonical import style: ns :rust clause.
-(ns main
+            r#"(ns {name}.core
   (:rust [libm :as m]))
 
-(defn -main [& _args]
-  (do
-    (println "Rust interop starter")
-    (println "sin(0.0) =" (m/sin 0.0))
-    (println "cos(0.0) =" (m/cos 0.0))))
+(defn greeting
+  "A greeting for `who`."
+  [who]
+  (str "Hello, " who "!"))
+
+(defn -main [& args]
+  (println (greeting (or (first args) "World")))
+  (println "sin(0.0) =" (m/sin 0.0)))
 "#
-        .to_string(),
+        ),
     };
+    write(&entry, &core)?;
+    write(
+        &format!("test/{dir}/core_test.{}", clorus_syntax::source::EXTENSION),
+        &format!(
+            r#"(ns {name}.core-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [{name}.core :as core]))
 
-    fs::write(project_path.join("src/main.clrs"), main_content)
-        .map_err(|e| format!("Failed to create main.clrs: {}", e))?;
-
+(deftest greeting-test
+  (testing "greets who it is given"
+    (is (= "Hello, Clorus!" (core/greeting "Clorus")))))
+"#
+        ),
+    )?;
     if template == NewTemplate::RustInterop {
-        let interface_content = r#"(interface libm
-  (fn sin [x :f64] :f64)
-  (fn cos [x :f64] :f64))
-"#;
-        fs::write(
-            project_path.join("interfaces").join("libm.clri"),
-            interface_content,
-        )
-        .map_err(|e| format!("Failed to create interfaces/libm.clri: {}", e))?;
+        write("interfaces/libm.clri", "(interface libm\n  (fn sin [x :f64] :f64)\n  (fn cos [x :f64] :f64))\n")?;
     }
+    write(".gitignore", "target/\n")?;
 
-    // Create .gitignore
-    let gitignore_content = r#"target/
-*.clrs.tmp
-"#;
-
-    fs::write(project_path.join(".gitignore"), gitignore_content)
-        .map_err(|e| format!("Failed to create .gitignore: {}", e))?;
-
-    println!("     Created binary (application) `{}` package", name);
+    println!("     Created application `{name}`");
     println!();
-    println!("To get started:");
-    println!("  cd {}", name);
-    println!("  clorus run");
-
+    println!("  cd {path}");
+    println!("  clorus run        run {name}.core/-main");
+    println!("  clorus test       run the tests under test/");
     Ok(())
 }
 
@@ -146,6 +134,24 @@ fn phase(name: &str, started: Instant) {
     }
 }
 
+/// A library's lib files: `src/lib` or `lib`, with a source extension,
+/// in the order they are looked for.
+fn library_entries() -> impl Iterator<Item = String> {
+    ["src/lib", "lib"]
+        .into_iter()
+        .flat_map(|stem| clorus_syntax::source::EXTENSIONS.iter().map(move |ext| format!("{stem}.{ext}")))
+}
+
+/// The lib file of a library with no entry in its manifest, if it has one.
+fn library_entry() -> Option<String> {
+    library_entries().find(|path| Path::new(path).is_file())
+}
+
+/// Whether `entry` is a library's lib file rather than a program's.
+fn is_library_entry(entry: &str) -> bool {
+    library_entries().any(|path| path == entry)
+}
+
 fn print_finished(what: &str, started: Instant) {
     println!("    Finished {} in {:.2}s", what, started.elapsed().as_secs_f64());
 }
@@ -154,27 +160,14 @@ pub fn check() -> Result<(), String> {
     let started = Instant::now();
     let manifest = Manifest::find_in_current_dir()?;
 
-    // Determine entry point: explicit entry, src/lib.clrs, lib.clrs, src/lib.clr, lib.clr, or skip
-    let entry: String = match &manifest.build.entry {
-        Some(e) => e.clone(),
+    // The entry file, else a library's lib file; with neither there is
+    // nothing to check.
+    let entry: String = match manifest.build.entry.clone().or_else(library_entry) {
+        Some(entry) => entry,
         None => {
-            // No explicit entry - check for library entry points
-            (if Path::new("src/lib.clrs").exists() {
-                "src/lib.clrs"
-            } else if Path::new("lib.clrs").exists() {
-                "lib.clrs"
-            } else if Path::new("src/lib.clr").exists() {
-                "src/lib.clr"
-            } else if Path::new("lib.clr").exists() {
-                "lib.clr"
-            } else {
-                // No entry and no lib file - nothing to check
-                println!("   Skipping check for library package {} v{}",
-                    manifest.package.name, manifest.package.version);
-                println!("   (No entry point or src/lib.clrs found)");
-                return Ok(());
-            })
-            .to_string()
+            println!("   Skipping check for library package {} v{}", manifest.package.name, manifest.package.version);
+            println!("   (No entry point or src/lib.clrs found)");
+            return Ok(());
         }
     };
 
@@ -270,7 +263,7 @@ fn test_namespaces_in(root: &Path, dir: &Path, found: &mut Vec<String>) -> Resul
             test_namespaces_in(root, &path, found)?;
             continue;
         }
-        let is_source = matches!(path.extension().and_then(|e| e.to_str()), Some("clr" | "clrs"));
+        let is_source = clorus_syntax::source::is_source(&path);
         if !is_source {
             continue;
         }
@@ -329,12 +322,8 @@ pub fn clean() -> Result<(), String> {
     Ok(())
 }
 
-pub fn build() -> Result<(), String> {
-    build_internal(false, None)
-}
-
-pub fn build_with_debug(debug: bool) -> Result<(), String> {
-    build_internal(debug, None)
+pub fn build_with_verbose(verbose: bool) -> Result<(), String> {
+    build_internal(verbose, None)
 }
 
 fn get_entry_override() -> Option<String> {
@@ -344,49 +333,27 @@ fn get_entry_override() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), String> {
+fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), String> {
     let started = Instant::now();
     // A library (no entry, or a lib.clrs one) builds to an object file
     // without a main function.
     let mut lib_mode = false;
     let manifest = Manifest::find_in_current_dir()?;
 
-    // Determine entry point: explicit entry, src/lib.clrs, lib.clrs, src/lib.clr, lib.clr, or skip
+    // The entry file: an explicit override (always an executable), the
+    // manifest's, or a library's lib file.
     let entry = if let Some(override_entry) = explicit_entry.or_else(get_entry_override) {
-        // Explicit test/runner override always targets an executable entry.
-        lib_mode = false;
         override_entry
+    } else if let Some(entry) = manifest.build.entry.clone() {
+        lib_mode = is_library_entry(&entry);
+        entry
+    } else if let Some(entry) = library_entry() {
+        lib_mode = true;
+        entry
     } else {
-        match &manifest.build.entry {
-            Some(e) => {
-                // Check if explicitly specified entry is a library entry point
-                if e == "src/lib.clrs" || e == "lib.clrs" || e == "src/lib.clr" || e == "lib.clr" {
-                    lib_mode = true;
-                }
-                e.clone()
-            },
-            None => {
-                // No explicit entry - check for library entry points
-                // When using implicit lib.clrs, this is a library package
-                lib_mode = true;
-
-                if Path::new("src/lib.clrs").exists() {
-                    "src/lib.clrs".to_string()
-                } else if Path::new("lib.clrs").exists() {
-                    "lib.clrs".to_string()
-                } else if Path::new("src/lib.clr").exists() {
-                    "src/lib.clr".to_string()
-                } else if Path::new("lib.clr").exists() {
-                    "lib.clr".to_string()
-                } else {
-                    // No entry and no lib file - this is a library with no code to compile
-                    println!("   Skipping build for library package {} v{}",
-                        manifest.package.name, manifest.package.version);
-                    println!("   (No entry point or src/lib.clrs found)");
-                    return Ok(());
-                }
-            }
-        }
+        println!("   Skipping build for library package {} v{}", manifest.package.name, manifest.package.version);
+        println!("   (No entry point or src/lib.clrs found)");
+        return Ok(());
     };
 
     let entry_path = Path::new(&entry);
@@ -405,13 +372,13 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
     // Load the program as Clojure compiles a namespace: in a JIT session, so
     // its macros run and its top-level forms take effect.
     let session_context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&session_context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), debug)?;
+    let session = crate::session::Session::start(&session_context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), verbose)?;
     let entry_namespace = session.program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
     session.program.flush()?;
     let forms = session.program.forms();
     phase("loaded", started);
-    if debug {
+    if verbose {
         println!("   [DEBUG] Total expressions to compile: {}", forms.len());
     }
     if forms.is_empty() {
@@ -426,7 +393,7 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
 
     let context = Context::create();
     let mut codegen = CodeGen::new(&context, &manifest.package.name);
-    crate::session::register_rust_libraries(&mut codegen, &rust_ffi, debug);
+    crate::session::register_rust_libraries(&mut codegen, &rust_ffi, verbose);
 
     // Each source file's forms are a module of their own, whose object a
     // later build reuses while the module is unchanged (clorus::aot): the
@@ -742,7 +709,7 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
 
 /// Warn when the entry file's namespace is not the one its path names, as
 /// Clojure names a file's namespace from its path under a source root
-/// (`src/a/b_c.clr` is `a.b-c`). Files outside the project aren't checked.
+/// (`src/a/b_c.clrs` is `a.b-c`). Files outside the project aren't checked.
 fn warn_if_namespace_differs_from_path(entry_path: &Path, namespace: &str, source_dirs: &[String]) {
     if namespace == "user" {
         return;
@@ -775,7 +742,7 @@ fn warn_if_namespace_differs_from_path(entry_path: &Path, namespace: &str, sourc
 
 fn split_run_entry_override(extra_args: Vec<String>) -> (Option<String>, Vec<String>) {
     if let Some(first) = extra_args.first() {
-        if first.ends_with(".clr") || first.ends_with(".clrs") {
+        if clorus_syntax::source::is_source(Path::new(first)) {
             let mut remaining = extra_args;
             let entry = remaining.remove(0);
             return (Some(entry), remaining);
@@ -785,25 +752,14 @@ fn split_run_entry_override(extra_args: Vec<String>) -> (Option<String>, Vec<Str
     (None, extra_args)
 }
 
-pub fn run(debug: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), String> {
+pub fn run(verbose: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), String> {
     let (entry_override, extra_args) = split_run_entry_override(extra_args);
 
     if use_jit {
-        // Default path: JIT execution.
-        if debug {
-            println!("   Mode: JIT execution (default)");
-            println!();
-        }
-        run_jit_internal(debug, entry_override, extra_args)
+        run_jit_internal(verbose, entry_override, extra_args)
     } else {
-        // Legacy fallback path: compile + run executable
-        if debug {
-            println!("   Mode: Legacy compile+run (--legacy-run)");
-            println!();
-        }
-
-        // Build the project first
-        build_internal(debug, entry_override.clone())?;
+        // Ahead of time: build the executable, then run it.
+        build_internal(verbose, entry_override.clone())?;
 
         // Get the manifest to know the executable name
         let manifest = Manifest::find_in_current_dir()?;
@@ -822,16 +778,17 @@ pub fn run(debug: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), St
             .status()
             .map_err(|e| format!("Failed to execute {}: {}", exe_path, e))?;
 
-        if !status.success() {
-            return Err(format!("Process exited with status: {}", status));
+        // The program's exit is the run's: it has reported its own error.
+        match status.code() {
+            Some(0) => Ok(()),
+            Some(code) => std::process::exit(code),
+            None => Err(format!("{exe_path} was ended by a signal ({status})")),
         }
-
-        Ok(())
     }
 }
 
 /// JIT execution mode used by `clorus run` default and REPL flows.
-fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec<String>) -> Result<(), String> {
+fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: Vec<String>) -> Result<(), String> {
     let started = Instant::now();
     let manifest = Manifest::find_in_current_dir()?;
 
@@ -858,21 +815,15 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     let mut manifest = manifest;
     let dependency_dirs = crate::deps::resolve(&mut manifest)?;
     // Process Rust dependencies (auto-generate FFI and compile)
-    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, debug)?;
+    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, verbose)?;
 
-    if debug {
+    if verbose {
         println!("   [DEBUG] Processed {} Rust libraries", rust_ffi.libraries.len());
         for lib in &rust_ffi.libraries {
             println!("   [DEBUG]   - {} with {} functions", lib.name, lib.functions.len());
         }
     }
 
-    if debug {
-        println!("   Debug mode: enabled");
-        println!("   Note: Memory tracking requires runtime Value* types");
-        println!("   Currently using f64 - full tracking coming soon!");
-        println!();
-    }
 
     println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
 
@@ -881,7 +832,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
     println!();
 
     let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), debug)?;
+    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), verbose)?;
     let program = &session.program;
     let entry_namespace = program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
@@ -904,7 +855,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
         codegen.emit_entry_point()?
     };
     if has_main {
-        if debug {
+        if verbose {
             println!("   [DEBUG] Found -main function, calling with {} args", extra_args.len());
         }
         // `__clorus_entry(args)` is `(apply -main args)`; see emit_entry_point.
@@ -924,7 +875,7 @@ fn run_jit_internal(debug: bool, explicit_entry: Option<String>, extra_args: Vec
             entry(args_vec as *mut u8)
         })?;
         result = clorus::load::Owned::new(returned as *mut clorus_runtime::value::Value).into_result()?;
-        if debug {
+        if verbose {
             println!("   [DEBUG] -main returned successfully");
         }
     } else if !extra_args.is_empty() {
@@ -972,36 +923,12 @@ pub fn repl() -> Result<(), String> {
     with_repl_session(|program| clorus_repl::run(program, &clorus_repl::ReplConfig::default(), None))
 }
 
-pub fn replx(args: &[String]) -> Result<(), String> {
-    // Parse replx-specific arguments
-    let mut config = clorus_replx::AdaptiveConfig::default();
-
-    for arg in args {
-        match arg.as_str() {
-            "--no-adapt" => config.enabled = false,
-            "--warn" => config.level = clorus_replx::AdaptationLevel::Warn,
-            "--silent" => config.level = clorus_replx::AdaptationLevel::Silent,
-            "--no-gui-detach" => config.auto_detach_gui = false,
-            other => {
-                eprintln!("Unknown replx option: {}", other);
-                eprintln!("Run 'clorus help' for usage");
-                return Err(format!("Unknown option: {}", other));
-            }
-        }
-    }
-
-    with_repl_session(|program| clorus_replx::run(program, config))
-}
-
-
-
-
 // ============================================================================
 // Workspace Commands
 // ============================================================================
 
 /// Build all members in a workspace
-pub fn build_workspace(debug: bool) -> Result<(), String> {
+pub fn build_workspace(verbose: bool) -> Result<(), String> {
     let (workspace_manifest, workspace_root) = Manifest::load_workspace()?;
     let workspace_config = workspace_manifest.workspace
         .ok_or("Not a workspace (no [workspace] section found)")?;
@@ -1026,7 +953,7 @@ pub fn build_workspace(debug: bool) -> Result<(), String> {
             .map_err(|e| format!("Failed to cd to {}: {}", member_path.display(), e))?;
 
         // Build member
-        match build_with_debug(debug) {
+        match build_with_verbose(verbose) {
             Ok(_) => {
                 succeeded.push(member_name.to_string());
             }
@@ -1203,12 +1130,12 @@ mod tests {
     #[test]
     fn split_run_entry_override_detects_clr_entry() {
         let (entry, args) = split_run_entry_override(vec![
-            "examples/demo.clr".to_string(),
+            "examples/demo.clrs".to_string(),
             "alpha".to_string(),
             "beta".to_string(),
         ]);
 
-        assert_eq!(entry.as_deref(), Some("examples/demo.clr"));
+        assert_eq!(entry.as_deref(), Some("examples/demo.clrs"));
         assert_eq!(args, vec!["alpha", "beta"]);
     }
 
@@ -1221,31 +1148,37 @@ mod tests {
     }
 
     #[test]
-    fn new_project_generates_modern_main_template() {
+    fn new_project_has_clojures_layout() {
         let tmp = tempdir().expect("failed to create tempdir");
         with_cwd(tmp.path(), || {
-            let project_name = "sample-app";
-            new(project_name).expect("clorus new failed");
+            new("sample-app").expect("clorus new failed");
+            let root = tmp.path().join("sample-app");
+            let manifest = fs::read_to_string(root.join("Clorus.toml")).expect("manifest");
+            assert!(manifest.contains("name = \"sample-app\""), "{manifest}");
+            assert!(manifest.contains("entry = \"src/sample_app/core.clrs\""), "{manifest}");
 
-            let main_path = tmp.path().join(project_name).join("src/main.clrs");
-            let main_content = fs::read_to_string(&main_path).expect("failed to read generated main.clrs");
+            let core = fs::read_to_string(root.join("src/sample_app/core.clrs")).expect("core");
+            assert!(core.starts_with("(ns sample-app.core)"), "{core}");
+            assert!(core.contains("(defn -main [& args]"), "{core}");
+            parse_and_expand(&core).expect("the generated namespace parses");
 
-            assert!(
-                main_content.contains("(ns main)"),
-                "generated template should include namespace declaration"
-            );
-            assert!(
-                main_content.contains("(defn -main [& _args]"),
-                "generated template should include -main entrypoint"
-            );
-            assert!(
-                !main_content.contains("\n    0))"),
-                "generated basic template should not require explicit numeric exit literal"
-            );
-
-            parse_and_expand(&main_content).expect("generated basic template should parse");
+            let test = fs::read_to_string(root.join("test/sample_app/core_test.clrs")).expect("test");
+            assert!(test.starts_with("(ns sample-app.core-test"), "{test}");
+            assert!(test.contains("[sample-app.core :as core]"), "{test}");
+            parse_and_expand(&test).expect("the generated test parses");
         });
+    }
 
+    #[test]
+    fn new_project_takes_its_name_from_the_last_path_component_and_checks_it() {
+        let tmp = tempdir().expect("failed to create tempdir");
+        with_cwd(tmp.path(), || {
+            new("nested/tool").expect("clorus new failed");
+            let manifest = fs::read_to_string(tmp.path().join("nested/tool/Clorus.toml")).expect("manifest");
+            assert!(manifest.contains("name = \"tool\""), "{manifest}");
+            assert!(new("9lives").unwrap_err().contains("not a valid project name"));
+            assert!(new("has space").unwrap_err().contains("not a valid project name"));
+        });
     }
 
     #[test]
@@ -1266,9 +1199,9 @@ mod tests {
                 "rust interop template should include libm version+interface dependency"
             );
 
-            let main_path = tmp.path().join(project_name).join("src/main.clrs");
+            let main_path = tmp.path().join(project_name).join("src/interop_app/core.clrs");
             let main_content =
-                fs::read_to_string(&main_path).expect("failed to read generated main.clrs");
+                fs::read_to_string(&main_path).expect("failed to read the generated namespace");
             assert!(
                 main_content.contains("(:rust [libm :as m])"),
                 "rust interop template should include :rust ns import"

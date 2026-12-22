@@ -1,9 +1,10 @@
+# The test suite's project: each test is run as its entry file
+# (CLORUS_ENTRY_FILE; see run_all_tests.sh).
 [package]
-name = "test-summary"
+name = "clorus-tests"
 version = "0.1.0"
 
 [build]
-entry = "test-summary.clr"
 src = ["."]  # tests/ itself, so error snapshots can require fixtures/
 
 [link]

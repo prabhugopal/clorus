@@ -264,18 +264,9 @@ impl<'ctx> CodeGen<'ctx> {
                 }
                 self.collect_free_vars(body, free_vars, seen, &new_bound);
             }
-            // Quoted data is never evaluated as-is, so plain symbols inside it are
-            // not variable references. Only `~unquote`/`~@unquote-splicing` forms
-            // inside a syntax-quote are actually evaluated in the enclosing scope.
+            // Quoted data is never evaluated, so the symbols in it are not
+            // references. (Syntax-quote is expanded by the reader into calls.)
             Expr::Quote { .. } => {}
-            Expr::SyntaxQuote { expr } => {
-                self.collect_free_vars_in_quoted(expr, free_vars, seen, bound);
-            }
-            Expr::Unquote { expr } | Expr::UnquoteSplicing { expr } => {
-                // Only reachable directly here for malformed unquotes outside a
-                // syntax-quote; still correct to treat the inner expr as live code.
-                self.collect_free_vars(expr, free_vars, seen, bound);
-            }
             // Compile-time-only / no embedded runtime expressions: nothing to capture.
             Expr::Long(_)
             | Expr::Double(_)
@@ -301,43 +292,6 @@ impl<'ctx> CodeGen<'ctx> {
             | Expr::Deftype { .. }
             | Expr::Defmulti { .. }
             | Expr::Defmethod { .. } => {}
-        }
-    }
-
-    /// Like `collect_free_vars`, but for the contents of a syntax-quoted form:
-    /// everything is inert data except `~x`/`~@x`, which are evaluated in the
-    /// enclosing scope and spliced in, so only those can reference free variables.
-    fn collect_free_vars_in_quoted(
-        &self,
-        expr: &Expr,
-        free_vars: &mut Vec<String>,
-        seen: &mut std::collections::HashSet<String>,
-        bound: &std::collections::HashSet<String>,
-    ) {
-        match expr {
-            Expr::Unquote { expr } | Expr::UnquoteSplicing { expr } => {
-                self.collect_free_vars(expr, free_vars, seen, bound);
-            }
-            Expr::List(elements, ..) | Expr::Vector(elements) | Expr::Set(elements) => {
-                for e in elements {
-                    self.collect_free_vars_in_quoted(e, free_vars, seen, bound);
-                }
-            }
-            Expr::Map(pairs) => {
-                for (k, v) in pairs {
-                    self.collect_free_vars_in_quoted(k, free_vars, seen, bound);
-                    self.collect_free_vars_in_quoted(v, free_vars, seen, bound);
-                }
-            }
-            // A nested syntax-quote raises quote depth in real Clojure, but Clorus
-            // macros are rarely nested this deeply; scanning through for unquotes
-            // is the conservative, capture-more-not-less choice.
-            Expr::SyntaxQuote { expr } => {
-                self.collect_free_vars_in_quoted(expr, free_vars, seen, bound);
-            }
-            // Anything else appearing inside quoted data (symbols, keywords,
-            // literals, nested plain quotes, ...) is just data, never evaluated.
-            _ => {}
         }
     }
 }

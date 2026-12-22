@@ -262,47 +262,6 @@ pub extern "C" fn clorus_map_of(values: *const *mut Value, count: u32) -> *mut V
     }
 }
 
-/// The items of the `count` seqables at `segments`, in order, joined into
-/// one collection by `constructor`: `(apply vector (concat ...))`, which is
-/// what a syntax-quoted form with `~@` builds. Borrows the segments.
-unsafe fn of_seqs(
-    segments: *const *mut Value,
-    count: u32,
-    constructor: extern "C" fn(*const *mut Value, u32) -> *mut Value,
-) -> *mut Value {
-    let mut joined = Vec::new();
-    for &segment in items(segments, count) {
-        match interfaces::items(segment) {
-            Ok(segment_items) => joined.extend(segment_items),
-            Err(exception) => {
-                joined.into_iter().for_each(|item| crate::value::clorus_release(item));
-                return exception;
-            }
-        }
-    }
-    let collection = constructor(joined.as_ptr(), joined.len() as u32);
-    joined.into_iter().for_each(|item| crate::value::clorus_release(item));
-    collection
-}
-
-/// A vector of the items of the seqables at `segments`. Borrows them.
-#[no_mangle]
-pub extern "C" fn clorus_vector_of_seqs(segments: *const *mut Value, count: u32) -> *mut Value {
-    unsafe { of_seqs(segments, count, clorus_vector_of) }
-}
-
-/// A list of the items of the seqables at `segments`. Borrows them.
-#[no_mangle]
-pub extern "C" fn clorus_list_of_seqs(segments: *const *mut Value, count: u32) -> *mut Value {
-    unsafe { of_seqs(segments, count, clorus_list_of) }
-}
-
-/// A set of the items of the seqables at `segments`. Borrows them.
-#[no_mangle]
-pub extern "C" fn clorus_set_of_seqs(segments: *const *mut Value, count: u32) -> *mut Value {
-    unsafe { of_seqs(segments, count, clorus_set_of) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,5 @@
 //! The string operations of `clojure.string` that need the runtime
-//! (`clojure.string` in `stdlib/clojure/string.clr` wraps them), with
+//! (`clojure.string` in `stdlib/clojure/string.clrs` wraps them), with
 //! Clojure's semantics. Indexes count characters, as `subs` and `count` do.
 
 use crate::regex::{match_value, pattern_of};

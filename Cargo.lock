@@ -432,7 +432,6 @@ dependencies = [
  "clorus-codegen",
  "clorus-ffi-gen",
  "clorus-repl",
- "clorus-replx",
  "clorus-runtime",
  "clorus-syntax",
  "clorus-types",
@@ -458,10 +457,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clorus-errors"
-version = "0.1.0"
-
-[[package]]
 name = "clorus-ffi-gen"
 version = "0.1.0"
 dependencies = [
@@ -474,31 +469,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "clorus-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
-]
-
-[[package]]
 name = "clorus-repl"
 version = "0.1.0"
 dependencies = [
  "clorus",
  "clorus-syntax",
  "rustyline",
-]
-
-[[package]]
-name = "clorus-replx"
-version = "0.1.0"
-dependencies = [
- "clorus",
- "clorus-repl",
- "serde",
- "toml",
 ]
 
 [[package]]

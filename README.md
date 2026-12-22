@@ -2,178 +2,117 @@
 
 [![CI](https://github.com/prabhugopal/clorus/actions/workflows/ci.yml/badge.svg)](https://github.com/prabhugopal/clorus/actions/workflows/ci.yml)
 
-Clorus is a Clojure-inspired programming language, implemented from scratch in Rust and compiled natively via LLVM — no JVM, no bytecode interpreter. It aims to give Clojure developers the language and REPL workflow they already know, with native performance and first-class, two-way Rust interop.
+Clorus is Clojure, compiled to native code. It is implemented in Rust and
+compiles through LLVM, with no JVM: a program runs at once under a JIT, or
+builds to a standalone executable. Clojure code runs on it unchanged, and
+Rust crates are its host library, as Java's are Clojure's.
 
-**Status: alpha.** The core language, standard library, and Rust interop all work end to end (see [Language](#language) below for runnable examples), but there are real gaps and open bugs — see [Known limitations](#known-limitations) before you rely on this for anything beyond experimentation.
-
-## Why Clorus
-
-- **Clojure syntax and semantics**, not a Clojure-flavored DSL — s-expressions, immutable-by-default data structures, `def`/`defn`/`let`/`loop`-`recur`, macros with syntax-quote, protocols, multimethods, atoms/refs/agents.
-- **No JVM.** Source compiles to LLVM IR and runs as native machine code, either JIT'd for fast iteration (`clorus run`) or ahead-of-time to a standalone executable (`clorus build`).
-- **Rust interop as a first-class feature, not an afterthought.** Public Rust functions and `impl` methods are discovered directly from source (no hand-written bindings for common shapes) and linked in at build time.
+**Status: pre-beta.** The language and its standard library behave as
+Clojure's: every `clojure.core` var that means something without the JVM is
+there (619; the 60 JVM-only ones are listed with their reasons in
+[`docs/CORE_COVERAGE.md`](docs/CORE_COVERAGE.md)), and the tests run
+unchanged on Clojure 1.12 as well. What beta still needs is in
+[`docs/BETA.md`](docs/BETA.md).
 
 ## Quick start
 
-### Prerequisites
-
-- Rust (edition 2024 crates require rustc 1.85+)
-- LLVM 18.x — Clorus links against LLVM via [inkwell](https://github.com/TheDan64/inkwell) with the `llvm18-1` feature. If you have multiple LLVM versions installed, point inkwell at the right one, e.g. `export LLVM_SYS_181_PREFIX=$(brew --prefix llvm@18)`.
-
-### Build
+You need Rust and LLVM 18 (`brew install llvm@18`, then
+`export LLVM_SYS_181_PREFIX=$(brew --prefix llvm@18)`).
 
 ```bash
 git clone https://github.com/prabhugopal/clorus.git
 cd clorus
-cargo build --release
-```
-
-This builds the `clorus` binary (crate `clorus-cli`): project scaffolding,
-build, run, the REPL and packaging.
-
-Put `target/release` on your `PATH`, or install to `~/.clorus`:
-
-```bash
-make install
+scripts/install/install.sh              # builds, installs into ~/.clorus, checks the install
 export PATH="$HOME/.clorus/bin:$PATH"
-export CLORUS_HOME="$HOME/.clorus"
-```
-
-### Your first project
-
-```bash
-clorus new hello-world
-cd hello-world
-```
-
-`src/main.clrs`:
-
-```clojure
-(ns main)
-
-(defn factorial [n]
-  (if (< n 2)
-    1
-    (* n (factorial (- n 1)))))
-
-(defn -main [& _args]
-  (println (factorial 5)))
 ```
 
 ```bash
-clorus run     # JIT-compile and execute — fast, for development
-# prints 120
-
-clorus build   # ahead-of-time compile to a standalone native executable
-./target/hello-world
-# prints 120
-```
-
-### REPL
-
-```bash
+clorus new my-app && cd my-app
+clorus run            # Hello, World!
+clorus test           # Ran 1 tests containing 1 assertions.
+clorus build          # target/my-app, a native executable
 clorus repl
 ```
 
-The REPL is project-aware (loads namespace/config from `Clorus.toml` when run inside a project), supports TAB-completion and persistent history, and mirrors Clojure's `#'namespace/name` convention for `def`/`defn` output.
+A project is laid out as a Leiningen app: `src/my_app/core.clrs` holds
+`(ns my-app.core)` and its `-main`, and `test/my_app/core_test.clrs` its
+`clojure.test` tests. Every command is described in
+[`docs/guides/CLI_REFERENCE.md`](docs/guides/CLI_REFERENCE.md).
 
-## Language
+## The language
 
-Clorus targets close to full Clojure parity — s-expressions, immutable persistent collections, destructuring, macros with syntax-quote, protocols/records/multimethods with automatic dispatch, atoms/refs/STM/agents/channels, regex, transducers, laziness, exceptions. A couple of representative, verified-working snippets:
+It is Clojure: persistent collections, destructuring, macros with
+syntax-quote, protocols, records, types and multimethods, lazy seqs and
+transducers, atoms, refs with STM, agents and futures, `clojure.core.async`
+(go blocks compile to native state machines that park without holding a
+thread), ratios, BigInts and BigDecimals, exceptions with Clojure's classes,
+and `clojure.string`, `set`, `walk`, `edn`, `pprint`, `data`, `test`, `math`
+and `java.io`.
 
 ```clojure
-(defprotocol Greet (hello [this]))
-(defrecord Person [name])
-(extend-type Person Greet
-  (hello [this] (str "Hi, " (:name this))))
-(hello (->Person "Ada"))          ; => "Hi, Ada"
+(ns shapes.core
+  (:require [clojure.core.async :refer [go <!!]]))
 
-(require '[clojure.core.async :refer [go <!!]])
-(def task (go (+ 100 200)))
-(<!! task)                        ; => 300
+(defprotocol Shape (area [s]))
+(defrecord Circle [r] Shape (area [_] (* Math/PI r r)))
+
+(defn -main [& _]
+  (println (map area [(->Circle 1) (->Circle 2)]))
+  (println (<!! (go (reduce + (range 10))))))
 ```
 
-The full language reference lives in [`docs/reference/LANGUAGE_SPEC.md`](docs/reference/LANGUAGE_SPEC.md); treat its status/parity percentages as directional rather than exact — [`docs/generated/PARITY_STATUS.md`](docs/generated/PARITY_STATUS.md) is the canonical, continuously-regenerated source for what's actually implemented.
+What differs from Clojure, because there is no JVM, is listed in
+[`docs/reference/LANGUAGE_SPEC.md`](docs/reference/LANGUAGE_SPEC.md): Java
+interop is the common `String`, `Math`, `Character`, `Long`, `System` and
+`java.io` calls, not arbitrary classes, and class names are Clorus's own
+(`ArithmeticException`, not `java.lang.ArithmeticException`). Errors point
+at the form that failed, with the source line underlined.
 
 ## Rust interop
 
-Clorus discovers public Rust functions and `impl` methods directly from source and generates the FFI bridge automatically — you don't hand-write bindings for the common cases:
+A Rust crate is a dependency in `Clorus.toml`, imported in `ns`:
 
-- Free functions and `impl` methods (`&self` / `&mut self`) over primitives, `String`/`&str`, and opaque pointer/reference types
-- `Option<T>` and `Result<T, E>` are bridged automatically — a Rust `Err` becomes a catchable Clorus exception
-- Crate dependencies are resolved the normal Cargo way via `Clorus.toml`
+```toml
+[rust-dependencies]
+libm = { version = "0.2", interface = "interfaces/libm.clri" }
+```
 
 ```clojure
-(ns main
-  (:rust [mylib :as lib]))
+(ns my-app.core
+  (:rust [libm :as m]))
 
-(def counter (lib.Counter/new))
-(lib.Counter/bump counter)
+(m/sin 0.0)   ; => 0.0
 ```
 
-This is a generated, AST-driven bridge (not a hand-maintained per-type list), which is deliberate — see [`docs/RUST_INTEROP_STATUS.md`](docs/RUST_INTEROP_STATUS.md) for exactly what's auto-mapped today and what still requires a hand-authored `.clri` interface file (generics, trait objects, by-value structs, and standard collections like `Vec`/`HashMap` aren't auto-mapped yet).
+Free functions and methods over numbers, strings and handles to Rust
+values are bridged, `Option` and `Result` included: a Rust `Err` is a
+`RuntimeException` with its message. A `.clri` file is the crate's
+interface, as an `.mli` is an OCaml module's. Making this as direct as
+using a Java library from Clojure (`clorus add`, generics, no interface
+needed for the common case) is the next milestone; see
+[`docs/RUST_INTEROP.md`](docs/RUST_INTEROP.md).
 
-## Known limitations
-
-This is an honest list, not a comprehensive changelog — see [`docs/PRODUCTION_PLAN.md`](docs/PRODUCTION_PLAN.md) and [`docs/generated/PARITY_STATUS.md`](docs/generated/PARITY_STATUS.md) for the canonical, continuously-updated status.
-
-- **Concurrency follows Clojure.** Atoms, refs/STM, agents, futures and promises are in `clojure.core`; channels and go blocks are `clojure.core.async`, with core.async's API (buffers, transducers on channels, `alts!`/`alt!`, `timeout`, `pipeline`, `mult`/`pub`). A go block compiles to a native state machine that parks at `<!`, `>!` and `alts!` without holding a thread. The STM retry loop has no backoff yet, so heavy contention spins the CPU.
-- **Rust interop doesn't yet cover generics, trait objects, closures/fn-pointers, by-value structs, or standard collections** (`Vec`, `HashMap`) across the FFI boundary — only the shapes listed above are auto-bridged.
-- **The REPL recompiles its entire session history on every evaluated form** (O(n²)) — sessions on nontrivial projects slow down, and can effectively hang, as history grows. The fix is architecturally trickier than it looks (see `docs/PRODUCTION_PLAN.md` P0-3) and is not yet done.
-
-## Project structure
+## The repository
 
 ```
-clorus/
-├── crates/
-│   ├── clorus-syntax/    # Lexer, parser, AST, macro expansion
-│   ├── clorus-codegen/   # LLVM IR generation (via inkwell)
-│   ├── clorus-runtime/   # Value representation, persistent collections, atoms/refs/agents/channels/STM
-│   ├── clorus-std/       # Standard library (Rust-side primitives)
-│   ├── clorus-core/      # Core language plumbing
-│   ├── clorus-errors/    # Diagnostics
-│   ├── clorus-ffi-gen/   # Rust → Clorus FFI bridge generator
-│   ├── clorus-types/     # Canonical type system shared across codegen/FFI
-│   ├── clorus-macros/    # Rust proc-macros used internally
-│   ├── clorus/           # Library crate re-exporting the pipeline
-│   ├── clorus-cli/       # `clorus` binary
-│   ├── clorus-repl/      # The REPL (`clorus repl`)
-│   └── clorus-replx/     # The adaptive REPL (`clorus replx`)
-├── stdlib/clorus/        # Standard library written in Clorus itself
-├── examples/
-├── tests/
-└── docs/
+crates/
+  clorus-syntax/    reader, parser, macro expansion, the class table
+  clorus-codegen/   LLVM IR generation (inkwell)
+  clorus-runtime/   values, persistent collections, STM, agents, channels, the runtime library
+  clorus/           loading programs: the JIT session, the compiled-code caches
+  clorus-cli/       the `clorus` command
+  clorus-repl/      the REPL
+  clorus-ffi-gen/   the Rust bridge generator
+  clorus-types/     the types the bridge maps between
+stdlib/clojure/     clojure.core and Clojure's other namespaces, written in Clorus
+stdlib/clorus/      Clorus's own namespaces: clorus.http, clorus.net, clorus.error
+tests/              both engines, error snapshots, REPL transcripts, parity with Clojure
+docs/
 ```
 
-## CLI reference
-
-```
-clorus new <name>   Create a new Clorus project
-clorus build        Compile the current project (ahead-of-time, standalone executable)
-clorus run          Compile and run (JIT by default)
-clorus check        Check syntax without building
-clorus test         Run the project's clojure.test tests
-clorus clean        Remove build artifacts (target/)
-clorus repl         Start a project-aware interactive REPL
-clorus replx        Start the extended/adaptive REPL
-clorus pack         Package the project as a .clip library
-clorus install      Install a .clip package
-clorus version      Print version information
-```
-
-## Documentation
-
-- [`docs/LANGUAGE.md`](docs/LANGUAGE.md), [`docs/reference/LANGUAGE_SPEC.md`](docs/reference/LANGUAGE_SPEC.md) — language reference
-- [`docs/generated/PARITY_STATUS.md`](docs/generated/PARITY_STATUS.md), [`docs/PRODUCTION_PLAN.md`](docs/PRODUCTION_PLAN.md) — canonical, up-to-date implementation status
-- [`docs/PERFORMANCE_PLAN.md`](docs/PERFORMANCE_PLAN.md) — measured costs, why compiled code is slow, and the plan to fix it
-- [`docs/RUST_INTEROP_STATUS.md`](docs/RUST_INTEROP_STATUS.md), [`docs/guides/RUST_INTEROP_GUIDE.md`](docs/guides/RUST_INTEROP_GUIDE.md) — Rust interop
-- [`BUILD.md`](BUILD.md) — build, install, and distribution details
-- [`docs/design/ARCHITECTURE.md`](docs/design/ARCHITECTURE.md), [`docs/COMPILER_ARCHITECTURE.md`](docs/COMPILER_ARCHITECTURE.md) — compiler/runtime architecture
-
-Some documents under `docs/` are historical design notes or superseded status snapshots rather than current state; where a doc and the generated status pages disagree, trust `docs/generated/` and `docs/PRODUCTION_PLAN.md`.
-
-## Contributing
-
-Clorus is under active development as an alpha-stage project. Issues and pull requests are welcome.
+The test suite is `tests/run_all_tests.sh`; it runs every test on the JIT
+and ahead of time, and CI runs it on macOS and Linux. See
+[`docs/README.md`](docs/README.md) for the rest of the documentation.
 
 ## License
 

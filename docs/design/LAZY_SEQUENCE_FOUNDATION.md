@@ -2,12 +2,9 @@
 
 ## Decision
 
-Clorus will have one sequence model. A lazy sequence is a native runtime value,
-not a map convention implemented by `clorus.lazy`.
-
-`stdlib/clorus/lazy.clr` remains an experiment and must not be auto-loaded or
-used by `clorus.core`. Its `lazy-*` names are deliberately separate from the
-public core API until this design is complete.
+Clorus has one sequence model. A lazy sequence is a native runtime value, not
+a map convention; the experimental map-based `clorus.lazy` library it
+replaced has been removed.
 
 ## Runtime representation
 
@@ -101,7 +98,6 @@ No eager API becomes lazy without the matching contract and parity cases.
 - Character values and string sequencing
 - User-configurable dynamic print bounds (`*print-length*`)
 - Parallel realization, futures, promises, or IPC
-- Reusing the atom-backed map representation from `clorus.lazy`
 
 ## Acceptance tests for the completed foundation
 

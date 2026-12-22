@@ -28,19 +28,19 @@ maps `clojure.string` to `clorus.string`, and so on, in `require` and in
 qualified symbols.
 
 - `clojure.string`: all 21 public vars, with Java's `split` and
-  replacement (`$1`) rules (`stdlib/clojure/string.clr`,
-  `tests/stdlib/test-clojure-string.clr`).
+  replacement (`$1`) rules (`stdlib/clojure/string.clrs`,
+  `tests/stdlib/test-clojure-string.clrs`).
 - `clojure.set`, `clojure.walk`: Clojure 1.12's own source, unchanged
-  (`tests/stdlib/test-clojure-set-walk.clr`, answers recorded from Clojure).
+  (`tests/stdlib/test-clojure-set-walk.clrs`, answers recorded from Clojure).
 - `clojure.edn`: `read-string` and `read` (from a reader), with `:eof`,
-  `:readers` and `:default` (`stdlib/clojure/edn.clr`,
-  `tests/language/test-read-string.clr`, `tests/language/test-read-streams.clr`).
+  `:readers` and `:default` (`stdlib/clojure/edn.clrs`,
+  `tests/language/test-read-string.clrs`, `tests/language/test-read-streams.clrs`).
 - `clojure.java.io`: `file`, `reader`, `writer` (`:append`), `copy`,
   `make-parents`, `delete-file`, `as-file` and `as-relative-path`, over
   Clorus's files (a `File` value with Java's methods: `getName`,
   `getParent`, `exists`, `isDirectory`, `list`, `listFiles`, `mkdirs`,
   `delete` and the rest), readers and writers
-  (`stdlib/clojure/java/io.clr`, `tests/language/test-file-io.clr`).
+  (`stdlib/clojure/java/io.clrs`, `tests/language/test-file-io.clrs`).
   Text is UTF-8. Missing: `input-stream`, `output-stream`, `as-url`,
   `resource` and the `IOFactory` and `Coercions` protocols: Clorus has
   no byte streams, URLs or classpath resources yet.
@@ -50,14 +50,14 @@ qualified symbols.
   `offer!`, `poll!`, `put!`, `take!`, `timeout`, `thread`, `onto-chan!`,
   `to-chan!`, `into`, `reduce`, `transduce`, `pipe`, `take`, `split`,
   `merge`, `map`, `pipeline` (and `-blocking`, `-async`), `mult`, `pub`
-  and `mix` (`stdlib/clojure/core/async.clr`, `tests/stdlib/test-core-async.clr`).
+  and `mix` (`stdlib/clojure/core/async.clrs`, `tests/stdlib/test-core-async.clrs`).
   Go blocks are compiled state machines. Differences:
   `<!`, `>!` and `alts!` outside a go block are a compile error, not an
   `AssertionError` when run.
 - `clojure.test`: all its public vars (`deftest`, `is`, `are`, `testing`,
   fixtures, `run-tests` and the rest, with the `report` and `assert-expr`
   multimethods to extend), with Clojure's report maps and summary
-  (`stdlib/clojure/test.clr`, `tests/stdlib/test-clojure-test.clr`). It
+  (`stdlib/clojure/test.clrs`, `tests/stdlib/test-clojure-test.clrs`). It
   differs where Clojure's leans on the JVM: an error in a test shows as
   Clorus shows an uncaught one, not a JVM stack trace
   (`*stack-trace-depth*` has no effect); tests run in the order they are
@@ -65,18 +65,18 @@ qualified symbols.
   metadata.
 - `clojure.template`: `apply-template`, `do-template`.
 - `clojure.math`: all its public vars, as Clojure 1.11's: Java's `Math`
-  functions on doubles (`stdlib/clojure/math.clr`,
-  `tests/language/test-host-methods.clr`).
+  functions on doubles (`stdlib/clojure/math.clrs`,
+  `tests/language/test-host-methods.clrs`).
 - `clojure.data`: `diff` and its protocols, ported from Clojure's source
-  (`stdlib/clojure/data.clr`, `tests/stdlib/test-clojure-data.clr`).
+  (`stdlib/clojure/data.clrs`, `tests/stdlib/test-clojure-data.clrs`).
 - `clojure.pprint`: Clojure 1.12's own source, unchanged (`pprint`, `cl-format`,
   `print-table`, `pp`, `write` and the dispatch tables;
-  `tests/stdlib/test-clojure-pprint.clr`, answers recorded from Clojure).
+  `tests/stdlib/test-clojure-pprint.clrs`, answers recorded from Clojure).
 
 ## Host classes
 
 Clorus has no Java classes, but Clojure code calls some of their methods,
-so these behave as Java's (`tests/language/test-host-methods.clr`):
+so these behave as Java's (`tests/language/test-host-methods.clrs`):
 
 - `String`'s methods on strings (`.indexOf`, `.substring`, `.split`,
   `.replaceAll`, ...). Indexes and lengths count characters, where Java
@@ -88,7 +88,11 @@ so these behave as Java's (`tests/language/test-host-methods.clr`):
   as a value, as Clojure 1.12's method values can; one Clorus lacks is the
   compile error "No such static field or method".
 - Constructors of host classes are core functions too:
-  `(java.io.StringWriter.)`, `(Object.)`.
+  `(java.io.StringWriter.)`, `(Object.)`, `(StringBuilder.)`.
+- `StringBuilder`: `append`, `insert`, `delete`, `deleteCharAt`, `replace`,
+  `reverse`, `setCharAt`, `setLength`, `charAt`, `indexOf`, `substring`,
+  `length` and `toString`, changing it in place, with positions in
+  characters (`tests/language/test-string-builder.clrs`).
 - `Class`'s methods on classes: `getName`, `getSimpleName`, `isArray`,
   `isInterface`, `isInstance`. Array classes are named as Clojure 1.12
   writes them, `String/1` and `long/2`, with Clorus's class names.
@@ -116,7 +120,7 @@ they are listed above, backed by native buffers.
 
 - References (atoms, refs, agents, vars) have Clojure's watches,
   validators and metadata, and transactions and agents behave as
-  Clojure's (`tests/language/test-state-concurrency.clr`). A ref keeps no
+  Clojure's (`tests/language/test-state-concurrency.clrs`). A ref keeps no
   history: a transaction that conflicts runs again rather than reading a
   past value, so `ref-history-count` is always 0 (`:min-history` and
   `:max-history` are kept and returned). `locking` takes a value's
@@ -131,10 +135,10 @@ they are listed above, backed by native buffers.
 
 - Numbers are Clojure's longs, doubles, BigInts (`1N`), ratios (`1/2`)
   and BigDecimals (`1.5M`), with Clojure's result kinds and promotion
-  (`tests/language/test-numbers-exact.clr`). BigDecimals are Java's: their
+  (`tests/language/test-numbers-exact.clrs`). BigDecimals are Java's: their
   scales, text, exact division, `with-precision` rounding, `MathContext`
   and `RoundingMode`, and the methods Clojure code calls
-  (`tests/language/test-bigdecimal.clr`); their class is named
+  (`tests/language/test-bigdecimal.clrs`); their class is named
   `BigDecimal`. There is no `Integer` or `Float` (an `int` or `float` is a
   long or a double), and no `BigInteger`: `numerator`, `denominator` and
   a BigDecimal's `.unscaledValue` give a long when it fits, else a BigInt,

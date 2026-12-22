@@ -46,6 +46,9 @@ pub enum Token {
     ReaderCond(Span),        // #? (reader conditional)
     ReaderCondSplice(Span),  // #?@ (splicing reader conditional)
     Tag(String, Span),       // #tag (tagged literal: #uuid, #inst, ...)
+    /// `#:ns` before a map: its keys' namespace. `#::` and `#::alias` are
+    /// auto-resolved: the text starts with `:` (`":"`, `":alias"`).
+    NamespacedMap(String, Span),
     VarQuote(Span),          // #' (var quote)
     Meta(Span),              // ^ (metadata prefix)
     Quote(Span),             // '
@@ -83,7 +86,7 @@ impl Token {
             | Token::Deref(s) | Token::Nil(s) | Token::Eof(s) => *s,
             Token::Long(_, s) | Token::Double(_, s) | Token::BigNum(_, s) | Token::String(_, s) | Token::Char(_, s)
             | Token::Regex(_, s) | Token::Symbol(_, s) | Token::Keyword(_, s) | Token::Bool(_, s)
-            | Token::Tag(_, s) => *s,
+            | Token::Tag(_, s) | Token::NamespacedMap(_, s) => *s,
         }
     }
 }
@@ -179,19 +182,59 @@ impl Lexer {
                 return Ok((result, span));
             } else if ch == '\\' {
                 self.advance();
-                if let Some(escaped) = self.current_char() {
-                    match escaped {
-                        'n' => result.push('\n'),
-                        't' => result.push('\t'),
-                        'r' => result.push('\r'),
-                        '\\' => result.push('\\'),
-                        '"' => result.push('"'),
-                        _ => {
-                            result.push('\\');
-                            result.push(escaped);
+                let escaped = self.current_char().ok_or_else(|| format!("{UNTERMINATED} string"))?;
+                self.advance();
+                match escaped {
+                    'n' => result.push('\n'),
+                    't' => result.push('\t'),
+                    'r' => result.push('\r'),
+                    'b' => result.push('\u{0008}'),
+                    'f' => result.push('\u{000C}'),
+                    '\\' => result.push('\\'),
+                    '"' => result.push('"'),
+                    'u' => {
+                        let unit = self.string_unicode_escape()?;
+                        // A surrogate pair written as two escapes, as Java
+                        // strings hold such characters: one character.
+                        if (0xD800..0xDC00).contains(&unit)
+                            && self.current_char() == Some('\\')
+                            && self.peek_char(1) == Some('u')
+                        {
+                            let saved = (self.position, self.line, self.column);
+                            self.advance();
+                            self.advance();
+                            let low = self.string_unicode_escape()?;
+                            if (0xDC00..0xE000).contains(&low) {
+                                let code = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                                result.push(char::from_u32(code).expect("a surrogate pair is a character"));
+                                continue;
+                            }
+                            (self.position, self.line, self.column) = saved;
                         }
+                        let ch = char::from_u32(unit)
+                            .ok_or_else(|| format!("Invalid character in string: \\u{unit:04x} is half of a surrogate pair"))?;
+                        result.push(ch);
                     }
-                    self.advance();
+                    // \0 to \377: octal, up to three digits, as Java's.
+                    digit if digit.is_digit(8) => {
+                        let mut code = digit.to_digit(8).expect("an octal digit");
+                        let mut digits = 1;
+                        while digits < 3 {
+                            match self.current_char().and_then(|c| c.to_digit(8)) {
+                                Some(d) => {
+                                    code = code * 8 + d;
+                                    digits += 1;
+                                    self.advance();
+                                }
+                                None => break,
+                            }
+                        }
+                        if code > 0o377 {
+                            return Err("Octal escape sequence must be in range [0, 377]".to_string());
+                        }
+                        result.push(char::from_u32(code).expect("an octal escape is a character"));
+                    }
+                    other => return Err(format!("Unsupported escape character: \\{other}")),
                 }
             } else {
                 result.push(ch);
@@ -200,6 +243,22 @@ impl Lexer {
         }
 
         Err(format!("{UNTERMINATED} string"))
+    }
+
+    /// The four hex digits after `\\u` in a string, as a UTF-16 unit.
+    fn string_unicode_escape(&mut self) -> Result<u32, String> {
+        let mut hex = String::new();
+        while hex.len() < 4 {
+            match self.current_char() {
+                Some(c) if c.is_ascii_hexdigit() => {
+                    hex.push(c);
+                    self.advance();
+                }
+                Some(c) => return Err(format!("Invalid digit: {c}, in the unicode escape \\u{hex}")),
+                None => return Err(format!("{UNTERMINATED} string")),
+            }
+        }
+        Ok(u32::from_str_radix(&hex, 16).expect("four hex digits"))
     }
 
     /// Read a Clojure character literal.  The reader consumes one scalar for
@@ -449,6 +508,30 @@ impl Lexer {
                     }
                     let span = self.make_span(start_pos, start_line, start_col);
                     Ok(if splice { Token::ReaderCondSplice(span) } else { Token::ReaderCond(span) })
+                } else if self.peek_char(1) == Some(':') {
+                    // Namespaced map: #:ns{...}, #::{...} or #::alias{...}.
+                    let start_pos = self.position;
+                    let start_line = self.line;
+                    let start_col = self.column;
+                    self.advance(); // skip #
+                    self.advance(); // skip :
+                    let mut prefix = String::new();
+                    if self.peek_char(0) == Some(':') {
+                        prefix.push(':');
+                        self.advance();
+                    }
+                    while let Some(ch) = self.peek_char(0) {
+                        if ch.is_whitespace() || "()[]{}\",;".contains(ch) {
+                            break;
+                        }
+                        prefix.push(ch);
+                        self.advance();
+                    }
+                    if prefix.is_empty() {
+                        return Err("Namespaced map must specify a namespace".to_string());
+                    }
+                    let span = self.make_span(start_pos, start_line, start_col);
+                    Ok(Token::NamespacedMap(prefix, span))
                 } else if self.peek_char(1).is_some_and(|c| c.is_alphabetic()) {
                     // Tagged literal: #tag form
                     let start_pos = self.position;
@@ -855,6 +938,34 @@ mod tests {
         let tokens = lexer.tokenize().unwrap();
         assert!(matches!(&tokens[0], Token::String(s, _) if s == "hello"));
         assert!(matches!(&tokens[1], Token::String(s, _) if s == "world\n"));
+    }
+
+    /// The string a string literal's text reads as.
+    fn string(text: &str) -> Result<String, String> {
+        match Lexer::new(text).tokenize()?.first() {
+            Some(Token::String(s, _)) => Ok(s.clone()),
+            other => panic!("not a string: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn string_escapes_are_javas() {
+        assert_eq!(string(r#""a\tb\nc\rd\\e\"f""#).unwrap(), "a\tb\nc\rd\\e\"f");
+        assert_eq!(string(r#""\b\f""#).unwrap(), "\u{8}\u{c}");
+        assert_eq!(string(r#""café A""#).unwrap(), "café A");
+        // A character past the BMP, written as Java writes it: two escapes.
+        assert_eq!(string(r#""😀""#).unwrap(), "😀");
+        assert_eq!(string(r#""\101\0\7\377""#).unwrap(), "A\u{0}\u{7}\u{ff}");
+        // Octal takes at most three digits: \1012 is \101 then 2.
+        assert_eq!(string(r#""\1012""#).unwrap(), "A2");
+    }
+
+    #[test]
+    fn bad_string_escapes_are_errors() {
+        assert_eq!(string(r#""\q""#).unwrap_err(), r"Unsupported escape character: \q");
+        assert!(string(r#""\u00g1""#).unwrap_err().contains("Invalid digit: g"));
+        assert!(string(r#""\400""#).unwrap_err().contains("Octal escape sequence must be in range [0, 377]"));
+        assert!(string(r#""\uD83D""#).unwrap_err().contains("surrogate"));
     }
 
     #[test]

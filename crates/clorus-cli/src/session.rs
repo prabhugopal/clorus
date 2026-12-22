@@ -31,7 +31,7 @@ impl<'ctx> Session<'ctx> {
         manifest: Option<&Manifest>,
         dependency_dirs: &[String],
         rust_ffi: Option<&RustFfiProcessor>,
-        debug: bool,
+        verbose: bool,
     ) -> Result<Self, String> {
         // Make every runtime function reachable from this process, so the JIT
         // links against the one copy of the runtime's global state that this
@@ -41,7 +41,7 @@ impl<'ctx> Session<'ctx> {
         let mut libraries = Vec::new();
         for path in rust_ffi.map(|ffi| ffi.get_dynamic_lib_paths()).unwrap_or_default() {
             libraries.push(load_dynamic_library(&path)?);
-            if debug {
+            if verbose {
                 println!("   [DEBUG] Loaded Rust library: {}", path.display());
             }
         }
@@ -49,7 +49,7 @@ impl<'ctx> Session<'ctx> {
         let name = manifest.map(|m| m.package.name.as_str()).unwrap_or("user");
         let mut codegen = CodeGen::new(context, name);
         if let Some(rust_ffi) = rust_ffi {
-            register_rust_libraries(&mut codegen, rust_ffi, debug);
+            register_rust_libraries(&mut codegen, rust_ffi, verbose);
         }
 
         let project_root = std::env::current_dir()
@@ -69,11 +69,11 @@ impl<'ctx> Session<'ctx> {
 }
 
 /// Tell the compiler the functions each Rust library exports.
-pub fn register_rust_libraries(codegen: &mut CodeGen, rust_ffi: &RustFfiProcessor, debug: bool) {
+pub fn register_rust_libraries(codegen: &mut CodeGen, rust_ffi: &RustFfiProcessor, verbose: bool) {
     use clorus::codegen::{RustFunction, RustLibrary, RustParam};
     for library in &rust_ffi.libraries {
         let name = library.name.replace("_ffi", "").replace('_', "-");
-        if debug {
+        if verbose {
             println!("   [DEBUG] Registering Rust library: {name} ({} functions)", library.functions.len());
         }
         codegen.register_rust_library(RustLibrary {

@@ -1,4 +1,0 @@
-;; Throws while it loads (tests/errors/load-throws.clr).
-(ns fixtures.throws-at-load)
-(defn boom [x] (throw (ex-info "boom at load" {:x x})))
-(def v (boom 1))

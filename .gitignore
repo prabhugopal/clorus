@@ -15,8 +15,8 @@ target/
 *.temp
 
 # Test artifacts
-test-*.clr.out
-*.clr~
+test-*.clrs.out
+*.clrs~
 
 # macOS
 .DS_Store

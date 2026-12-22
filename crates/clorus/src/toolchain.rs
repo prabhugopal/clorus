@@ -155,7 +155,7 @@ pub(crate) fn trim_cache(dir: &Path, wanted: impl Fn(&Path) -> bool, above: u64,
 pub const STDLIB_ENV: &str = "CLORUS_STDLIB";
 
 /// Stdlib sources loaded before user code, in dependency order.
-pub const STARTUP_STDLIB: &[&str] = &["clojure/core.clr"];
+pub const STARTUP_STDLIB: &[&str] = &["clojure/core.clrs"];
 
 /// The source tree this compiler was built from (`<workspace>/stdlib`).
 fn build_tree_stdlib() -> PathBuf {
@@ -200,7 +200,7 @@ pub fn stdlib_dirs() -> Vec<PathBuf> {
     )
 }
 
-/// Locate a stdlib source such as `clojure/set.clr`.
+/// Locate a stdlib source such as `clojure/set.clrs`.
 pub fn stdlib_file(relative: &str) -> Result<PathBuf, String> {
     let dirs = stdlib_dirs();
     dirs.iter()
@@ -212,15 +212,16 @@ pub fn stdlib_file(relative: &str) -> Result<PathBuf, String> {
         })
 }
 
-/// `clorus.string.utils` -> `clorus/string/utils.clr`.
+/// `clorus.string.utils` -> `clorus/string/utils.clrs`.
 pub fn stdlib_relative_path(namespace: &str) -> String {
     // As Clojure munges a namespace into its file: a-b.c-d is a_b/c_d.
-    format!("{}.clr", namespace.replace('.', "/").replace('-', "_"))
+    format!("{}.{}", namespace.replace('.', "/").replace('-', "_"), clorus_syntax::source::EXTENSION)
 }
 
-/// The namespace a stdlib file (`clojure/core.clr`) defines.
+/// The namespace a stdlib file (`clojure/core.clrs`) defines.
 pub fn namespace_of_stdlib_file(relative: &str) -> String {
-    relative.trim_end_matches(".clr").replace('/', ".").replace('_', "-")
+    let stem = std::path::Path::new(relative).with_extension("");
+    stem.to_string_lossy().replace('/', ".").replace('_', "-")
 }
 
 /// Every namespace a program can require: the stdlib's and those of the
@@ -232,11 +233,9 @@ pub fn available_namespaces(project_root: &Path, source_dirs: &[String]) -> Vec<
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, base, out);
-            } else if let (Some(ext), Ok(relative)) = (path.extension(), path.strip_prefix(base)) {
-                if ext == "clr" || ext == "clrs" {
-                    let name = relative.with_extension("").to_string_lossy().replace(std::path::MAIN_SEPARATOR, ".");
-                    out.push(name.replace('_', "-"));
-                }
+            } else if let (true, Ok(relative)) = (clorus_syntax::source::is_source(&path), path.strip_prefix(base)) {
+                let name = relative.with_extension("").to_string_lossy().replace(std::path::MAIN_SEPARATOR, ".");
+                out.push(name.replace('_', "-"));
             }
         }
     }
@@ -258,7 +257,7 @@ pub const DEFAULT_SOURCE_DIRS: &[&str] = &["src"];
 
 /// The source file of `namespace`, the one rule every engine loads by:
 /// `clojure.*` and `clorus.*` from the stdlib; any other `a.b-c` as Clojure names its file,
-/// `a/b_c.clrs` or `a/b_c.clr`, else as `a/b-c.clrs` or `a/b-c.clr`, under
+/// `a/b_c.clrs` or `a/b_c.clrs`, else as `a/b-c.clrs` or `a/b-c.clrs`, under
 /// each of `source_dirs` (relative to `project_root`) in order.
 pub fn resolve_namespace(namespace: &str, project_root: &Path, source_dirs: &[String]) -> Result<PathBuf, String> {
     if namespace.is_empty() {
@@ -277,7 +276,7 @@ pub fn resolve_namespace(namespace: &str, project_root: &Path, source_dirs: &[St
     let mut searched = Vec::new();
     for dir in source_dirs {
         for path in &paths {
-            for ext in ["clrs", "clr"] {
+            for ext in clorus_syntax::source::EXTENSIONS {
                 let candidate = project_root.join(dir).join(format!("{path}.{ext}"));
                 if candidate.is_file() {
                     return Ok(candidate);
@@ -305,14 +304,14 @@ mod tests {
         assert_eq!(dirs[1], PathBuf::from("/opt/clorus/stdlib"));
         assert_eq!(dirs[2], build_tree_stdlib());
         assert_eq!(&dirs[3..], &[PathBuf::from("/h/stdlib"), PathBuf::from("/u/.clorus/stdlib")]);
-        assert!(build_tree_stdlib().join("clojure/core.clr").is_file());
+        assert!(build_tree_stdlib().join("clojure/core.clrs").is_file());
     }
 
     #[test]
     fn namespace_maps_to_nested_stdlib_file() {
-        assert_eq!(stdlib_relative_path("clorus.string.utils"), "clorus/string/utils.clr");
-        assert_eq!(stdlib_relative_path("clojure.pprint.column-writer"), "clojure/pprint/column_writer.clr");
-        assert_eq!(namespace_of_stdlib_file("clojure/pprint/column_writer.clr"), "clojure.pprint.column-writer");
+        assert_eq!(stdlib_relative_path("clorus.string.utils"), "clorus/string/utils.clrs");
+        assert_eq!(stdlib_relative_path("clojure.pprint.column-writer"), "clojure/pprint/column_writer.clrs");
+        assert_eq!(namespace_of_stdlib_file("clojure/pprint/column_writer.clrs"), "clojure.pprint.column-writer");
     }
 
     #[test]

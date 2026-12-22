@@ -1,0 +1,46 @@
+;; String escapes, namespaced maps and #() parameter names, read as
+;; Clojure's reader reads them, both in source and by read-string. Runs
+;; unchanged on Clojure.
+(ns tests.language.test-reader-literals
+  (:require [clojure.string :as str]))
+
+(defn check [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn read-error [s]
+  (try (read-string s) nil (catch Exception e (ex-message e))))
+
+(defn -main [& _]
+  ;; String escapes
+  (check "unicode escape" "caf\u00e9" "café")
+  (check "unicode escape count" (count "\u00e9\u0041") 2)
+  (check "backspace and formfeed" (map int "\b\f") [8 12])
+  (check "octal escapes" "\101\102" "AB")
+  (check "octal of three digits at most" "\1012" "A2")
+  (check "read-string unicode" (read-string "\"\\u00e9\"") "é")
+  (check "read-string octal" (read-string "\"\\101\"") "A")
+  (check "unsupported escape" (some? (read-error "\"\\q\"")) true)
+
+  ;; Namespaced maps
+  (check "namespaced map" #:a{:b 1 :c 2} {:a/b 1 :a/c 2})
+  (check "underscore namespace" #:a{:b 1 :_/c 2} {:a/b 1 :c 2})
+  (check "qualified keys stay" #:a{:b 1 :x/d 3} {:a/b 1 :x/d 3})
+  (check "symbol keys" (keys (read-string "#:a{b 1}")) '(a/b))
+  (check "other keys" #:a{"s" 1 2 3} {"s" 1 2 3})
+  (check "current namespace" #::{:b 1} {::b 1})
+  (check "alias" #::str{:b 1} {:clojure.string/b 1})
+  (check "read-string current namespace"
+         (binding [*ns* (find-ns 'tests.language.test-reader-literals)] (read-string "#::{:b 1}"))
+         {:tests.language.test-reader-literals/b 1})
+  (check "not a map" (some? (read-error "#:a[1 2]")) true)
+  (check "duplicate after qualifying" (some? (read-error "#:a{:b 1 :a/b 2}")) true)
+
+  ;; #() parameters are named as Clojure's reader names them
+  (let [[_ params] (read-string "#(+ % %2 %&)")]
+    (check "parameter count" (count params) 4)
+    (check "parameter names"
+           (mapv #(boolean (re-matches #"(p1|p2|rest)__\d+#|&" (name %))) params)
+           [true true true true]))
+
+  (println "reader literals passed"))

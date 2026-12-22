@@ -155,27 +155,6 @@ pub enum Expr {
         expr: Box<Expr>,
     },
 
-    /// Syntax-quote: `x or `(...)
-    /// Like quote but allows unquoting and resolves symbols to namespaces
-    /// Example: `(+ 1 ~x) with x=2 => (+ 1 2)
-    SyntaxQuote {
-        expr: Box<Expr>,
-    },
-
-    /// Unquote: ~x (only valid inside syntax-quote)
-    /// Evaluates the expression and splices the result into the syntax-quote
-    /// Example: `(+ 1 ~(* 2 3)) => (+ 1 6)
-    Unquote {
-        expr: Box<Expr>,
-    },
-
-    /// Unquote-splicing: ~@xs (only valid inside syntax-quote)
-    /// Evaluates to a sequence and splices elements into the parent
-    /// Example: `(1 ~@[2 3] 4) => (1 2 3 4)
-    UnquoteSplicing {
-        expr: Box<Expr>,
-    },
-
     /// Deref: @my-atom or (deref my-atom)
     /// Dereferences an atom/ref to get its current value
     /// Example: @counter => current value of counter atom
@@ -544,10 +523,7 @@ impl Expr {
             Expr::Call { args, .. } | Expr::Recur { args } => args.iter().collect(),
             Expr::If { condition, then_branch, else_branch } => vec![condition, then_branch, else_branch],
             Expr::Do { exprs } => exprs.iter().collect(),
-            Expr::SyntaxQuote { expr }
-            | Expr::Unquote { expr }
-            | Expr::UnquoteSplicing { expr }
-            | Expr::Deref { expr }
+            Expr::Deref { expr }
             | Expr::Hinted { expr, .. }
             | Expr::Throw { expr, .. } => vec![expr],
             Expr::Binding { bindings, body } => {

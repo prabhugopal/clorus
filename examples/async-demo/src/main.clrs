@@ -1,8 +1,7 @@
-; Async demo with smol runtime!
+;; An async Rust function, run to completion on the smol runtime by its
+;; blocking wrapper (rust-lib/src/lib.rs).
+(ns main)
 (use rust.async-demo)
 
-; Call async function (blocking wrapper)
-(def greeting (async-demo/hello-blocking))
-
-; Print the result
-greeting
+(defn -main [& _]
+  (println (async-demo/hello-blocking)))

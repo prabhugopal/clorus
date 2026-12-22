@@ -1,6 +1,6 @@
 # Error snapshots
 
-Each `NAME.clr` here fails on purpose. What it writes to stderr, on both
+Each `NAME.clrs` here fails on purpose. What it writes to stderr, on both
 engines, must be `NAME.stderr` exactly: the wording, place, source and trace
 of Clorus's own errors (docs/design/ERRORS.md). Whether Clojure fails the
 same way is checked by the other tests; the text is Clorus's.

@@ -165,7 +165,7 @@ mod tests {
     fn renders_rust_style() {
         let diagnostic = Diagnostic {
             message: "Unable to resolve symbol: hh in this context".into(),
-            file: "src/area.clr".into(),
+            file: "src/area.clrs".into(),
             mark: Mark { line: 3, column: 8, width: 2, label: Some("not found in this scope".into()) },
             notes: Vec::new(),
             form_line: 2,
@@ -174,7 +174,7 @@ mod tests {
         assert_eq!(
             diagnostic.render(Some(AREA)),
             "error: Unable to resolve symbol: hh in this context
- --> src/area.clr:3:8
+ --> src/area.clrs:3:8
   |
 2 | (defn area [w h]
 3 |   (* w hh))

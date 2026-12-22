@@ -68,18 +68,10 @@ pub struct Parser {
     /// the reader resolves `::kw` and `::alias/kw` against them.
     namespace: String,
     aliases: std::collections::HashMap<String, String>,
-    /// Depth inside reader-conditional branches that are not selected:
-    /// their forms are read but not evaluated, so tags need no reader.
-    unselected: usize,
     /// Where the last error arose: the innermost list being parsed then,
     /// so a diagnostic points at the form that is wrong, not the top one.
     error_at: Option<Pos>,
 }
-
-/// The platform features reader conditionals select, besides `:default`:
-/// Clorus is its own platform, as ClojureCLR (`:cljr`) and jank (`:jank`)
-/// are.
-pub const READER_FEATURES: &[&str] = &["clorus"];
 
 /// `(__clorus_defonce_value name init)`: the current value of the global
 /// `name` when it has one, otherwise `init`. `defonce` reads as a `def` of it.
@@ -99,7 +91,6 @@ impl Parser {
             eof_token: Token::Eof(Span::dummy()),
             namespace: namespace.to_string(),
             aliases,
-            unselected: 0,
             error_at: None,
         }
     }
@@ -251,63 +242,25 @@ impl Parser {
                 self.parse_set()
             }
 
-            Token::ReaderDiscard(_) => {
-                // Reader discard (#_) drops one form and continues with the following form.
-                self.skip_reader_discard()?;
-                self.parse_expr()
-            }
-
-            // A conditional that selects nothing reads as nothing: the
-            // following form is read instead, as after #_.
-            Token::ReaderCond(_) => match self.read_conditional(false)?.pop() {
-                Some(form) => Ok(form),
-                None => self.parse_expr(),
-            },
-
-            Token::ReaderCondSplice(_) => {
-                Err("Reader conditional splicing is only allowed inside a collection".to_string())
+            // The reader expands every reader macro before forms are analyzed
+            // (parse_str reads through it too), so none reaches the parser.
+            Token::ReaderDiscard(_)
+            | Token::ReaderCond(_)
+            | Token::ReaderCondSplice(_)
+            | Token::NamespacedMap(..)
+            | Token::Quote(_)
+            | Token::SyntaxQuote(_)
+            | Token::Unquote(_)
+            | Token::UnquoteSplicing(_)
+            | Token::ShorthandFnStart(_) => {
+                Err("A reader macro must be expanded by the reader before its form is analyzed".to_string())
             }
 
             Token::Tag(tag, _) => {
                 let tag = tag.clone();
                 self.advance();
                 let form = self.parse_expr()?;
-                if self.unselected > 0 {
-                    return Ok(Expr::Nil);
-                }
                 Self::tagged_literal(&tag, form)
-            }
-
-            Token::Quote(_) => {
-                self.advance(); // Consume the ' token
-                let quoted_expr = self.parse_datum()?;
-                Ok(Expr::Quote {
-                    expr: Box::new(quoted_expr),
-                })
-            }
-
-            Token::SyntaxQuote(_) => {
-                self.advance(); // Consume the ` token
-                let quoted_expr = self.parse_expr()?;
-                Ok(Expr::SyntaxQuote {
-                    expr: Box::new(quoted_expr),
-                })
-            }
-
-            Token::Unquote(_) => {
-                self.advance(); // Consume the ~ token
-                let unquoted_expr = self.parse_expr()?;
-                Ok(Expr::Unquote {
-                    expr: Box::new(unquoted_expr),
-                })
-            }
-
-            Token::UnquoteSplicing(_) => {
-                self.advance(); // Consume the ~@ token
-                let spliced_expr = self.parse_expr()?;
-                Ok(Expr::UnquoteSplicing {
-                    expr: Box::new(spliced_expr),
-                })
             }
 
             Token::Deref(_) => {
@@ -316,12 +269,6 @@ impl Parser {
                 Ok(Expr::Deref {
                     expr: Box::new(deref_expr),
                 })
-            }
-
-            Token::ShorthandFnStart(span) => {
-                let at = (*span).into();
-                self.advance();
-                self.parse_shorthand_fn(at)
             }
 
             Token::VarQuote(_) => {
@@ -509,7 +456,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed list".to_string());
             }
-            self.read_into(&mut elements)?;
+            elements.push(self.parse_expr()?);
         }
 
         self.expect(Token::RParen(Span::dummy()))?;
@@ -2204,293 +2151,6 @@ impl Parser {
         Ok(crate::ast::RustImport { library, alias })
     }
 
-    fn parse_shorthand_fn(&mut self, at: Pos) -> Result<Expr, String> {
-        // `#(` has been consumed. As in Clojure, the body is the list form
-        // that `#(` opens: #(* % 2) is (fn [%] (* % 2)), and #(m) calls m.
-        let body = self.parse_list_contents(at)?;
-
-        // Collect % parameters from the parsed body expression
-        let param_set = self.collect_shorthand_params(&body)?;
-
-        // Generate parameter list from collected params
-        let (params, rest_param) = self.generate_param_list(&param_set)?;
-
-        // `%` is another name for `%1`; when both appear, bind one to the other.
-        let body = if param_set.contains("%") && param_set.contains("%1") {
-            Expr::Let {
-                bindings: vec![(
-                    crate::ast::Pattern::Symbol("%".to_string()),
-                    Box::new(Expr::Symbol("%1".to_string())),
-                )],
-                body: Box::new(body),
-            }
-        } else {
-            body
-        };
-
-        Ok(Expr::Fn {
-            params,
-            rest_param,
-            body: Box::new(body),
-            hints: Default::default(),
-        })
-    }
-
-    /// Collect all shorthand parameter symbols from an expression
-    /// Returns a set of parameter names: "%", "%1", "%2", etc.
-    fn collect_shorthand_params(
-        &self,
-        expr: &Expr,
-    ) -> Result<std::collections::HashSet<String>, String> {
-        self.collect_shorthand_params_impl(expr, 0)
-    }
-
-    fn collect_shorthand_params_impl(
-        &self,
-        expr: &Expr,
-        depth: usize,
-    ) -> Result<std::collections::HashSet<String>, String> {
-        use std::collections::HashSet;
-
-        if depth > 100 {
-            return Err("Maximum recursion depth exceeded in shorthand fn".to_string());
-        }
-
-        let mut params = HashSet::new();
-
-        match expr {
-            Expr::Symbol(s) => {
-                if s.starts_with('%') {
-                    params.insert(s.clone());
-                }
-                // Non-% symbols are ignored
-            }
-
-            Expr::List(elements, ..) | Expr::Vector(elements) | Expr::Set(elements) => {
-                for elem in elements {
-                    params.extend(self.collect_shorthand_params_impl(elem, depth + 1)?);
-                }
-            }
-
-            Expr::Map(pairs) => {
-                for (k, v) in pairs {
-                    params.extend(self.collect_shorthand_params_impl(k, depth + 1)?);
-                    params.extend(self.collect_shorthand_params_impl(v, depth + 1)?);
-                }
-            }
-
-            Expr::Let { bindings, body } => {
-                for (_, value) in bindings {
-                    params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-                }
-                params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-            }
-
-            Expr::Def { value: Some(value), .. } => {
-                params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-            }
-            Expr::Def { value: None, .. } => {}
-
-            Expr::Defn { .. } | Expr::Fn { .. } => {
-                // Don't recurse into nested fn bodies for shorthand param collection
-                // Nested shorthand fns will handle their own % parameters
-                // Only scan the current level
-                // params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-            }
-
-            Expr::Defmacro { .. } => {
-                // Don't recurse into macro bodies for shorthand param collection
-                // Macros operate on code, not shorthand functions
-            }
-
-            Expr::Defrecord { .. } => {
-                // Don't recurse into record definitions for shorthand param collection
-                // Records are just field declarations, no expressions
-            }
-
-            Expr::Deftype { .. } => {
-                // Don't recurse into type definitions for shorthand param collection
-                // Types are field + protocol declarations handled separately
-            }
-
-            Expr::Defprotocol { .. } => {
-                // Don't recurse into protocol definitions for shorthand param collection
-                // Protocols are just method signatures, no expressions
-            }
-
-            Expr::ExtendType { .. } => {
-                // Don't recurse into extend-type for shorthand param collection
-                // Method bodies are handled separately
-            }
-
-            Expr::Defmulti { .. } => {
-                // Don't recurse into defmulti for shorthand param collection
-                // Dispatch function is handled separately
-            }
-
-            Expr::Defmethod { .. } => {
-                // Don't recurse into defmethod for shorthand param collection
-                // Method bodies are handled separately
-            }
-
-            Expr::DefnMulti { .. } | Expr::FnMulti { .. } => {
-                // Don't recurse into multi-arity function bodies either
-                // Each arity clause handles its own parameters
-            }
-
-            Expr::Call { args, .. } => {
-                for arg in args {
-                    params.extend(self.collect_shorthand_params_impl(arg, depth + 1)?);
-                }
-            }
-
-            Expr::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                params.extend(self.collect_shorthand_params_impl(condition, depth + 1)?);
-                params.extend(self.collect_shorthand_params_impl(then_branch, depth + 1)?);
-                params.extend(self.collect_shorthand_params_impl(else_branch, depth + 1)?);
-            }
-
-            Expr::Do { exprs } => {
-                for expr in exprs {
-                    params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-                }
-            }
-
-            Expr::Quote { expr } => {
-                // Recurse into quoted expressions to find % parameters
-                params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-            }
-
-            Expr::SyntaxQuote { expr }
-            | Expr::Unquote { expr }
-            | Expr::UnquoteSplicing { expr }
-            | Expr::Hinted { expr, .. }
-            | Expr::Deref { expr } => {
-                // Recurse into syntax-quoted/unquoted/deref expressions
-                params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-            }
-
-            Expr::Loop { bindings, body } => {
-                // Recurse into loop bindings and body
-                for (_, value) in bindings {
-                    params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-                }
-                params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-            }
-
-            Expr::Recur { args } => {
-                // Recurse into recur arguments
-                for arg in args {
-                    params.extend(self.collect_shorthand_params_impl(arg, depth + 1)?);
-                }
-            }
-
-            Expr::Try {
-                body,
-                catch_clauses,
-                finally_block,
-            } => {
-                // Recurse into try body
-                params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-
-                // Recurse into catch handlers
-                for clause in catch_clauses {
-                    params.extend(self.collect_shorthand_params_impl(&clause.handler, depth + 1)?);
-                }
-
-                // Recurse into finally block
-                if let Some(finally) = finally_block {
-                    params.extend(self.collect_shorthand_params_impl(finally, depth + 1)?);
-                }
-            }
-
-            Expr::Throw { expr, .. } => {
-                // Recurse into throw expression
-                params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-            }
-
-            Expr::Declare { .. } => {
-                // Declare doesn't contain expressions, just function names
-            }
-
-            Expr::Var { .. } => {
-                // Var references don't contain % parameters
-            }
-
-            Expr::Binding { bindings, body } => {
-                // Recurse into binding values and body
-                for (_, value) in bindings {
-                    params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-                }
-                params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-            }
-
-            Expr::SetBang { value, .. } => {
-                params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-            }
-
-            // Atoms don't contain parameters
-            Expr::Long(_)
-            | Expr::Double(_)
-            | Expr::BigNum(_)
-            | Expr::String(_)
-            | Expr::Regex(_)
-            | Expr::Tagged { .. }
-            | Expr::Error { .. }
-            | Expr::Char(_)
-            | Expr::Keyword(_)
-            | Expr::Bool(_)
-            | Expr::Nil
-            | Expr::Ns { .. }
-            | Expr::Require { .. }
-            | Expr::Use { .. }
-            | Expr::Letfn { .. } => {}
-        }
-
-        Ok(params)
-    }
-
-    /// Generate ordered parameter list from shorthand symbols
-    /// % => ["%"]
-    /// %1, %3, %2 => ["%1", "%2", "%3"]
-    /// % and %2 => ["%", "%2"]  (% is always first)
-    /// Parameters of `#(...)`, as in Clojure: the arity is the highest `%N`
-    /// used (`%` counts as `%1`), unused positions still take an argument
-    /// (`#(%3)` takes three), and `%&` collects the rest.
-    fn generate_param_list(
-        &self,
-        symbols: &std::collections::HashSet<String>,
-    ) -> Result<(Vec<crate::ast::Pattern>, Option<String>), String> {
-        use crate::ast::Pattern;
-
-        let mut highest = 0usize;
-        for sym in symbols {
-            match sym.as_str() {
-                "%" => highest = highest.max(1),
-                "%&" => {}
-                numbered => {
-                    let n = numbered[1..]
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| *n >= 1)
-                        .ok_or_else(|| format!("Invalid shorthand parameter: {numbered}"))?;
-                    highest = highest.max(n);
-                }
-            }
-        }
-
-        let first = if symbols.contains("%1") { "%1" } else { "%" };
-        let params = (1..=highest)
-            .map(|n| Pattern::Symbol(if n == 1 { first.to_string() } else { format!("%{n}") }))
-            .collect();
-        let rest_param = symbols.contains("%&").then(|| "%&".to_string());
-        Ok((params, rest_param))
-    }
-
     fn parse_vector(&mut self) -> Result<Expr, String> {
         self.expect(Token::LBracket(Span::dummy()))?;
         let mut elements = Vec::new();
@@ -2499,7 +2159,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed vector".to_string());
             }
-            self.read_into(&mut elements)?;
+            elements.push(self.parse_expr()?);
         }
 
         self.expect(Token::RBracket(Span::dummy()))?;
@@ -2515,7 +2175,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed map".to_string());
             }
-            self.read_into(&mut elements)?;
+            elements.push(self.parse_expr()?);
         }
 
         self.expect(Token::RBrace(Span::dummy()))?;
@@ -2537,7 +2197,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed set".to_string());
             }
-            self.read_into(&mut elements)?;
+            elements.push(self.parse_expr()?);
         }
 
         self.expect(Token::RBrace(Span::dummy()))?;
@@ -2548,10 +2208,7 @@ impl Parser {
         let mut expressions = Vec::new();
 
         while !matches!(self.current_token(), Token::Eof(_)) {
-            if matches!(self.current_token(), Token::ReaderCondSplice(_)) {
-                return Err("Reader conditional splicing is not allowed at the top level".to_string());
-            }
-            self.read_into(&mut expressions)?;
+            expressions.push(self.parse_expr()?);
         }
 
         Ok(expressions)
@@ -2582,18 +2239,10 @@ impl Parser {
                 }
                 Ok(Expr::Map(items.chunks(2).map(|kv| (kv[0].clone(), kv[1].clone())).collect()))
             }
-            // 'x within quoted data is (quote x); @x is (clojure.core/deref x).
-            Token::Quote(_) => {
-                self.advance();
-                Ok(Expr::List(vec![Expr::Symbol("quote".to_string()), self.parse_datum()?], Pos::NONE))
-            }
+            // @x within quoted data is (clojure.core/deref x).
             Token::Deref(_) => {
                 self.advance();
                 Ok(Expr::List(vec![Expr::Symbol("clojure.core/deref".to_string()), self.parse_datum()?], Pos::NONE))
-            }
-            Token::ReaderDiscard(_) => {
-                self.skip_reader_discard()?;
-                self.parse_datum()
             }
             _ => self.parse_expr(),
         }
@@ -2610,77 +2259,8 @@ impl Parser {
             }
             match token {
                 Token::Eof(_) => return Err(format!("Unexpected end of input: expected {close}")),
-                Token::ReaderDiscard(_) => self.skip_reader_discard()?,
-                Token::ReaderCond(_) | Token::ReaderCondSplice(_) => self.read_into(&mut items)?,
                 _ => items.push(self.parse_datum()?),
             }
-        }
-    }
-
-    fn skip_reader_discard(&mut self) -> Result<(), String> {
-        self.advance(); // consume #_
-        let _ = self.parse_expr()?;
-        Ok(())
-    }
-
-    /// Read the forms at the current token into `out`: none for `#_` or a
-    /// reader conditional that selects nothing, several for `#?@`.
-    fn read_into(&mut self, out: &mut Vec<Expr>) -> Result<(), String> {
-        match self.current_token() {
-            Token::ReaderDiscard(_) => self.skip_reader_discard(),
-            Token::ReaderCond(_) => {
-                out.extend(self.read_conditional(false)?);
-                Ok(())
-            }
-            Token::ReaderCondSplice(_) => {
-                out.extend(self.read_conditional(true)?);
-                Ok(())
-            }
-            _ => {
-                out.push(self.parse_expr()?);
-                Ok(())
-            }
-        }
-    }
-
-    /// `#?(feature form ...)`: the form of the first feature this platform
-    /// has (`READER_FEATURES` or `:default`), if any. Spliced (`#?@`), the
-    /// form must be a sequential collection and its elements are returned.
-    fn read_conditional(&mut self, splice: bool) -> Result<Vec<Expr>, String> {
-        self.advance(); // #? or #?@
-        self.expect(Token::LParen(Span::dummy()))?;
-        let mut chosen = None;
-        while !matches!(self.current_token(), Token::RParen(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed reader conditional".to_string());
-            }
-            let Token::Keyword(feature, _) = self.current_token() else {
-                return Err("Feature should be a keyword in a reader conditional".to_string());
-            };
-            let selected = chosen.is_none()
-                && (feature == "default" || READER_FEATURES.contains(&feature.as_str()));
-            self.advance();
-            if matches!(self.current_token(), Token::RParen(_)) {
-                return Err("Reader conditional requires an even number of forms".to_string());
-            }
-            if selected {
-                chosen = Some(self.parse_expr()?);
-            } else {
-                self.unselected += 1;
-                let skipped = self.parse_expr();
-                self.unselected -= 1;
-                skipped?;
-            }
-        }
-        self.expect(Token::RParen(Span::dummy()))?;
-        match chosen {
-            None => Ok(Vec::new()),
-            Some(form) if !splice => Ok(vec![form]),
-            Some(Expr::Vector(items)) | Some(Expr::List(items, ..)) => Ok(items),
-            Some(Expr::Call { func, args, .. }) => {
-                Ok(std::iter::once(Expr::Symbol(func)).chain(args).collect())
-            }
-            Some(_) => Err("Spliced form in a reader conditional must be a list or vector".to_string()),
         }
     }
 
@@ -2703,12 +2283,19 @@ impl Parser {
     }
 }
 
-/// Convenience function to parse a string directly
+/// Parse source text into expressions, reading it as a program's files are
+/// read: forms first (reader macros, `::k` in the file's namespace), then
+/// analyzed. Macros are not expanded; that needs a loaded program.
 pub fn parse_str(input: &str) -> Result<Vec<Expr>, String> {
-    let mut lexer = Lexer::new(input);
-    let tokens = lexer.tokenize()?;
-    let mut parser = Parser::new(tokens);
-    parser.parse()
+    let file = crate::reader::FileNamespace::default();
+    let mut reader = crate::reader::Reader::new(Lexer::new(input).tokenize()?, &file);
+    let mut tokens = Vec::new();
+    while let Some(form) = reader.read_top()? {
+        file.observe(&form);
+        form.to_tokens(&mut tokens);
+    }
+    tokens.push(Token::Eof(crate::lexer::Span::dummy()));
+    Parser::new(tokens).parse()
 }
 
 #[cfg(test)]
@@ -3050,124 +2637,57 @@ mod tests {
         }
     }
 
+    /// The parameters and rest parameter of the `#()` in `source`, with
+    /// each name's unique number replaced by `N`: the reader names them as
+    /// Clojure's does, `p1__12#` and `rest__13#`.
+    fn shorthand_params(source: &str) -> (Vec<String>, Option<String>) {
+        let general = |name: &str| {
+            let (base, rest) = name.split_once("__").expect("a numbered name");
+            assert!(rest.ends_with('#') && rest[..rest.len() - 1].chars().all(|c| c.is_ascii_digit()), "{name}");
+            format!("{base}__N#")
+        };
+        let exprs = parse_str(source).unwrap();
+        let [Expr::Fn { params, rest_param, .. }] = exprs.as_slice() else {
+            panic!("expected one fn, got {exprs:?}");
+        };
+        let params = params
+            .iter()
+            .map(|p| match p {
+                crate::ast::Pattern::Symbol(name) => general(name),
+                other => panic!("unexpected parameter {other:?}"),
+            })
+            .collect();
+        (params, rest_param.as_deref().map(general))
+    }
+
     #[test]
-    fn test_parse_shorthand_fn_simple() {
-        // #(* % 2) => (fn [%] (* % 2))
-        eprintln!("\n=== TEST: test_parse_shorthand_fn_simple ===");
+    fn shorthand_fn_takes_the_highest_numbered_argument() {
+        assert_eq!(shorthand_params("#(* % 2)"), (vec!["p1__N#".to_string()], None));
+        assert_eq!(shorthand_params("#(+ %1 %2)"), (vec!["p1__N#".to_string(), "p2__N#".to_string()], None));
+        // Unused positions still take an argument, as in Clojure.
+        assert_eq!(shorthand_params("#(+ %3)").0.len(), 3);
+    }
+
+    #[test]
+    fn shorthand_fn_collects_the_rest_with_percent_ampersand() {
+        assert_eq!(shorthand_params("#(count %&)"), (vec![], Some("rest__N#".to_string())));
+        assert_eq!(shorthand_params("#(+ %1 (count %&))"), (vec!["p1__N#".to_string()], Some("rest__N#".to_string())));
+    }
+
+    #[test]
+    fn shorthand_fn_body_is_the_list_it_opens() {
         let exprs = parse_str("#(* % 2)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn { params, body, .. } = &exprs[0] {
-            assert_eq!(params, &vec![crate::ast::Pattern::Symbol("%".to_string())]);
-            // Body should be a list (* % 2)
-            match &**body {
-                Expr::List(elements, ..) => {
-                    assert_eq!(elements.len(), 3);
-                    assert_eq!(elements[0], Expr::Symbol("*".to_string()));
-                    assert_eq!(elements[1], Expr::Symbol("%".to_string()));
-                    assert!(
-                        matches!(elements[2], Expr::Long(2))
-                            || matches!(elements[2], Expr::Double(2.0))
-                    );
-                }
-                Expr::Call { func, args, .. } => {
-                    assert_eq!(func, "*");
-                    assert_eq!(args.len(), 2);
-                    assert_eq!(args[0], Expr::Symbol("%".to_string()));
-                    assert!(
-                        matches!(args[1], Expr::Long(2)) || matches!(args[1], Expr::Double(2.0))
-                    );
-                }
-                _ => {
-                    panic!("Expected list or call body");
-                }
-            }
-        } else {
-            panic!("Expected Fn expression, got: {:?}", exprs[0]);
-        }
+        let [Expr::Fn { params, body, .. }] = exprs.as_slice() else { panic!("{exprs:?}") };
+        let [crate::ast::Pattern::Symbol(p)] = params.as_slice() else { panic!("{params:?}") };
+        let Expr::Call { func, args, .. } = &**body else { panic!("{body:?}") };
+        assert_eq!(func, "*");
+        assert_eq!(args, &vec![Expr::Symbol(p.clone()), Expr::Long(2)]);
     }
 
     #[test]
-    fn test_parse_shorthand_fn_numbered() {
-        // #(+ %1 %2) => (fn [%1 %2] (+ %1 %2))
-        let exprs = parse_str("#(+ %1 %2)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn { params, .. } = &exprs[0] {
-            assert_eq!(
-                params,
-                &vec![
-                    crate::ast::Pattern::Symbol("%1".to_string()),
-                    crate::ast::Pattern::Symbol("%2".to_string())
-                ]
-            );
-        } else {
-            panic!("Expected Fn expression");
-        }
-    }
-
-    #[test]
-    fn test_parse_shorthand_fn_multiple_numbered() {
-        // #(+ %1 %2 %3) => (fn [%1 %2 %3] (+ %1 %2 %3))
-        let exprs = parse_str("#(+ %1 %2 %3)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn { params, .. } = &exprs[0] {
-            assert_eq!(params.len(), 3);
-            assert_eq!(params[0], crate::ast::Pattern::Symbol("%1".to_string()));
-            assert_eq!(params[1], crate::ast::Pattern::Symbol("%2".to_string()));
-            assert_eq!(params[2], crate::ast::Pattern::Symbol("%3".to_string()));
-        } else {
-            panic!("Expected Fn expression");
-        }
-    }
-
-    #[test]
-    fn test_parse_shorthand_fn_nested() {
-        // #(map #(* % 2) %1) => (fn [%1] (map (fn [%] (* % 2)) %1))
-        let exprs = parse_str("#(map #(* % 2) %1)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn { params, .. } = &exprs[0] {
-            // Outer function has %1 parameter
-            assert_eq!(params, &vec![crate::ast::Pattern::Symbol("%1".to_string())]);
-        } else {
-            panic!("Expected Fn expression");
-        }
-    }
-
-    #[test]
-    fn test_parse_shorthand_fn_rest_only() {
-        // #(count %&) => (fn [& %&] (count %&))
-        let exprs = parse_str("#(count %&)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn {
-            params, rest_param, ..
-        } = &exprs[0]
-        {
-            assert!(params.is_empty());
-            assert_eq!(rest_param, &Some("%&".to_string()));
-        } else {
-            panic!("Expected Fn expression");
-        }
-    }
-
-    #[test]
-    fn test_parse_shorthand_fn_numbered_with_rest() {
-        // #(+ %1 (count %&)) => (fn [%1 & %&] (+ %1 (count %&)))
-        let exprs = parse_str("#(+ %1 (count %&))").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn {
-            params, rest_param, ..
-        } = &exprs[0]
-        {
-            assert_eq!(params, &vec![crate::ast::Pattern::Symbol("%1".to_string())]);
-            assert_eq!(rest_param, &Some("%&".to_string()));
-        } else {
-            panic!("Expected Fn expression");
-        }
+    fn nested_shorthand_fns_are_an_error_as_in_clojure() {
+        let error = parse_str("#(map #(* % 2) %1)").unwrap_err();
+        assert!(error.contains("Nested #()s are not allowed"), "{error}");
     }
 
     #[test]
@@ -3318,8 +2838,9 @@ mod tests {
             assert_eq!(params.len(), 1);
             assert_eq!(params[0], "test");
             assert_eq!(rest_param, &Some("body".to_string()));
-            // Body should be a syntax-quoted expression
-            assert!(matches!(**body, Expr::SyntaxQuote { .. }));
+            // The reader expands the syntax-quoted body, as Clojure's does,
+            // into the calls that build the form.
+            assert!(matches!(&**body, Expr::Call { func, .. } if func == "clojure.core/seq"), "{body:?}");
         } else {
             panic!("Expected Defmacro expression, got: {:?}", exprs[0]);
         }

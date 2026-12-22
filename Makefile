@@ -15,7 +15,7 @@ help:
 	@echo "  make build          - Build debug binaries"
 	@echo "  make build-release  - Build release binaries (default)"
 	@echo "  make install        - Install to ~/.clorus (or INSTALL_DIR)"
-	@echo "  make test           - Run tests"
+	@echo "  make test           - Run the Rust tests and the language suite"
 	@echo "  make clean          - Clean build artifacts"
 	@echo "  make help           - Show this help"
 	@echo ""
@@ -34,9 +34,10 @@ build-release:
 install:
 	./scripts/install/install.sh $(INSTALL_DIR)
 
-# Run the Rust tests
-test:
-	cargo test --workspace
+# Run the Rust tests and the language suite on both engines
+test: build-release
+	cargo test --workspace --release
+	./tests/run_all_tests.sh
 
 # Clean build artifacts
 clean:

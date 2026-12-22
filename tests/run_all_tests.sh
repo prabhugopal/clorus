@@ -25,8 +25,8 @@ PASSED=0
 FAILED=0
 SKIPPED=0
 export CLORUS_HOME="${CLORUS_HOME:-$(pwd)}"
-# Engines for semantics parity checks. Values: "jit", "legacy"
-CLORUS_TEST_ENGINES="${CLORUS_TEST_ENGINES:-jit legacy}"
+# Engines for semantics parity checks. Values: "jit", "aot"
+CLORUS_TEST_ENGINES="${CLORUS_TEST_ENGINES:-jit aot}"
 CLORUS_TEST_TIMEOUT_SECONDS="${CLORUS_TEST_TIMEOUT_SECONDS:-60}"
 # Test runs in parallel: every (test file, engine) pair is one job. Default:
 # all but two of the machine's logical CPUs.
@@ -90,7 +90,7 @@ invoke_clorus() {
     local output=$3
     local run_flag=""
     case "$mode" in
-        legacy) run_flag="--legacy-run" ;;
+        aot) run_flag="--aot" ;;
         jit) ;;
         *) return 99 ;;
     esac
@@ -207,7 +207,7 @@ run_category() {
     local test_files=()
     while IFS= read -r -d '' file; do
         test_files+=("$file")
-    done < <(find "$category_path" \( -name "*.clr" -o -name "*.clrs" \) -print0 | sort -z)
+    done < <(find "$category_path" -name "*.clrs" -print0 | sort -z)
 
     local labels=()
     local jobs_file
@@ -219,7 +219,7 @@ run_category() {
         for mode in $CLORUS_TEST_ENGINES; do
             [[ "$engines" == *" $mode "* ]] || continue
             printf "%s\t%s\t%s\n" "$index" "$mode" "$test_file" >> "$jobs_file"
-            labels+=("$(basename "$(dirname "$test_file")")/$(basename "$test_file" .clr) [$mode]")
+            labels+=("$(basename "$(dirname "$test_file")")/$(basename "$test_file" .clrs) [$mode]")
             index=$((index + 1))
         done
     done
@@ -291,18 +291,18 @@ run_repl_regressions() {
 run_error_snapshots() {
     echo -e "\n${BLUE}6. ERROR SNAPSHOT TESTS${NC}"
 
-    # Each tests/errors/NAME.clr fails on purpose; what it writes to stderr,
+    # Each tests/errors/NAME.clrs fails on purpose; what it writes to stderr,
     # on each engine, must be NAME.stderr exactly. With --bless-errors the
     # output is written there instead (see tests/errors/README.md).
     local errors_dir="$TEST_DIR/errors"
     local input name expected actual mode
-    for input in "$errors_dir"/*.clr; do
-        name=$(basename "$input" .clr)
-        expected="${input%.clr}.stderr"
-        for mode in jit legacy; do
+    for input in "$errors_dir"/*.clrs; do
+        name=$(basename "$input" .clrs)
+        expected="${input%.clrs}.stderr"
+        for mode in jit aot; do
             actual=$(mktemp "/tmp/clorus-error-$name.XXXXXX")
             printf "%-50s" "Testing errors/$name ($mode)..."
-            (cd "$TEST_DIR" && invoke_clorus_stderr "$mode" "errors/$name.clr" "$actual")
+            (cd "$TEST_DIR" && invoke_clorus_stderr "$mode" "errors/$name.clrs" "$actual")
             if [ "$BLESS_ERRORS" = "1" ] && [ "$mode" = "jit" ]; then
                 cp "$actual" "$expected"
             fi
@@ -326,7 +326,7 @@ run_error_snapshots() {
 # stdout, is not part of an error.
 invoke_clorus_stderr() {
     local run_flag=""
-    [ "$1" = "legacy" ] && run_flag="--legacy-run"
+    [ "$1" = "aot" ] && run_flag="--aot"
     local target_dir
     target_dir=$(mktemp -d "/tmp/clorus-test-target.XXXXXX")
     CLORUS_ENTRY_FILE="$2" CLORUS_TARGET_DIR="$target_dir" \
@@ -340,7 +340,7 @@ run_runtime_noise_regressions() {
     local mode
     local output_file
     local noise_pattern="Attempted to call non-function|Attempted to call null as function|Attempted to call unresolved var as function|Arity mismatch:|Attempted to deref invalid value pointer"
-    local test_file="tests/stdlib/test-core-seq-builder-error-paths.clr"
+    local test_file="tests/stdlib/test-core-seq-builder-error-paths.clrs"
 
     for mode in $CLORUS_TEST_ENGINES; do
         printf "%-50s" "Testing runtime/no-call-noise [$mode]..."

@@ -27,9 +27,6 @@ impl<'ctx> CodeGen<'ctx> {
             "clorus_set_of",
             "clorus_map_of",
             "clorus_list_of",
-            "clorus_vector_of_seqs",
-            "clorus_list_of_seqs",
-            "clorus_set_of_seqs",
         ] {
             let ptr = self.context.ptr_type(AddressSpace::default());
             let count = self.context.i32_type();

@@ -1,13 +1,5 @@
 use super::*;
 
-/// How a form is quoted: `'form` makes it data as it stands; `` `form ``
-/// also evaluates what is unquoted in it (`~x`) and splices `~@xs`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Quoting {
-    Quote,
-    Syntax,
-}
-
 impl<'ctx> CodeGen<'ctx> {
     /// Literals evaluate to themselves, so quoting one is compiling it:
     /// one path, so a quoted literal can never differ from the literal.
@@ -27,37 +19,23 @@ impl<'ctx> CodeGen<'ctx> {
         )
     }
 
-    /// `'form`: the form as data. Owned.
+    /// `'form`: the form as data. Owned. (The reader has already expanded
+    /// syntax-quote into the calls that build its form.)
     pub(super) fn compile_quoted(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
-        self.compile_quoted_form(expr, Quoting::Quote)
-    }
-
-    /// `` `form ``: the form as data, with its unquoted parts evaluated.
-    /// Owned.
-    pub(super) fn compile_syntax_quoted(&mut self, expr: &Expr) -> Result<PointerValue<'ctx>, String> {
-        self.compile_quoted_form(expr, Quoting::Syntax)
-    }
-
-    fn compile_quoted_form(&mut self, expr: &Expr, quoting: Quoting) -> Result<PointerValue<'ctx>, String> {
         if Self::is_self_evaluating(expr) {
             return self.compile_expr_inner(expr);
         }
-        let symbol = |name: &str| Expr::Symbol(name.to_string());
         match expr {
             Expr::Symbol(name) => self.quoted_symbol(name),
-            Expr::Unquote { expr: inner } if quoting == Quoting::Syntax => self.compile_expr(inner),
-            Expr::UnquoteSplicing { .. } if quoting == Quoting::Syntax => {
-                Err("Unquote-splicing (~@) can only be used inside a collection".to_string())
-            }
-            Expr::Vector(items) => self.quoted_collection("clorus_vector_of", items, quoting),
-            Expr::List(items, ..) => self.quoted_collection("clorus_list_of", items, quoting),
-            Expr::Set(items) => self.quoted_collection("clorus_set_of", items, quoting),
+            Expr::Vector(items) => self.quoted_collection("clorus_vector_of", items),
+            Expr::List(items, ..) => self.quoted_collection("clorus_list_of", items),
+            Expr::Set(items) => self.quoted_collection("clorus_set_of", items),
             Expr::Map(entries) => {
                 let mark = self.temporaries.len();
                 let mut values = Vec::with_capacity(entries.len() * 2);
                 for (key, value) in entries {
                     for part in [key, value] {
-                        let quoted = self.compile_quoted_form(part, quoting)?;
+                        let quoted = self.compile_quoted(part)?;
                         self.hold_temporary(quoted);
                         values.push(quoted);
                     }
@@ -68,16 +46,13 @@ impl<'ctx> CodeGen<'ctx> {
             }
             // A call read as data is the list it was written as.
             Expr::Call { func, args, .. } => {
-                let items: Vec<Expr> = std::iter::once(symbol(func)).chain(args.iter().cloned()).collect();
-                self.quoted_collection("clorus_list_of", &items, quoting)
+                let items: Vec<Expr> =
+                    std::iter::once(Expr::Symbol(func.clone())).chain(args.iter().cloned()).collect();
+                self.quoted_collection("clorus_list_of", &items)
             }
-            // Reader forms inside quoted data are the lists they stand for,
-            // as Clojure reads them: 'x is (quote x), and so on.
-            Expr::Quote { expr: inner } => self.quoted_reader_form("quote", inner, quoting),
-            Expr::SyntaxQuote { expr: inner } => self.quoted_reader_form("syntax-quote", inner, quoting),
-            Expr::Unquote { expr: inner } => self.quoted_reader_form("clojure.core/unquote", inner, quoting),
-            Expr::UnquoteSplicing { expr: inner } => {
-                self.quoted_reader_form("clojure.core/unquote-splicing", inner, quoting)
+            // 'x inside quoted data is the list (quote x), as Clojure reads it.
+            Expr::Quote { expr: inner } => {
+                self.quoted_collection("clorus_list_of", &[Expr::Symbol("quote".to_string()), (**inner).clone()])
             }
             _ => Err(format!("Cannot quote expression: {:?}", expr)),
         }
@@ -97,53 +72,17 @@ impl<'ctx> CodeGen<'ctx> {
             .into_pointer_value())
     }
 
-    /// `(head form)` as data.
-    fn quoted_reader_form(
-        &mut self,
-        head: &str,
-        form: &Expr,
-        quoting: Quoting,
-    ) -> Result<PointerValue<'ctx>, String> {
-        let items = [Expr::Symbol(head.to_string()), form.clone()];
-        self.quoted_collection("clorus_list_of", &items, quoting)
-    }
-
-    /// The collection `constructor` makes of `items`, quoted. In a
-    /// syntax-quote, `~@xs` items are spliced: each item is then a segment,
-    /// one item long or the spliced seq, and the segments are joined.
-    fn quoted_collection(
-        &mut self,
-        constructor: &str,
-        items: &[Expr],
-        quoting: Quoting,
-    ) -> Result<PointerValue<'ctx>, String> {
-        let splices = quoting == Quoting::Syntax
-            && items.iter().any(|item| matches!(item, Expr::UnquoteSplicing { .. }));
+    /// The collection `constructor` makes of `items`, quoted.
+    fn quoted_collection(&mut self, constructor: &str, items: &[Expr]) -> Result<PointerValue<'ctx>, String> {
         let mark = self.temporaries.len();
         let mut values = Vec::with_capacity(items.len());
         for item in items {
-            let value = match item {
-                Expr::UnquoteSplicing { expr: spliced } if splices => self.compile_expr(spliced)?,
-                _ => {
-                    let quoted = self.compile_quoted_form(item, quoting)?;
-                    if splices {
-                        self.hold_temporary(quoted);
-                        self.call_with_values("clorus_vector_of", &[quoted], 1)?
-                    } else {
-                        quoted
-                    }
-                }
-            };
-            self.hold_temporary(value);
-            values.push(value);
+            let quoted = self.compile_quoted(item)?;
+            self.hold_temporary(quoted);
+            values.push(quoted);
         }
-        let constructor = if splices { format!("{constructor}_seqs") } else { constructor.to_string() };
-        let collection = self.call_with_values(&constructor, &values, values.len())?;
+        let collection = self.call_with_values(constructor, &values, values.len())?;
         self.release_arguments(mark)?;
-        if splices {
-            // Joining walks the spliced seqs, which may raise.
-            self.raise_if_exception(collection);
-        }
         Ok(collection)
     }
 }

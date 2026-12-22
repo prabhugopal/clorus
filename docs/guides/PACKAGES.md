@@ -30,7 +30,7 @@ namespaces are required as the program's own are:
 ```
 
 A namespace is found at the path its name gives, under a source directory,
-as in Clojure: `mylib.core` at `src/mylib/core.clrs` (or `.clr`), with `-`
+as in Clojure: `mylib.core` at `src/mylib/core.clrs` (or `.clrs`), with `-`
 in a name written `_` in the path. The file must declare that namespace;
 one that declares another is an error, as in Clojure.
 

@@ -1,0 +1,7 @@
+(ns fixtures.import-mod-a)
+
+(defn ping []
+  :a)
+
+(defn left []
+  :left-a)

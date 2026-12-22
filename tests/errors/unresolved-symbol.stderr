@@ -1,5 +1,5 @@
 error: Unable to resolve symbol: hh in this context
- --> errors/unresolved-symbol.clr:4:8
+ --> errors/unresolved-symbol.clrs:4:8
   |
 3 | (defn area [w h]
 4 |   (* w hh))

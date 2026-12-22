@@ -1,5 +1,5 @@
 site_name: Clorus Docs
-site_description: Clorus language, compiler, interop, and test coverage
+site_description: Clorus, Clojure compiled to native code
 repo_name: clorus
 repo_url: https://github.com/prabhugopal/clorus
 
@@ -15,13 +15,18 @@ extra_javascript:
 
 nav:
   - Home: README.md
-  - Language: LANGUAGE.md
   - Status:
-    - Parity Status: generated/PARITY_STATUS.md
-    - Coverage Summary: generated/COVERAGE_SUMMARY.md
-  - Compiler & Architecture: COMPILER_ARCHITECTURE.md
-  - GUI Platform:
-    - Roadmap: gui/ROADMAP.md
-    - Execution Checklist: gui/EXECUTION_CHECKLIST.md
-    - Widget Parity Matrix: gui/WIDGET_PARITY_MATRIX.md
-  - Rust Interop: RUST_INTEROP.md
+    - Beta: BETA.md
+    - clojure.core coverage: CORE_COVERAGE.md
+  - Using Clorus:
+    - The clorus command: guides/CLI_REFERENCE.md
+    - Language reference: reference/LANGUAGE_SPEC.md
+    - Packages: guides/PACKAGES.md
+    - Rust interop: RUST_INTEROP.md
+    - Debugging memory: DEBUGGING_MEMORY.md
+  - Working on Clorus:
+    - Compiler architecture: COMPILER_ARCHITECTURE.md
+    - Performance: PERFORMANCE_PLAN.md
+    - Tests: guides/TEST_INFRASTRUCTURE.md
+    - Errors: design/ERRORS.md
+    - Compute and graphics: design/COMPUTE.md

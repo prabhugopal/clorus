@@ -17,6 +17,7 @@ pub mod pos;
 pub mod destructure;
 pub mod protocols;
 pub mod reader;
+pub mod source;
 
 // Re-export main types
 pub use ast::{Expr, RequireSpec, RustImport, Pattern};

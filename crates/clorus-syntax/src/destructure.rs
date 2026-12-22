@@ -377,10 +377,6 @@ pub fn lower(expr: Expr) -> Expr {
         // Quoted forms are data, not code.
         | Expr::Quote { .. } => expr,
 
-        Expr::SyntaxQuote { expr } => Expr::SyntaxQuote { expr: Box::new(lower_unquoted(*expr)) },
-        Expr::Unquote { expr } => Expr::Unquote { expr: lower_box(expr) },
-        Expr::UnquoteSplicing { expr } => Expr::UnquoteSplicing { expr: lower_box(expr) },
-
         Expr::List(items, pos) => Expr::List(lower_all(items), pos),
         Expr::Vector(items) => Expr::Vector(lower_all(items)),
         Expr::Set(items) => Expr::Set(lower_all(items)),
@@ -514,20 +510,6 @@ pub fn lower(expr: Expr) -> Expr {
     }
 }
 
-/// Inside a syntax-quote only unquoted parts are code.
-fn lower_unquoted(expr: Expr) -> Expr {
-    match expr {
-        Expr::Unquote { expr } => Expr::Unquote { expr: lower_box(expr) },
-        Expr::UnquoteSplicing { expr } => Expr::UnquoteSplicing { expr: lower_box(expr) },
-        Expr::List(items, pos) => Expr::List(items.into_iter().map(lower_unquoted).collect(), pos),
-        Expr::Vector(items) => Expr::Vector(items.into_iter().map(lower_unquoted).collect()),
-        Expr::Set(items) => Expr::Set(items.into_iter().map(lower_unquoted).collect()),
-        Expr::Map(entries) => Expr::Map(
-            entries.into_iter().map(|(k, v)| (lower_unquoted(k), lower_unquoted(v))).collect(),
-        ),
-        other => other,
-    }
-}
 
 #[cfg(test)]
 mod tests {

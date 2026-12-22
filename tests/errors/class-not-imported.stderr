@@ -1,5 +1,5 @@
 error: Unable to resolve class: IOException
- --> errors/class-not-imported.clr:6:15
+ --> errors/class-not-imported.clrs:6:15
   |
 4 | (defn -main []
 5 |   (try (slurp "x")

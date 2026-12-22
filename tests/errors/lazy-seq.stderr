@@ -1,7 +1,7 @@
 error: expected a number, got nil
- --> errors/lazy-seq.clr:5:16
+ --> errors/lazy-seq.clrs:5:16
   |
 5 |   (map (fn [x] (inc x)) xs))
   |                ^^^^^^^
   |
-  = in user/parse-all/fn ← … 3 in the standard library ← user/total (errors/lazy-seq.clr:7:3) ← top level of user (errors/lazy-seq.clr:8:10)
+  = in user/parse-all/fn ← … 3 in the standard library ← user/total (errors/lazy-seq.clrs:7:3) ← top level of user (errors/lazy-seq.clrs:8:10)

@@ -6,7 +6,7 @@ There is one test tree: `tests/`. It has five suites, all run by
 | Suite | Contents |
 |---|---|
 | `tests/language/` | Core language: special forms, macros, destructuring, protocols, concurrency, error handling. |
-| `tests/stdlib/` | `stdlib/clojure/core.clr` and friends: sequence/collection/string/math functions. |
+| `tests/stdlib/` | `stdlib/clojure/core.clrs` and friends: sequence/collection/string/math functions. |
 | `tests/compiler/` | Compiler/codegen edge cases, including sub-project tests (`Clorus.toml` + `src/`) that exercise a full build. |
 | `tests/integration/` | End-to-end project builds. |
 | `tests/parity/` | Differential harness against a real Clojure install (`run_core_parity.py`) — optional, requires `clj` locally, not part of the standard sweep. |
@@ -17,7 +17,7 @@ crate's `src/` (`#[cfg(test)] mod tests`), and run via `cargo test --workspace`.
 ## Running
 
 ```bash
-./tests/run_all_tests.sh          # full .clr sweep, JIT + AOT where applicable
+./tests/run_all_tests.sh          # full .clrs sweep, JIT + AOT where applicable
 cargo test --workspace            # Rust unit/integration tests
 python3 tests/parity/run_core_parity.py   # optional, needs local `clj`
 ```

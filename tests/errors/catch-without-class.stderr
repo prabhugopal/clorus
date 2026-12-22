@@ -1,5 +1,5 @@
 error: Unable to resolve classname: e; a catch names the class it catches and then its binding: (catch Exception e ...) catches any exception
- --> errors/catch-without-class.clr:3:16
+ --> errors/catch-without-class.clrs:3:16
   |
 3 | (defn safe [f] (try (f) (catch e :failed)))
   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -508,7 +508,7 @@ impl<'ctx> CodeGen<'ctx> {
             .into_pointer_value())
     }
 
-    /// The namespace the startup stdlib (core.clr) is compiled into, the
+    /// The namespace the startup stdlib (core.clrs) is compiled into, the
     /// root namespace: its definitions have bare symbols, and every other
     /// namespace refers them.
     pub(super) const CORE_NAMESPACE: &'static str = "clojure.core";
@@ -636,7 +636,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_set_validator", "clorus_set_validator", 2),
         ("__clorus_get_validator", "clorus_get_validator", 1),
         ("__clorus_locking", "clorus_locking", 2),
-        // Classes, protocols and exceptions as values (core.clr's class?,
+        // Classes, protocols and exceptions as values (core.clrs's class?,
         // supers, bases, extenders, ex-info, Throwable->map).
         ("__clorus_is_class", "clorus_is_class", 1),
         ("__clorus_class_supers", "clorus_class_supers", 1),
@@ -708,6 +708,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_stdout_writer", "clorus_stdout_writer", 0),
         ("__clorus_stderr_writer", "clorus_stderr_writer", 0),
         ("__clorus_string_writer", "clorus_string_writer", 0),
+        ("__clorus_string_builder", "clorus_string_builder", 1),
         ("__clorus_parse_long", "clorus_parse_long", 1),
         ("__clorus_parse_boolean", "clorus_parse_boolean", 1),
         ("__clorus_read_string", "clorus_read_string", 2),
@@ -773,7 +774,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_re_matcher", "clorus_re_matcher", 2),
         ("__clorus_typed_vector", "clorus_typed_vector", 1),
         ("__clorus_to_float", "clorus_to_float", 1),
-        // clojure.string (see clorus_runtime::text and stdlib/clojure/string.clr)
+        // clojure.string (see clorus_runtime::text and stdlib/clojure/string.clrs)
         ("__clorus_text_upper_case", "clorus_text_upper_case", 1),
         ("__clorus_text_lower_case", "clorus_text_lower_case", 1),
         ("__clorus_text_trim", "clorus_text_trim", 2),
@@ -815,7 +816,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_seq_cons", "clorus_seq_cons", 2),
         // Builtins that are variadic, or whose arguments differ from the
         // runtime's (merge, interleave, interpose), have their own lowering;
-        // keys and vals are core.clr functions, which check the argument.
+        // keys and vals are core.clrs functions, which check the argument.
         // TCP sockets, which clorus.net is written on.
         ("__clorus_tcp_listen", "clorus_tcp_listen", 1),
         ("__clorus_tcp_connect", "clorus_tcp_connect", 2),
@@ -2495,21 +2496,6 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Quote { expr } => {
                 // Quote prevents evaluation - return the expression as data
                 self.compile_quoted(expr)
-            }
-
-            Expr::SyntaxQuote { expr } => {
-                // Syntax-quote: like quote but processes unquotes
-                self.compile_syntax_quoted(expr)
-            }
-
-            Expr::Unquote { .. } => {
-                // Unquote outside syntax-quote is an error
-                Err("Unquote (~) can only be used inside syntax-quote (`)".to_string())
-            }
-
-            Expr::UnquoteSplicing { .. } => {
-                // Unquote-splicing outside syntax-quote is an error
-                Err("Unquote-splicing (~@) can only be used inside syntax-quote (`)".to_string())
             }
 
             Expr::Try {

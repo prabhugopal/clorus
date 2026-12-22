@@ -1,7 +1,9 @@
 # Clorus performance: where the time goes, and the plan
 
-Date: 2026-12-08. Measured at commit `f0dc081`, from the code and from
-running it, not from other docs. Reproduce the numbers with:
+First measured 2026-12-08 at commit `f0dc081`; [where it stands](#where-it-stands-2026-12-21)
+was measured 2026-12-21 at `208a62f`, on the same machine. Everything here
+comes from the code and from running it, not from other docs. Reproduce the
+runtime numbers with:
 
 ```
 cargo run --release -p clorus-runtime --example core_costs
@@ -47,7 +49,62 @@ Removing the global lock and the metadata lookup on free did better than
 the scratch patch (0.82 s on the spring), so step 2's estimate is
 already reached for the float loop.
 
-## What the code does today
+## Where it stands (2026-12-21)
+
+Measured at `208a62f` on the same Intel Mac, JIT and ahead of time giving the
+same times. The Clorus programs are in the table; Clojure 1.12 ran the same
+code on the same machine.
+
+| Benchmark | 2026-12-08 | Now | Clojure | Plain Rust |
+|---|---:|---:|---:|---:|
+| Spring stepped 1M times, `loop` with doubles | 10–15 s | 5–7 ms | 6–10 ms | 6.5 ms |
+| `conj` 1M numbers in a `loop` | 21 s | 508 ms | 48 ms | 2 ms |
+| `conj!` 1M numbers onto a transient | | 542 ms | 30 ms | |
+| `(into [] (range 1000000))` | | 1,756 ms | 28 ms | |
+| `(count (range 1000000))` | | 1,240 ms | O(1) | |
+| `assoc!` 100k keys onto a transient map | | 427 ms | 26 ms | |
+| One retain + release | 32–1,467 ns | 17 ns | | |
+
+Done since the first measurement:
+
+- **Step 1** (debug tracking only in the `debug-rc` build), as described below.
+- **Step 3's core:** `^long` and `^double` hints on parameters, `let` and
+  return values compile to machine arithmetic, with primitive entry points
+  between hinted functions; `loop` locals holding numbers stay unboxed
+  without hints, which is why the unhinted spring loop is as fast as Rust;
+  `long` arithmetic checks overflow, as Clojure's does.
+- **Step 2, in part:** integers from -128 to 1024, `nil`, `true` and
+  `false` are shared values that are never allocated or counted; type errors
+  in arithmetic throw (`ClassCastException`), as in Clojure.
+- **Step 4, in part:** typed arrays (`long-array`, `double-array` and the
+  rest) hold unboxed values.
+- **Compiled code is cached:** the standard library's expanded forms, JIT
+  objects, and each source file's object file ahead of time (a warm `hello`
+  builds in about 1 s).
+
+What is slow now is **collections**, 10–60× slower than Clojure's, for three
+reasons found in the code:
+
+1. **`range` is a lazy seq built one element at a time** (`range-bounded` in
+   `stdlib/clojure/core.clrs`): a closure, a lazy-seq cell and a cons for
+   each number, about 1.2 µs each. Clojure's `range` is a `LongRange`:
+   `count` and `nth` in constant time, `reduce` a counting loop, and seqs
+   realized 32 at a time.
+2. **Transients do not mutate** (`crates/clorus-runtime/src/transient.rs`):
+   `conj!` and `assoc!` call the persistent `conj` and `assoc` on the
+   wrapped collection, so a transient costs as much as the persistent
+   collection, plus the wrapper.
+3. **A persistent `conj` costs about 450 ns** (`core_costs`), against
+   Clojure's ~48 ns: each one copies the vector's tail and retains every
+   value in it.
+
+Fixing these three is the next performance work: a native `range`, transients
+that own their nodes and edit them in place (Clojure's edit-token scheme),
+and a vector tail that is shared rather than copied when it can be. Keyword
+literals are also still interned by name each time they are evaluated
+(step 2's "constants made once").
+
+## What the code did on 2026-12-08
 
 ### 1. Debug tracking runs on every allocation and free
 `crates/clorus-runtime/src/value.rs`:
@@ -83,9 +140,8 @@ by default needs those bugs found first (step 1).
   only in conversions and FFI.
 - Number literals are boxed each time they are evaluated:
   `Expr::Double(n) => self.box_number(...)` in `codegen/mod.rs`.
-- There are no type hints (`^double`, `^long`) in the parser or the
-  codegen, and no type inference. `docs/design/AOT_TYPE_INFERENCE.md` is a
-  design note only; nothing implements it.
+- There were no type hints (`^double`, `^long`) in the parser or the
+  codegen, and no type inference. (Since done: see above.)
 - A type error in arithmetic prints to stderr and returns `nil`
   (`clorus_add`'s `_ =>` arm) rather than throwing.
 
@@ -256,6 +312,6 @@ narrower (numbers, strings, handles), and step 4 widens it.
   scratch patch (not committed) that reads the environment once, skips the
   four tracking tables unless a `CLORUS_DEBUG*`/`CLORUS_SAFE_VALUE`
   variable is set, and, for the lock measurement, skips `VALUE_RC_LOCK`.
-- Not run: the compiler crates and `.clr` tests. They need LLVM 18, which
+- Not run: the compiler crates and `.clrs` tests. They need LLVM 18, which
   is not installed on the measuring machine. The estimates for steps 2–3
   are estimates, not measurements.

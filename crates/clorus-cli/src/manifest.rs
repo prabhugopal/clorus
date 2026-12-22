@@ -368,7 +368,7 @@ pub struct Package {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Build {
-    /// Entry point for applications (e.g., "src/main.clrs")
+    /// Entry point for applications (e.g., "src/my_app/core.clrs")
     /// For libraries, omit this and use src/lib.clrs or lib.clrs instead
     #[serde(default)]
     pub entry: Option<String>,

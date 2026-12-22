@@ -18,7 +18,7 @@ nil
 nil
 #{1 2}
 error: Unable to resolve symbol: no-such-function in this context
- --> src/repl/broken.clr:7:15
+ --> src/repl/broken.clrs:7:15
   |
 7 | (defn bad [] (no-such-function))
   |               ^^^^^^^^^^^^^^^^ not found in this scope

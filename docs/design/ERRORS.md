@@ -44,7 +44,7 @@ location at all, and `(nth [1 2] 2)` with an empty message.
 
 ```
 error[E0101]: unable to resolve symbol `hh`
- --> src/area.clr:3:8
+ --> src/area.clrs:3:8
   |
 2 | (defn area [w h]
 3 |   (* w hh))
@@ -66,13 +66,13 @@ error[E0101]: unable to resolve symbol `hh`
 
 ```
 error[E0302]: inc expects a number, got nil
- --> src/parse.clr:3:3
+ --> src/parse.clrs:3:3
   |
 3 |   (inc (get {:a 1} s))
   |   ^^^^ ---------------- this returned nil: :b is not a key
   |
   = help: give get a default, (get m k 0), or use (fnil inc 0)
-  = in user/parse ← user/run (src/parse.clr:4:14) ← user/-main (src/parse.clr:5:28)
+  = in user/parse ← user/run (src/parse.clrs:4:14) ← user/-main (src/parse.clrs:5:28)
 ```
 
 - **Location of the failing call**, line and column.

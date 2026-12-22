@@ -1,0 +1,59 @@
+;; StringBuilder, as Java's: changed in place, the changing methods
+;; returning the builder; str of it is its text. Runs unchanged on Clojure.
+(ns tests.language.test-string-builder)
+
+(defn check [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn app
+  "Appends x as an Object, as a call with an untyped argument does in
+  Clojure: x's text, or \"null\" for nil."
+  [^StringBuilder sb x]
+  (.append sb x))
+
+(defn index-error? [f]
+  (try (f) false (catch IndexOutOfBoundsException _ true)))
+
+(defn -main [& _]
+  (let [sb (StringBuilder.)]
+    (check "empty" (str sb) "")
+    (check "isEmpty" (.isEmpty sb) true)
+    (check "append returns the builder" (identical? sb (.append sb "ab")) true)
+    (app sb 1)
+    (app sb \c)
+    (app sb nil)
+    (app sb 2.5)
+    (check "appended" (str sb) "ab1cnull2.5")
+    (check "length" (.length sb) 11)
+    (check "charAt" (.charAt sb 2) \1)
+    (check "indexOf" (.indexOf sb "null") 4)
+    (check "indexOf missing" (.indexOf sb "zz") -1)
+    (check "substring" (.substring sb 4 8) "null")
+    (check "substring from" (.substring sb 8) "2.5")
+    (check "toString" (.toString sb) "ab1cnull2.5"))
+  (let [sb (StringBuilder. "hello")]
+    (.insert sb 0 ">")
+    (.insert sb 6 "!")
+    (check "insert" (str sb) ">hello!")
+    (.reverse sb)
+    (check "reverse" (str sb) "!olleh>")
+    (.deleteCharAt sb 0)
+    (.delete sb 4 100)
+    (check "delete" (str sb) "olle")
+    (.replace sb 1 3 "LL")
+    (check "replace" (str sb) "oLLe")
+    (.setCharAt sb 0 \O)
+    (.setLength sb 2)
+    (check "setCharAt, setLength" (str sb) "OL")
+    (app sb sb)
+    (check "append itself" (str sb) "OLOL"))
+  (check "capacity constructor" (str (StringBuilder. 64)) "")
+  (check "doto chain" (str (doto (StringBuilder.) (app "x") (app 1))) "x1")
+  (check "class" (instance? CharSequence (StringBuilder.)) true)
+  (check "charAt out of range" (index-error? #(.charAt (StringBuilder. "ab") 2)) true)
+  (check "insert out of range" (index-error? #(.insert (StringBuilder. "ab") 3 "x")) true)
+  (check "built at scale"
+         (.length (reduce app (StringBuilder.) (range 10000)))
+         38890)
+  (println "string builder passed"))

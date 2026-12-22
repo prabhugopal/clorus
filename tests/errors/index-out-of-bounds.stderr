@@ -1,7 +1,7 @@
 error: index 2 is out of bounds: the collection has 2 items
- --> errors/index-out-of-bounds.clr:4:3
+ --> errors/index-out-of-bounds.clrs:4:3
   |
 4 |   (nth v 2))
   |   ^^^^^^^^^
   |
-  = in user/third ← top level of user (errors/index-out-of-bounds.clr:5:10)
+  = in user/third ← top level of user (errors/index-out-of-bounds.clrs:5:10)

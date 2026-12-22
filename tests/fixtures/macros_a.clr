@@ -1,9 +1,0 @@
-;; Macros owned by a namespace, used from another through an alias and a
-;; :refer (tests/language/test-macros-across-namespaces.clr).
-(ns fixtures.macros-a)
-
-(defmacro unless [test & body]
-  `(if ~test nil (do ~@body)))
-
-(defmacro total-then [coll f]
-  `(~f (reduce + 0 ~coll)))

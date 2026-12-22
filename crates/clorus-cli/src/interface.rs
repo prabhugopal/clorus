@@ -180,6 +180,7 @@ impl InterfaceTokenParser {
             Token::ReaderCond(_) => "ReaderCond",
             Token::ReaderCondSplice(_) => "ReaderCondSplice",
             Token::Tag(_, _) => "Tag",
+            Token::NamespacedMap(_, _) => "NamespacedMap",
             Token::VarQuote(_) => "VarQuote",
             Token::Meta(_) => "Meta",
             Token::Quote(_) => "Quote",

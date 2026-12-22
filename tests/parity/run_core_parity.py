@@ -74,7 +74,7 @@ def clj_eval_all(cases):
 
 def clorus_eval_all(cases, expected_literals, engine: str):
     """Check all expressions in one Clorus process for the selected engine."""
-    with tempfile.NamedTemporaryFile("w", suffix=".clr", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", suffix=".clrs", delete=False) as f:
         for index, case in enumerate(cases):
             expected = expected_literals[index]
             # Clojure's printed list values are forms in Clorus source, so
@@ -95,7 +95,7 @@ def clorus_eval_all(cases, expected_literals, engine: str):
         env.setdefault("CLORUS_HOME", str(ROOT))
         cmd = [CLORUS_BIN, "run"]
         if engine == "aot":
-            cmd.append("--legacy-run")
+            cmd.append("--aot")
         code, out, err = run_cmd(cmd, env=env)
         if code != 0:
             msg = (out + "\n" + err).strip()

@@ -1,5 +1,5 @@
 error: unknown exception class: ClassCastExeption
- --> errors/unknown-catch-class.clr:6:12
+ --> errors/unknown-catch-class.clrs:6:12
   |
 4 | (defn safe-inc [x]
 5 |   (try (inc x)

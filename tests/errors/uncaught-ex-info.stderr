@@ -1,8 +1,8 @@
 error: user not found
- --> errors/uncaught-ex-info.clr:4:3
+ --> errors/uncaught-ex-info.clrs:4:3
   |
 4 |   (throw (ex-info "user not found" {:id id})))
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = data: {:id 42}
-  = in user/load-user ← user/handler (errors/uncaught-ex-info.clr:5:18) ← top level of user (errors/uncaught-ex-info.clr:6:10)
+  = in user/load-user ← user/handler (errors/uncaught-ex-info.clrs:5:18) ← top level of user (errors/uncaught-ex-info.clrs:6:10)
