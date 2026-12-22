@@ -338,6 +338,42 @@ pub(crate) const HEADER_HAS_TRACE: u8 = 4;
 /// made.
 pub(crate) const HEADER_LITERAL: u8 = 8;
 
+/// A long narrowed to Java's int, short or byte, as `(int x)` and
+/// `Integer/parseInt` give one: which of them, in these two bits (see
+/// `Narrow`). Only `class`, `type` and `instance?` read it; everywhere else
+/// it is the long it holds, as Clojure's Integer equals, hashes and
+/// computes as its long (arithmetic gives a Long).
+const HEADER_NARROW: u8 = 16 | 32;
+
+/// Which of Java's narrower integer boxes a long is (`HEADER_NARROW`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Narrow {
+    Int = 16,
+    Short = 32,
+    Byte = 48,
+}
+
+impl Narrow {
+    /// The class of a long narrowed so.
+    pub fn class(self) -> &'static str {
+        match self {
+            Narrow::Int => "Integer",
+            Narrow::Short => "Short",
+            Narrow::Byte => "Byte",
+        }
+    }
+
+    /// The box an integer of `bits` bits is, as Java's (64 is a long).
+    pub fn of_bits(bits: i64) -> Option<Narrow> {
+        match bits {
+            32 => Some(Narrow::Int),
+            16 => Some(Narrow::Short),
+            8 => Some(Narrow::Byte),
+            _ => None,
+        }
+    }
+}
+
 /// Make `val`, which lives as long as the program, permanent: flagged so,
 /// and uncounted, as the shared small numbers are, except in the
 /// memory-checking build, where what keeps it alive holds a counted
@@ -397,10 +433,21 @@ impl Header {
         }
     }
 
-    /// Whether no flag is set: no metadata, trace or other side entry.
+    /// Whether nothing but a narrowed long's box (`HEADER_NARROW`) is set:
+    /// a number with nothing else to drop.
     #[inline]
-    fn has_no_flags(&self) -> bool {
-        self.flags.load(Ordering::Acquire) == 0
+    fn has_only_number_flags(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & !HEADER_NARROW == 0
+    }
+
+    /// Which narrower box a long is, if any (`HEADER_NARROW`).
+    pub fn narrow(&self) -> Option<Narrow> {
+        match self.flags.load(Ordering::Acquire) & HEADER_NARROW {
+            16 => Some(Narrow::Int),
+            32 => Some(Narrow::Short),
+            48 => Some(Narrow::Byte),
+            _ => None,
+        }
     }
 
     /// Whether the flag `flag` (`HEADER_HAS_TRACE`, ...) is set.
@@ -486,6 +533,18 @@ pub struct Value {
 
 impl Value {
     /// Create a Long (i64) value
+    /// `n` as Java's int, short or byte box (`(int x)`): a long of its
+    /// own, which `class` names `narrow`'s class.
+    pub fn narrowed(n: i64, narrow: Narrow) -> *mut Self {
+        let val = Value::boxed(Value {
+            header: Header::new(ValueTag::Long),
+            data: ValueData { long: n },
+        });
+        crate::rc_debug::on_alloc(val, ValueTag::Long);
+        unsafe { (*val).header.set_flag(narrow as u8) };
+        val
+    }
+
     pub fn long(n: i64) -> *mut Self {
         if let Some(shared) = shared::long(n) {
             return shared;
@@ -843,7 +902,7 @@ pub extern "C" fn clorus_release(val: *mut Value) {
         // metadata or trace to drop, its box goes straight back, without
         // the queue that frees chains of values without recursing.
         if matches!((*val).header.tag(), ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Char)
-            && (*val).header.has_no_flags()
+            && (*val).header.has_only_number_flags()
         {
             crate::rc_debug::on_deallocate(val);
             free_box(val);

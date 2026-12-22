@@ -128,7 +128,10 @@ pub extern "C" fn clorus_parse_integer(s: *mut Value, radix: *mut Value, bits: *
         let parsed = valid.then(|| i128::from_str_radix(text, radix as u32).ok()).flatten();
         let (min, max) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
         match parsed {
-            Some(n) if n >= min && n <= max => Value::long(n as i64),
+            Some(n) if n >= min && n <= max => match crate::value::Narrow::of_bits(bits) {
+                Some(narrow) => Value::narrowed(n as i64, narrow),
+                None => Value::long(n as i64),
+            },
             _ => error::raise_class(
                 "NumberFormatException",
                 &format!("can't read {text:?} as an integer{}", if radix == 10 { String::new() } else { format!(" in base {radix}") }),

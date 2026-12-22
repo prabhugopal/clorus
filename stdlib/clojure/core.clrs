@@ -1106,12 +1106,26 @@
 (defn neg? [x]
   (< x 0))
 
+(defn int?
+  "Whether x is a fixed-precision integer: a long, or one narrowed to an
+  int, short or byte, as Clojure's."
+  [x]
+  (or (__clorus_instance_of "Long" x)
+      (__clorus_instance_of "Integer" x)
+      (__clorus_instance_of "Short" x)
+      (__clorus_instance_of "Byte" x)))
+
+(defn integer?
+  "Whether x is an integer: a fixed-precision one or a BigInt."
+  [x]
+  (or (int? x) (__clorus_instance_of "BigInt" x)))
+
 ;; even? and odd? - As Clojure: only of an integer.
 (defn even?
   "Whether n is even; throws when n is not an integer. As Clojure's: its
   lowest bit, which a BigInt's low 64 bits carry too."
   [n]
-  (if (or (__clorus_instance_of "Long" n) (__clorus_instance_of "BigInt" n))
+  (if (integer? n)
     (zero? (__clorus_bit_and (__clorus_unchecked_long n) 1))
     (throw (__clorus_error :illegal-argument (str "Argument must be an integer: " n)))))
 
@@ -3603,16 +3617,6 @@
   (if (number? x)
     x
     (throw (cast-error x "java.lang.Number"))))
-
-(defn int?
-  "Whether x is a fixed-precision integer."
-  [x]
-  (__clorus_instance_of "Long" x))
-
-(defn integer?
-  "Whether x is an integer: a long or a BigInt."
-  [x]
-  (or (__clorus_instance_of "Long" x) (__clorus_instance_of "BigInt" x)))
 
 (defn ratio?
   "Whether x is a ratio."

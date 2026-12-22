@@ -101,7 +101,7 @@ pub(crate) unsafe fn class_head(val: *mut Value) -> Head {
     }
     let class = match (*val).tag() {
         ValueTag::Nil => return Head::Fixed(&["nil"]),
-        ValueTag::Long => "Long",
+        ValueTag::Long => (*val).header().narrow().map_or("Long", crate::value::Narrow::class),
         ValueTag::BigInt => "BigInt",
         ValueTag::Ratio => "Ratio",
         ValueTag::Decimal => "BigDecimal",
@@ -823,11 +823,9 @@ pub extern "C" fn clorus_instance_of(type_name_value: *mut Value, val: *mut Valu
         if val.is_null() || (*val).tag() == ValueTag::Nil {
             return Value::boolean(false);
         }
-        let is = |val: *mut Value| type_chain(val).contains(&type_name) || is_narrow_integer(type_name, val);
-        // A narrower integer box depends on the long's value, not its type.
-        let by_value = (*val).tag() == ValueTag::Long && is_narrow_integer_class(type_name);
+        let is = |val: *mut Value| type_chain(val).contains(&type_name);
         match crate::dispatch_cache::permanent_text(type_name_value) {
-            Some(name) if !by_value => {
+            Some(name) => {
                 let ty = crate::dispatch_cache::type_id(val);
                 let found = crate::dispatch_cache::answer(crate::dispatch_cache::Question::InstanceOf, name, ty, || is(val) as usize);
                 Value::boolean(found != 0)
@@ -835,24 +833,6 @@ pub extern "C" fn clorus_instance_of(type_name_value: *mut Value, val: *mut Valu
             _ => Value::boolean(is(val)),
         }
     }
-}
-
-/// Whether `val` is an instance of Java's narrower integer box `class`
-/// (Integer, Short, Byte): Clorus has one integer type, so an int, short
-/// or byte is a long, and a long is one of them when it is in its range,
-/// as each of those boxes holds exactly the numbers in its range.
-fn is_narrow_integer_class(class: &str) -> bool {
-    matches!(class.strip_prefix("java.lang.").unwrap_or(class), "Integer" | "Short" | "Byte")
-}
-
-unsafe fn is_narrow_integer(class: &str, val: *mut Value) -> bool {
-    let range = match class.strip_prefix("java.lang.").unwrap_or(class) {
-        "Integer" => i32::MIN as i64..=i32::MAX as i64,
-        "Short" => i16::MIN as i64..=i16::MAX as i64,
-        "Byte" => i8::MIN as i64..=i8::MAX as i64,
-        _ => return false,
-    };
-    (*val).tag() == ValueTag::Long && range.contains(&(*val).as_long())
 }
 
 /// A new type, as an empty instance of it: `kind` is `:record`, `:type` or

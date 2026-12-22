@@ -867,6 +867,11 @@ fn boxed_long(n: Result<i64, *mut Value>) -> *mut Value {
     n.map_or_else(|e| e, Value::long)
 }
 
+/// `n` as Java's `narrow` box, as `(int x)` gives one.
+fn boxed_narrow(n: Result<i64, *mut Value>, narrow: crate::value::Narrow) -> *mut Value {
+    n.map_or_else(|e| e, |n| Value::narrowed(n, narrow))
+}
+
 /// `(long x)`. Borrows `x`.
 #[no_mangle]
 pub extern "C" fn clorus_to_long(x: *mut Value) -> *mut Value {
@@ -876,19 +881,19 @@ pub extern "C" fn clorus_to_long(x: *mut Value) -> *mut Value {
 /// `(int x)`: a long within int's range. Borrows `x`.
 #[no_mangle]
 pub extern "C" fn clorus_to_int(x: *mut Value) -> *mut Value {
-    boxed_long(unsafe { integral(x, "int", i32::MIN as i64, i32::MAX as i64) })
+    boxed_narrow(unsafe { integral(x, "int", i32::MIN as i64, i32::MAX as i64) }, crate::value::Narrow::Int)
 }
 
 /// `(short x)`. Borrows `x`.
 #[no_mangle]
 pub extern "C" fn clorus_to_short(x: *mut Value) -> *mut Value {
-    boxed_long(unsafe { integral(x, "short", i16::MIN as i64, i16::MAX as i64) })
+    boxed_narrow(unsafe { integral(x, "short", i16::MIN as i64, i16::MAX as i64) }, crate::value::Narrow::Short)
 }
 
 /// `(byte x)`. Borrows `x`.
 #[no_mangle]
 pub extern "C" fn clorus_to_byte(x: *mut Value) -> *mut Value {
-    boxed_long(unsafe { integral(x, "byte", i8::MIN as i64, i8::MAX as i64) })
+    boxed_narrow(unsafe { integral(x, "byte", i8::MIN as i64, i8::MAX as i64) }, crate::value::Narrow::Byte)
 }
 
 /// `(char x)`: a character, or the character with code `x` (a UTF-16 unit,
@@ -969,8 +974,13 @@ pub extern "C" fn clorus_unchecked_narrow(x: *mut Value, bits: *mut Value) -> *m
         }
         let n = (*long).as_long();
         crate::value::clorus_release(long);
-        let shift = 64 - (*bits).as_long().clamp(1, 64) as u32;
-        Value::long(n.wrapping_shl(shift).wrapping_shr(shift))
+        let bits = (*bits).as_long().clamp(1, 64);
+        let shift = 64 - bits as u32;
+        let n = n.wrapping_shl(shift).wrapping_shr(shift);
+        match crate::value::Narrow::of_bits(bits) {
+            Some(narrow) => Value::narrowed(n, narrow),
+            None => Value::long(n),
+        }
     }
 }
 

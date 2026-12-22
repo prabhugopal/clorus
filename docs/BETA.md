@@ -65,9 +65,11 @@ measurement named beside it.
       runs at Rust's speed. No benchmark set yet.)*
 - [ ] Collections within 2× of Clojure's. *(Not yet. Done: a native
       `range`, `reduce` through `IReduceInit`, transients that edit in
-      place, Clojure's transient builders. Still 5–16× slower: boxed
-      numbers, reference counts on path copies, var reads;
-      `PERFORMANCE_PLAN.md`, "Where it stands".)*
+      place, Clojure's transient builders, and `conj`/`assoc` editing in
+      place at a local's last read: those loops are 2–3× Clojure's.
+      `reduce`, `map` and `filter` are still 2–16× slower and transients
+      about 6×, from boxed numbers and var reads; `PERFORMANCE_PLAN.md`,
+      "Where it stands".)*
 - [ ] Benchmarks run in CI and fail on regressions.
 
 ### 5. Rust is first-class
