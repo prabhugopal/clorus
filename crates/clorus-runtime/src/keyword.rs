@@ -42,6 +42,23 @@ pub fn intern_keyword(name: &str) -> *mut Value {
     }
 }
 
+/// A keyword literal's keyword, kept in `slot`, which compiled code has one
+/// of for each literal it holds: the first evaluation interns `name`, every
+/// later one reads the slot. Keywords live for the whole program, so the
+/// slot needs no reference of its own.
+#[no_mangle]
+pub extern "C" fn clorus_keyword_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, name_ptr: *const c_char) -> *mut Value {
+    use std::sync::atomic::Ordering;
+    let slot = unsafe { &*slot };
+    let keyword = slot.load(Ordering::Acquire);
+    if !keyword.is_null() {
+        return keyword;
+    }
+    let keyword = clorus_keyword(name_ptr);
+    slot.store(keyword, Ordering::Release);
+    keyword
+}
+
 /// FFI function to create a keyword from a C string
 #[no_mangle]
 pub extern "C" fn clorus_keyword(name_ptr: *const c_char) -> *mut Value {

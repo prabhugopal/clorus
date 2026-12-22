@@ -58,13 +58,18 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
-    /// The symbol `name`, interned. Owned.
+    /// The symbol `name`, interned: a constant, kept in a slot of this
+    /// module's own (see `clorus_symbol_literal`). Owned.
     pub(super) fn quoted_symbol(&mut self, name: &str) -> Result<PointerValue<'ctx>, String> {
+        let ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
+        let slot = self.module.add_global(ptr_type, None, "symlit");
+        slot.set_linkage(inkwell::module::Linkage::Internal);
+        slot.set_initializer(&ptr_type.const_null());
         let text = self.builder.build_global_string_ptr(name, "quoted_symbol").unwrap();
-        let symbol_fn = self.module.get_function("clorus_symbol").ok_or("clorus_symbol not declared")?;
+        let symbol_fn = self.module.get_function("clorus_symbol_literal").ok_or("clorus_symbol_literal not declared")?;
         Ok(self
             .builder
-            .build_call(symbol_fn, &[text.as_pointer_value().into()], "quoted_symbol_val")
+            .build_call(symbol_fn, &[slot.as_pointer_value().into(), text.as_pointer_value().into()], "quoted_symbol_val")
             .unwrap()
             .try_as_basic_value()
             .left()

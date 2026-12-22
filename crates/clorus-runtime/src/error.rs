@@ -207,6 +207,7 @@ fn exception_type(class: &'static Class) -> Arc<TypeInfo> {
             .map(|c| {
                 let fields = ["message", "data", "cause", "kind"].map(String::from).to_vec();
                 let info = TypeInfo {
+                    field_keys: Default::default(),
                     declared: Vec::new(),
                     name: c.name.to_string(),
                     kind: TypeKind::Exception,

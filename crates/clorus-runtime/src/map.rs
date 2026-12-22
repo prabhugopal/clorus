@@ -541,6 +541,16 @@ pub enum FieldType {
 }
 
 impl TypeInfo {
+    /// Where the field `key` (a keyword) is among the declared fields; None
+    /// when it is not one. Keywords are interned, so this compares
+    /// pointers.
+    pub(crate) fn field_index(&self, key: *mut Value) -> Option<usize> {
+        let keys = self.field_keys.get_or_init(|| {
+            self.fields.iter().map(|f| crate::keyword::intern_keyword(f) as usize).collect()
+        });
+        keys.iter().position(|&k| k == key as usize)
+    }
+
     /// `val` as the field `key` holds it: converted, owned, when `key` is a
     /// primitive field; None when it is stored as it is.
     pub(crate) unsafe fn convert_field(&self, key: *mut Value, val: *mut Value) -> Result<Option<*mut Value>, *mut Value> {
@@ -595,6 +605,9 @@ pub struct TypeInfo {
     /// The host classes and interfaces it was declared to extend or
     /// implement (`(deftype T [] Sequential)`, `(proxy [Writer] [])`).
     pub declared: Vec<&'static str>,
+    /// Its fields' keywords, interned when first asked for (see
+    /// `field_index`).
+    pub(crate) field_keys: std::sync::OnceLock<Vec<usize>>,
 }
 
 unsafe impl Send for TypeInfo {}
@@ -602,6 +615,9 @@ unsafe impl Sync for TypeInfo {}
 
 impl Drop for TypeInfo {
     fn drop(&mut self) {
+        // Answers remembered for this type must not be found by another
+        // made at the same address.
+        crate::dispatch_cache::invalidate();
         for owned in [self.methods, self.invoke] {
             if !owned.is_null() {
                 crate::value::clorus_release(owned);
@@ -713,7 +729,13 @@ impl ClorusHashMap {
 
     /// Where `key` is in an array map's entries.
     fn array_position(&self, key: *mut Value) -> Option<usize> {
-        self.array.iter().position(|(k, _)| crate::value::clorus_equals(*k, key))
+        self.array.iter().position(|(k, _)| *k == key || crate::value::clorus_equals(*k, key))
+    }
+
+    /// The value of `key` when it is the key of the array entry at `at`, as a
+    /// record's declared field is at its position; borrowed.
+    pub(crate) fn entry_at(&self, at: usize, key: *mut Value) -> Option<*mut Value> {
+        self.array.get(at).filter(|(k, _)| *k == key).map(|(_, v)| *v)
     }
 
     pub fn type_info(&self) -> Option<&Arc<TypeInfo>> {

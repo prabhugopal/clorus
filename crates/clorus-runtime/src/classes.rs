@@ -28,6 +28,8 @@ pub(crate) fn define(chain: &[&'static str], bases: Vec<&'static str>) {
     let Some((name, ancestors)) = chain.split_first() else { return };
     let mut defined = defined().write().unwrap_or_else(|e| e.into_inner());
     defined.insert(name.to_string(), Defined { bases, ancestors: ancestors.to_vec(), interface: false });
+    drop(defined);
+    crate::dispatch_cache::invalidate();
 }
 
 /// `(definterface Name ...)`: the interface `name` (a string, borrowed: its
@@ -41,6 +43,8 @@ pub extern "C" fn clorus_define_interface(name: *mut Value) -> *mut Value {
     let name = unsafe { (*name).as_string() };
     let mut defined = defined().write().unwrap_or_else(|e| e.into_inner());
     defined.insert(name.to_string(), Defined { bases: Vec::new(), ancestors: Vec::new(), interface: true });
+    drop(defined);
+    crate::dispatch_cache::invalidate();
     Value::symbol(name)
 }
 

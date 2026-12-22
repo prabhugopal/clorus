@@ -1,0 +1,70 @@
+;; Dispatch answers are remembered per type (see the runtime's
+;; dispatch_cache), so each check here asks a question once, changes what
+;; it depends on, and asks again: the second answer must be the new one, as
+;; Clojure's call sites see the change.
+(ns tests.language.test-dispatch-cache)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defprotocol Speak (speak [x]) (shout [x y]))
+(defrecord Dog [name])
+(defrecord Cat [name])
+
+(extend-protocol Speak
+  Dog (speak [d] (str "woof " (:name d))) (shout [d y] (str "WOOF " y))
+  Long (speak [n] (str "number " n)) (shout [n y] (+ n y)))
+
+(defn speak-all [xs] (mapv speak xs))
+
+(defmulti area :shape)
+(defmethod area :square [{:keys [s]}] (* s s))
+(defmethod area :default [_] :unknown)
+
+(defmulti combine (fn [a b & more] [(type a) (type b) (count more)]))
+(defmethod combine :default [a b & more] (apply + a b more))
+
+(defn -main [& _]
+  (let [d (->Dog "rex")]
+    (assert-eq "speak" (speak d) "woof rex")
+    (assert-eq "speak again" (speak d) "woof rex")
+    (assert-eq "shout" (shout d "hi") "WOOF hi")
+    (assert-eq "long" (speak 5) "number 5")
+    (assert-eq "long shout" (shout 5 6) 11)
+    (assert-eq "satisfies? dog" (satisfies? Speak d) true)
+    (assert-eq "satisfies? cat before" (satisfies? Speak (->Cat "tom")) false)
+    (assert-eq "cat before" (try (speak (->Cat "tom")) (catch IllegalArgumentException _ :none)) :none)
+    ;; Extending to a new type.
+    (extend-protocol Speak Cat (speak [c] (str "meow " (:name c))) (shout [c y] y))
+    (assert-eq "satisfies? cat after" (satisfies? Speak (->Cat "tom")) true)
+    (assert-eq "cat after" (speak (->Cat "tom")) "meow tom")
+    ;; Extending again replaces the implementation.
+    (extend-protocol Speak Dog (speak [d] (str "arf " (:name d))))
+    (assert-eq "dog re-extended" (speak d) "arf rex")
+    (assert-eq "mixed" (speak-all [d (->Cat "a") 7]) ["arf rex" "meow a" "number 7"]))
+  (assert-eq "instance? record" (instance? tests.language.test_dispatch_cache.Dog (->Dog "x")) true)
+  (assert-eq "instance? other record" (instance? tests.language.test_dispatch_cache.Cat (->Dog "x")) false)
+  (assert-eq "instance? Long" (instance? Long 5) true)
+  (assert-eq "instance? Integer too big" (instance? Integer 5000000000) false)
+  (assert-eq "instance? Number" (instance? Number 5) true)
+  (assert-eq "instance? String" (instance? String "a") true)
+  (assert-eq "instance? String of long" (instance? String 5) false)
+  (assert-eq "instance? nil" (instance? Object nil) false)
+  (assert-eq "keyword =" (= :a (keyword "a")) true)
+  (assert-eq "keyword not =" (= :a :b) false)
+  (assert-eq "namespaced keyword =" (= :x/a (keyword "x" "a")) true)
+  (assert-eq "keyword map lookup" (get {:a 1 :b 2} (keyword "b")) 2)
+  (assert-eq "quoted symbol =" (= 'abc (symbol "abc")) true)
+  (assert-eq "symbol meta" (meta (with-meta 'abc {:m 1})) {:m 1})
+  (assert-eq "symbol literal meta untouched" (meta 'abc) nil)
+  (assert-eq "multimethod" (area {:shape :square :s 3}) 9)
+  (assert-eq "multimethod default" (area {:shape :circle}) :unknown)
+  (defmethod area :circle [{:keys [r]}] (* 3 r r))
+  (assert-eq "multimethod added" (area {:shape :circle :r 2}) 12)
+  (remove-method area :circle)
+  (assert-eq "multimethod removed" (area {:shape :circle :r 2}) :unknown)
+  (assert-eq "multimethod 2 args" (combine 1 2) 3)
+  (assert-eq "multimethod 6 args" (combine 1 2 3 4 5 6) 21)
+  (assert-eq "multimethod apply" (apply combine [1 2 3]) 6)
+  (println "dispatch cache passed"))

@@ -4,7 +4,8 @@
 //! - `(defprotocol P (m [this x]))` defines `P` as a value and `m` as an
 //!   ordinary function that dispatches through the runtime:
 //!   `(def P {:__protocol__ "P"})`
-//!   `(defn m [a0 a1] (__clorus_protocol_invoke "P/m" [a0 a1]))`.
+//!   `(defn m [a0 a1] (__clorus_protocol_invoke2 "P/m" a0 a1))`, its
+//!   arguments passed as they are (in a vector past four).
 //! - Every implementation -- `extend-type`, `extend-protocol`, the inline
 //!   methods of `defrecord`/`deftype` -- is an ordinary `fn` registered for
 //!   a type: `(__clorus_protocol_extend "P/m" "Type" (fn [this x] ...))`.
@@ -305,11 +306,18 @@ pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod]) ->
                     params: params.iter().cloned().map(Pattern::Symbol).collect(),
                     rest_param: None,
                     // The key is a constant: the method is defined in the
-                    // protocol's namespace.
-                    body: Box::new(call(
-                        "__clorus_protocol_invoke",
-                        vec![key.clone(), Expr::Vector(params.into_iter().map(Expr::Symbol).collect())],
-                    )),
+                    // protocol's namespace. Up to four arguments are passed
+                    // as they are; more, in a vector.
+                    body: Box::new(match params.len() {
+                        n @ 1..=4 => call(
+                            &format!("__clorus_protocol_invoke{n}"),
+                            std::iter::once(key.clone()).chain(params.into_iter().map(Expr::Symbol)).collect(),
+                        ),
+                        _ => call(
+                            "__clorus_protocol_invoke",
+                            vec![key.clone(), Expr::Vector(params.into_iter().map(Expr::Symbol).collect())],
+                        ),
+                    }),
                     hints: Default::default(),
                 }
             })

@@ -557,6 +557,10 @@ impl<'ctx> CodeGen<'ctx> {
         // Protocols (see clorus_syntax::protocols)
         ("__clorus_protocol_extend", "clorus_protocol_extend", 3),
         ("__clorus_protocol_invoke", "clorus_protocol_invoke", 2),
+        ("__clorus_protocol_invoke1", "clorus_protocol_invoke1", 2),
+        ("__clorus_protocol_invoke2", "clorus_protocol_invoke2", 3),
+        ("__clorus_protocol_invoke3", "clorus_protocol_invoke3", 4),
+        ("__clorus_protocol_invoke4", "clorus_protocol_invoke4", 5),
         ("__clorus_protocol_satisfies", "clorus_protocol_satisfies", 2),
         ("__clorus_protocol_extends", "clorus_protocol_extends", 2),
         // Types: class, instance?
@@ -1633,29 +1637,16 @@ impl<'ctx> CodeGen<'ctx> {
         }
 
         if let Some(var_ptr) = func_var.map(|local| local.slot) {
-            // It's a variable - use dynamic dispatch via clorus_function_call
+            // The local's value, borrowed: the local outlives the call. A
+            // var held in a local is called through (`clorus_function_call`
+            // reads it), as Clojure calls a Var.
             let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
-            let raw_func_val = self
-                .builder
-                .build_load(i8_ptr_type, var_ptr, "load_func_var")
-                .unwrap()
-                .into_pointer_value();
-            let deref_fn = self
-                .module
-                .get_function("clorus_deref_var_value")
-                .ok_or("clorus_deref_var_value not declared")?;
             let func_val = self
                 .builder
-                .build_call(deref_fn, &[raw_func_val.into()], "deref_func_var")
-                .unwrap()
-                .try_as_basic_value()
-                .left()
+                .build_load(i8_ptr_type, var_ptr, "local_fn")
                 .unwrap()
                 .into_pointer_value();
-
-            // The deref retains the callee.
             let mark = self.temporaries.len();
-            self.hold_temporary(func_val);
             return self.compile_function_value_call(mark, func_val, args, "dynamic_call");
         }
         Err(format!("{func} is not a local"))
@@ -2198,27 +2189,9 @@ impl<'ctx> CodeGen<'ctx> {
                     .into_pointer_value())
             }
 
-            Expr::Keyword(k) => {
-                // Keywords use interning for fast equality
-                let c_str = self.builder.build_global_string_ptr(k, "keyword").unwrap();
-
-                // Call clorus_keyword(name) to get the interned keyword
-                let keyword_fn = self
-                    .module
-                    .get_function("clorus_keyword")
-                    .ok_or("clorus_keyword not declared")?;
-
-                let call_result = self
-                    .builder
-                    .build_call(keyword_fn, &[c_str.as_pointer_value().into()], "keyword")
-                    .unwrap();
-
-                Ok(call_result
-                    .try_as_basic_value()
-                    .left()
-                    .unwrap()
-                    .into_pointer_value())
-            }
+            // A keyword literal is a constant, interned once (see
+            // `keyword_literal`).
+            Expr::Keyword(k) => Ok(self.keyword_literal(k)),
 
             Expr::Nil => self.nil_value(),
 

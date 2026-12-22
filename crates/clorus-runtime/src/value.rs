@@ -333,6 +333,22 @@ pub(crate) const HEADER_MAP_ENTRY: u8 = 2;
 /// (see `trace`).
 pub(crate) const HEADER_HAS_TRACE: u8 = 4;
 
+/// The value lives as long as the program: a string literal's string (see
+/// `clorus_string_literal`) or an interned symbol. Set once, when it is
+/// made.
+pub(crate) const HEADER_LITERAL: u8 = 8;
+
+/// Make `val`, which lives as long as the program, permanent: flagged so,
+/// and uncounted, as the shared small numbers are, except in the
+/// memory-checking build, where what keeps it alive holds a counted
+/// reference so a release too many is still reported.
+pub(crate) unsafe fn make_permanent(val: *mut Value) {
+    (*val).header.set_flag(HEADER_LITERAL);
+    if !cfg!(feature = "debug-rc") {
+        (*val).header.refcount.store(shared::UNCOUNTED, Ordering::Relaxed);
+    }
+}
+
 impl Header {
     pub fn new(tag: ValueTag) -> Self {
         Header {
@@ -397,6 +413,11 @@ impl Header {
     #[inline]
     pub(crate) fn set_flag(&self, flag: u8) -> bool {
         self.flags.fetch_or(flag, Ordering::AcqRel) & flag == 0
+    }
+
+    #[inline]
+    pub(crate) fn is_literal(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & HEADER_LITERAL != 0
     }
 
     #[inline]
@@ -1068,9 +1089,7 @@ pub extern "C" fn clorus_string_literal(slot: *const std::sync::atomic::AtomicPt
         let mut interned = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
         literal = *interned.get_or_insert_with(HashMap::new).entry(text.to_string()).or_insert_with(|| {
             let val = Value::string(&text);
-            if !counted {
-                unsafe { (*val).header.refcount.store(shared::UNCOUNTED, Ordering::Relaxed) };
-            }
+            unsafe { make_permanent(val) };
             val as usize
         }) as *mut Value;
         slot.store(literal, Ordering::Release);
@@ -1963,19 +1982,10 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             // to itself only as the same value, above) and 0.0 equals -0.0.
             ValueTag::Double => (*left).as_double() == (*right).as_double(),
 
-            ValueTag::Keyword => {
-                // Keywords are interned, so we can use pointer equality
-                // But to be safe, also compare the strings
-                let left_ptr = (*left).as_ptr();
-                let right_ptr = (*right).as_ptr();
-                if left_ptr == right_ptr {
-                    return true; // Same interned keyword
-                }
-                // Fall back to string comparison
-                let left_str = (*left).as_keyword();
-                let right_str = (*right).as_keyword();
-                left_str == right_str
-            }
+            // Every keyword is interned (`intern_keyword` alone makes them),
+            // so two keyword values are equal only when they are the same
+            // one, compared above, as Clojure's keywords are.
+            ValueTag::Keyword => false,
 
             ValueTag::String => {
                 let left_str = (*left).as_string();

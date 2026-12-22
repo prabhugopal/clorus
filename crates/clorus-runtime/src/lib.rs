@@ -9,6 +9,7 @@ pub(crate) mod lock;
 pub mod range;
 pub mod chunk;
 pub mod native_seq;
+pub mod dispatch_cache;
 pub mod vector;
 pub mod map;
 pub mod set;

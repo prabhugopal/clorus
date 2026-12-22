@@ -82,6 +82,8 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_value_as_cstring", 1);
         self.declare_void_fn("clorus_free_cstring", 1);
         self.declare_value_fn("clorus_keyword", 1);
+        self.declare_value_fn("clorus_keyword_literal", 2);
+        self.declare_value_fn("clorus_symbol_literal", 2);
         self.declare_value_fn("clorus_number_literal", 1);
         self.declare_value_fn("clorus_symbol", 1);
         self.declare_value_fn("clorus_namespace", 1);
@@ -471,6 +473,24 @@ impl<'ctx> CodeGen<'ctx> {
             .try_as_basic_value()
             .left()
             .expect("clorus_string_literal returns a pointer")
+            .into_pointer_value()
+    }
+
+    /// The keyword literal `name`: interned on first evaluation and kept in
+    /// a slot of this module's own (see `clorus_keyword_literal`).
+    pub(super) fn keyword_literal(&self, name: &str) -> PointerValue<'ctx> {
+        let ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
+        let slot = self.module.add_global(ptr_type, None, "kwlit");
+        slot.set_linkage(inkwell::module::Linkage::Internal);
+        slot.set_initializer(&ptr_type.const_null());
+        let c_str = self.builder.build_global_string_ptr(name, "keyword").unwrap();
+        let literal_fn = self.module.get_function("clorus_keyword_literal").expect("clorus_keyword_literal declared");
+        self.builder
+            .build_call(literal_fn, &[slot.as_pointer_value().into(), c_str.as_pointer_value().into()], "keyword")
+            .expect("call clorus_keyword_literal")
+            .try_as_basic_value()
+            .left()
+            .expect("clorus_keyword_literal returns a pointer")
             .into_pointer_value()
     }
 

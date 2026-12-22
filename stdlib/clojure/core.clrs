@@ -962,7 +962,7 @@
 (defn instance?
   "Is x an instance of type c, or of a type that inherits from it?"
   [c x]
-  (__clorus_instance_of (name c) x))
+  (__clorus_instance_of c x))
 
 (defn record?
   "Is x a record?"
@@ -1108,10 +1108,13 @@
   (< x 0))
 
 ;; even? and odd? - As Clojure: only of an integer.
-(defn even? [x]
-  (if (or (__clorus_instance_of "Long" x) (__clorus_instance_of "BigInt" x))
-    (zero? (mod x 2))
-    (throw (__clorus_error :illegal-argument (str "Argument must be an integer: " x)))))
+(defn even?
+  "Whether n is even; throws when n is not an integer. As Clojure's: its
+  lowest bit, which a BigInt's low 64 bits carry too."
+  [n]
+  (if (or (__clorus_instance_of "Long" n) (__clorus_instance_of "BigInt" n))
+    (zero? (__clorus_bit_and (__clorus_unchecked_long n) 1))
+    (throw (__clorus_error :illegal-argument (str "Argument must be an integer: " n)))))
 
 (defn odd? [x]
   (not (even? x)))
@@ -2827,9 +2830,10 @@
   "The method for dispatch value dv: an exact match, else the most specific
   isa? match, else the default method; nil when there is none."
   [h state dv default]
-  (let [methods (get state :methods)]
-    (if (contains? methods dv)
-      (get methods dv)
+  (let [methods (get state :methods)
+        exact (get methods dv ::no-method)]
+    (if-not (identical? exact ::no-method)
+      exact
       (let [best (reduce
                   (fn [best k]
                     (if (isa? h dv k)
@@ -2847,13 +2851,26 @@
           (get methods (first best))
           (get methods default))))))
 
-(defn __clorus-multi-invoke [mf args]
-  (let [dv (apply (.-dispatch-fn mf) args)
-        f (__clorus-multi-find (__clorus-multi-hierarchy mf) (__clorus-multi-state mf) dv (.-default mf))]
+(defn __clorus-multi-method
+  "The method of mf for the dispatch value dv; throws when there is none."
+  [mf dv]
+  (let [f (__clorus-multi-find (__clorus-multi-hierarchy mf) (__clorus-multi-state mf) dv (.-default mf))]
     (if (nil? f)
       (throw (__clorus_error :illegal-argument (str "No method in multimethod '" (.-name mf)
                            "' for dispatch value: " (pr-str dv))))
-      (apply f args))))
+      f)))
+
+(defn __clorus-multi-invoke
+  "Calls mf on its arguments, as Clojure's MultiFn invoke: up to four
+  passed as they are, more through apply."
+  ([mf] ((__clorus-multi-method mf ((.-dispatch-fn mf)))))
+  ([mf a] ((__clorus-multi-method mf ((.-dispatch-fn mf) a)) a))
+  ([mf a b] ((__clorus-multi-method mf ((.-dispatch-fn mf) a b)) a b))
+  ([mf a b c] ((__clorus-multi-method mf ((.-dispatch-fn mf) a b c)) a b c))
+  ([mf a b c d] ((__clorus-multi-method mf ((.-dispatch-fn mf) a b c d)) a b c d))
+  ([mf a b c d & more]
+   (let [args (cons a (cons b (cons c (cons d more))))]
+     (apply (__clorus-multi-method mf (apply (.-dispatch-fn mf) args)) args))))
 
 (declare __clorus-multi-methods)
 
@@ -2861,7 +2878,7 @@
   (__clorus_new_instance
    (__clorus_define_type :type "clojure.lang.MultiFn" [:name :dispatch-fn :default :hierarchy :state]
                          (__clorus-multi-methods)
-                         (fn [mf & args] (__clorus-multi-invoke mf args))
+                         __clorus-multi-invoke
                          nil nil)
    {:name mm-name
     :dispatch-fn dispatch-fn
