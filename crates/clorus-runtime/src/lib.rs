@@ -5,6 +5,8 @@
 
 pub mod value;
 pub mod list;
+pub(crate) mod lock;
+pub mod range;
 pub mod vector;
 pub mod map;
 pub mod set;

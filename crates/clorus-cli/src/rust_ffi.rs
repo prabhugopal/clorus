@@ -558,12 +558,12 @@ impl RustFfiProcessor {
         if verbose {
             let skipped = unsupported_details.len();
             if skipped > 0 {
-                println!(
+                eprintln!(
                     "      Skipped {} unsupported function(s) (non-FFI-compatible signature)",
                     skipped
                 );
                 for detail in unsupported_details.iter().take(3) {
-                    println!("         - {}", detail);
+                    eprintln!("         - {}", detail);
                 }
             }
         }
@@ -586,7 +586,7 @@ impl RustFfiProcessor {
         }
 
         if verbose {
-            println!(
+            eprintln!(
                 "   Processing {} Rust dependencies...",
                 manifest.rust_dependencies.len()
             );
@@ -619,7 +619,7 @@ impl RustFfiProcessor {
                 .get(name)
                 .expect("dependency key collected from manifest should exist");
             if verbose {
-                println!("   → {}", name);
+                eprintln!("   → {}", name);
             }
 
             let source = if let Some(path) = dep.get_path() {
@@ -659,7 +659,7 @@ impl RustFfiProcessor {
                     .map_err(|e| Self::with_dependency_context(name, e))?;
 
                 if verbose {
-                    println!("      Using interface file: {}", interface_path);
+                    eprintln!("      Using interface file: {}", interface_path);
                 }
                 Self::create_wrapper_from_interface(name, &source, &interface_path, verbose)
                     .map_err(|e| Self::with_dependency_context(name, e))?
@@ -668,14 +668,14 @@ impl RustFfiProcessor {
                     // Phase 1: Auto-parse from source path
                     RustDepSource::Path(lib_path) => {
                         if verbose {
-                            println!("      Auto-parsing from source");
+                            eprintln!("      Auto-parsing from source");
                         }
                         Self::create_and_compile_wrapper(name, lib_path, verbose)
                             .map_err(|e| Self::with_dependency_context(name, e))?
                     }
                     RustDepSource::Version(version) => {
                         if verbose {
-                            println!("      Auto-discovering from registry source");
+                            eprintln!("      Auto-discovering from registry source");
                         }
                         Self::create_and_compile_wrapper_from_registry(name, version, verbose)
                             .map_err(|e| Self::with_dependency_context(name, e))?
@@ -705,7 +705,7 @@ impl RustFfiProcessor {
         let wrapper_dir = rust_ffi_dir.join(&wrapper_name);
 
         if verbose {
-            println!("      Creating wrapper crate: {}", wrapper_dir.display());
+            eprintln!("      Creating wrapper crate: {}", wrapper_dir.display());
         }
 
         // Create wrapper crate structure
@@ -753,7 +753,7 @@ impl RustFfiProcessor {
                 true,
             ));
         } else if verbose {
-            println!("      Found {} public functions", generator.functions.len());
+            eprintln!("      Found {} public functions", generator.functions.len());
         }
 
         // Generate Cargo.toml for wrapper crate
@@ -763,7 +763,7 @@ impl RustFfiProcessor {
         let error_slot_fn = Self::generate_wrapper_lib_rs(&wrapper_dir, name, &generator)?;
 
         if verbose {
-            println!("      Generated wrapper crate: {}", wrapper_dir.display());
+            eprintln!("      Generated wrapper crate: {}", wrapper_dir.display());
         }
 
         // Compile the wrapper crate and return with function info
@@ -773,7 +773,7 @@ impl RustFfiProcessor {
         processed.functions.extend(error_slot_fn);
 
         if verbose {
-            println!(
+            eprintln!(
                 "      Populated with {} function metadata entries",
                 processed.functions.len()
             );
@@ -795,7 +795,7 @@ impl RustFfiProcessor {
         let wrapper_dir = rust_ffi_dir.join(&wrapper_name);
 
         if verbose {
-            println!("      Creating wrapper crate: {}", wrapper_dir.display());
+            eprintln!("      Creating wrapper crate: {}", wrapper_dir.display());
         }
 
         fs::create_dir_all(wrapper_dir.join("src"))
@@ -834,7 +834,7 @@ impl RustFfiProcessor {
         }
 
         if verbose {
-            println!("      Discovered {} public function(s)", functions.len());
+            eprintln!("      Discovered {} public function(s)", functions.len());
         }
 
         let mut generator = FfiGenerator::new();
@@ -881,7 +881,7 @@ impl RustFfiProcessor {
         }
 
         if verbose {
-            println!(
+            eprintln!(
                 "      Registry source: {} (v{})",
                 src_path.display(),
                 version
@@ -1679,9 +1679,9 @@ crate-type = ["cdylib", "staticlib", "rlib"]
     ) -> Result<ProcessedLibrary, String> {
         if verbose {
             if offline {
-                println!("      Compiling wrapper crate (offline)...");
+                eprintln!("      Compiling wrapper crate (offline)...");
             } else {
-                println!("      Compiling wrapper crate (network-enabled)...");
+                eprintln!("      Compiling wrapper crate (network-enabled)...");
             }
         }
 
@@ -1735,9 +1735,9 @@ Use an explicit `.clri` interface with supported types or a local bridge crate."
         }
 
         if verbose {
-            println!("      Built wrapper: {}", static_lib_path.display());
+            eprintln!("      Built wrapper: {}", static_lib_path.display());
             if dynamic_lib_path.exists() {
-                println!("      Built wrapper: {}", dynamic_lib_path.display());
+                eprintln!("      Built wrapper: {}", dynamic_lib_path.display());
             }
         }
 
@@ -1779,7 +1779,7 @@ Use an explicit `.clri` interface with supported types or a local bridge crate."
         let interface = parse_interface_file(&interface_file_path)?;
 
         if verbose {
-            println!(
+            eprintln!(
                 "      Parsed interface: {} functions",
                 interface.functions.len()
             );
@@ -1881,7 +1881,7 @@ Use an explicit `.clri` interface with supported types or a local bridge crate."
         let wrapper_dir = rust_ffi_dir.join(&wrapper_name);
 
         if verbose {
-            println!("      Creating wrapper crate: {}", wrapper_dir.display());
+            eprintln!("      Creating wrapper crate: {}", wrapper_dir.display());
         }
 
         fs::create_dir_all(wrapper_dir.join("src"))
@@ -1894,7 +1894,7 @@ Use an explicit `.clri` interface with supported types or a local bridge crate."
         Self::generate_wrapper_lib_rs_from_interface(&wrapper_dir, name, &bindings)?;
 
         if verbose {
-            println!("      Generated wrapper from interface");
+            eprintln!("      Generated wrapper from interface");
         }
 
         // Compile and return

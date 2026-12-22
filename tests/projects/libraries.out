@@ -1,4 +1,4 @@
-   Testing shapes v0.2.0
+     Testing shapes v0.2.0
 
 Testing shapes.core-test
 
@@ -12,7 +12,7 @@ Ran 1 tests containing 2 assertions.
     Finished testing shapes in Ns
 error: tests failed: 1 failures, 0 errors
 exit 1
-   Testing app v0.1.0
+     Testing app v0.1.0
 
 Testing app.main-test
 
@@ -23,7 +23,6 @@ exit 0
    Compiling app v0.1.0
     Finished parsing in Ns
      Running `src/app/main.clrs`
-
 7 4X5 (a b)
 no newline
 exit 0
@@ -34,7 +33,6 @@ exit 0
    Compiling app v0.1.0
     Finished parsing in Ns
      Running `src/app/main.clrs`
-
 7 4X5 nil
 no newline
 exit 0

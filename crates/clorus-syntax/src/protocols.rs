@@ -41,7 +41,8 @@ pub const NS_CLASS_PREFIX: &str = "__clorus_ns_class_prefix";
 /// `isRealized`, get ILookup's `valAt`, count Counted's `count`, seq
 /// Seqable's `seq`, nth Indexed's `nth` and apply IFn's `applyTo`. Their
 /// methods are keyed by the interface's class name, not a protocol var.
-const HOST_INTERFACES: &[&str] = &["IDeref", "IPending", "ILookup", "Counted", "Seqable", "Indexed", "IFn"];
+const HOST_INTERFACES: &[&str] =
+    &["IDeref", "IPending", "ILookup", "Counted", "Seqable", "Indexed", "IFn", "IReduceInit", "IReduce"];
 
 /// The methods of each host interface, for `proxy`, whose methods are not
 /// grouped by interface: each goes to the interface that has it.
@@ -55,6 +56,7 @@ fn host_interface_has(interface: &str, method: &str) -> bool {
             | ("Seqable", "seq")
             | ("Indexed", "nth")
             | ("IFn", "invoke" | "applyTo")
+            | ("IReduceInit" | "IReduce", "reduce")
     )
 }
 

@@ -258,15 +258,13 @@ unsafe fn insert(
         }
         Child::Entry(k, v) => {
             if crate::value::clorus_equals(k, key) {
-                // new_node's slot idx is being replaced outright (not shared
-                // via the sibling-retain loop below), so it needs its own
-                // retained reference to the new value -- but NOT a release
-                // of the old (k, v): `node` (untouched) still owns that
-                // reference via its own slot idx and will release it itself
-                // whenever it is eventually freed.
-                crate::value::clorus_retain(key);
+                // The key already there stays, as in Clojure; only the
+                // value is replaced. new_node's slot is its own, so it
+                // takes its own references; `node`, untouched, keeps and
+                // will release its (k, v).
+                crate::value::clorus_retain(k);
                 crate::value::clorus_retain(val);
-                (*new_node).children[idx] = Child::Entry(key, val);
+                (*new_node).children[idx] = Child::Entry(k, val);
                 *is_new_key = false;
             } else {
                 // k, v are being duplicated from node's slot into a second,
@@ -291,13 +289,11 @@ unsafe fn insert(
             let mut new_entries = Vec::with_capacity(bucket_ref.entries.len() + 1);
             for &(k, v) in bucket_ref.entries.iter() {
                 if crate::value::clorus_equals(k, key) {
-                    // Same reasoning as the Entry case above: new_entries
-                    // gets its own retained reference to the new value; the
-                    // old (k, v) is not released here since `bucket` is
-                    // untouched and still owns it.
-                    crate::value::clorus_retain(key);
+                    // As in the Entry case: the key stays, the value is
+                    // replaced; `bucket`, untouched, keeps its (k, v).
+                    crate::value::clorus_retain(k);
                     crate::value::clorus_retain(val);
-                    new_entries.push((key, val));
+                    new_entries.push((k, val));
                     found = true;
                 } else {
                     crate::value::clorus_retain(k);
@@ -325,6 +321,91 @@ unsafe fn insert(
     }
 
     new_node
+}
+
+/// `node`, owned (null for an empty subtree), made safe to change: itself
+/// when no other map shares it, else a copy, sharing its children, with the
+/// reference to `node` given up.
+unsafe fn unshared_node(node: *mut MapNode) -> *mut MapNode {
+    if node.is_null() {
+        return MapNode::new();
+    }
+    if (*node).refcount.load(Ordering::Acquire) == 1 {
+        return node;
+    }
+    let copy = MapNode::clone_node(node);
+    for i in 0..BRANCHING {
+        retain_child((*copy).children[i]);
+    }
+    release_node(node);
+    copy
+}
+
+/// `key` -> `val` put into the subtree `node`, owned (null when empty),
+/// changing in place every node on the path that no other map shares and
+/// copying the ones that are: a transient's edit, as Clojure's, where only
+/// what the transient owns is written. Returns the subtree, owned;
+/// `is_new_key` says whether the count grew. An equal key already there
+/// stays, as in Clojure.
+unsafe fn insert_mut(
+    node: *mut MapNode,
+    level: u32,
+    hash: u64,
+    key: *mut Value,
+    val: *mut Value,
+    is_new_key: &mut bool,
+) -> *mut MapNode {
+    let node = unshared_node(node);
+    let idx = level_index(hash, level);
+    let slot = &mut (*node).children[idx];
+    match *slot {
+        Child::Empty => {
+            crate::value::clorus_retain(key);
+            crate::value::clorus_retain(val);
+            *slot = Child::Entry(key, val);
+            *is_new_key = true;
+        }
+        Child::Entry(k, v) => {
+            if crate::value::clorus_equals(k, key) {
+                crate::value::clorus_retain(val);
+                crate::value::clorus_release(v);
+                *slot = Child::Entry(k, val);
+                *is_new_key = false;
+            } else {
+                // The entry moves, with its references, into the branch.
+                *slot = build_branch_for_two(k, v, crate::hash::clorus_hash(k), key, val, hash, level + 1);
+                *is_new_key = true;
+            }
+        }
+        Child::Node(child) => {
+            *slot = Child::Node(insert_mut(child, level + 1, hash, key, val, is_new_key));
+        }
+        Child::Collision(bucket) => {
+            let bucket = if (*bucket).refcount.load(Ordering::Acquire) == 1 {
+                bucket
+            } else {
+                let copy = CollisionNode::new((*bucket).hash, retained((*bucket).entries.iter().copied()));
+                release_collision(bucket);
+                copy
+            };
+            let entries = &mut (*bucket).entries;
+            crate::value::clorus_retain(val);
+            match entries.iter_mut().find(|(k, _)| crate::value::clorus_equals(*k, key)) {
+                Some(entry) => {
+                    crate::value::clorus_release(entry.1);
+                    entry.1 = val;
+                    *is_new_key = false;
+                }
+                None => {
+                    crate::value::clorus_retain(key);
+                    entries.push((key, val));
+                    *is_new_key = true;
+                }
+            }
+            *slot = Child::Collision(bucket);
+        }
+    }
+    node
 }
 
 /// Persistently remove `key` from the subtree `node`. Returns `None` when
@@ -662,20 +743,61 @@ impl ClorusHashMap {
         Ok(Self::assoc_hashed(map_ref, key, val, type_info))
     }
 
+    /// `key` -> `val` put into `map` in place: a transient's `assoc!`.
+    /// `map` must be the caller's alone (see `owned_only`).
+    pub(crate) unsafe fn assoc_mut(map: *mut Self, key: *mut Value, val: *mut Value) {
+        let map = &mut *map;
+        if map.is_array_map() {
+            match map.array_position(key) {
+                Some(i) => {
+                    crate::value::clorus_retain(val);
+                    crate::value::clorus_release(map.array[i].1);
+                    map.array[i].1 = val;
+                    return;
+                }
+                None if map.array.len() < ARRAY_MAP_LIMIT => {
+                    crate::value::clorus_retain(key);
+                    crate::value::clorus_retain(val);
+                    map.array.push((key, val));
+                    map.count += 1;
+                    return;
+                }
+                // Past the limit: the entries move into a trie, with their
+                // references, and the new one is put there below.
+                None => {
+                    let mut root = null_mut();
+                    for (k, v) in std::mem::take(&mut map.array) {
+                        let mut is_new = false;
+                        root = insert_mut(root, 0, crate::hash::clorus_hash(k), k, v, &mut is_new);
+                        crate::value::clorus_release(k);
+                        crate::value::clorus_release(v);
+                    }
+                    map.root = root;
+                }
+            }
+        }
+        let mut is_new_key = false;
+        map.root = insert_mut(map.root, 0, crate::hash::clorus_hash(key), key, val, &mut is_new_key);
+        map.count += u64::from(is_new_key);
+    }
+
     unsafe fn assoc_hashed(map_ref: &Self, key: *mut Value, val: *mut Value, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
         if map_ref.is_array_map() {
             let at = map_ref.array_position(key);
             if at.is_some() || map_ref.array.len() < ARRAY_MAP_LIMIT {
                 let mut array = retained(map_ref.array.iter().copied());
-                let entry = retained(std::iter::once((key, val)))[0];
+                crate::value::clorus_retain(val);
                 match at {
-                    // The key keeps its place; its old value is released.
+                    // The key keeps its place, and stays the key, as in
+                    // Clojure; its old value is released.
                     Some(i) => {
-                        crate::value::clorus_release(array[i].0);
                         crate::value::clorus_release(array[i].1);
-                        array[i] = entry;
+                        array[i].1 = val;
                     }
-                    None => array.push(entry),
+                    None => {
+                        crate::value::clorus_retain(key);
+                        array.push((key, val));
+                    }
                 }
                 return Self::array_map(array, type_info);
             }
@@ -1190,6 +1312,21 @@ impl crate::interfaces::IObj for MapType {
 
 unsafe fn map_of<'a>(this: *mut Value) -> &'a ClorusHashMap {
     &*((*this).as_ptr() as *const ClorusHashMap)
+}
+
+/// The hash map or hash set `v` holds, when nothing else holds `v` or it:
+/// one a transient may change in place. Not a sorted map, nor a record's
+/// or type's fields, which transients do not edit in place.
+pub(crate) unsafe fn owned_only(v: *mut Value) -> Option<*mut ClorusHashMap> {
+    if v.is_null()
+        || !matches!((*v).tag(), crate::value::ValueTag::HashMap | crate::value::ValueTag::HashSet)
+        || !(*v).header().is_unique()
+    {
+        return None;
+    }
+    let map = (*v).as_ptr() as *mut ClorusHashMap;
+    let editable = (*map).refcount.load(Ordering::Acquire) == 1 && (*map).sorted.is_none() && (*map).type_info.is_none();
+    editable.then_some(map)
 }
 
 /// `map` (a map value) with `key` mapped to `val`, owned.

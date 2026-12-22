@@ -91,10 +91,12 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         // An entry of a map (its seq, find): a vector of two, as Clojure's.
         ValueTag::Vector if (*val).header().is_map_entry() => "MapEntry",
         ValueTag::Vector => "PersistentVector",
+        ValueTag::List if crate::interfaces::count(val) == Ok(0) => "PersistentList$EmptyList",
         ValueTag::List => "PersistentList",
         ValueTag::LazySeq => "LazySeq",
         ValueTag::SeqNode => "Cons",
         ValueTag::VectorSeq => "PersistentVector$ChunkedSeq",
+        ValueTag::Range => "LongRange",
         ValueTag::HashMap => {
             let map = &*((*val).as_ptr() as *const ClorusHashMap);
             if map.is_sorted() {
@@ -863,6 +865,7 @@ mod tests {
             let mut was = vec![
                 "PersistentVector", "IPersistentVector", "Sequential", "Associative", "Indexed", "Reversible",
                 "Counted", "ILookup", "IFn", "IPersistentCollection", "Seqable", "Collection", "List", "Object",
+                "IEditableCollection", "IReduce", "IReduceInit",
             ];
             was.sort();
             assert_eq!(chain, was);

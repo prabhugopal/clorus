@@ -363,7 +363,7 @@ impl Printer {
                     })
                 })
             }
-            ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
+            ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range => {
                 self.sequential(val, "(", ")")
             }
             // An exception, as `catch` binds it, prints as Clojure prints one,

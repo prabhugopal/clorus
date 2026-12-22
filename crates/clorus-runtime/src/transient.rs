@@ -5,13 +5,16 @@
 //!
 //! A transient holds the persistent collection it currently is and edits
 //! by replacing it with the persistent result of each operation, so it
-//! behaves as Clojure's does. Clojure's transients also edit their nodes
-//! in place, which makes them faster than persistent updates; these are as
-//! fast as those.
+//! behaves as Clojure's does. Once that collection is the transient's own
+//! (after its first edit, unless something reads it at that moment),
+//! `conj!` on a vector or set and `assoc!` on a map change it in place, as
+//! Clojure's transients do: only nodes no persistent collection shares are
+//! written; shared ones are copied first.
 
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::lock::SpinLock;
+use std::sync::Arc;
 
 /// What kind of collection a transient edits.
 #[derive(Clone, Copy, PartialEq)]
@@ -24,7 +27,7 @@ enum Kind {
 pub(crate) struct Transient {
     kind: Kind,
     /// The collection the transient currently is, owned.
-    coll: Mutex<*mut Value>,
+    coll: SpinLock<*mut Value>,
     /// False once `persistent!` has been called.
     live: AtomicBool,
 }
@@ -35,7 +38,7 @@ unsafe impl Sync for Transient {}
 
 impl Drop for Transient {
     fn drop(&mut self) {
-        let coll = *self.coll.get_mut().unwrap_or_else(|e| e.into_inner());
+        let coll = *self.coll.get_mut();
         if !coll.is_null() {
             clorus_release(coll);
         }
@@ -43,7 +46,6 @@ impl Drop for Transient {
 }
 
 impl Transient {
-    /// Java's class of the transient, as Clojure names it.
     /// The interfaces this transient implements, as Clojure's: every
     /// transient is counted and callable; a vector's has items by index, a
     /// map's values by key.
@@ -66,7 +68,7 @@ impl Transient {
             Kind::Vector => "clojure.lang.PersistentVector$TransientVector",
             Kind::Map => {
                 // An array map's transient is its own class, as Clojure's.
-                let coll = *self.coll.lock().unwrap_or_else(|e| e.into_inner());
+                let coll = *self.coll.lock();
                 if unsafe { (*((*coll).as_ptr() as *const crate::map::ClorusHashMap)).is_array_map() } {
                     "clojure.lang.PersistentArrayMap$TransientArrayMap"
                 } else {
@@ -93,7 +95,7 @@ pub(crate) unsafe fn transient_of<'a>(val: *mut Value) -> Option<&'a Transient> 
 /// transient made persistent may not be read.
 pub(crate) unsafe fn contents(val: *mut Value) -> crate::interfaces::Raises<*mut Value> {
     let t = transient_of(val).expect("a transient");
-    let coll = *t.coll.lock().unwrap_or_else(|e| e.into_inner());
+    let coll = *t.coll.lock();
     if !t.live.load(Ordering::Acquire) {
         return Err(used_after_persistent());
     }
@@ -132,7 +134,7 @@ pub extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
             clorus_retain(coll);
             coll
         };
-        let t = Transient { kind, coll: Mutex::new(coll), live: AtomicBool::new(true) };
+        let t = Transient { kind, coll: SpinLock::new(coll), live: AtomicBool::new(true) };
         Value::from_ptr(ValueTag::Transient, Arc::into_raw(Arc::new(t)) as *mut u8)
     }
 }
@@ -144,7 +146,7 @@ pub extern "C" fn clorus_persistent(t: *mut Value) -> *mut Value {
         let Some(transient) = transient_of(t) else {
             return crate::protocols::cast_error(t, "clojure.lang.ITransientCollection");
         };
-        let coll = transient.coll.lock().unwrap_or_else(|e| e.into_inner());
+        let coll = transient.coll.lock();
         if !transient.live.swap(false, Ordering::AcqRel) {
             return used_after_persistent();
         }
@@ -153,24 +155,32 @@ pub extern "C" fn clorus_persistent(t: *mut Value) -> *mut Value {
     }
 }
 
-/// `t` edited by `edit`, a persistent operation on its collection that
-/// returns the new collection, owned, or an exception; `t` is returned,
-/// retained. Only transients of `kinds` take it: others raise a cast
-/// error to `interface`.
-unsafe fn edit(t: *mut Value, kinds: &[Kind], interface: &str, edit: impl FnOnce(*mut Value) -> *mut Value) -> *mut Value {
+/// What an edit made of a transient's collection.
+enum Edited {
+    /// It changed the collection in place.
+    InPlace,
+    /// A new collection, owned, or an exception.
+    New(*mut Value),
+}
+
+/// `t` edited by `edit`, an operation on its collection (borrowed); `t`
+/// is returned, retained. Only transients of `kinds` take it: others raise
+/// a cast error to `interface`.
+unsafe fn edit(t: *mut Value, kinds: &[Kind], interface: &str, edit: impl FnOnce(*mut Value) -> Edited) -> *mut Value {
     let Some(transient) = transient_of(t).filter(|tr| kinds.contains(&tr.kind)) else {
         return crate::protocols::cast_error(t, interface);
     };
-    let mut coll = transient.coll.lock().unwrap_or_else(|e| e.into_inner());
+    let mut coll = transient.coll.lock();
     if !transient.live.load(Ordering::Acquire) {
         return used_after_persistent();
     }
-    let edited = edit(*coll);
-    if crate::value::clorus_is_exception(edited) {
-        return edited;
+    if let Edited::New(edited) = edit(*coll) {
+        if crate::value::clorus_is_exception(edited) {
+            return edited;
+        }
+        clorus_release(*coll);
+        *coll = edited;
     }
-    clorus_release(*coll);
-    *coll = edited;
     clorus_retain(t);
     t
 }
@@ -180,7 +190,44 @@ const ANY: &[Kind] = &[Kind::Vector, Kind::Map, Kind::Set];
 /// `(conj! t x)`. Borrows its arguments.
 #[no_mangle]
 pub extern "C" fn clorus_transient_conj(t: *mut Value, x: *mut Value) -> *mut Value {
-    unsafe { edit(t, ANY, "clojure.lang.ITransientCollection", |coll| crate::collections::clorus_conj(coll, x)) }
+    unsafe {
+        edit(t, ANY, "clojure.lang.ITransientCollection", |coll| {
+            // After its first edit a transient's vector is its own: add to
+            // it in place, as Clojure's transients do.
+            if let Some(vector) = crate::vector::owned_only(coll) {
+                crate::vector::PersistentVector::conj_mut(vector, x);
+                return Edited::InPlace;
+            }
+            // A [key value] pair or map entry is assoc'ed; anything else
+            // (a map of entries, a wrong-sized vector) takes the persistent
+            // path, with its errors.
+            if (*coll).tag() == ValueTag::HashMap
+                && !x.is_null()
+                && (*x).tag() == ValueTag::Vector
+                && crate::vector::clorus_vector_count(x) == 2
+            {
+                if let Some(map) = crate::map::owned_only(coll) {
+                    let k = crate::vector::clorus_vector_nth(x, 0);
+                    let v = crate::vector::clorus_vector_nth(x, 1);
+                    crate::map::ClorusHashMap::assoc_mut(map, k, v);
+                    clorus_release(k);
+                    clorus_release(v);
+                    return Edited::InPlace;
+                }
+            }
+            // A set's element maps to itself; a set already holding an
+            // equal element keeps it, as Clojure's.
+            if (*coll).tag() == ValueTag::HashSet {
+                if let Some(set) = crate::map::owned_only(coll) {
+                    if !matches!((*set).lookup(x), Ok(Some(_))) {
+                        crate::map::ClorusHashMap::assoc_mut(set, x, x);
+                    }
+                    return Edited::InPlace;
+                }
+            }
+            Edited::New(crate::collections::clorus_conj(coll, x))
+        })
+    }
 }
 
 /// `(assoc! t k v)`. Borrows its arguments.
@@ -188,7 +235,13 @@ pub extern "C" fn clorus_transient_conj(t: *mut Value, x: *mut Value) -> *mut Va
 pub extern "C" fn clorus_transient_assoc(t: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
     unsafe {
         edit(t, &[Kind::Vector, Kind::Map], "clojure.lang.ITransientAssociative", |coll| {
-            crate::collections::clorus_assoc(coll, k, v)
+            if (*coll).tag() == ValueTag::HashMap {
+                if let Some(map) = crate::map::owned_only(coll) {
+                    crate::map::ClorusHashMap::assoc_mut(map, k, if v.is_null() { Value::nil() } else { v });
+                    return Edited::InPlace;
+                }
+            }
+            Edited::New(crate::collections::clorus_assoc(coll, k, v))
         })
     }
 }
@@ -196,19 +249,19 @@ pub extern "C" fn clorus_transient_assoc(t: *mut Value, k: *mut Value, v: *mut V
 /// `(dissoc! t k)`. Borrows its arguments.
 #[no_mangle]
 pub extern "C" fn clorus_transient_dissoc(t: *mut Value, k: *mut Value) -> *mut Value {
-    unsafe { edit(t, &[Kind::Map], "clojure.lang.ITransientMap", |coll| crate::collections::map_ops::clorus_map_dissoc(coll, k)) }
+    unsafe { edit(t, &[Kind::Map], "clojure.lang.ITransientMap", |coll| Edited::New(crate::collections::map_ops::clorus_map_dissoc(coll, k))) }
 }
 
 /// `(disj! t x)`. Borrows its arguments.
 #[no_mangle]
 pub extern "C" fn clorus_transient_disj(t: *mut Value, x: *mut Value) -> *mut Value {
-    unsafe { edit(t, &[Kind::Set], "clojure.lang.ITransientSet", |coll| crate::set::clorus_set_disj(coll, x)) }
+    unsafe { edit(t, &[Kind::Set], "clojure.lang.ITransientSet", |coll| Edited::New(crate::set::clorus_set_disj(coll, x))) }
 }
 
 /// `(pop! t)`. Borrows `t`.
 #[no_mangle]
 pub extern "C" fn clorus_transient_pop(t: *mut Value) -> *mut Value {
-    unsafe { edit(t, &[Kind::Vector], "clojure.lang.ITransientVector", |coll| crate::vector::clorus_vector_pop(coll)) }
+    unsafe { edit(t, &[Kind::Vector], "clojure.lang.ITransientVector", |coll| Edited::New(crate::vector::clorus_vector_pop(coll))) }
 }
 
 // ---------------------------------------------------------------------------

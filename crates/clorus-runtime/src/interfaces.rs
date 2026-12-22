@@ -90,6 +90,15 @@ pub(crate) trait IObj {
     unsafe fn share(&self, this: *mut Value) -> Raises<*mut Value>;
 }
 
+/// Reduces itself without making a seq, as Clojure's `IReduceInit`:
+/// `(reduce f init this)`. `f` and `init` are borrowed; the result is
+/// owned. It stops at the first accumulator `reduced` says is a reduced
+/// value, and returns that value as it is, for `reduce` to unwrap.
+pub(crate) trait IReduceInit {
+    unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool)
+        -> Raises<*mut Value>;
+}
+
 pub(crate) trait ValueType: Sync {
     fn seqable(&self) -> Option<&dyn Seqable> {
         None
@@ -118,6 +127,9 @@ pub(crate) trait ValueType: Sync {
     fn iobj(&self) -> Option<&dyn IObj> {
         None
     }
+    fn reducible(&self) -> Option<&dyn IReduceInit> {
+        None
+    }
     /// Clojure's `Sequential` marker: its items have an order that `nth`
     /// can walk and `=` compares.
     fn sequential(&self) -> bool {
@@ -139,6 +151,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::List => &crate::list::LIST,
         ValueTag::Vector => &crate::vector::VECTOR,
         ValueTag::VectorSeq => &crate::vector_seq::VECTOR_SEQ,
+        ValueTag::Range => &crate::range::RANGE,
         // A deftype or reify object is a map inside, but not a collection:
         // its type implements the interfaces it has methods for.
         ValueTag::HashMap if crate::map::is_object(val) => crate::protocols::type_info(val).expect("an object's type"),
@@ -540,6 +553,78 @@ pub(crate) unsafe fn index_of(key: *mut Value) -> Option<i64> {
 }
 
 /// `val` retained, for returning it.
+/// `(reduce f init coll)`, borrowing its arguments: by `coll`'s own
+/// reduce when its type has one (a vector, a range, a type implementing
+/// `IReduceInit`), else over its seq, where a reducible remainder (a
+/// vector's seq) reduces itself. `reduced` says whether an accumulator is
+/// a reduced value, at which the fold stops and which it returns as it
+/// is. The result is owned.
+pub(crate) unsafe fn reduce(f: *mut Value, init: *mut Value, coll: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
+    if let Some(r) = type_of(coll).reducible() {
+        return r.reduce(coll, f, init, reduced);
+    }
+    let own = |interface| crate::protocols::own_implementation(coll, interface);
+    if let Some(method) = own("clojure.lang.IReduceInit/reduce").or_else(|| own("clojure.lang.IReduce/reduce")) {
+        return crate::function::call(method, &[coll, f, init]);
+    }
+    let mut acc = retained(init);
+    let mut s = match seq(coll) {
+        Ok(s) => s,
+        Err(e) => {
+            clorus_release(acc);
+            return Err(e);
+        }
+    };
+    while !is_nil(s) {
+        if let Some(r) = type_of(s).reducible() {
+            let out = r.reduce(s, f, acc, reduced);
+            clorus_release(s);
+            clorus_release(acc);
+            return out;
+        }
+        let next = seq_first(s).and_then(|item| {
+            let next = crate::function::call(f, &[acc, item]);
+            clorus_release(item);
+            next
+        });
+        clorus_release(acc);
+        acc = match next {
+            Ok(acc) => acc,
+            Err(e) => {
+                clorus_release(s);
+                return Err(e);
+            }
+        };
+        if reduced(acc) {
+            clorus_release(s);
+            return Ok(acc);
+        }
+        s = match step(s) {
+            Ok(s) => s,
+            Err(e) => {
+                clorus_release(acc);
+                return Err(e);
+            }
+        };
+    }
+    Ok(acc)
+}
+
+/// `(__clorus_reduce f init coll reduced-type)`: `reduce` (see above),
+/// where a reduced value is an instance of the type whose empty instance
+/// is `reduced_type` (core's `Reduced`). Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_reduce(f: *mut Value, init: *mut Value, coll: *mut Value, reduced_type: *mut Value) -> *mut Value {
+    unsafe {
+        let reduced_info = crate::protocols::type_info(reduced_type);
+        let reduced = |acc: *mut Value| match (crate::protocols::type_info(acc), reduced_info) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            _ => false,
+        };
+        reduce(f, init, coll, &reduced).unwrap_or_else(|e| e)
+    }
+}
+
 pub(crate) unsafe fn retained(val: *mut Value) -> *mut Value {
     clorus_retain(val);
     val

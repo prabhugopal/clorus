@@ -76,7 +76,7 @@ pub struct Var {
     pub name: String,
 
     /// Root value (default binding)
-    pub root: Arc<Mutex<*mut Value>>,
+    pub(crate) root: crate::lock::SpinLock<*mut Value>,
 
     /// Metadata map (e.g., {:dynamic true, :doc "..."})
     pub metadata: Arc<Mutex<HashMap<String, *mut Value>>>,
@@ -137,7 +137,7 @@ impl Var {
         }
         Var {
             name,
-            root: Arc::new(Mutex::new(root)),
+            root: crate::lock::SpinLock::new(root),
             metadata: Arc::new(Mutex::new(HashMap::new())),
             bindings: AtomicUsize::new(0),
             altering: Mutex::new(()),
@@ -151,15 +151,15 @@ impl Var {
 
     /// Set the root value (alter-var-root)
     pub fn set_root(&self, new_value: *mut Value) {
-        let mut root = self.root.lock().unwrap();
         if !new_value.is_null() {
             crate::value::clorus_retain(new_value);
         }
-        if !(*root).is_null() {
-            crate::value::clorus_release(*root);
+        // Swap under the lock; free the old root after, outside it.
+        let old = std::mem::replace(&mut *self.root.lock(), new_value);
+        if !old.is_null() {
             self.call_through_var();
+            crate::value::clorus_release(old);
         }
-        *root = new_value;
     }
 
     /// Makes `new_value` (borrowed) the root, as `def`, `.bindRoot` and
@@ -194,10 +194,8 @@ impl Var {
     /// so it cannot be freed between reading and retaining it; null when
     /// unbound.
     pub fn root_owned(&self) -> *mut Value {
-        let root = self.root.lock().unwrap_or_else(|e| e.into_inner());
-        if !(*root).is_null() {
-            crate::value::clorus_retain(*root);
-        }
+        let root = self.root.lock();
+        crate::value::clorus_retain(*root);
         *root
     }
 
@@ -296,10 +294,9 @@ impl Var {
 impl Drop for Var {
     fn drop(&mut self) {
 
-        if let Ok(root) = self.root.lock() {
-            if !(*root).is_null() {
-                crate::value::clorus_release(*root);
-            }
+        let root = *self.root.get_mut();
+        if !root.is_null() {
+            crate::value::clorus_release(root);
         }
 
         if let Ok(meta) = self.metadata.lock() {
@@ -978,7 +975,7 @@ pub extern "C" fn clorus_var_bound(v: *mut Value) -> *mut Value {
     unsafe {
         match var_arg(v) {
             Ok(var) => {
-                let has_root = !(*(*var).root.lock().unwrap_or_else(|e| e.into_inner())).is_null();
+                let has_root = !(*(*var).root.lock()).is_null();
                 Value::boolean(has_root || Var::thread_bound(var))
             }
             Err(error) => error,

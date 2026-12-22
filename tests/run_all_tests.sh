@@ -330,7 +330,7 @@ invoke_clorus_stderr() {
     local target_dir
     target_dir=$(mktemp -d "/tmp/clorus-test-target.XXXXXX")
     CLORUS_ENTRY_FILE="$2" CLORUS_TARGET_DIR="$target_dir" \
-        $TIMEOUT_CMD "$CLORUS_BIN_ABS" run $run_flag > /dev/null 2> "$3"
+        $TIMEOUT_CMD "$CLORUS_BIN_ABS" run -q $run_flag > /dev/null 2> "$3"
     rm -rf "$target_dir"
 }
 

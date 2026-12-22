@@ -788,6 +788,8 @@ impl<'ctx> CodeGen<'ctx> {
         // The public `reduced` wrapper delegates to this explicit
         // intrinsic, keeping one canonical runtime representation.
         ("__clorus_same_type", "clorus_same_type", 2),
+        ("__clorus_reduce", "clorus_reduce", 4),
+        ("__clorus_long_range", "clorus_long_range", 3),
         ("__clorus_destructuring_map", "clorus_destructuring_map", 1),
         ("__clorus_seq_to_map", "clorus_seq_to_map", 1),
         ("__clorus_find", "clorus_find", 2),

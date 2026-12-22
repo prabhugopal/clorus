@@ -17,6 +17,11 @@ works in the directory of a project's `Clorus.toml`.
 | `clorus install PATH` | Install a `.clip` package |
 | `clorus version` | Print the version |
 
+What a command is doing (`Compiling`, `Finished`, `Running`, ...) goes to
+stderr, as Cargo's does, so stdout carries only the program's output:
+`clorus run | jq .` reads what the program prints. `-q` (`--quiet`), before
+or after the command, leaves out those lines; errors are always printed.
+
 ## A project
 
 ```

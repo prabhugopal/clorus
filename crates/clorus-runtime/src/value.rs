@@ -75,7 +75,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Host => "object",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
-        ValueTag::VectorSeq => "seq",
+        ValueTag::VectorSeq | ValueTag::Range => "seq",
     }
 }
 
@@ -203,6 +203,18 @@ pub enum ValueTag {
     Host = 36,
     /// An exact decimal, Clojure's BigDecimal (see crate::decimal).
     Decimal = 37,
+    /// Clojure's LongRange: `(range start end step)` of longs (see
+    /// crate::range).
+    Range = 38,
+}
+
+impl ValueTag {
+    /// A seq's kind: a list, a lazy seq, a cons, a vector's seq or a range.
+    /// The one list of them, for the places that treat every seq alike.
+    #[inline]
+    pub(crate) fn is_seq(self) -> bool {
+        matches!(self, ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range)
+    }
 }
 
 /// Header for all heap-allocated values
@@ -349,6 +361,12 @@ impl Header {
         }
     }
 
+    /// Whether no flag is set: no metadata, trace or other side entry.
+    #[inline]
+    fn has_no_flags(&self) -> bool {
+        self.flags.load(Ordering::Acquire) == 0
+    }
+
     /// Whether the flag `flag` (`HEADER_HAS_TRACE`, ...) is set.
     #[inline]
     pub(crate) fn has_flag(&self, flag: u8) -> bool {
@@ -364,6 +382,14 @@ impl Header {
     #[inline]
     pub(crate) fn is_map_entry(&self) -> bool {
         self.flags.load(Ordering::Acquire) & HEADER_MAP_ENTRY != 0
+    }
+
+    /// Is this the only reference to the value? Then its holder may
+    /// change it in place. `Acquire`, so every other owner's release of
+    /// it happens before the change.
+    #[inline]
+    pub(crate) fn is_unique(&self) -> bool {
+        self.refcount.load(Ordering::Acquire) == 1
     }
 
     #[inline]
@@ -423,22 +449,22 @@ impl Value {
         if let Some(shared) = shared::long(n) {
             return shared;
         }
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(ValueTag::Long),
             data: ValueData { long: n },
         });
-        let ptr = Box::into_raw(val);
+        let ptr = val;
         crate::rc_debug::on_alloc(ptr, ValueTag::Long);
         ptr
     }
 
     /// Create a Double (f64) value
     pub fn double(n: f64) -> *mut Self {
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(ValueTag::Double),
             data: ValueData { double: n },
         });
-        let ptr = Box::into_raw(val);
+        let ptr = val;
         crate::rc_debug::on_alloc(ptr, ValueTag::Double);
         ptr
     }
@@ -448,13 +474,13 @@ impl Value {
         if let Some(shared) = shared::boolean(b) {
             return shared;
         }
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(ValueTag::Bool),
             data: ValueData {
                 boolean: if b { 1.0 } else { 0.0 },
             },
         });
-        let ptr = Box::into_raw(val);
+        let ptr = val;
         crate::rc_debug::on_alloc(ptr, ValueTag::Bool);
         ptr
     }
@@ -464,11 +490,11 @@ impl Value {
         if let Some(shared) = shared::nil() {
             return shared;
         }
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(ValueTag::Nil),
             data: ValueData { long: 0 },
         });
-        let ptr = Box::into_raw(val);
+        let ptr = val;
         crate::rc_debug::on_alloc(ptr, ValueTag::Nil);
         ptr
     }
@@ -476,24 +502,24 @@ impl Value {
     /// Create a string value
     pub fn string(s: &str) -> *mut Self {
         let boxed_string = Box::new(s.to_string());
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(ValueTag::String),
             data: ValueData {
                 ptr: Box::into_raw(boxed_string) as *mut u8,
             },
         });
-        let ptr = Box::into_raw(val);
+        let ptr = val;
         crate::rc_debug::on_alloc(ptr, ValueTag::String);
         ptr
     }
 
     /// Create a Unicode scalar character value.
     pub fn char(ch: char) -> *mut Self {
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(ValueTag::Char),
             data: ValueData { character: ch as u32 },
         });
-        let ptr = Box::into_raw(val);
+        let ptr = val;
         crate::rc_debug::on_alloc(ptr, ValueTag::Char);
         ptr
     }
@@ -507,13 +533,13 @@ impl Value {
     /// A new keyword value, for the intern table alone.
     pub(crate) fn new_keyword(s: &str) -> *mut Self {
         let boxed_string = Box::new(s.to_string());
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(ValueTag::Keyword),
             data: ValueData {
                 ptr: Box::into_raw(boxed_string) as *mut u8,
             },
         });
-        let ptr = Box::into_raw(val);
+        let ptr = val;
         crate::rc_debug::on_alloc(ptr, ValueTag::Keyword);
         ptr
     }
@@ -522,13 +548,13 @@ impl Value {
     /// Note: Symbols should be interned via symbol::intern_symbol for efficiency.
     pub fn symbol(s: &str) -> *mut Self {
         let boxed_string = Box::new(s.to_string());
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(ValueTag::Symbol),
             data: ValueData {
                 ptr: Box::into_raw(boxed_string) as *mut u8,
             },
         });
-        let ptr = Box::into_raw(val);
+        let ptr = val;
         crate::rc_debug::on_alloc(ptr, ValueTag::Symbol);
         ptr
     }
@@ -536,7 +562,7 @@ impl Value {
     /// Create a value wrapping a heap pointer
     /// An instant: `millis` since the epoch, held inline.
     pub fn inst(millis: i64) -> *mut Self {
-        let out = Box::into_raw(Box::new(Value { header: Header::new(ValueTag::Inst), data: ValueData { long: millis } }));
+        let out = Value::boxed(Value { header: Header::new(ValueTag::Inst), data: ValueData { long: millis } });
         crate::rc_debug::on_alloc(out, ValueTag::Inst);
         out
     }
@@ -557,11 +583,11 @@ impl Value {
     }
 
     pub fn from_ptr(tag: ValueTag, ptr: *mut u8) -> *mut Self {
-        let val = Box::new(Value {
+        let val = Value::boxed(Value {
             header: Header::new(tag),
             data: ValueData { ptr },
         });
-        let out = Box::into_raw(val);
+        let out = val;
         crate::rc_debug::on_alloc(out, tag);
         out
     }
@@ -770,6 +796,16 @@ pub extern "C" fn clorus_release(val: *mut Value) {
             return;
         }
         if !(*val).header.release() {
+            return;
+        }
+        // A number, character or boolean holds no other value: with no
+        // metadata or trace to drop, its box goes straight back, without
+        // the queue that frees chains of values without recursing.
+        if matches!((*val).header.tag(), ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Char)
+            && (*val).header.has_no_flags()
+        {
+            crate::rc_debug::on_deallocate(val);
+            free_box(val);
             return;
         }
     }
@@ -1105,6 +1141,90 @@ pub extern "C" fn clorus_value_with_meta(val: *mut Value, meta: *mut Value) -> *
     }
 }
 
+/// Freed value boxes, kept by each thread for its next values: a value is
+/// the object made most often (every number past the shared small ones,
+/// every collection's handle), and taking a box from this list is a few
+/// instructions where the system allocator's malloc and free are a call
+/// each. A box freed on one thread may be reused by another; all are the
+/// global allocator's, of `Value`'s layout. Capped, so a thread that frees
+/// a large collection gives the rest back to the allocator. Off in the
+/// reference-count checking build, so a reused address cannot hide a
+/// release of a freed value.
+struct BoxPool {
+    free: std::cell::Cell<*mut Value>,
+    len: std::cell::Cell<usize>,
+}
+
+const BOX_POOL_CAP: usize = 4096;
+
+impl Drop for BoxPool {
+    fn drop(&mut self) {
+        let mut next = self.free.get();
+        while !next.is_null() {
+            unsafe {
+                let box_ = next;
+                next = *(box_ as *mut *mut Value);
+                std::alloc::dealloc(box_ as *mut u8, std::alloc::Layout::new::<Value>());
+            }
+        }
+    }
+}
+
+thread_local! {
+    static BOX_POOL: BoxPool = const { BoxPool { free: std::cell::Cell::new(std::ptr::null_mut()), len: std::cell::Cell::new(0) } };
+}
+
+impl Value {
+    /// `value` in a box of its own, from this thread's pool when it has one.
+    #[inline]
+    fn boxed(value: Value) -> *mut Value {
+        let pooled = if cfg!(feature = "debug-rc") {
+            None
+        } else {
+            BOX_POOL
+                .try_with(|pool| {
+                    let head = pool.free.get();
+                    (!head.is_null()).then(|| {
+                        pool.free.set(unsafe { *(head as *mut *mut Value) });
+                        pool.len.set(pool.len.get() - 1);
+                        head
+                    })
+                })
+                .ok()
+                .flatten()
+        };
+        let layout = std::alloc::Layout::new::<Value>();
+        let ptr = pooled.unwrap_or_else(|| unsafe { std::alloc::alloc(layout) as *mut Value });
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        unsafe { ptr.write(value) };
+        ptr
+    }
+}
+
+/// Free the box of `val`, whose contents are already freed: into this
+/// thread's pool while it has room, else back to the allocator.
+#[inline]
+unsafe fn free_box(val: *mut Value) {
+    let pooled = !cfg!(feature = "debug-rc")
+        && BOX_POOL
+            .try_with(|pool| {
+                let len = pool.len.get();
+                if len >= BOX_POOL_CAP {
+                    return false;
+                }
+                *(val as *mut *mut Value) = pool.free.get();
+                pool.free.set(val);
+                pool.len.set(len + 1);
+                true
+            })
+            .unwrap_or(false);
+    if !pooled {
+        std::alloc::dealloc(val as *mut u8, std::alloc::Layout::new::<Value>());
+    }
+}
+
 /// Deallocate a value and its contents
 unsafe fn deallocate_value(val: *mut Value) {
     value_meta_clear(val);
@@ -1113,7 +1233,7 @@ unsafe fn deallocate_value(val: *mut Value) {
     match (*val).header.tag() {
         ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Nil | ValueTag::Char | ValueTag::Inst => {
             // Just free the Value itself
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::List => {
             // Release persistent list wrapper and free Value.
@@ -1123,7 +1243,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 drop(Box::from_raw(ptr));
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Vector => {
             // Release vector and free Value
@@ -1131,7 +1251,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 crate::vector::release_vector(ptr);
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::String => {
             // Free the String and the Value
@@ -1139,7 +1259,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 drop(Box::from_raw(ptr));
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::HashMap => {
             // Release hash map and free Value
@@ -1147,7 +1267,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 crate::map::release_map(ptr);
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::HashSet => {
             // Release hash set and free Value
@@ -1155,7 +1275,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 crate::set::release_set(ptr);
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Atom => {
             // Release atom and free Value
@@ -1163,7 +1283,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 crate::atom::release_atom(ptr);
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Ref => {
             // Release ref and free Value
@@ -1171,7 +1291,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 drop(Box::from_raw(ptr));
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Agent => {
             // Release agent and free Value
@@ -1179,7 +1299,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 drop(Box::from_raw(ptr));
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Channel => {
             // Release channel and free Value
@@ -1187,7 +1307,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 drop(Box::from_raw(ptr));
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Keyword => {
             // Interned value: intentionally leaked for process lifetime.
@@ -1200,7 +1320,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !name.is_null() {
                 drop(Box::from_raw(name));
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Function => {
             // Release function data
@@ -1224,7 +1344,7 @@ unsafe fn deallocate_value(val: *mut Value) {
                 let layout = std::alloc::Layout::from_size_align_unchecked(total_size, 8);
                 std::alloc::dealloc(func_data as *mut u8, layout);
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::MultiArityFunction => {
             // Release multi-arity function data
@@ -1253,7 +1373,7 @@ unsafe fn deallocate_value(val: *mut Value) {
                 let layout = std::alloc::Layout::from_size_align_unchecked(total_size, 8);
                 std::alloc::dealloc(multi_func_data as *mut u8, layout);
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Var => {
             // Release var and free Value
@@ -1261,78 +1381,82 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !var_ptr.is_null() {
                 crate::var::clorus_var_free(var_ptr);
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Namespace => {
             crate::namespace::release_namespace_value(val);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Writer => {
             crate::writer::release_writer_value(val);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Transient => {
             crate::transient::release_transient_value(val);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Array => {
             crate::array::release_array_value(val);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::OpaquePointer => {
             // Opaque pointers are managed by FFI layer
             // Just free the Value wrapper, not the pointer itself
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Regex => {
             crate::regex::release_pattern((*val).as_ptr() as *mut crate::regex::Pattern);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Uuid => {
             drop(Box::from_raw((*val).as_ptr() as *mut u128));
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::BigInt | ValueTag::Ratio => {
             crate::bignum::release(val);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Decimal => {
             crate::decimal::release(val);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Reader => {
             crate::input::release_reader_value(val);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Host => {
             crate::host::release(val);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Deferred => {
             crate::deferred::release_deferred((*val).as_ptr() as *mut crate::deferred::Deferred);
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::Exception => {
             let payload = (*val).as_exception_payload();
             if !payload.is_null() {
                 clorus_release(payload);
             }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::LazySeq => {
             let cell = (*val).as_lazy_seq();
             if !cell.is_null() { drop(Box::from_raw(cell)); }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
         ValueTag::SeqNode => {
             let node = (*val).as_seq_node();
             if !node.is_null() { drop(Box::from_raw(node)); }
-            drop(Box::from_raw(val));
+            free_box(val);
+        }
+        ValueTag::Range => {
+            crate::range::release(val);
+            free_box(val);
         }
         ValueTag::VectorSeq => {
             let sequence = (*val).as_vector_seq();
             if !sequence.is_null() { drop(Box::from_raw(sequence)); }
-            drop(Box::from_raw(val));
+            free_box(val);
         }
     }
 }
@@ -1471,10 +1595,7 @@ pub extern "C" fn clorus_is_seq(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        matches!(
-            (*val).header().tag(),
-            ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq
-        )
+        (*val).header().tag().is_seq()
     }
 }
 
@@ -1693,9 +1814,12 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
                 left_sym == right_sym
             }
 
-            ValueTag::Vector | ValueTag::List | ValueTag::SeqNode | ValueTag::LazySeq | ValueTag::VectorSeq => {
-                sequential_equals(left, right)
-            }
+            ValueTag::Vector
+            | ValueTag::List
+            | ValueTag::SeqNode
+            | ValueTag::LazySeq
+            | ValueTag::VectorSeq
+            | ValueTag::Range => sequential_equals(left, right),
             ValueTag::HashMap => {
                 let left_ptr = (*left).as_ptr() as *mut crate::map::ClorusHashMap;
                 let right_ptr = (*right).as_ptr() as *mut crate::map::ClorusHashMap;
@@ -1753,10 +1877,7 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
 }
 
 fn is_sequential_tag(tag: ValueTag) -> bool {
-    matches!(
-        tag,
-        ValueTag::Vector | ValueTag::List | ValueTag::SeqNode | ValueTag::LazySeq | ValueTag::VectorSeq
-    )
+    tag == ValueTag::Vector || tag.is_seq()
 }
 
 /// Exact structural equality across all sequence representations.

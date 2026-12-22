@@ -35,6 +35,10 @@ static FORCE_LINK_GENSYM: extern "C" fn(*const std::ffi::c_char) -> *mut Value =
     after_help = "See https://github.com/prabhugopal/clorus for more information"
 )]
 struct Cli {
+    /// Print no status lines (Compiling, Running, ...), only the
+    /// program's output and errors
+    #[arg(short, long, global = true)]
+    quiet: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -124,6 +128,7 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    clorus_cli::status::set_quiet(cli.quiet);
 
     let command = match cli.command {
         Some(command) => command,

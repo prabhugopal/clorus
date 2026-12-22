@@ -167,7 +167,7 @@ pub fn hasheq(val: *mut Value) -> i32 {
                 hash.finish()
             }
             ValueTag::List => crate::list::list_hash((*val).as_ptr() as *mut crate::list::PersistentList),
-            ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => hash_sequential(val),
+            ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range => hash_sequential(val),
             ValueTag::HashMap => {
                 let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
                 // Each entry hashes as the vector [k v].
@@ -241,7 +241,7 @@ pub(crate) unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32
         ValueTag::Char => (*val).as_char() as i32,
         ValueTag::Keyword => symbol_code((*val).as_keyword()).wrapping_add(GOLDEN),
         ValueTag::Symbol => symbol_code((*val).as_symbol()),
-        ValueTag::Vector | ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
+        tag if tag == ValueTag::Vector || tag.is_seq() => {
             let items = crate::interfaces::items(val)?;
             let mut hash = 1_i32;
             let mut failed = None;

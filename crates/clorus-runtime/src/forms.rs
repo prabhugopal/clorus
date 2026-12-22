@@ -190,9 +190,7 @@ pub fn from_value(value: *mut Value) -> Result<Form, String> {
                     .collect(),
             ),
             // Lists and every other seq (concat, map, a lazy seq) are lists of code.
-            ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq => {
-                Form::List(elements(value)?, Pos::NONE)
-            }
+            tag if tag.is_seq() => Form::List(elements(value)?, Pos::NONE),
             // A UUID or an instant is code as its literal is.
             ValueTag::Uuid | ValueTag::Inst => {
                 let (tag, text) = crate::instant::literal(value).expect("a UUID or an instant");

@@ -61,13 +61,13 @@ trap 'rm -rf "$check"' EXIT
 (defn -main [& args]
   (println (str/join " " (map inc [1 2 3])) (count args)))
 EOF
-  jit="$("$install_dir/bin/clorus" run 2>&1 | grep -v '^\s*\(Compiling\|Finished\|Running\)' | grep -v '^=> ' | grep -v '^$' || true)"
+  jit="$("$install_dir/bin/clorus" run -q 2>&1 || true)"
   if [[ "$jit" != "2 3 4 0" ]]; then
     echo "error: the installed clorus did not run a program: $jit" >&2
     exit 1
   fi
   "$install_dir/bin/clorus" build > build.log 2>&1 || { cat build.log >&2; echo "error: the installed clorus did not build a program" >&2; exit 1; }
-  aot="$(./target/hello a b | grep -v '^=> ')"
+  aot="$(./target/hello a b)"
   if [[ "$aot" != "2 3 4 2" ]]; then
     echo "error: a program built by the installed clorus printed: $aot" >&2
     exit 1

@@ -49,21 +49,27 @@ Removing the global lock and the metadata lookup on free did better than
 the scratch patch (0.82 s on the spring), so step 2's estimate is
 already reached for the float loop.
 
-## Where it stands (2026-12-21)
+## Where it stands (2026-12-22)
 
-Measured at `208a62f` on the same Intel Mac, JIT and ahead of time giving the
-same times. The Clorus programs are in the table; Clojure 1.12 ran the same
-code on the same machine.
+Measured on the same Intel Mac, JIT and ahead of time giving the same times;
+Clojure 1.12 ran the same code on the same machine the same day. Each figure
+is the mean of five runs after five warm-up runs.
 
-| Benchmark | 2026-12-08 | Now | Clojure | Plain Rust |
-|---|---:|---:|---:|---:|
-| Spring stepped 1M times, `loop` with doubles | 10–15 s | 5–7 ms | 6–10 ms | 6.5 ms |
-| `conj` 1M numbers in a `loop` | 21 s | 508 ms | 48 ms | 2 ms |
-| `conj!` 1M numbers onto a transient | | 542 ms | 30 ms | |
-| `(into [] (range 1000000))` | | 1,756 ms | 28 ms | |
-| `(count (range 1000000))` | | 1,240 ms | O(1) | |
-| `assoc!` 100k keys onto a transient map | | 427 ms | 26 ms | |
-| One retain + release | 32–1,467 ns | 17 ns | | |
+| Benchmark | 2026-12-08 | 2026-12-21 | Now | Clojure | Plain Rust |
+|---|---:|---:|---:|---:|---:|
+| Spring stepped 1M times, `loop` with doubles | 10–15 s | 5–7 ms | 5–7 ms | 6–10 ms | 6.5 ms |
+| `conj` 1M numbers in a `loop` | 21 s | 508 ms | 298 ms | 32 ms | 2 ms |
+| `conj!` 1M numbers onto a transient | | 542 ms | 168 ms | 26 ms | |
+| `(into [] (range 1000000))` | | 1,756 ms | 141 ms | 26 ms | |
+| `(count (range 1000000))` | | 1,240 ms | 0 ms | 0 ms | |
+| `(reduce + (range 1000000))` | | | 44 ms | 6 ms | |
+| `(reduce + v)`, `v` a 1M vector built once | | | 31 ms | | |
+| `assoc!` 100k keys onto a transient map | | 427 ms | 89 ms | 14 ms | |
+| `assoc` 100k keys onto a map in a `loop` | | | 427 ms | 26 ms | |
+| `(into {} (map (fn [i] [i i]) (range 100000)))` | | | 207 ms | 21 ms | |
+| `(frequencies ...)` of 100k numbers | | | 88 ms | 12 ms | |
+| `nth` 1M times on a 1,000-item vector | | | 88 ms | 16 ms | |
+| One retain + release | 32–1,467 ns | 17 ns | 17 ns | | |
 
 Done since the first measurement:
 
@@ -75,34 +81,52 @@ Done since the first measurement:
   `long` arithmetic checks overflow, as Clojure's does.
 - **Step 2, in part:** integers from -128 to 1024, `nil`, `true` and
   `false` are shared values that are never allocated or counted; type errors
-  in arithmetic throw (`ClassCastException`), as in Clojure.
+  in arithmetic throw (`ClassCastException`), as in Clojure. Other numbers'
+  boxes come from a per-thread pool, and a freed number goes straight back
+  to it.
 - **Step 4, in part:** typed arrays (`long-array`, `double-array` and the
   rest) hold unboxed values.
 - **Compiled code is cached:** the standard library's expanded forms, JIT
   objects, and each source file's object file ahead of time (a warm `hello`
   builds in about 1 s).
+- **Collections, as Clojure builds them:**
+  - `range` of longs is a `LongRange` (`crates/clorus-runtime/src/range.rs`):
+    `count` and `nth` in constant time, `reduce` a counting loop.
+  - `reduce` goes through `IReduceInit` (`crates/clorus-runtime/src/interfaces.rs`):
+    a vector, range or vector seq reduces itself leaf by leaf, as does a
+    type implementing `IReduceInit`; anything else walks its seq.
+  - Transients edit in place (`crates/clorus-runtime/src/transient.rs`):
+    `conj!` on a vector or set and `assoc!` (or `conj!` of a pair) on a hash
+    map change nodes no persistent collection shares, and copy the ones
+    that are shared, so the collection a transient came from never changes.
+  - `vec`, `into`, `set`, `mapv`, `filterv`, `frequencies` and `group-by`
+    build through transients, as Clojure 1.12 defines them.
+  - A vector's tail buffer is shared by the vectors conj'ed from one
+    another and sized to the vector (2 slots for a pair, doubling to 32);
+    a vector literal is built in one step.
+  - A lazy seq or `delay` cell is one spin lock, with no operating-system
+    lock or allocation when it is forced.
 
-What is slow now is **collections**, 10–60× slower than Clojure's, for three
-reasons found in the code:
+The remaining gap to Clojure has three causes, found by profiling:
 
-1. **`range` is a lazy seq built one element at a time** (`range-bounded` in
-   `stdlib/clojure/core.clrs`): a closure, a lazy-seq cell and a cons for
-   each number, about 1.2 µs each. Clojure's `range` is a `LongRange`:
-   `count` and `nth` in constant time, `reduce` a counting loop, and seqs
-   realized 32 at a time.
-2. **Transients do not mutate** (`crates/clorus-runtime/src/transient.rs`):
-   `conj!` and `assoc!` call the persistent `conj` and `assoc` on the
-   wrapped collection, so a transient costs as much as the persistent
-   collection, plus the wrapper.
-3. **A persistent `conj` costs about 450 ns** (`core_costs`), against
-   Clojure's ~48 ns: each one copies the vector's tail and retains every
-   value in it.
-
-Fixing these three is the next performance work: a native `range`, transients
-that own their nodes and edit them in place (Clojure's edit-token scheme),
-and a vector tail that is shared rather than copied when it can be. Keyword
-literals are also still interned by name each time they are evaluated
-(step 2's "constants made once").
+1. **Every number above 1024 is a heap box.** Building a million-number
+   vector allocates a million boxes, beyond what the per-thread pool can
+   recycle, and the boxes end up scattered in memory: reducing a vector
+   whose numbers were shuffled takes 3× as long as one built in order.
+   Clojure allocates its boxes from a moving GC's bump pointer. The fix is
+   step 2's tagged integers, which the unboxed-types work brings: small
+   numbers held in the value pointer itself, never allocated.
+2. **Persistent updates are path copies with reference counts.** An
+   `assoc` at 100k keys copies about four trie nodes and retains every
+   sibling in each copy, about 190 atomic operations, and freeing the old
+   version releases them again. Clojure copies the same nodes but counts
+   nothing. The fix is reuse in place: when the compiler knows a value is
+   at its last use (`m` in `(recur (assoc m k v) ...)`), and nothing else
+   holds it, the update changes it in place, as Koka and Lean do. Map trie
+   nodes also always have 32 slots; Clojure's bitmap nodes hold only the
+   slots in use, which matters for memory more than for time.
+3. **Reading a global var takes a lock and a retain** (about 25 ns), where
+   Clojure's is a volatile read.
 
 ## What the code did on 2026-12-08
 

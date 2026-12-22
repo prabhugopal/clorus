@@ -74,18 +74,14 @@
 
 ;; reduce - Fold f over coll, from init or else from its first item, as
 ;; Clojure's: (reduce f coll) of no items is (f), of one item is that item;
-;; a reduced value stops the fold early.
+;; a reduced value stops the fold early. A vector, a range or a type
+;; implementing IReduceInit reduces itself, without making a seq.
 (defn reduce
   ([f coll]
    (let [s (seq coll)]
      (if s (reduce f (first s) (rest s)) (f))))
   ([f init coll]
-   (loop [acc init
-          s (seq coll)]
-     (if s
-       (let [acc (f acc (first s))]
-         (if (reduced? acc) (unreduced acc) (recur acc (seq (rest s)))))
-       acc))))
+   (unreduced (__clorus_reduce f init coll __clorus_type_Reduced))))
 
 ;; ex-info: an exception carrying data, as Clojure's ExceptionInfo.
 ;; Defined early: anything below may throw. (throw (ex-info "msg" {:k 1}))
@@ -168,6 +164,58 @@
 ;; maps, and lazy sequences.
 (defn next [coll]
   (seq (rest coll)))
+
+;; A transient vector, hash map or hash set is edited with the ! functions,
+;; each returning the transient, then made persistent with persistent!.
+;; Defined early: the collection builders below (vec, into, set) build
+;; through transients, as Clojure's do.
+(defn transient
+  "A transient of the vector, hash map or hash set coll."
+  [coll]
+  (__clorus_transient coll))
+
+(defn persistent!
+  "The persistent collection transient t has become; t may not be used
+  afterwards."
+  [t]
+  (__clorus_persistent t))
+
+(defn conj!
+  "Adds x to transient coll; returns it."
+  ([] (transient []))
+  ([coll] coll)
+  ([coll x] (__clorus_conj_bang coll x)))
+
+(defn assoc!
+  "Associates each key with the value after it in transient coll; returns it."
+  ([coll key val] (__clorus_assoc_bang coll key val))
+  ([coll key val & kvs]
+   (let [ret (__clorus_assoc_bang coll key val)]
+     (if kvs
+       (if (next kvs)
+         (recur ret (first kvs) (first (next kvs)) (next (next kvs)))
+         (throw (__clorus_error :illegal-argument "assoc! expects even number of arguments after map/vector, found odd number")))
+       ret))))
+
+(defn dissoc!
+  "Removes each key from transient map; returns it."
+  ([map key] (__clorus_dissoc_bang map key))
+  ([map key & ks]
+   (let [ret (__clorus_dissoc_bang map key)]
+     (if ks (recur ret (first ks) (next ks)) ret))))
+
+(defn disj!
+  "Removes each val from transient set; returns it."
+  ([set] set)
+  ([set val] (__clorus_disj_bang set val))
+  ([set val & vals]
+   (let [ret (__clorus_disj_bang set val)]
+     (if vals (recur ret (first vals) (next vals)) ret))))
+
+(defn pop!
+  "Removes the last item from transient vector coll; returns it."
+  [coll]
+  (__clorus_pop_bang coll))
 
 ;; Arithmetic and comparison, as Clojure defines them: functions with an
 ;; arity for each count of arguments. A call with one or two arguments is
@@ -310,12 +358,13 @@
   [& xs]
   (__clorus_pr_str xs))
 
-;; vec - Realize coll into a vector.
-;; This is intentionally eager. It provides a stable conversion API without
-;; claiming that vectors are Clojure seqs; `seq` awaits the dedicated sequence
-;; representation and lazy realization contract.
-(defn vec [coll]
-  (reduce conj [] coll))
+(defn vec
+  "A vector of coll's items: coll itself, without metadata, when it is a
+  vector."
+  [coll]
+  (if (__clorus_is_vector coll)
+    (with-meta coll nil)
+    (persistent! (reduce conj! (transient []) coll))))
 
 ;; vector - Construct a vector from its arguments.
 (defn vector [& args]
@@ -627,13 +676,11 @@
 ;; Example: (mapv inc [1 2 3]) ; => [2 3 4]
 (defn mapv
   ([f coll]
-   (reduce (fn [acc x] (conj acc (f x))) [] coll))
+   (persistent! (reduce (fn [v x] (conj! v (f x))) (transient []) coll)))
   ([f coll1 coll2]
-   (reduce (fn [acc x] (conj acc x)) [] (map f coll1 coll2)))
+   (vec (map f coll1 coll2)))
   ([f coll1 coll2 & colls]
-   (reduce (fn [acc x] (conj acc x))
-           []
-           (apply map f coll1 coll2 colls))))
+   (vec (apply map f coll1 coll2 colls))))
 
 ;; filter - Keep only elements that satisfy predicate lazily.
 ;; Example: (filter odd? [1 2 3 4]) ; => (1 3)
@@ -650,10 +697,7 @@
 ;; Unlike `filter`, this is an explicit realization boundary and therefore
 ;; remains suitable for callers that require persistent-vector output.
 (defn filterv [pred coll]
-  (reduce (fn [acc item]
-            (if (pred item) (conj acc item) acc))
-          []
-          coll))
+  (persistent! (reduce (fn [v x] (if (pred x) (conj! v x) v)) (transient []) coll)))
 
 ;; keep - Apply f to items and keep non-nil results
 ;; Example: (keep (fn [x] (if (odd? x) x nil)) [1 2 3]) ; => [1 3]
@@ -1277,8 +1321,12 @@
 ;; This deliberately builds through public collection operations rather than a
 ;; compiler-only special case, so JIT, AOT, and the REPL share the same
 ;; semantics. As in Clojure, nil is an empty collection.
-(defn set [coll]
-  (reduce conj #{} coll))
+(defn set
+  "A set of coll's items: coll itself, without metadata, when it is a set."
+  [coll]
+  (if (__clorus_is_set coll)
+    (with-meta coll nil)
+    (persistent! (reduce conj! (transient #{}) coll))))
 
 
 ;; take-last needs a finite input because the tail is only known after the
@@ -1364,21 +1412,22 @@
 ;; Example: (frequencies [1 2 1 3 2 1]) ; => {1 3, 2 2, 3 1}
 (defn frequencies [coll]
   (let [coll (ensure-coll "frequencies" coll)]
-    (reduce (fn [m x]
-              (assoc m x (inc (get m x 0))))
-            {}
-            coll)))
+    (persistent!
+     (reduce (fn [counts x] (assoc! counts x (inc (get counts x 0))))
+             (transient {})
+             coll))))
 
 ;; group-by - Group elements by a key function
 ;; Example: (group-by even? [1 2 3 4 5 6]) ; => {false [1 3 5], true [2 4 6]}
 (defn group-by [f coll]
   (let [f (ensure-fn "group-by" f)
         coll (ensure-coll "group-by" coll)]
-    (reduce (fn [m x]
-              (let [k (f x)]
-                (assoc m k (conj (get m k []) x))))
-            {}
-            coll)))
+    (persistent!
+     (reduce (fn [ret x]
+               (let [k (f x)]
+                 (assoc! ret k (conj (get ret k []) x))))
+             (transient {})
+             coll))))
 
 ;; partition - Partition collection into chunks of size n.
 ;; The step-aware helper is the one lazy state machine used by both the simple
@@ -1694,17 +1743,25 @@
     (when (if (pos? step) (< current end) (> current end))
       (cons current (range-bounded (+ current step) end step)))))
 
+(defn- long-range?
+  "Are start, end and step all longs, the range Clojure's LongRange makes?"
+  [start end step]
+  (and (__clorus_instance_of "Long" start) (__clorus_instance_of "Long" end) (__clorus_instance_of "Long" step)))
+
 (defn range
+  "The numbers from start (0) up to end (or forever), by step (1). Of longs,
+  a LongRange: counted, and reduced without a seq."
   ([]
    (range-unbounded 0 1))
   ([end]
-   (range-bounded 0 end 1))
+   (range 0 end 1))
   ([start end]
-   (range-bounded start end 1))
+   (range start end 1))
   ([start end step]
-   (if (= step 0)
-     (if (= start end) () (repeat-unbounded start))
-     (range-bounded start end step))))
+   (cond
+     (= step 0) (if (= start end) () (repeat-unbounded start))
+     (long-range? start end step) (__clorus_long_range start end step)
+     :else (range-bounded start end step))))
 
 ;; Incremental producer helpers. Each creates one native sequence step and
 ;; leaves the remaining work inside a LazySeq tail.
@@ -4444,58 +4501,6 @@
 ;; ============================================================================
 ;; Transients
 ;; ============================================================================
-;; A transient vector, hash map or hash set is edited with the ! functions,
-;; each returning the transient, then made persistent with persistent!.
-
-(defn transient
-  "A transient of the vector, hash map or hash set coll."
-  [coll]
-  (__clorus_transient coll))
-
-(defn persistent!
-  "The persistent collection transient t has become; t may not be used
-  afterwards."
-  [t]
-  (__clorus_persistent t))
-
-(defn conj!
-  "Adds x to transient coll; returns it."
-  ([] (transient []))
-  ([coll] coll)
-  ([coll x] (__clorus_conj_bang coll x)))
-
-(defn assoc!
-  "Associates each key with the value after it in transient coll; returns it."
-  ([coll key val] (__clorus_assoc_bang coll key val))
-  ([coll key val & kvs]
-   (let [ret (__clorus_assoc_bang coll key val)]
-     (if kvs
-       (if (next kvs)
-         (recur ret (first kvs) (second kvs) (nnext kvs))
-         (throw (__clorus_error :illegal-argument "assoc! expects even number of arguments after map/vector, found odd number")))
-       ret))))
-
-(defn dissoc!
-  "Removes each key from transient map; returns it."
-  ([map key] (__clorus_dissoc_bang map key))
-  ([map key & ks]
-   (let [ret (__clorus_dissoc_bang map key)]
-     (if ks (recur ret (first ks) (next ks)) ret))))
-
-(defn disj!
-  "Removes each val from transient set; returns it."
-  ([set] set)
-  ([set val] (__clorus_disj_bang set val))
-  ([set val & vals]
-   (let [ret (__clorus_disj_bang set val)]
-     (if vals (recur ret (first vals) (next vals)) ret))))
-
-(defn pop!
-  "Removes the last item from transient vector coll; returns it."
-  [coll]
-  (__clorus_pop_bang coll))
-
-;; ============================================================================
 ;; Transducers: completing, transduce and into, cat, and the seqs and
 ;; reducibles transducers make (sequence, eduction), and halt-when. The
 ;; transforms (map, filter, take, partition-all, ...) take their transducer
@@ -4535,11 +4540,22 @@
      (rf (reduce rf init coll)))))
 
 (defn into
-  "to with from's items conj'ed onto it, through xform when given."
+  "to with from's items conj'ed onto it, through xform when given; built
+  through a transient when to has one, keeping to's metadata."
   ([] [])
   ([to] to)
-  ([to from] (reduce conj to from))
-  ([to xform from] (transduce xform conj to from)))
+  ([to from]
+   (if (__clorus_instance_of "IEditableCollection" to)
+     (with-meta (persistent! (reduce conj! (transient to) from)) (meta to))
+     (reduce conj to from)))
+  ([to xform from]
+   (if (__clorus_instance_of "IEditableCollection" to)
+     (let [tm (meta to)
+           rf (fn
+                ([coll] (with-meta (persistent! coll) tm))
+                ([coll v] (conj! coll v)))]
+       (transduce xform rf (transient to) from))
+     (transduce xform conj to from))))
 
 (defn vector-of
   "A vector whose elements are of the type t (:int :long :float :double

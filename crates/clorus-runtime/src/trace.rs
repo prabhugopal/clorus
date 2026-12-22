@@ -106,6 +106,7 @@ pub unsafe extern "C" fn clorus_trace(
 }
 
 /// Drop the frames of `val`, which is being freed.
+#[inline]
 pub(crate) fn forget(val: *mut Value) {
     if unsafe { (*val).header().has_flag(HEADER_HAS_TRACE) } {
         traces().remove(&(val as usize));

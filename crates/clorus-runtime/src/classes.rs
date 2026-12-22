@@ -82,7 +82,10 @@ pub(crate) unsafe fn method(c: *mut Value, name: &str, args: &[*mut Value]) -> O
     if !is_array {
         class_named(c)?;
     }
+    // Java's simple name: after the package, and a nested class's without
+    // its outer class's (`PersistentList$EmptyList` is `EmptyList`).
     let simple = class.rsplit('.').next().unwrap_or(class);
+    let simple = simple.rsplit('$').next().unwrap_or(simple);
     Some(match (name, args) {
         ("getName" | "getCanonicalName" | "getTypeName", []) => Value::string(class),
         ("getSimpleName", []) => Value::string(simple),

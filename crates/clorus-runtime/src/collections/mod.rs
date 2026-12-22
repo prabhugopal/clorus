@@ -223,9 +223,8 @@ unsafe fn build_from(
 #[no_mangle]
 pub extern "C" fn clorus_vector_of(values: *const *mut Value, count: u32) -> *mut Value {
     unsafe {
-        build_from(crate::vector::clorus_vector_empty(), items(values, count), 1, |vector, item| {
-            crate::vector::clorus_vector_conj(vector, item[0])
-        })
+        let vector = crate::vector::PersistentVector::from_slice(items(values, count));
+        Value::from_ptr(ValueTag::Vector, vector as *mut u8)
     }
 }
 

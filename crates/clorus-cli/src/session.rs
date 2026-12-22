@@ -42,7 +42,7 @@ impl<'ctx> Session<'ctx> {
         for path in rust_ffi.map(|ffi| ffi.get_dynamic_lib_paths()).unwrap_or_default() {
             libraries.push(load_dynamic_library(&path)?);
             if verbose {
-                println!("   [DEBUG] Loaded Rust library: {}", path.display());
+                eprintln!("   [DEBUG] Loaded Rust library: {}", path.display());
             }
         }
 
@@ -74,7 +74,7 @@ pub fn register_rust_libraries(codegen: &mut CodeGen, rust_ffi: &RustFfiProcesso
     for library in &rust_ffi.libraries {
         let name = library.name.replace("_ffi", "").replace('_', "-");
         if verbose {
-            println!("   [DEBUG] Registering Rust library: {name} ({} functions)", library.functions.len());
+            eprintln!("   [DEBUG] Registering Rust library: {name} ({} functions)", library.functions.len());
         }
         codegen.register_rust_library(RustLibrary {
             name,

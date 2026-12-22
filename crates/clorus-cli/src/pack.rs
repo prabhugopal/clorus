@@ -6,6 +6,7 @@
 //! compiles it with its own compiler (see `deps`), so a package works with
 //! any Clorus and carries no copy of `clojure.core`.
 
+use crate::status::{note, status};
 use crate::manifest::Manifest;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 pub fn pack(output: Option<String>) -> Result<(), String> {
     let manifest = Manifest::load("Clorus.toml").map_err(|e| format!("Failed to load Clorus.toml: {e}"))?;
     let output = output.unwrap_or_else(|| format!("{}-{}.clip", manifest.package.name, manifest.package.version));
-    println!("📦 Packaging {} v{} as {output}", manifest.package.name, manifest.package.version);
+    status("Packaging", format!("{} v{} as {output}", manifest.package.name, manifest.package.version));
 
     // A package that does not compile is no use to anyone.
     crate::commands::check()?;
@@ -65,11 +66,11 @@ pub fn pack(output: Option<String>) -> Result<(), String> {
         add(&mut zip, &root, &root.join(item), &options, &mut files)?;
     }
     zip.finish().map_err(|e| format!("cannot write {output}: {e}"))?;
-    println!("✅ Created {output} ({files} files)");
-    println!();
-    println!("Depend on it from another project's Clorus.toml:");
-    println!("    [dependencies]");
-    println!("    {} = {{ path = \"{output}\" }}", manifest.package.name);
+    status("Packaged", format!("{output} ({files} files)"));
+    note("");
+    note("Depend on it from another project's Clorus.toml:");
+    note("    [dependencies]");
+    note(format!("    {} = {{ path = \"{output}\" }}", manifest.package.name));
     Ok(())
 }
 
@@ -165,10 +166,10 @@ pub fn install(clip_path: &str, local: bool) -> Result<(), String> {
     let filename = clip_path.file_name().ok_or_else(|| "Invalid filename".to_string())?;
     let dest_path = install_dir.join(filename);
     fs::copy(clip_path, &dest_path).map_err(|e| format!("cannot copy to {}: {e}", dest_path.display()))?;
-    println!("✅ Installed {}", dest_path.display());
-    println!();
-    println!("Depend on it from a project's Clorus.toml:");
-    println!("    [dependencies]");
-    println!("    package-name = {{ path = \"{}\" }}", dest_path.display());
+    status("Installed", dest_path.display());
+    note("");
+    note("Depend on it from a project's Clorus.toml:");
+    note("    [dependencies]");
+    note(format!("    package-name = {{ path = \"{}\" }}", dest_path.display()));
     Ok(())
 }

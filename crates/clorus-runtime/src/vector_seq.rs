@@ -106,6 +106,9 @@ impl ValueType for VectorSeqType {
     fn collection(&self) -> Option<&dyn IPersistentCollection> {
         Some(self)
     }
+    fn reducible(&self) -> Option<&dyn crate::interfaces::IReduceInit> {
+        Some(self)
+    }
     fn sequential(&self) -> bool {
         true
     }
@@ -151,5 +154,13 @@ impl IPersistentCollection for VectorSeqType {
     }
     unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
         Ok(crate::list::clorus_list_empty())
+    }
+}
+
+impl crate::interfaces::IReduceInit for VectorSeqType {
+    unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
+        let c = cursor(this);
+        let vector = (*c.backing()).as_ptr() as *mut PersistentVector;
+        PersistentVector::reduce_from(vector, c.offset.min((*vector).count()), f, init, reduced)
     }
 }

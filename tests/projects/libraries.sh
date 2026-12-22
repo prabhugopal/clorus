@@ -5,9 +5,9 @@ $CLORUS test; echo "exit $?"
 cd ../app
 $CLORUS test; echo "exit $?"
 $CLORUS run a b; echo; echo "exit $?"
-$CLORUS build > /dev/null; ./target/app; echo; echo "exit $?"
+$CLORUS -q build; ./target/app; echo; echo "exit $?"
 cd ../shapes
-$CLORUS pack > /dev/null; echo "exit $?"
+$CLORUS -q pack; echo "exit $?"
 cd ../app
 sed -i.bak 's#path = "../shapes"#path = "../shapes/shapes-0.2.0.clip"#' Clorus.toml
 $CLORUS run; echo; echo "exit $?"

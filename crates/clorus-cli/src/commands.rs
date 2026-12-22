@@ -1,4 +1,6 @@
-/// Commands for the Clorus CLI tool
+//! Commands for the Clorus CLI tool
+
+use crate::status::{note, status};
 use std::time::Instant;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -98,11 +100,11 @@ pub fn new_with_template(path: &str, template: NewTemplate) -> Result<(), String
     }
     write(".gitignore", "target/\n")?;
 
-    println!("     Created application `{name}`");
-    println!();
-    println!("  cd {path}");
-    println!("  clorus run        run {name}.core/-main");
-    println!("  clorus test       run the tests under test/");
+    status("Created", format!("application `{name}`"));
+    note("");
+    note(format!("  cd {path}"));
+    note(format!("  clorus run        run {name}.core/-main"));
+    note("  clorus test       run the tests under test/");
     Ok(())
 }
 
@@ -153,7 +155,7 @@ fn is_library_entry(entry: &str) -> bool {
 }
 
 fn print_finished(what: &str, started: Instant) {
-    println!("    Finished {} in {:.2}s", what, started.elapsed().as_secs_f64());
+    status("Finished", format!("{} in {:.2}s", what, started.elapsed().as_secs_f64()));
 }
 
 pub fn check() -> Result<(), String> {
@@ -165,8 +167,7 @@ pub fn check() -> Result<(), String> {
     let entry: String = match manifest.build.entry.clone().or_else(library_entry) {
         Some(entry) => entry,
         None => {
-            println!("   Skipping check for library package {} v{}", manifest.package.name, manifest.package.version);
-            println!("   (No entry point or src/lib.clrs found)");
+            status("Skipping", format!("check of library {} v{}: no entry point or src/lib.clrs", manifest.package.name, manifest.package.version));
             return Ok(());
         }
     };
@@ -177,7 +178,7 @@ pub fn check() -> Result<(), String> {
         return Err(format!("Entry file '{}' not found", entry));
     }
 
-    println!("   Checking {} v{}", manifest.package.name, manifest.package.version);
+    status("Checking", format!("{} v{}", manifest.package.name, manifest.package.version));
 
     // Check it by loading it, as Clojure compiles code: macros run and every
     // form is analyzed and compiled.
@@ -216,10 +217,10 @@ pub fn test(namespaces: Vec<String>) -> Result<(), String> {
     } else {
         namespaces
     };
-    println!("   Testing {} v{}", manifest.package.name, manifest.package.version);
+    status("Testing", format!("{} v{}", manifest.package.name, manifest.package.version));
     if namespaces.is_empty() {
         let shown: Vec<String> = manifest.test_dirs();
-        println!("   No test namespaces (names ending in -test) under {}", shown.join(", "));
+        note(format!("No test namespaces (names ending in -test) under {}", shown.join(", ")));
         return Ok(());
     }
 
@@ -283,7 +284,7 @@ fn test_namespaces_in(root: &Path, dir: &Path, found: &mut Vec<String>) -> Resul
 pub fn clean() -> Result<(), String> {
     let manifest = Manifest::find_in_current_dir()?;
 
-    println!("   Cleaning {} v{}", manifest.package.name, manifest.package.version);
+    status("Cleaning", format!("{} v{}", manifest.package.name, manifest.package.version));
 
     let mut cleaned_items = Vec::new();
 
@@ -310,14 +311,14 @@ pub fn clean() -> Result<(), String> {
     }
 
     if cleaned_items.is_empty() {
-        println!("      Nothing to clean");
+        note("Nothing to clean");
     } else {
         for item in &cleaned_items {
-            println!("      Removed {}", item);
+            status("Removed", item);
         }
     }
 
-    println!("    Finished cleaning");
+    status("Finished", "cleaning");
 
     Ok(())
 }
@@ -351,8 +352,7 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
         lib_mode = true;
         entry
     } else {
-        println!("   Skipping build for library package {} v{}", manifest.package.name, manifest.package.version);
-        println!("   (No entry point or src/lib.clrs found)");
+        status("Skipping", format!("build of library {} v{}: no entry point or src/lib.clrs", manifest.package.name, manifest.package.version));
         return Ok(());
     };
 
@@ -367,7 +367,7 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     let dependency_dirs = crate::deps::resolve(&mut manifest)?;
     let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, true)?;
 
-    println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
+    status("Compiling", format!("{} v{}", manifest.package.name, manifest.package.version));
 
     // Load the program as Clojure compiles a namespace: in a JIT session, so
     // its macros run and its top-level forms take effect.
@@ -379,7 +379,7 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     let forms = session.program.forms();
     phase("loaded", started);
     if verbose {
-        println!("   [DEBUG] Total expressions to compile: {}", forms.len());
+        eprintln!("   [DEBUG] Total expressions to compile: {}", forms.len());
     }
     if forms.is_empty() {
         return Err("No expressions to compile".to_string());
@@ -701,8 +701,7 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     phase("linked", started);
 
     print_finished("build", started);
-    println!();
-    println!("   Executable: {}", exe_path.display());
+    status("Executable", exe_path.display());
 
     Ok(())
 }
@@ -768,9 +767,7 @@ pub fn run(verbose: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), 
             .display()
             .to_string();
 
-        println!();
-        println!("     Running `{}`", exe_path);
-        println!();
+        status("Running", format!("`{}`", exe_path));
 
         // Execute the binary with any extra arguments
         let status = std::process::Command::new(&exe_path)
@@ -818,18 +815,17 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
     let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, verbose)?;
 
     if verbose {
-        println!("   [DEBUG] Processed {} Rust libraries", rust_ffi.libraries.len());
+        eprintln!("   [DEBUG] Processed {} Rust libraries", rust_ffi.libraries.len());
         for lib in &rust_ffi.libraries {
-            println!("   [DEBUG]   - {} with {} functions", lib.name, lib.functions.len());
+            eprintln!("   [DEBUG]   - {} with {} functions", lib.name, lib.functions.len());
         }
     }
 
 
-    println!("   Compiling {} v{}", manifest.package.name, manifest.package.version);
+    status("Compiling", format!("{} v{}", manifest.package.name, manifest.package.version));
 
     print_finished("parsing", started);
-    println!("     Running `{}`", entry);
-    println!();
+    status("Running", format!("`{}`", entry));
 
     let context = inkwell::context::Context::create();
     let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), verbose)?;
@@ -856,7 +852,7 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
     };
     if has_main {
         if verbose {
-            println!("   [DEBUG] Found -main function, calling with {} args", extra_args.len());
+            eprintln!("   [DEBUG] Found -main function, calling with {} args", extra_args.len());
         }
         // `__clorus_entry(args)` is `(apply -main args)`; see emit_entry_point.
         let args_vec = {
@@ -876,7 +872,7 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
         })?;
         result = clorus::load::Owned::new(returned as *mut clorus_runtime::value::Value).into_result()?;
         if verbose {
-            println!("   [DEBUG] -main returned successfully");
+            eprintln!("   [DEBUG] -main returned successfully");
         }
     } else if !extra_args.is_empty() {
         eprintln!("Warning: Command line arguments provided but no -main function found");
@@ -935,8 +931,7 @@ pub fn build_workspace(verbose: bool) -> Result<(), String> {
 
     let members = workspace_config.resolve_members(&workspace_root)?;
 
-    println!("📦 Building workspace with {} member(s)", members.len());
-    println!();
+    status("Building", format!("workspace of {} member(s)", members.len()));
 
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
@@ -946,7 +941,7 @@ pub fn build_workspace(verbose: bool) -> Result<(), String> {
             .and_then(|n| n.to_str())
             .unwrap_or("unknown");
 
-        println!("   Building {}...", member_name);
+        status("Building", member_name);
 
         // Change to member directory
         std::env::set_current_dir(&member_path)
@@ -958,7 +953,7 @@ pub fn build_workspace(verbose: bool) -> Result<(), String> {
                 succeeded.push(member_name.to_string());
             }
             Err(e) => {
-                eprintln!("   ❌ Failed to build {}: {}", member_name, e);
+                eprintln!("error: failed to build {}: {}", member_name, e);
                 failed.push(member_name.to_string());
             }
         }
@@ -968,14 +963,12 @@ pub fn build_workspace(verbose: bool) -> Result<(), String> {
             .map_err(|e| format!("Failed to cd back to workspace root: {}", e))?;
     }
 
-    println!();
     if failed.is_empty() {
-        println!("✅ Workspace build complete - {} member(s) built", succeeded.len());
+        status("Finished", format!("workspace: {} member(s) built", succeeded.len()));
         Ok(())
     } else {
-        println!("⚠️  Workspace build completed with errors:");
-        println!("   ✓ Succeeded: {}", succeeded.join(", "));
-        println!("   ❌ Failed: {}", failed.join(", "));
+        note(format!("Built: {}", succeeded.join(", ")));
+        note(format!("Failed: {}", failed.join(", ")));
         Err(format!("{} member(s) failed to build", failed.len()))
     }
 }
@@ -988,15 +981,14 @@ pub fn clean_workspace() -> Result<(), String> {
 
     let members = workspace_config.resolve_members(&workspace_root)?;
 
-    println!("🧹 Cleaning workspace with {} member(s)", members.len());
-    println!();
+    status("Cleaning", format!("workspace of {} member(s)", members.len()));
 
     for member_path in members {
         let member_name = member_path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("unknown");
 
-        println!("   Cleaning {}...", member_name);
+        status("Cleaning", member_name);
 
         std::env::set_current_dir(&member_path)
             .map_err(|e| format!("Failed to cd to {}: {}", member_path.display(), e))?;
@@ -1011,13 +1003,12 @@ pub fn clean_workspace() -> Result<(), String> {
     // Clean workspace-level target directory
     let workspace_target = workspace_root.join("target");
     if workspace_target.exists() {
-        println!("   Cleaning workspace target/...");
+        status("Cleaning", "workspace target/");
         fs::remove_dir_all(&workspace_target)
             .map_err(|e| format!("Failed to clean workspace target: {}", e))?;
     }
 
-    println!();
-    println!("✅ Workspace cleaned");
+    status("Finished", "cleaning the workspace");
     Ok(())
 }
 
@@ -1035,8 +1026,7 @@ pub fn pack_workspace(output_dir: Option<String>) -> Result<(), String> {
     fs::create_dir_all(&output_path)
         .map_err(|e| format!("Failed to create output dir: {}", e))?;
 
-    println!("📦 Packaging workspace to {}", output_path.display());
-    println!();
+    status("Packaging", format!("workspace to {}", output_path.display()));
 
     let mut packaged = Vec::new();
     let mut skipped = Vec::new();
@@ -1046,7 +1036,7 @@ pub fn pack_workspace(output_dir: Option<String>) -> Result<(), String> {
             .and_then(|n| n.to_str())
             .unwrap_or("unknown");
 
-        println!("   Packaging {}...", member_name);
+        status("Packaging", member_name);
 
         std::env::set_current_dir(&member_path)
             .map_err(|e| format!("Failed to cd to {}: {}", member_path.display(), e))?;
@@ -1080,16 +1070,16 @@ pub fn pack_workspace(output_dir: Option<String>) -> Result<(), String> {
                             }
                         }
                         Err(e) => {
-                            eprintln!("      ⚠️  Failed to pack {}: {}", member_name, e);
+                            eprintln!("warning: failed to pack {}: {}", member_name, e);
                         }
                     }
                 } else {
-                    println!("      Skipped (not a library)");
+                    status("Skipping", format!("{member_name}: not a library"));
                     skipped.push(member_name.to_string());
                 }
             }
             Err(e) => {
-                eprintln!("      ⚠️  Failed to load manifest: {}", e);
+                eprintln!("warning: failed to load the manifest of {}: {}", member_name, e);
             }
         }
 
@@ -1097,24 +1087,13 @@ pub fn pack_workspace(output_dir: Option<String>) -> Result<(), String> {
             .map_err(|e| format!("Failed to cd back to workspace root: {}", e))?;
     }
 
-    println!();
-    if !packaged.is_empty() {
-        println!("✅ Packaged {} member(s):", packaged.len());
-        for clip in &packaged {
-            println!("   📦 {}", clip);
-        }
+    for clip in &packaged {
+        status("Packaged", clip);
     }
-
     if !skipped.is_empty() {
-        println!();
-        println!("ℹ️  Skipped {} member(s) (applications):", skipped.len());
-        for name in &skipped {
-            println!("   → {}", name);
-        }
+        note(format!("Skipped {} application(s): {}", skipped.len(), skipped.join(", ")));
     }
-
-    println!();
-    println!("Output directory: {}", output_path.display());
+    status("Finished", format!("{} package(s) in {}", packaged.len(), output_path.display()));
 
     Ok(())
 }

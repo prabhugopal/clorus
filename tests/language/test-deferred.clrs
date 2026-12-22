@@ -47,4 +47,22 @@
     (assert-eq "volatile?" [(volatile? v) (volatile? (atom 1))] [true false]))
   ;; deref of a non-reference throws, as Clojure's ClassCastException
   (assert-eq "deref non-ref" (try @5 (catch Throwable e :cannot-deref)) :cannot-deref)
+  ;; Threads forcing one delay or lazy seq together, held at a gate so they
+  ;; wait on each other: the body runs once and every thread sees its value.
+  (let [n (atom 0)
+        gate (promise)
+        d (delay @gate (swap! n inc) :value)
+        fs (doall (for [_ (range 8)] (future @d)))]
+    (Thread/sleep 50)
+    (deliver gate true)
+    (assert-eq "delay forced by threads" (mapv deref fs) (vec (repeat 8 :value)))
+    (assert-eq "delay ran once for threads" @n 1))
+  (let [n (atom 0)
+        gate (promise)
+        s (lazy-seq @gate (swap! n inc) [1 2 3])
+        fs (doall (for [_ (range 8)] (future (vec s))))]
+    (Thread/sleep 50)
+    (deliver gate true)
+    (assert-eq "lazy seq forced by threads" (mapv deref fs) (vec (repeat 8 [1 2 3])))
+    (assert-eq "lazy seq ran once for threads" @n 1))
   :PASS)

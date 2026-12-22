@@ -40,6 +40,12 @@ impl ClorusHashSet {
     /// Return a new set with `val` added. Does not modify `set`. A sorted
     /// set raises when `val` does not order with its elements.
     pub unsafe fn conj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
+        // A set already holding an equal element is unchanged, and keeps
+        // that element, as Clojure's.
+        if (*set).0.lookup(val)?.is_some() {
+            (*set).0.retain();
+            return Ok(set as *mut Self);
+        }
         ClorusHashMap::assoc(Self::map(set), val, val).map(Self::of)
     }
 
