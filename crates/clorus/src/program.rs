@@ -168,7 +168,7 @@ impl<'ctx> Program<'ctx> {
         let mut lexer = Lexer::new(source);
         let tokens = lexer.tokenize().map_err(|e| {
             let (line, column) = lexer.location();
-            diagnostic::reading(&format!("REPL:{line}:{column}"), Some(source), &e, line).report
+            diagnostic::reading(&format!("REPL:{line}:{column}"), Some(source), &e, (0, 0)).report
         })?;
         let (file, namespace) = {
             let mut repl = self.repl.borrow_mut();
@@ -188,8 +188,9 @@ impl<'ctx> Program<'ctx> {
                 Ok(Some(form)) => form,
                 Ok(None) => break Ok(()),
                 Err(e) => {
-                    let form_line = reader.form_start().line;
-                    break Err(diagnostic::reading(&location("REPL", reader.location()), Some(source), &e, form_line).report);
+                    let form = reader.form_start();
+                    let form = (form.line, form.column);
+                    break Err(diagnostic::reading(&location("REPL", reader.location()), Some(source), &e, form).report);
                 }
             };
             match self.eval_form(&form, &location("REPL", reader.form_start()), source, &file) {
@@ -803,7 +804,7 @@ impl<'ctx> Program<'ctx> {
         let mut lexer = Lexer::new(&source);
         let tokens = lexer.tokenize().map_err(|e| {
             let (line, column) = lexer.location();
-            LoadError::At(diagnostic::reading(&format!("{shown}:{line}:{column}"), Some(&source), &e, line))
+            LoadError::At(diagnostic::reading(&format!("{shown}:{line}:{column}"), Some(&source), &e, (0, 0)))
         })?;
 
         let saved = self.codegen.borrow().get_namespace().clone();
@@ -818,9 +819,9 @@ impl<'ctx> Program<'ctx> {
                 Ok(Some(form)) => form,
                 Ok(None) => break Ok((file.namespace(), self.codegen.borrow().get_namespace().clone())),
                 Err(e) => {
-                    let form_line = reader.form_start().line;
+                    let form = reader.form_start();
                     let at = location(&shown, reader.location());
-                    break Err(LoadError::At(diagnostic::reading(&at, Some(&source), &e, form_line)));
+                    break Err(LoadError::At(diagnostic::reading(&at, Some(&source), &e, (form.line, form.column))));
                 }
             };
             if skip_ns && is_ns_form(&form) {

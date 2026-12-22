@@ -134,6 +134,23 @@ impl Tail {
         true
     }
 
+    /// `extended` for a vector nothing else refers to (a transient's, or one
+    /// at a local's last read): when no other vector shares its buffer
+    /// either, no other thread can reach the buffer, so the slot is taken
+    /// without the atomic exchange that sharing needs.
+    unsafe fn extended_unique(tail: *mut Self, len: usize, value: *mut Value) -> *mut Self {
+        if !tail.is_null()
+            && len < (*tail).capacity
+            && (*tail).refcount.load(Ordering::Acquire) == 1
+            && (*tail).claimed.load(Ordering::Relaxed) == len
+        {
+            (*tail).claimed.store(len + 1, Ordering::Relaxed);
+            Self::slots(tail).add(len).write(value);
+            return tail;
+        }
+        Self::extended(tail, len, value)
+    }
+
     /// A leaf holding the 32 items of the full `tail`, whose reference
     /// this takes: they move into it when no other vector shares the
     /// buffer, else they are retained.
@@ -314,7 +331,7 @@ impl PersistentVector {
         let v = &mut *vec;
         crate::value::clorus_retain(value);
         if (v.tail_len as usize) < BRANCHING_FACTOR {
-            v.tail = Tail::extended(v.tail, v.tail_len as usize, value);
+            v.tail = Tail::extended_unique(v.tail, v.tail_len as usize, value);
             v.tail_len += 1;
         } else {
             let tree_count = v.count - BRANCHING_FACTOR as u64;

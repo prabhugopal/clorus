@@ -194,11 +194,10 @@
   "Associates each key with the value after it in transient coll; returns it."
   ([coll key val] (__clorus_assoc_bang coll key val))
   ([coll key val & kvs]
+   ;; As Clojure's: a key with no value after it gets nil.
    (let [ret (__clorus_assoc_bang coll key val)]
      (if kvs
-       (if (next kvs)
-         (recur ret (first kvs) (first (next kvs)) (next (next kvs)))
-         (throw (__clorus_error :illegal-argument "assoc! expects even number of arguments after map/vector, found odd number")))
+       (recur ret (first kvs) (first (next kvs)) (next (next kvs)))
        ret))))
 
 (defn dissoc!

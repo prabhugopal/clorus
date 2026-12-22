@@ -159,13 +159,15 @@ pub fn raise_with(kind: Kind, message: &str, data: *mut Value) -> *mut Value {
     thrown(exception_of(kind.class(), Value::string(message), data, Value::nil()))
 }
 
-/// A compile error: `message`, found at `source:line:column`, which
-/// `report` shows as Clorus shows errors (the source there, marked). Its
-/// data has Clojure's keys for where (`:clojure.error/source`, `/line`,
-/// `/column`, `/phase`), and an uncaught one is reported as `report`.
-pub fn raise_compile(message: &str, source: &str, line: usize, column: usize, report: &str) -> *mut Value {
+/// A compile error: `message`, found at `source:line:column` in `phase`
+/// (Clojure's: `read-source` reading, `compile-syntax-check` analysing a
+/// form), which `report` shows as Clorus shows errors (the source there,
+/// marked). Its data has Clojure's keys for where (`:clojure.error/source`,
+/// `/line`, `/column`, `/phase`), and an uncaught one is reported as
+/// `report`.
+pub fn raise_compile(message: &str, phase: &str, source: &str, line: usize, column: usize, report: &str) -> *mut Value {
     let data = crate::value::keyword_map(&[
-        ("clojure.error/phase", Value::keyword("compilation")),
+        ("clojure.error/phase", Value::keyword(phase)),
         ("clojure.error/source", Value::string(source)),
         ("clojure.error/line", Value::long(line as i64)),
         ("clojure.error/column", Value::long(column as i64)),
@@ -605,6 +607,36 @@ mod tests {
         let long = Value::long(5000);
         assert_eq!(described(long), "the long 5000");
         clorus_release(long);
+    }
+
+    #[test]
+    fn a_compile_error_says_where_it_is_in_its_data() {
+        unsafe {
+            let error = raise_compile("boom", "compile-syntax-check", "src/a.clrs", 3, 8, "error: boom\n --> src/a.clrs:3:8");
+            let payload = crate::value::clorus_exception_payload(error);
+            // The payload and its data are maps: read their entries.
+            let entry = |map: *mut Value, key: &str| {
+                let key = Value::keyword(key);
+                let found = (*((*map).as_ptr() as *const ClorusHashMap)).get_entry(key);
+                clorus_release(key);
+                found.unwrap_or_else(|| panic!("{key:?} is there"))
+            };
+            let field = |key: &str| entry(payload, key);
+            let data = field("data");
+            let read = |key: &str| {
+                let found = entry(data, key);
+                crate::printer::print_plain(found, crate::string::PrintMode::Readable)
+            };
+            assert_eq!(read("clojure.error/phase"), ":compile-syntax-check");
+            assert_eq!(read("clojure.error/source"), "\"src/a.clrs\"");
+            assert_eq!(read("clojure.error/line"), "3");
+            assert_eq!(read("clojure.error/column"), "8");
+            assert_eq!(crate::printer::print_plain(field("message"), crate::string::PrintMode::Readable), "\"boom\"");
+            assert_eq!(crate::printer::print_plain(field("report"), crate::string::PrintMode::Readable), "\"error: boom\\n --> src/a.clrs:3:8\"");
+            let compile = catch_class("clojure.lang.Compiler$CompilerException").unwrap();
+            assert_eq!(clorus_catches(payload, compile), 1);
+            clorus_release(error);
+        }
     }
 
     #[test]

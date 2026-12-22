@@ -17,23 +17,28 @@ use clorus_syntax::pos::Pos;
 
 pub use clorus_runtime::diagnostic::{Diagnostic, Mark};
 
-/// An error placed in the source: its message, where it is, and how it is
-/// shown (`report`).
+/// An error placed in the source: its message, where it is, in which of
+/// Clojure's phases, and how it is shown (`report`).
 #[derive(Debug, Clone)]
 pub struct Located {
     pub message: String,
     pub file: String,
+    /// Where, as Clojure's error data says: the form a compile error is in
+    /// (the report marks the symbol in it), where reading stopped.
     pub line: usize,
     pub column: usize,
+    /// `read-source` or `compile-syntax-check`.
+    pub phase: &'static str,
     pub report: String,
 }
 
 impl Located {
-    fn of(diagnostic: Diagnostic, source: Option<&str>) -> Located {
+    fn of(diagnostic: Diagnostic, source: Option<&str>, at: Pos, phase: &'static str) -> Located {
         Located {
             report: diagnostic.render(source),
-            line: diagnostic.mark.line,
-            column: diagnostic.mark.column,
+            line: at.line as usize,
+            column: at.column as usize,
+            phase,
             message: diagnostic.message,
             file: diagnostic.file,
         }
@@ -43,7 +48,7 @@ impl Located {
     /// it runs (`load`, `eval`): it says the message, and is shown, when
     /// nothing catches it, as `report`.
     pub fn raise(&self) -> *mut clorus_runtime::value::Value {
-        clorus_runtime::error::raise_compile(&self.message, &self.file, self.line, self.column, &self.report)
+        clorus_runtime::error::raise_compile(&self.message, self.phase, &self.file, self.line, self.column, &self.report)
     }
 }
 
@@ -69,19 +74,29 @@ pub fn compiling(
     );
     at.label = subject.and_then(|s| s.label.clone());
     let diagnostic = Diagnostic { message: message.to_string(), file, mark: at, form_line: form.line as usize, notes: Vec::new(), help };
-    Located::of(diagnostic, read.as_deref())
+    Located::of(diagnostic, read.as_deref(), pos, "compile-syntax-check")
 }
 
 /// An error reading source at `at` (`path:line:column`) in `source` (read
-/// from the path when not given), in a form that starts on `form_line`
-/// (context is shown from there).
-pub fn reading(at: &str, source: Option<&str>, message: &str, form_line: usize) -> Located {
+/// from the path when not given), in a form that starts at `form`
+/// (`(line, column)`, `(0, 0)` for none; context is shown from there). A
+/// form the input ends inside is marked where it opens, and the message
+/// says the line, as Clojure's does; the error's data keeps where the input
+/// ended, as Clojure's.
+pub fn reading(at: &str, source: Option<&str>, message: &str, form: (usize, usize)) -> Located {
     let (file, pos) = split_location(at);
     let read = source.map(str::to_string).or_else(|| std::fs::read_to_string(&file).ok());
-    let mark = Mark { line: pos.line as usize, column: pos.column as usize, width: 1, label: None };
-    let form_line = if form_line == 0 { pos.line as usize } else { form_line };
-    let diagnostic = Diagnostic { message: message.to_string(), file, mark, form_line, notes: Vec::new(), help: Vec::new() };
-    Located::of(diagnostic, read.as_deref())
+    let (form_line, form_column) = if form.0 == 0 { (pos.line as usize, pos.column as usize) } else { form };
+    let at_form = (form_line, form_column) == (pos.line as usize, pos.column as usize);
+    let unclosed = message.starts_with(clorus_syntax::reader::EOF_WHILE_READING) && !at_form;
+    let (mark, message) = if unclosed {
+        let opens = Mark { line: form_line, column: form_column, width: 1, label: Some("this form is never closed".to_string()) };
+        (opens, format!("{message}, starting at line {form_line}"))
+    } else {
+        (Mark { line: pos.line as usize, column: pos.column as usize, width: 1, label: None }, message.to_string())
+    };
+    let diagnostic = Diagnostic { message, file, mark, form_line, notes: Vec::new(), help: Vec::new() };
+    Located::of(diagnostic, read.as_deref(), pos, "read-source")
 }
 
 /// An error as it is shown: a diagnostic as it is, any other message
@@ -180,6 +195,71 @@ mod tests {
     #[test]
     fn marks_a_call_over_lines_to_the_end_of_its_first() {
         assert_eq!(mark(AREA, Pos::new(2, 1), None), Mark { line: 2, column: 1, width: 16, label: None });
+    }
+
+    fn about(symbol: &str, label: &str) -> clorus_codegen::ErrorPlace {
+        clorus_codegen::ErrorPlace {
+            pos: Pos::new(3, 3),
+            subject: Some(clorus_codegen::ErrorSubject {
+                symbol: symbol.to_string(),
+                label: Some(label.to_string()),
+                unresolved_among: None,
+                help: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_compile_error_is_placed_at_the_symbol_it_is_about() {
+        let located = compiling(
+            "src/area.clrs:2:1",
+            Some(AREA),
+            "Unable to resolve symbol: hh in this context",
+            Some(about("hh", "not found in this scope")),
+            vec!["a local with a similar name exists: `h`".to_string()],
+        );
+        // The data's place is the call; the report marks the symbol in it.
+        assert_eq!((located.file.as_str(), located.line, located.column), ("src/area.clrs", 3, 3));
+        assert_eq!(located.phase, "compile-syntax-check");
+        assert_eq!(located.message, "Unable to resolve symbol: hh in this context");
+        let report = &located.report;
+        assert!(report.starts_with("error: Unable to resolve symbol: hh in this context\n"), "{report}");
+        assert!(report.contains("--> src/area.clrs:3:8"), "{report}");
+        assert!(report.contains("^^ not found in this scope"), "{report}");
+        assert!(report.contains("help: a local with a similar name exists: `h`"), "{report}");
+    }
+
+    #[test]
+    fn a_compile_error_without_a_place_is_at_its_form() {
+        let located = compiling("src/area.clrs:2:1", Some(AREA), "boom", None, Vec::new());
+        assert_eq!((located.line, located.column), (2, 1));
+        assert!(located.report.contains("--> src/area.clrs:2:1"), "{}", located.report);
+    }
+
+    #[test]
+    fn a_read_error_is_at_its_position_with_its_form_shown() {
+        let located = reading("src/area.clrs:3:9", Some(AREA), "Unmatched delimiter: )", (2, 1));
+        assert_eq!((located.line, located.column, located.phase), (3, 9, "read-source"));
+        assert!(located.report.contains("(defn area [w h]"), "{}", located.report);
+    }
+
+    #[test]
+    fn a_form_never_closed_is_marked_where_it_opens() {
+        let unclosed = "(ns user)\n(defn area [w h]\n  (* w h)\n";
+        let located = reading("src/area.clrs:4:1", Some(unclosed), "EOF while reading a list", (2, 1));
+        // Its data is where the input ends, as Clojure's.
+        assert_eq!((located.line, located.column), (4, 1));
+        assert_eq!(located.message, "EOF while reading a list, starting at line 2");
+        assert!(located.report.contains("--> src/area.clrs:2:1"), "{}", located.report);
+        assert!(located.report.contains("^ this form is never closed"), "{}", located.report);
+    }
+
+    #[test]
+    fn locations_split_into_file_and_position() {
+        assert_eq!(file_of("src/a/b.clrs:3:4"), "src/a/b.clrs");
+        assert_eq!(file_of("REPL"), "REPL");
+        assert_eq!(split_location("x.clrs:10:2"), ("x.clrs".to_string(), Pos::new(10, 2)));
+        assert_eq!(split_location("x.clrs"), ("x.clrs".to_string(), Pos::NONE));
     }
 
     #[test]

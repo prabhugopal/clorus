@@ -392,13 +392,16 @@ impl<'r> Reader<'r> {
         self.position.checked_sub(1).and_then(|i| self.tokens.get(i)).map_or(0, |t| t.span().end)
     }
 
-    /// Where the reader is: the next token, or the last one at the end.
-    /// After a failed read, where the error is.
+    /// Where the reader is: the next token, or where the input ends, as
+    /// Clojure's reader places an EOF error (the last token when the end
+    /// has no position). After a failed read, where the error is.
     pub fn location(&self) -> Span {
         let real = |t: &&Token| !matches!(t, Token::Eof(_));
+        let placed = |t: &&Token| t.span().line > 0;
         self.tokens
             .get(self.position)
-            .filter(real)
+            .or_else(|| self.tokens.last())
+            .filter(placed)
             .or_else(|| self.tokens[..self.position.min(self.tokens.len())].iter().rev().find(real))
             .map_or(Span::dummy(), Token::span)
     }

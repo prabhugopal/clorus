@@ -62,10 +62,12 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Cow<'static, [&'static str]>
     if let Some(t) = type_info(val) {
         let head = interned(t.name.clone());
         return match t.kind {
+            // A record is a map, and what it was declared to implement.
             TypeKind::Record => {
-                static RECORD: OnceLock<Vec<&'static str>> = OnceLock::new();
+                let mut parents = vec!["IRecord", "IPersistentMap", "Map"];
+                parents.extend(t.interfaces());
                 let mut chain = vec![head];
-                chain.extend(RECORD.get_or_init(|| inheriting(&["IRecord", "IPersistentMap", "Map"])));
+                chain.extend(inheriting(&parents));
                 Cow::Owned(chain)
             }
             TypeKind::Type | TypeKind::Reify => {

@@ -1,0 +1,53 @@
+;; definterface, as Clojure's: an interface deftype, reify and proxy
+;; implement by listing it, whose methods are called as (.method x args),
+;; and whose instances are instance? of it.
+(ns tests.language.test-definterface)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(definterface Shape
+  (area [])
+  (scaled [factor]))
+
+(definterface Named
+  (label []))
+
+(deftype Square [side]
+  Shape
+  (area [_] (* side side))
+  (scaled [_ factor] (Square. (* side factor)))
+  Named
+  (label [_] (str "square " side)))
+
+(defrecord Rect [w h]
+  Shape
+  (area [_] (* w h))
+  (scaled [_ factor] (->Rect (* w factor) (* h factor))))
+
+(defn total-area [shapes]
+  (reduce + (map #(.area %) shapes)))
+
+(defn -main [& _]
+  (let [sq (Square. 3)
+        r (->Rect 2 5)
+        circle (reify Shape
+                 (area [_] 12)
+                 (scaled [this _] this))]
+    (assert-eq "deftype method" (.area sq) 9)
+    (assert-eq "method with an argument" (.area (.scaled sq 2)) 36)
+    (assert-eq "second interface" (.label sq) "square 3")
+    (assert-eq "record method" (.area r) 10)
+    (assert-eq "record scaled" (.scaled r 3) (->Rect 6 15))
+    (assert-eq "reify method" (.area circle) 12)
+    (assert-eq "through a seq" (total-area [sq r circle]) 31)
+    (assert-eq "instance? deftype" (instance? Shape sq) true)
+    (assert-eq "instance? record" (instance? Shape r) true)
+    (assert-eq "instance? reify" (instance? Shape circle) true)
+    (assert-eq "instance? other" (instance? Named r) false)
+    (assert-eq "instance? of a map" (instance? Shape {:area 1}) false)
+    (assert-eq "instance? nil" (instance? Shape nil) false)
+    (assert-eq "record still a map" (:w r) 2)
+    (assert-eq "the interface is a class" (class? Shape) true))
+  (println "definterface passed"))
