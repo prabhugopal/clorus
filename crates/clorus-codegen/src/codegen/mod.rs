@@ -269,9 +269,11 @@ impl<'ctx> CodeGen<'ctx> {
         if self.global_init_fn.is_none() {
             let value_ptr_type = self.context.ptr_type(AddressSpace::default());
             let fn_type = value_ptr_type.fn_type(&[], false);
+            // Each module has its own, called from nowhere else: internal,
+            // so modules linked together do not collide.
             let func = self
                 .module
-                .add_function("__clorus_global_init", fn_type, None);
+                .add_function("__clorus_global_init", fn_type, Some(inkwell::module::Linkage::Internal));
             let entry = self.context.append_basic_block(func, "entry");
             self.global_init_fn = Some(func);
             self.global_init_block = Some(entry);

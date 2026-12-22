@@ -9,6 +9,7 @@
 //! - `clorus` - This crate (re-exports everything)
 
 // Code as data, and macros that run as code
+pub mod aot;
 pub mod diagnostic;
 pub use clorus_runtime::forms;
 pub mod load;

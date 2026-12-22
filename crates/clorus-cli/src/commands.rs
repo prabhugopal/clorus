@@ -121,6 +121,31 @@ libm = {{ version = "0.2", interface = "interfaces/libm.clri" }}
 /// Module loader for :require statements
 /// Recursively loads all required modules and returns expressions in dependency order
 /// Report a completed phase with its measured duration.
+/// The name of the module a build compiles the forms of the file `origin`
+/// into: the same for the same file, so its object is reused (clorus::aot).
+fn aot_module_name(origin: &Path) -> String {
+    let stem = origin.file_stem().map(|s| s.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
+    format!("clorus_{}_{}", stem.unwrap_or_default(), &blake3::hash(origin.as_os_str().as_encoded_bytes()).to_hex()[..12])
+}
+
+/// The function a top-level form was compiled into, in the module being
+/// built: declared there when it is defined in an earlier one.
+fn form_function<'ctx>(codegen: &clorus::CodeGen<'ctx>, name: &str) -> inkwell::values::FunctionValue<'ctx> {
+    let module = codegen.get_module();
+    module.get_function(name).unwrap_or_else(|| {
+        let ptr = module.get_context().ptr_type(inkwell::AddressSpace::default());
+        module.add_function(name, ptr.fn_type(&[], false), None)
+    })
+}
+
+/// With CLORUS_TIMING set, how long a build has taken by the end of each
+/// phase, on stderr.
+fn phase(name: &str, started: Instant) {
+    if std::env::var_os("CLORUS_TIMING").is_some() {
+        eprintln!("   [timing] {name}: {:.2}s", started.elapsed().as_secs_f64());
+    }
+}
+
 fn print_finished(what: &str, started: Instant) {
     println!("    Finished {} in {:.2}s", what, started.elapsed().as_secs_f64());
 }
@@ -385,6 +410,7 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
     session.program.flush()?;
     let forms = session.program.forms();
+    phase("loaded", started);
     if debug {
         println!("   [DEBUG] Total expressions to compile: {}", forms.len());
     }
@@ -394,7 +420,7 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
 
     // Then compile the loaded forms, their macros expanded, ahead of time.
     use inkwell::context::Context;
-    use inkwell::targets::{Target, InitializationConfig, TargetMachine, RelocMode, CodeModel, FileType};
+    use inkwell::targets::{Target, InitializationConfig, TargetMachine, RelocMode, CodeModel};
     use inkwell::OptimizationLevel;
     use clorus::CodeGen;
 
@@ -402,8 +428,19 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
     let mut codegen = CodeGen::new(&context, &manifest.package.name);
     crate::session::register_rust_libraries(&mut codegen, &rust_ffi, debug);
 
+    // Each source file's forms are a module of their own, whose object a
+    // later build reuses while the module is unchanged (clorus::aot): the
+    // standard library's and the dependencies' are then generated once.
+    let mut modules = Vec::new();
+    let mut module_origin: Option<&std::path::Path> = None;
     let mut function_names = Vec::new();
     for (i, form) in forms.iter().enumerate() {
+        if module_origin != Some(form.origin.as_path()) {
+            if let Some(origin) = module_origin {
+                modules.push(codegen.take_module(&aot_module_name(origin)));
+            }
+            module_origin = Some(form.origin.as_path());
+        }
         // A library's are prefixed with its name, apart from other libraries'.
         let fn_name = if lib_mode {
             format!("{}__expr_{}", manifest.package.name.replace('-', "_"), i)
@@ -434,9 +471,8 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
 
         // Call each expr function to execute top-level forms
         for fn_name in &function_names {
-            if let Some(func) = codegen.get_module().get_function(fn_name) {
-                builder.build_call(func, &[], "init_call").unwrap();
-            }
+            let func = form_function(&codegen, fn_name);
+            builder.build_call(func, &[], "init_call").unwrap();
         }
 
         // Return nil
@@ -475,7 +511,7 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
     // program, as in Clojure.
     let mut last_result: Option<inkwell::values::PointerValue> = None;
     for fn_name in &function_names {
-        let func = codegen.get_module().get_function(fn_name).expect("top-level form was just compiled");
+        let func = form_function(&codegen, fn_name);
         let result_ptr = builder.build_call(func, &[], "call").unwrap()
             .try_as_basic_value().left().unwrap().into_pointer_value();
         let is_exception = builder
@@ -606,28 +642,30 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
         )
         .ok_or("Failed to create target machine")?;
 
+    phase("generated", started);
     codegen.verify()?;
+    codegen.finalize_global_init();
 
     // An ahead-of-time build is made once and run many times, so it gets
-    // LLVM's full optimizations (the JIT keeps to the cheap ones).
-    codegen
-        .get_module()
-        .run_passes("default<O2>", &target_machine, inkwell::passes::PassBuilderOptions::create())
-        .map_err(|e| format!("Failed to optimize: {}", e))?;
-
-    // Write object file
+    // LLVM's full optimizations (the JIT keeps to the cheap ones); each
+    // module's object is reused while the module is unchanged.
+    let compiler = clorus::aot::ObjectCompiler::new(&target_machine, "default<O2>");
+    let mut objects = Vec::new();
+    let mut reused = 0;
+    for (i, module) in modules.iter().enumerate() {
+        let (object, cached) = compiler.object(module, &target_dir.join(format!("{}.{i}.o", manifest.package.name)))?;
+        reused += usize::from(cached);
+        objects.push(object);
+    }
     let obj_path = target_dir.join(format!("{}.o", manifest.package.name));
-    target_machine
-        .write_to_file(codegen.get_module(), FileType::Object, &obj_path)
-        .map_err(|e| format!("Failed to write object file: {}", e))?;
+    let (last, cached) = compiler.object(codegen.get_module(), &obj_path)?;
+    reused += usize::from(cached);
+    objects.push(last);
+    phase(&format!("optimized and emitted ({reused} of {} objects reused)", objects.len()), started);
 
-    println!("    Generated object file: {}", obj_path.display());
-
-    // For library mode, also generate LLVM bitcode for JIT compatibility
+    // A library is shared as source (`clorus pack`) and compiled by each
+    // program that uses it: building one checks that it compiles.
     if lib_mode {
-        let bc_path = target_dir.join(format!("{}.bc", manifest.package.name));
-        codegen.get_module().write_bitcode_to_path(&bc_path);
-        println!("    Generated bitcode file: {}", bc_path.display());
         print_finished("lib build", started);
         return Ok(());
     }
@@ -640,9 +678,7 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
 
     // Link using clang/cc
     let mut link_cmd = std::process::Command::new("cc");
-    link_cmd
-        .arg(&obj_path)
-        .arg(runtime_lib);
+    link_cmd.args(&objects).arg(runtime_lib);
 
     // Add Rust FFI libraries
     for lib_path in rust_ffi.get_static_lib_paths() {
@@ -695,6 +731,7 @@ fn build_internal(debug: bool, explicit_entry: Option<String>) -> Result<(), Str
     if !link_status.success() {
         return Err("Linking failed".to_string());
     }
+    phase("linked", started);
 
     print_finished("build", started);
     println!();
