@@ -81,7 +81,7 @@ pub extern "C" fn clorus_seq_cons(head: *mut Value, tail: *mut Value) -> *mut Va
         if !canonical_tail.is_null() {
             clorus_release(canonical_tail);
         }
-        Value::from_seq_node(Box::into_raw(Box::new(node)))
+        Value::from_seq_node(crate::value::small(node))
     }
 }
 
@@ -145,7 +145,7 @@ pub(crate) static SEQ_NODE: SeqNodeType = SeqNodeType;
 impl crate::interfaces::IObj for SeqNodeType {
     unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
         let node = &*(*this).as_seq_node();
-        Ok(Value::from_seq_node(Box::into_raw(Box::new(SeqNode::new(node.head, node.tail)))))
+        Ok(Value::from_seq_node(crate::value::small(SeqNode::new(node.head, node.tail))))
     }
 }
 

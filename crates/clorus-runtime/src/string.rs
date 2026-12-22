@@ -184,6 +184,16 @@ pub extern "C" fn clorus_str(args: *mut Value) -> *mut Value {
         let vec_ptr = (*args).as_ptr() as *mut PersistentVector;
         let count = (*vec_ptr).count();
 
+        // One string is its own text: the same string, as Clojure's
+        // `(.toString s)` is.
+        if count == 1 {
+            let only = PersistentVector::nth(vec_ptr, 0);
+            if !only.is_null() && (*only).header().tag() == ValueTag::String {
+                return only;
+            }
+            crate::value::clorus_release(only);
+        }
+
         let mut result = String::new();
 
         for i in 0..count {

@@ -167,7 +167,9 @@ pub fn hasheq(val: *mut Value) -> i32 {
                 hash.finish()
             }
             ValueTag::List => crate::list::list_hash((*val).as_ptr() as *mut crate::list::PersistentList),
-            ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range => hash_sequential(val),
+            ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range | ValueTag::ChunkedCons => {
+                hash_sequential(val)
+            }
             ValueTag::HashMap => {
                 let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
                 // Each entry hashes as the vector [k v].
@@ -191,9 +193,8 @@ pub fn hasheq(val: *mut Value) -> i32 {
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
             ValueTag::OpaquePointer | ValueTag::Regex | ValueTag::Deferred
-            | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient | ValueTag::Array | ValueTag::Reader => {
-                identity_hash((*val).as_ptr())
-            }
+            | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient | ValueTag::Array | ValueTag::Reader
+            | ValueTag::Chunk | ValueTag::ChunkBuffer => identity_hash((*val).as_ptr()),
             ValueTag::Exception => hash_combine(0xEC7E_0001_u32 as i32, hasheq((*val).as_exception_payload())),
             // Java's hashCode, as Clojure's hash gives for them.
             ValueTag::Uuid => crate::instant::uuid_hash((*val).as_uuid()),

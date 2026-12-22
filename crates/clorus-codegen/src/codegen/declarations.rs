@@ -78,6 +78,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_f64_fn("clorus_value_as_double");
         self.declare_value_to_f64_fn("clorus_value_as_number"); // Handles both Long and Double
         self.declare_value_fn("clorus_value_string", 1);
+        self.declare_value_fn("clorus_string_literal", 2);
         self.declare_value_fn("clorus_value_as_cstring", 1);
         self.declare_void_fn("clorus_free_cstring", 1);
         self.declare_value_fn("clorus_keyword", 1);
@@ -455,6 +456,24 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Helper: Box a C string pointer into Value*
+    /// The value of the string literal `text`: a constant, kept in a slot
+    /// of this module's own (see `clorus_string_literal`).
+    pub(super) fn string_literal(&self, text: &str) -> PointerValue<'ctx> {
+        let ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
+        let slot = self.module.add_global(ptr_type, None, "strlit");
+        slot.set_linkage(inkwell::module::Linkage::Internal);
+        slot.set_initializer(&ptr_type.const_null());
+        let c_str = self.builder.build_global_string_ptr(text, "str").unwrap();
+        let literal_fn = self.module.get_function("clorus_string_literal").expect("clorus_string_literal declared");
+        self.builder
+            .build_call(literal_fn, &[slot.as_pointer_value().into(), c_str.as_pointer_value().into()], "literal")
+            .expect("call clorus_string_literal")
+            .try_as_basic_value()
+            .left()
+            .expect("clorus_string_literal returns a pointer")
+            .into_pointer_value()
+    }
+
     pub(super) fn box_string(&self, str_ptr: PointerValue<'ctx>) -> PointerValue<'ctx> {
         let value_string_fn = self
             .module

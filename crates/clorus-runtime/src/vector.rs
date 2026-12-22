@@ -431,6 +431,20 @@ impl PersistentVector {
         &(*node).children
     }
 
+    /// The items from `index` (below the count) to the end of the leaf or
+    /// tail holding it, borrowed: the chunk a vector seq at `index` gives.
+    /// They stay where they are, unchanged, while the vector lives.
+    pub(crate) unsafe fn chunk_at<'a>(vec: *const Self, index: u64) -> &'a [*mut Value] {
+        let v = &*vec;
+        let tail_start = v.count - v.tail_len as u64;
+        if index >= tail_start {
+            return &Tail::items(v.tail, v.tail_len as usize)[(index - tail_start) as usize..];
+        }
+        let leaf = Self::leaf_for(v, index);
+        let at = (index & 0x1F) as usize;
+        std::slice::from_raw_parts((leaf.as_ptr() as *const *mut Value).add(at), BRANCHING_FACTOR - at)
+    }
+
     /// Call `f` on each element from index `from` (at most the count) in
     /// order, borrowed, a leaf at a time, until it returns false.
     unsafe fn for_each(vec: *const Self, from: u64, mut f: impl FnMut(*mut Value) -> bool) {
@@ -1006,6 +1020,9 @@ impl ValueType for VectorType {
     fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
         Some(self)
     }
+    fn idrop(&self) -> Option<&dyn crate::interfaces::IDrop> {
+        Some(self)
+    }
     fn seqable(&self) -> Option<&dyn Seqable> {
         Some(self)
     }
@@ -1032,6 +1049,15 @@ impl ValueType for VectorType {
     }
     fn sequential(&self) -> bool {
         true
+    }
+}
+
+impl crate::interfaces::IDrop for VectorType {
+    /// A seq over the vector from `n` on, sharing it, as Clojure's
+    /// `PersistentVector.drop`.
+    unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
+        let vector = (*this).as_ptr() as *mut PersistentVector;
+        Ok(if n < (*vector).count() { Value::from_vector_seq(this, n) } else { Value::nil() })
     }
 }
 

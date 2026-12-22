@@ -72,13 +72,13 @@
 ;; Exercise finite general steps too: `count` and `last` must traverse a lazy
 ;; tail iteratively, while `rest` preserves the tail instead of materializing.
 (let [xs (lazy-seq
-           (__clorus_seq_cons 1
-                              (lazy-seq (__clorus_seq_cons 2 nil))))]
+           (cons 1
+                              (lazy-seq (cons 2 nil))))]
   (assert-eq "general sequence step count" 2 (count xs))
   (assert-eq "general sequence step last" 2 (last xs))
   (assert-eq "general sequence step rest" 2 (first (rest xs)))
   (assert-eq "general sequence structural equality" true (= xs [1 2]))
-  (assert-eq "general sequence bounded display" "(1 2)" (str xs)))
+  (assert-eq "general sequence bounded display" "(1 2)" (pr-str xs)))
 
 ;; An unbounded seq prints only as far as *print-length* allows, as in
 ;; Clojure (where printing it unbound never ends).
@@ -102,7 +102,9 @@
       xs (map (fn [x] (do (swap! calls inc) (* x 2))) [1 2 3])]
   (assert-eq "map is deferred" 0 @calls)
   (assert-eq "map realizes one item" 2 (first xs))
-  (assert-eq "map realizes one item only" 1 @calls)
+  ;; A vector's seq is chunked, as Clojure's: its first chunk (here all
+  ;; three items) is realized together.
+  (assert-eq "map realizes the first chunk" 3 @calls)
   (assert-eq "map consumes an infinite source by prefix" [0 2 4 6]
              (take 4 (map (fn [x] (* x 2)) (range)))))
 
@@ -113,7 +115,8 @@
       xs (keep (fn [x] (do (swap! calls inc) (if (odd? x) x nil))) [1 2 3])]
   (assert-eq "keep is deferred" 0 @calls)
   (assert-eq "keep realizes through its first retained value" 1 (first xs))
-  (assert-eq "keep does not precompute its tail" 1 @calls)
+  ;; A vector's seq is chunked: its first chunk is realized together.
+  (assert-eq "keep realizes the first chunk" 3 @calls)
   (assert-eq "keep advances only to the next retained value" 3 (first (rest xs)))
   (assert-eq "keep skips values incrementally" 3 @calls))
 (assert-eq "keep consumes an infinite source by prefix" [1 3 5 7]
@@ -128,7 +131,7 @@
                        [10 20 30])]
   (assert-eq "keep-indexed is deferred" 0 @calls)
   (assert-eq "keep-indexed realizes its first retained value" 10 (first xs))
-  (assert-eq "keep-indexed does not precompute its tail" 1 @calls)
+  (assert-eq "keep-indexed realizes the first chunk" 3 @calls)
   (assert-eq "keep-indexed advances indexes incrementally" 30 (first (rest xs)))
   (assert-eq "keep-indexed skips values incrementally" 3 @calls))
 (assert-eq "keep-indexed consumes an infinite source by prefix" [0 2 4 6]
@@ -138,21 +141,23 @@
       xs (map-indexed (fn [i x] (do (swap! calls inc) (+ i x))) [10 20 30])]
   (assert-eq "map-indexed is deferred" 0 @calls)
   (assert-eq "map-indexed realizes its first item" 10 (first xs))
-  (assert-eq "map-indexed does not precompute its tail" 1 @calls)
+  (assert-eq "map-indexed realizes the first chunk" 3 @calls)
   (assert-eq "map-indexed advances incrementally" 21 (first (rest xs)))
-  (assert-eq "map-indexed realizes only reached items" 2 @calls))
+  (assert-eq "map-indexed realizes nothing past the chunk" 3 @calls))
 (assert-eq "map-indexed consumes an infinite source by prefix" [0 2 4 6]
            (take 4 (map-indexed (fn [i x] (+ i x)) (range))))
 
 (let [calls (atom 0)
       xs (mapcat (fn [x] (do (swap! calls inc) [x x])) [1 2 3])]
-  (assert-eq "mapcat is deferred" 0 @calls)
+  ;; (apply concat (map f coll)), as Clojure's: apply realizes the first
+  ;; chunk of the mapped collections.
+  (assert-eq "mapcat realizes the first chunk of mappings" 3 @calls)
   (assert-eq "mapcat realizes its first mapped collection" 1 (first xs))
-  (assert-eq "mapcat does not invoke the next mapping early" 1 @calls)
+  (assert-eq "mapcat invokes no mapping past the chunk" 3 @calls)
   (assert-eq "mapcat emits the current mapped tail first" 1 (first (rest xs)))
-  (assert-eq "mapcat preserves the current mapped collection" 1 @calls)
+  (assert-eq "mapcat keeps its realized mappings" 3 @calls)
   (assert-eq "mapcat advances the outer source incrementally" 2 (first (rest (rest xs))))
-  (assert-eq "mapcat invokes only reached mappings" 2 @calls))
+  (assert-eq "mapcat invokes each mapping once" 3 @calls))
 (assert-eq "mapcat skips empty mapped collections lazily" [0 2 4]
            (take 3 (mapcat (fn [x] (if (even? x) [x] [])) (range))))
 (assert-eq "mapcat consumes an infinite source by prefix" [0 0 1 1 2]
@@ -160,19 +165,20 @@
 
 (let [calls (atom 0)
       xs (butlast (map (fn [x] (do (swap! calls inc) x)) [1 2 3]))]
-  (assert-eq "butlast is deferred" 0 @calls)
+  ;; Eager, as Clojure's: it walks its whole input.
+  (assert-eq "butlast realizes its input" 3 @calls)
   (assert-eq "butlast emits the first item with one-item lookahead" 1 (first xs))
-  (assert-eq "butlast realizes only the required lookahead" 2 @calls)
+  (assert-eq "butlast realizes nothing more" 3 @calls)
   (assert-eq "butlast advances its lookahead incrementally" 2 (first (rest xs)))
   (assert-eq "butlast reaches only the needed final lookahead" 3 @calls))
-(assert-eq "butlast is productive on an infinite source" [0 1 2 3]
-           (take 4 (butlast (range))))
+(assert-eq "butlast of a range" [0 1 2 3]
+           (butlast (range 5)))
 
 (let [calls (atom 0)
       xs (take 2 (map (fn [x] (do (swap! calls inc) x)) [1 2 3]))]
   (assert-eq "take is deferred" 0 @calls)
   (assert-eq "take realizes one source item" 1 (first xs))
-  (assert-eq "take realizes only its requested prefix" 1 @calls))
+  (assert-eq "take realizes the source's first chunk" 3 @calls))
 
 (assert-eq "take bounds an infinite source" [0 1 2 3]
            (take 4 (range)))
@@ -185,17 +191,17 @@
   (assert-eq "concat realizes its eager prefix" 1 (first xs))
   (assert-eq "concat preserves a deferred later input" 0 @calls)
   (assert-eq "concat reaches the next input incrementally" 2 (first (rest xs)))
-  (assert-eq "concat realizes only the reached item" 1 @calls))
+  (assert-eq "concat realizes the reached input's first chunk" 2 @calls))
 (assert-eq "concat consumes an infinite source by prefix" [0 1 2 10 11]
            (take 5 (concat (range 3) (iterate inc 10))))
 
 (let [calls (atom 0)
       xs (dedupe (map (fn [x] (do (swap! calls inc) x)) [1 1 2 2 3]))]
-  (assert-eq "dedupe is deferred" 0 @calls)
+  (assert-eq "dedupe realizes its source's first chunk when made" 5 @calls)
   (assert-eq "dedupe realizes its first item" 1 (first xs))
-  (assert-eq "dedupe realizes one source item" 1 @calls)
+  (assert-eq "dedupe realizes nothing more for its first item" 5 @calls)
   (assert-eq "dedupe skips adjacent duplicates lazily" 2 (first (rest xs)))
-  (assert-eq "dedupe realizes through the next distinct item" 3 @calls))
+  (assert-eq "dedupe realizes nothing more for the next distinct item" 5 @calls))
 (assert-eq "dedupe consumes an infinite source by prefix" [0 1 2 3]
            (take 4 (dedupe (map (fn [x] (quot x 2)) (range)))))
 
@@ -211,14 +217,14 @@
 
 (let [calls (atom 0)
       xs (flatten (map (fn [x] (do (swap! calls inc) [x [x]])) [1 2 3]))]
-  (assert-eq "flatten is deferred" 0 @calls)
+  (assert-eq "flatten realizes the first chunk of its outer source when made" 3 @calls)
   (assert-eq "flatten realizes the first nested source item" 1 (first xs))
-  (assert-eq "flatten does not precompute outer items" 1 @calls)
+  (assert-eq "flatten realizes nothing more for its first item" 3 @calls)
   (assert-eq "flatten descends the current nested item first" 1 (first (rest xs)))
-  (assert-eq "flatten retains the same source prefix while descending" 1 @calls)
+  (assert-eq "flatten realizes nothing more while descending" 3 @calls)
   (assert-eq "flatten advances the outer source incrementally" 2
              (first (rest (rest xs))))
-  (assert-eq "flatten invokes only reached outer mappings" 2 @calls))
+  (assert-eq "flatten maps each outer item once" 3 @calls))
 (assert-eq "flatten consumes nested infinite input by prefix" [0 0 1 1 2]
            (take 5 (flatten (map (fn [x] [x [x]]) (range)))))
 (assert-eq "flatten retains nested map and set leaves" [{:a 1} #{2} 3]
@@ -248,10 +254,10 @@
                      (map (fn [x] (do (swap! right-calls inc) x)) [10 20]))]
   (assert-eq "interleave is deferred" [0 0] [@left-calls @right-calls])
   (assert-eq "interleave realizes its first round" 1 (first xs))
-  (assert-eq "interleave forces one item per input for a round" [1 1]
+  (assert-eq "interleave realizes each input's first chunk for a round" [2 2]
              [@left-calls @right-calls])
   (assert-eq "interleave emits the prepared second head" 10 (first (rest xs)))
-  (assert-eq "interleave does not begin the next round early" [1 1]
+  (assert-eq "interleave realizes nothing more for the next round" [2 2]
              [@left-calls @right-calls]))
 (assert-eq "interleave consumes infinite sources by prefix" [0 10 1 11 2 12]
            (take 6 (interleave (range) (iterate inc 10))))
@@ -260,15 +266,15 @@
       xs (interpose :sep (map (fn [x] (do (swap! calls inc) x)) [1 2 3]))]
   (assert-eq "interpose is deferred" 0 @calls)
   (assert-eq "interpose realizes its first item" 1 (first xs))
-  (assert-eq "interpose realizes one source item" 1 @calls)
+  (assert-eq "interpose realizes its source's first chunk" 3 @calls)
   (assert-eq "interpose emits its separator without advancing input" :sep
              (first (rest xs)))
 ;; A separator is emitted only before a next item, so reaching it realizes
   ;; that item: (interpose :sep [1]) is (1), as in Clojure.
-  (assert-eq "interpose realizes the next item before its separator" 2 @calls)
+  (assert-eq "interpose realizes nothing more for its separator" 3 @calls)
   (assert-eq "interpose advances at the next source item" 2
              (first (rest (rest xs))))
-  (assert-eq "interpose realizes the next source item once" 2 @calls))
+  (assert-eq "interpose realizes each source item once" 3 @calls))
 (assert-eq "interpose consumes infinite sources by prefix" [0 :x 1 :x 2]
            (take 5 (interpose :x (range))))
 
@@ -276,7 +282,7 @@
       xs (partition-all 2 (map (fn [x] (do (swap! calls inc) x)) [1 2 3 4]))]
   (assert-eq "partition-all is deferred" 0 @calls)
   (assert-eq "partition-all realizes one bounded chunk" [1 2] (first xs))
-  (assert-eq "partition-all realizes only its chunk" 2 @calls))
+  (assert-eq "partition-all realizes its source's first chunk" 4 @calls))
 (assert-eq "partition-all consumes an infinite source by prefix" [[0 1] [2 3] [4 5]]
            (take 3 (partition-all 2 (range))))
 (assert-eq "partition consumes an infinite source by prefix" [[0 1] [2 3] [4 5]]
@@ -308,8 +314,8 @@
 (assert-eq "reduce propagates reducing function errors" true
            (try
              (do
-               (reduce (fn [acc x] (throw "reduce boom")) 0 [1])
+               (reduce (fn [acc x] (throw (ex-info "reduce boom" {}))) 0 [1])
                false)
-             (catch Throwable e (string? e))))
+             (catch Throwable e (= "reduce boom" (ex-message e)))))
 
 (println "native lazy-seq passed")

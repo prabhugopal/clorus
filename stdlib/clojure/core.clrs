@@ -99,9 +99,10 @@
   [x]
   (__clorus_to_int x))
 
-;; concat-step emits exactly one element from the current input collection.
-;; When that collection is exhausted it advances to the next supplied
-;; collection, without realizing either the current tail or later inputs.
+;; concat-step emits the current input collection's next chunk when it is a
+;; chunked seq, else its next element, as Clojure's concat. When that
+;; collection is exhausted it advances to the next supplied collection,
+;; without realizing either the current tail or later inputs.
 ;; The last collection is returned as it is, not stepped through, as
 ;; Clojure's concat does: a concat whose last collection is another concat
 ;; (each step of a nested `for`) then costs nothing per element.
@@ -109,8 +110,11 @@
   (lazy-seq
     (let [current-seq (seq current)]
       (if current-seq
-        (__clorus_seq_cons (first current-seq)
-                           (concat-step (rest current-seq) remaining))
+        (if (__clorus_is_chunked_seq current-seq)
+          (__clorus_chunk_cons (__clorus_chunk_first current-seq)
+                               (concat-step (__clorus_chunk_rest current-seq) remaining))
+          (__clorus_seq_cons (first current-seq)
+                             (concat-step (rest current-seq) remaining)))
         (let [remaining-seq (seq remaining)]
           (if remaining-seq
             (if (seq (rest remaining-seq))
@@ -494,13 +498,7 @@
   ([n coll]
    (take-lazy n coll)))
 
-(defn- drop-lazy [n coll]
-  (lazy-seq
-    (loop [remaining coll
-           remaining-n n]
-      (if (or (<= remaining-n 0) (empty? remaining))
-        (seq remaining)
-        (recur (rest remaining) (dec remaining-n))))))
+(declare pos?)
 
 ;; drop - Drop first n elements lazily.
 ;; Example: (drop 2 [1 2 3 4 5]) ; => (3 4 5)
@@ -513,24 +511,16 @@
          ([result input]
           (if (> (swap! counter inc) n) (rf result input) result))))))
   ([n coll]
-   (drop-lazy n coll)))
-
-;; dedupe emits the first item and then skips only consecutive equal values.
-;; The loop may consume several duplicates to discover the next output, but
-;; each successful step leaves the remaining input inside a lazy tail.
-(defn- dedupe-lazy-step [has-previous previous coll]
-  (lazy-seq
-    (loop [remaining coll
-           has-previous has-previous
-           previous previous]
-      (if (empty? remaining)
-        nil
-        (let [item (first remaining)
-              tail (rest remaining)]
-          (if (and has-previous (= previous item))
-            (recur tail has-previous previous)
-            (__clorus_seq_cons item
-                               (dedupe-lazy-step true item tail))))))))
+   ;; As Clojure's: a collection that drops at once (a vector, its seq, a
+   ;; range) does; any other is walked lazily.
+   (if (__clorus_is_idrop coll)
+     (or (if (pos? n) (__clorus_idrop coll n) (seq coll)) ())
+     (let [step (fn [n coll]
+                  (let [s (seq coll)]
+                    (if (and (pos? n) s)
+                      (recur (dec n) (rest s))
+                      s)))]
+       (lazy-seq (step n coll))))))
 
 ;; Unlike dedupe, distinct must remember every emitted value. The persistent
 ;; set is carried by the lazy tail, so only the reached prefix is examined and
@@ -548,29 +538,6 @@
                                (distinct-lazy-step
                                 (__clorus_conj seen-values item)
                                 (rest remaining)))))))))
-
-;; Flatten only sequential values, matching Clojure: maps and sets are leaves
-;; when nested, and a non-sequential root has no flattened elements.
-(defn- flatten-seq-lazy [coll]
-  (lazy-seq
-    (if (empty? coll)
-      nil
-      (let [item (first coll)
-            tail (rest coll)]
-        (if (sequential? item)
-          ;; `concat` retains both branches as lazy tails. In particular, the
-          ;; outer input is not traversed beyond the nested item being emitted.
-          (concat (flatten-seq-lazy item) (flatten-seq-lazy tail))
-          (__clorus_seq_cons item (flatten-seq-lazy tail)))))))
-
-(defn flatten
-  "Takes any nested combination of sequential things (lists, vectors,
-  etc.) and returns their contents as a single, flat lazy sequence.
-  (flatten nil) returns an empty sequence."
-  [x]
-  (if (sequential? x)
-    (flatten-seq-lazy x)
-    ()))
 
 ;; Force one item from each input sequence to decide whether a full round is
 ;; available. `concat` emits the prepared finite round before it reaches the
@@ -608,23 +575,58 @@
 
 ;; Native lazy transform helpers. `map` emits one source item per realized
 ;; sequence step; `filter` may advance until it finds the next accepted item.
+;; Chunked seqs, as Clojure's: a vector's seq, a range, and what
+;; chunk-cons makes hand out their items up to 32 at a time, and the lazy
+;; transforms below (map, filter, keep) make one lazy cell per chunk.
+(defn chunk-buffer [capacity] (__clorus_chunk_buffer capacity))
+(defn chunk-append [b x] (__clorus_chunk_append b x))
+(defn chunk [b] (__clorus_chunk b))
+(defn chunk-first [s] (__clorus_chunk_first s))
+(defn chunk-rest [s] (__clorus_chunk_rest s))
+(defn chunk-next [s] (__clorus_chunk_next s))
+(defn chunk-cons [chunk rest] (__clorus_chunk_cons chunk rest))
+(defn chunked-seq? [s] (__clorus_is_chunked_seq s))
+
 (defn- map-lazy [f coll]
   (lazy-seq
-    (if (empty? coll)
-      nil
-      (__clorus_seq_cons (f (first coll))
-                         (map-lazy f (rest coll))))))
+    (let [s (seq coll)]
+      (if s
+        (if (__clorus_is_chunked_seq s)
+          (let [c (__clorus_chunk_first s)
+                size (count c)
+                b (__clorus_chunk_buffer size)]
+            (loop [i 0]
+              (if (< i size)
+                (do (__clorus_chunk_append b (f (nth c i)))
+                    (recur (inc i)))))
+            (__clorus_chunk_cons (__clorus_chunk b) (map-lazy f (__clorus_chunk_rest s))))
+          (__clorus_seq_cons (f (first s)) (map-lazy f (rest s))))
+        nil))))
 
+;; As Clojure's filter, but a chunk or item it drops moves on in a loop
+;; rather than through another lazy seq, so a long run of dropped items
+;; takes no stack.
 (defn- filter-lazy [pred coll]
   (lazy-seq
-    (loop [remaining coll]
-      (if (empty? remaining)
-        nil
-        (let [item (first remaining)]
-          (if (pred item)
-            (__clorus_seq_cons item
-                               (filter-lazy pred (rest remaining)))
-            (recur (rest remaining))))))))
+    (loop [s (seq coll)]
+      (if s
+        (if (__clorus_is_chunked_seq s)
+          (let [c (__clorus_chunk_first s)
+                size (count c)
+                b (__clorus_chunk_buffer size)]
+            (loop [i 0]
+              (if (< i size)
+                (let [v (nth c i)]
+                  (if (pred v) (__clorus_chunk_append b v))
+                  (recur (inc i)))))
+            (if (< 0 (count b))
+              (__clorus_chunk_cons (__clorus_chunk b) (filter-lazy pred (__clorus_chunk_rest s)))
+              (recur (__clorus_chunk_next s))))
+          (let [item (first s)]
+            (if (pred item)
+              (__clorus_seq_cons item (filter-lazy pred (rest s)))
+              (recur (next s)))))
+        nil))))
 
 ;; Helpers for Clojure's multi-collection map family.  Keep these in core
 ;; rather than lowering multi-input calls specially in the compiler: that
@@ -703,13 +705,25 @@
 ;; Example: (keep (fn [x] (if (odd? x) x nil)) [1 2 3]) ; => [1 3]
 (defn- keep-lazy [f coll]
   (lazy-seq
-    (loop [remaining coll]
-      (if (empty? remaining)
-        nil
-        (let [value (f (first remaining))]
-          (if (nil? value)
-            (recur (rest remaining))
-            (__clorus_seq_cons value (keep-lazy f (rest remaining)))))))))
+    (loop [s (seq coll)]
+      (if s
+        (if (__clorus_is_chunked_seq s)
+          (let [c (__clorus_chunk_first s)
+                size (count c)
+                b (__clorus_chunk_buffer size)]
+            (loop [i 0]
+              (if (< i size)
+                (let [x (f (nth c i))]
+                  (if (nil? x) nil (__clorus_chunk_append b x))
+                  (recur (inc i)))))
+            (if (< 0 (count b))
+              (__clorus_chunk_cons (__clorus_chunk b) (keep-lazy f (__clorus_chunk_rest s)))
+              (recur (__clorus_chunk_next s))))
+          (let [x (f (first s))]
+            (if (nil? x)
+              (recur (next s))
+              (__clorus_seq_cons x (keep-lazy f (rest s))))))
+        nil))))
 
 (defn keep
   ([f]
@@ -722,13 +736,23 @@
   ([f coll]
    (keep-lazy f coll)))
 
-;; map-indexed - Apply f to each [index item] pair.
+;; map-indexed - (f index item) for each item, as Clojure's: lazy, a chunk
+;; at a time over a chunked seq.
 (defn- map-indexed-lazy [f index coll]
   (lazy-seq
-    (if (empty? coll)
-      nil
-      (__clorus_seq_cons (f index (first coll))
-                         (map-indexed-lazy f (inc index) (rest coll))))))
+    (let [s (seq coll)]
+      (if s
+        (if (__clorus_is_chunked_seq s)
+          (let [c (__clorus_chunk_first s)
+                size (count c)
+                b (__clorus_chunk_buffer size)]
+            (loop [i 0]
+              (if (< i size)
+                (do (__clorus_chunk_append b (f (+ index i) (nth c i)))
+                    (recur (inc i)))))
+            (__clorus_chunk_cons (__clorus_chunk b) (map-indexed-lazy f (+ index size) (__clorus_chunk_rest s))))
+          (__clorus_seq_cons (f index (first s)) (map-indexed-lazy f (inc index) (rest s))))
+        nil))))
 
 ;; The one-argument form is a transducer; the two-argument form is a lazy
 ;; sequence transform.
@@ -745,19 +769,31 @@
   ([f coll]
    (map-indexed-lazy f 0 coll)))
 
-;; keep-indexed - Apply f to each [index item] pair and retain non-nil values.
-;; False is a valid retained value, matching Clojure's keep semantics.
+;; keep-indexed - The non-nil results of (f index item), as Clojure's: lazy,
+;; a chunk at a time over a chunked seq. False is a value it keeps. A run of
+;; dropped items moves on in a loop, taking no stack.
 (defn- keep-indexed-lazy [f index coll]
   (lazy-seq
-    (loop [i index
-           remaining coll]
-      (if (empty? remaining)
-        nil
-        (let [value (f i (first remaining))]
-          (if (nil? value)
-            (recur (inc i) (rest remaining))
-            (__clorus_seq_cons value
-                               (keep-indexed-lazy f (inc i) (rest remaining)))))))))
+    (loop [index index
+           s (seq coll)]
+      (if s
+        (if (__clorus_is_chunked_seq s)
+          (let [c (__clorus_chunk_first s)
+                size (count c)
+                b (__clorus_chunk_buffer size)]
+            (loop [i 0]
+              (if (< i size)
+                (let [x (f (+ index i) (nth c i))]
+                  (if (nil? x) nil (__clorus_chunk_append b x))
+                  (recur (inc i)))))
+            (if (< 0 (count b))
+              (__clorus_chunk_cons (__clorus_chunk b) (keep-indexed-lazy f (+ index size) (__clorus_chunk_rest s)))
+              (recur (+ index size) (__clorus_chunk_next s))))
+          (let [x (f index (first s))]
+            (if (nil? x)
+              (recur (inc index) (next s))
+              (__clorus_seq_cons x (keep-indexed-lazy f (inc index) (rest s))))))
+        nil))))
 
 (defn keep-indexed
   ([f]
@@ -773,52 +809,38 @@
   ([f coll]
    (keep-indexed-lazy f 0 coll)))
 
-;; mapcat - Map then concatenate
-;; Example: (mapcat (fn [x] [x x]) [1 2]) ; => [1 1 2 2]
-(defn- mapcat-lazy-step [f remaining current]
-  (lazy-seq
-    (loop [outer remaining
-           inner current]
-      (if (empty? inner)
-        (if (empty? outer)
-          nil
-          (recur (rest outer) (f (first outer))))
-        (__clorus_seq_cons (first inner)
-                           (mapcat-lazy-step f outer (rest inner)))))))
-
-(defn- mapcat-lazy [f coll]
-  (mapcat-lazy-step f coll nil))
+;; mapcat - (apply concat (apply map f colls)), as Clojure's: the mapped
+;; collections concatenated. Its transducer is (comp (map f) cat).
+(declare comp cat)
 
 (defn mapcat
-  ([f]
-   (fn [rf]
-     (fn
-       ([result] (rf result))
-       ([result input]
-        (reduce (fn [acc x]
-                  (let [next (rf acc x)]
-                    (if (reduced? next) (unreduced next) next)))
-                result
-                (f input))))))
-  ([f coll]
-   (mapcat-lazy f coll))
-  ([f coll1 coll2]
-   (mapcat-lazy identity (map f coll1 coll2)))
-  ([f coll1 coll2 & colls]
-   (mapcat-lazy identity (apply map f coll1 coll2 colls))))
+  ([f] (comp (map f) cat))
+  ([f & colls]
+   (apply concat (apply map f colls))))
 
 ;; tree-seq produces a lazy, depth-first pre-order walk of root. `branch?`
 ;; decides whether to call `children` for a node. The nested lazy boundary
 ;; defers child discovery until traversal reaches the node's tail.
-(defn tree-seq [branch? children root]
-  (lazy-seq
-    (__clorus_seq_cons root
-                       (if (branch? root)
-                         (lazy-seq
-                           (mapcat (fn [child]
-                                     (tree-seq branch? children child))
-                                   (children root)))
-                         nil))))
+(declare seq)
+
+(defn tree-seq
+  "A lazy seq of the nodes of a tree, depth first: root, then the trees of
+  (children node) for each node where (branch? node)."
+  [branch? children root]
+  (let [walk (fn walk [node]
+               (lazy-seq
+                 (cons node
+                       (when (branch? node)
+                         (mapcat walk (children node))))))]
+    (walk root)))
+
+(defn flatten
+  "Takes any nested combination of sequential things (lists, vectors,
+  etc.) and returns their contents as a single, flat lazy sequence.
+  (flatten nil) returns an empty sequence."
+  [x]
+  (filter (fn [node] (not (sequential? node)))
+          (rest (tree-seq sequential? seq x))))
 
 ;; reductions - Lazy running reductions. The accumulator is emitted before
 ;; advancing input, and a reduced accumulator is emitted once before stopping.
@@ -1202,10 +1224,13 @@
 ;; persistent collections and native LazySeq producers alike.
 (defn dorun
   ([coll]
+   ;; A chunk's items are realized with it: past them in one step.
    (loop [remaining (seq coll)]
      (if (nil? remaining)
        nil
-       (recur (seq (rest remaining))))))
+       (recur (if (__clorus_is_chunked_seq remaining)
+                (__clorus_chunk_next remaining)
+                (seq (rest remaining)))))))
   ([n coll]
    (let [n (ensure-number "dorun" n)]
      (if (<= n 0)
@@ -1242,31 +1267,27 @@
    (do (dorun n coll)
        coll)))
 
-;; take-nth emits each nth element lazily, and its one-argument form is a
-;; transducer. Keep the state machine in source core so both execution modes
-;; share the same lazy/sequence semantics.
-(defn- take-nth-lazy [n coll]
-  (lazy-seq
-    (let [s (seq coll)]
-      (when s
-        (cons (first s) (take-nth-lazy n (drop n s)))))))
+(declare rem)
 
 (defn take-nth
+  "A lazy seq of every nth item in coll; with no coll, a transducer."
   ([n]
-   (let [n (ensure-number "take-nth" n)]
-     (do
-       (fn [rf]
-         (let [remaining (atom 0)]
-           (fn
-             ([result] (rf result))
-             ([result input]
-              (if (= @remaining 0)
-                (do (reset! remaining (dec n))
-                    (rf result input))
-                (do (swap! remaining dec)
-                    result)))))))))
+   (fn [rf]
+     (let [iv (volatile! -1)]
+       (fn
+         ([] (rf))
+         ([result] (rf result))
+         ([result input]
+          (let [i (vreset! iv (inc @iv))]
+            (if (zero? (rem i n))
+              (rf result input)
+              result)))))))
   ([n coll]
-   (take-nth-lazy (ensure-number "take-nth" n) coll)))
+   (lazy-seq
+     (let [s (seq coll)]
+       (if s
+         (cons (first s) (take-nth n (drop n s)))
+         nil)))))
 
 (defn compare
   "Negative, zero or positive as x is before, equal to or after y, as
@@ -1349,17 +1370,9 @@
 ;; Returning through `take` preserves normal sequence/lazy-sequence behavior
 ;; rather than exposing the temporary vector used to determine the tail.
 (defn drop-last
-  ([coll]
-   (drop-last 1 coll))
-  ([n coll]
-   (let [n (ensure-number "drop-last" n)
-         values (vec (if (nil? coll)
-                       []
-                       (ensure-coll "drop-last" coll)))
-         kept (- (count values) n)]
-     (if (or (empty? values) (<= kept 0))
-       nil
-       (take kept values)))))
+  "A lazy seq of all but the last n (default 1) items in coll."
+  ([coll] (drop-last 1 coll))
+  ([n coll] (map (fn [x _] x) coll (drop n coll))))
 
 ;; hash-set - Construct a set from its arguments.
 (defn hash-set [& args]
@@ -1429,51 +1442,30 @@
              (transient {})
              coll))))
 
-;; partition - Partition collection into chunks of size n.
-;; The step-aware helper is the one lazy state machine used by both the simple
-;; and overlapping/gapped forms.  It only realizes the current bounded chunk.
-(defn- partition-step-lazy [n step coll]
-  (lazy-seq
-    (if (empty? coll)
-      nil
-      (let [chunk (doall (take n coll))]
-        ;; `partition` omits an incomplete final chunk.
-        (if (= (count chunk) n)
-          (__clorus_seq_cons chunk
-                             (partition-step-lazy n step (drop step coll)))
-          nil)))))
-
-(defn- partition-pad-lazy [n step pad coll]
-  (lazy-seq
-    (if (empty? coll)
-      nil
-      (let [chunk (doall (take n (concat coll pad)))]
-        (__clorus_seq_cons chunk
-                           (partition-pad-lazy n step pad (drop step coll)))))))
-
 (defn partition
+  "A lazy seq of lists of n items each, at offsets step (default n) apart.
+  With pad, its items complete the last partition up to n items; when there
+  are too few, that partition has fewer than n."
   ([n coll]
    (partition n n coll))
   ([n step coll]
-   (let [n (ensure-number "partition" n)
-         step (ensure-number "partition" step)
-         coll (ensure-coll "partition" coll)]
-     (partition-step-lazy n step coll)))
+   (lazy-seq
+     (let [s (seq coll)]
+       (if s
+         (let [p (doall (take n s))]
+           (if (= n (count p))
+             (cons p (partition n step (nthrest s step)))
+             nil))
+         nil))))
   ([n step pad coll]
-   (let [n (ensure-number "partition" n)
-         step (ensure-number "partition" step)
-         pad (if (nil? pad) [] (ensure-coll "partition" pad))
-         coll (ensure-coll "partition" coll)]
-     (partition-pad-lazy n step pad coll))))
-
-;; partition-all - Like partition but includes incomplete final chunks.
-(defn- partition-all-step-lazy [n step coll]
-  (lazy-seq
-    (if (empty? coll)
-      nil
-      (let [chunk (doall (take n coll))]
-        (__clorus_seq_cons chunk
-                           (partition-all-step-lazy n step (drop step coll)))))))
+   (lazy-seq
+     (let [s (seq coll)]
+       (if s
+         (let [p (doall (take n s))]
+           (if (= n (count p))
+             (cons p (partition n step pad (nthrest s step)))
+             (list (take n (concat p pad)))))
+         nil)))))
 
 (defn partition-all
   ([n]
@@ -1498,78 +1490,53 @@
   ([n coll]
    (partition-all n n coll))
   ([n step coll]
-   (let [n (ensure-number "partition-all" n)
-         step (ensure-number "partition-all" step)
-         coll (ensure-coll "partition-all" coll)]
-     (partition-all-step-lazy n step coll))))
+   (lazy-seq
+     (let [s (seq coll)]
+       (if s
+         (let [seg (doall (take n s))]
+           (cons seg (partition-all n step (nthrest s step))))
+         nil)))))
 
-;; partition-by - Partition collection by consecutive runs of (f item)
-;; Example: (partition-by odd? [1 3 2 4 5]) ; => [[1 3] [2 4] [5]]
-(defn- partition-by-lazy-group [f remaining current-key group]
-  (lazy-seq
-    (loop [remaining remaining
-           current-key current-key
-           group group]
-      (if (empty? remaining)
-        (__clorus_seq_cons group nil)
-        (let [item (first remaining)
-              item-key (f item)]
-          (if (= item-key current-key)
-            (recur (rest remaining) current-key (conj group item))
-            ;; Preserve the boundary item and its key so f is called once per
-            ;; input value, even when a group ends at the lazy boundary.
-            (__clorus_seq_cons group
-                               (partition-by-lazy-group f
-                                                        (rest remaining)
-                                                        item-key
-                                                        [item]))))))))
+(declare take-while identical?)
 
-(defn- partition-by-lazy [f coll]
-  (lazy-seq
-    (if (empty? coll)
-      nil
-      (let [item (first coll)]
-        (partition-by-lazy-group f (rest coll) (f item) [item])))))
-
+;; partition-by - The runs of consecutive items with equal (f item), as
+;; Clojure's: each run a seq, f called again on the item that ends a run.
 (defn partition-by
   ([f]
    (fn [rf]
-     (let [group (atom [])
-           previous (atom nil)
-           started (atom false)]
+     (let [a (volatile! [])
+           pv (volatile! ::none)]
        (fn
+         ([] (rf))
          ([result]
-          (let [g @group]
-            (if (empty? g)
-              (rf result)
-              (rf result g))))
+          (let [result (if (empty? @a)
+                         result
+                         (let [v @a]
+                           (vreset! a [])
+                           (unreduced (rf result v))))]
+            (rf result)))
          ([result input]
-          (let [key (f input)]
-            (if (or (not @started) (= key @previous))
-              (do (swap! group conj input)
-                  (reset! previous key)
-                  (reset! started true)
+          (let [pval @pv
+                val (f input)]
+            (vreset! pv val)
+            (if (or (identical? pval ::none) (= val pval))
+              (do (vswap! a conj input)
                   result)
-              (let [g @group]
-                (reset! group [input])
-                (reset! previous key)
-                (rf result g)))))))))
+              (let [v @a]
+                (vreset! a [])
+                (let [ret (rf result v)]
+                  (when-not (reduced? ret)
+                    (vswap! a conj input))
+                  ret)))))))))
   ([f coll]
-  (let [f (ensure-fn "partition-by" f)
-        coll (ensure-coll "partition-by" coll)]
-    (partition-by-lazy f coll))))
-
-;; take-while - Take elements while predicate is true
-;; Example: (take-while (partial > 5) [1 2 3 6 7 1]) ; => [1 2 3]
-(defn- take-while-lazy [pred coll]
-  (lazy-seq
-    (if (empty? coll)
-      nil
-      (let [item (first coll)]
-        (if (pred item)
-          (__clorus_seq_cons item
-                             (take-while-lazy pred (rest coll)))
-          nil)))))
+   (lazy-seq
+     (let [s (seq coll)]
+       (if s
+         (let [fst (first s)
+               fv (f fst)
+               run (cons fst (take-while (fn [x] (= fv (f x))) (next s)))]
+           (cons run (partition-by f (lazy-seq (drop (count run) s)))))
+         nil)))))
 
 (defn take-while
   ([pred]
@@ -1578,20 +1545,11 @@
        ([result] (rf result))
        ([result input] (if (pred input) (rf result input) (reduced result))))))
   ([pred coll]
-  (let [pred (ensure-fn "take-while" pred)
-        coll (ensure-coll "take-while" coll)]
-    (take-while-lazy pred coll))))
-
-;; drop-while - Drop elements while predicate is true
-;; Example: (drop-while (partial > 5) [1 2 3 6 7 1]) ; => [6 7 1]
-(defn- drop-while-lazy [pred coll]
-  (lazy-seq
-    (loop [remaining coll]
-      (if (empty? remaining)
-        nil
-        (if (pred (first remaining))
-          (recur (rest remaining))
-          (seq remaining))))))
+   (lazy-seq
+     (let [s (seq coll)]
+       (if (and s (pred (first s)))
+         (cons (first s) (take-while pred (rest s)))
+         nil)))))
 
 (defn drop-while
   ([pred]
@@ -1604,9 +1562,12 @@
             result
             (do (reset! dropping false) (rf result input))))))))
   ([pred coll]
-  (let [pred (ensure-fn "drop-while" pred)
-        coll (ensure-coll "drop-while" coll)]
-    (drop-while-lazy pred coll))))
+   (let [step (fn [pred coll]
+                (let [s (seq coll)]
+                  (if (and s (pred (first s)))
+                    (recur pred (rest s))
+                    s)))]
+     (lazy-seq (step pred coll)))))
 
 ;; split-at - Split collection at index n
 ;; Example: (split-at 3 [1 2 3 4 5]) ; => [[1 2 3] [4 5]]
@@ -1617,10 +1578,10 @@
 
 ;; split-with - Split collection where predicate changes from true to false
 ;; Example: (split-with (partial > 5) [1 2 3 6 7 1]) ; => [[1 2 3] [6 7 1]]
-(defn split-with [pred coll]
-  (let [pred (ensure-fn "split-with" pred)
-        coll (ensure-coll "split-with" coll)]
-    [(take-while pred coll) (drop-while pred coll)]))
+(defn split-with
+  "[(take-while pred coll) (drop-while pred coll)]"
+  [pred coll]
+  [(take-while pred coll) (drop-while pred coll)])
 
 ;; ============================================================================
 ;; Math Utilities
@@ -1699,18 +1660,12 @@
 (defn nnext [coll]
   (next (next coll)))
 
-;; butlast - All but last element
+;; butlast - A seq of all but the last item, or nil; eager, as Clojure's.
 (defn butlast [coll]
-  ;; The one-element lookahead is necessary to decide whether the current
-  ;; item is the final element. It also makes an infinite input productive:
-  ;; every element has a successor, so each can be emitted incrementally.
-  (lazy-seq
-    (if (empty? coll)
-      nil
-      (let [tail (rest coll)]
-        (if (empty? tail)
-          nil
-          (__clorus_seq_cons (first coll) (butlast tail)))))))
+  (loop [ret [] s coll]
+    (if (next s)
+      (recur (conj ret (first s)) (next s))
+      (seq ret))))
 
 ;; sort and sort-by, as Clojure's: a stable sort of the items, by
 ;; compare or a comparator (a function of two items returning a number,
@@ -1763,12 +1718,6 @@
      (long-range? start end step) (__clorus_long_range start end step)
      :else (range-bounded start end step))))
 
-;; Incremental producer helpers. Each creates one native sequence step and
-;; leaves the remaining work inside a LazySeq tail.
-(defn- repeatedly-unbounded [f]
-  (lazy-seq
-    (__clorus_seq_cons (f) (repeatedly-unbounded f))))
-
 (defn- iterate-unbounded [f x]
   (lazy-seq
     (__clorus_seq_cons x (iterate-unbounded f (f x)))))
@@ -1788,26 +1737,13 @@
   ([x]
    (repeat-unbounded x))
   ([n x]
-   (let [n (ensure-number "repeat" n)]
-     (loop [n n
-            acc []]
-       (if (<= n 0)
-         acc
-         (recur (dec n) (__clorus_conj acc x)))))))
+   (take (ensure-number "repeat" n) (repeat-unbounded x))))
 
-;; repeatedly - Clojure's one-arity form is unbounded; retain the existing
-;; finite two-arity form for source compatibility.
 (defn repeatedly
-  ([f]
-   (repeatedly-unbounded (ensure-fn "repeatedly" f)))
-  ([n f]
-   (let [n (ensure-number "repeatedly" n)
-         f (ensure-fn "repeatedly" f)]
-     (loop [n n
-            acc []]
-       (if (<= n 0)
-         acc
-         (recur (dec n) (__clorus_conj acc (f))))))))
+  "A lazy seq of calls to f, a function of no arguments, presumably with
+  side effects: infinite, or n long."
+  ([f] (lazy-seq (cons (f) (repeatedly f))))
+  ([n f] (take n (repeatedly f))))
 
 ;; cycle - An infinite lazy sequence repeating coll.
 (defn cycle [coll]
@@ -2470,14 +2406,28 @@
                          (= k :while) [false `(when ~v ~subform ~@(when needrec [recform]))]
                          (= k :when) [false `(if ~v (do ~subform ~@(when needrec [recform])) ~recform)]
                          :else (throw (__clorus_error :illegal-argument (str "Invalid 'doseq' keyword " k)))))
-                     (let [s (gensym "seq_")
-                           recform `(recur (next ~s))
-                           [needrec subform] (step recform (nnext exprs))]
-                       [true `(loop [~s (seq ~v)]
-                                (when ~s
-                                  (let [~k (first ~s)]
-                                    ~subform
-                                    ~@(when needrec [recform]))))])))))]
+                     ;; As Clojure's: a chunked seq's items are read from
+                     ;; each chunk in turn by index.
+                     (let [seq- (gensym "seq_")
+                           chunk- (gensym "chunk_")
+                           count- (gensym "count_")
+                           i- (gensym "i_")
+                           recform `(recur (next ~seq-) nil 0 0)
+                           [needrec subform] (step recform (nnext exprs))
+                           recform-chunk `(recur ~seq- ~chunk- ~count- (inc ~i-))
+                           [_ subform-chunk] (step recform-chunk (nnext exprs))]
+                       [true `(loop [~seq- (seq ~v) ~chunk- nil ~count- 0 ~i- 0]
+                                (if (< ~i- ~count-)
+                                  (let [~k (nth ~chunk- ~i-)]
+                                    ~subform-chunk
+                                    ~@(when needrec [recform-chunk]))
+                                  (when-let [~seq- (seq ~seq-)]
+                                    (if (__clorus_is_chunked_seq ~seq-)
+                                      (let [c# (__clorus_chunk_first ~seq-)]
+                                        (recur (__clorus_chunk_rest ~seq-) c# (count c#) 0))
+                                      (let [~k (first ~seq-)]
+                                        ~subform
+                                        ~@(when needrec [recform]))))))])))))]
     (second (step nil (seq seq-exprs)))))
 
 (defmacro for
@@ -2600,8 +2550,7 @@
        ([result] (rf result))
        ([result input] (if (pred input) result (rf result input))))))
   ([pred coll]
-   (let [pred (ensure-fn "remove" pred)]
-     (filter (comp not pred) coll))))
+   (filter (complement pred) coll)))
 
 ;; ============================================================================
 ;; Exception Helpers (Clojure-style API subset)
@@ -3086,6 +3035,8 @@
                 (rf result input))))))))
   ([coll] (distinct-lazy-step #{} coll)))
 
+(declare sequence)
+
 (defn dedupe
   "A lazy seq of coll's items without consecutive repeats; with no coll, a
   transducer. A transducer's state belongs to its reducing function, so
@@ -3103,7 +3054,7 @@
             (do (vreset! started true)
                 (vreset! previous input)
                 (rf result input))))))))
-  ([coll] (dedupe-lazy-step false nil coll)))
+  ([coll] (sequence (dedupe) coll)))
 (defn get-in
   ([m ks] (get-in m ks))
   ([m ks not-found] (get-in m ks not-found)))

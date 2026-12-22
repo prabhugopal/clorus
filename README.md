@@ -9,7 +9,7 @@ Rust crates are its host library, as Java's are Clojure's.
 
 **Status: pre-beta.** The language and its standard library behave as
 Clojure's: every `clojure.core` var that means something without the JVM is
-there (619; the 60 JVM-only ones are listed with their reasons in
+there (627; the 52 JVM-only ones are listed with their reasons in
 [`docs/CORE_COVERAGE.md`](docs/CORE_COVERAGE.md)), and the tests run
 unchanged on Clojure 1.12 as well. What beta still needs is in
 [`docs/BETA.md`](docs/BETA.md).

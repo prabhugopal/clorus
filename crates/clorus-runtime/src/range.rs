@@ -25,7 +25,7 @@ impl LongRange {
         if count == 0 {
             return crate::list::clorus_list_empty();
         }
-        Value::from_ptr(ValueTag::Range, Box::into_raw(Box::new(LongRange { start, step, count })) as *mut u8)
+        Value::from_ptr(ValueTag::Range, crate::value::small(LongRange { start, step, count }) as *mut u8)
     }
 }
 
@@ -36,7 +36,7 @@ unsafe fn range_of<'a>(this: *mut Value) -> &'a LongRange {
 
 /// Free a Range value's range.
 pub(crate) unsafe fn release(val: *mut Value) {
-    drop(Box::from_raw((*val).as_ptr() as *mut LongRange));
+    crate::value::free_small((*val).as_ptr() as *mut LongRange);
 }
 
 /// `(range start end step)` of three longs and a step that is not 0, as
@@ -107,8 +107,38 @@ impl ValueType for RangeType {
     fn reducible(&self) -> Option<&dyn crate::interfaces::IReduceInit> {
         Some(self)
     }
+    fn chunked(&self) -> Option<&dyn crate::interfaces::IChunkedSeq> {
+        Some(self)
+    }
+    fn idrop(&self) -> Option<&dyn crate::interfaces::IDrop> {
+        Some(self)
+    }
     fn sequential(&self) -> bool {
         true
+    }
+}
+
+/// The items a range's chunk holds, as Clojure's `LongChunk`.
+const CHUNK_SIZE: u64 = 32;
+
+impl crate::interfaces::IChunkedSeq for RangeType {
+    unsafe fn chunked_first(&self, this: *mut Value) -> Raises<*mut Value> {
+        let r = range_of(this);
+        Ok(crate::chunk::of_items((0..r.count.min(CHUNK_SIZE)).map(|i| Value::long(r.item(i))).collect()))
+    }
+    unsafe fn chunked_more(&self, this: *mut Value) -> Raises<*mut Value> {
+        let r = range_of(this);
+        if r.count <= CHUNK_SIZE {
+            return Ok(crate::list::clorus_list_empty());
+        }
+        Ok(LongRange::value(r.item(CHUNK_SIZE), r.step, r.count - CHUNK_SIZE))
+    }
+}
+
+impl crate::interfaces::IDrop for RangeType {
+    unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
+        let r = range_of(this);
+        Ok(if n < r.count { LongRange::value(r.item(n), r.step, r.count - n) } else { Value::nil() })
     }
 }
 

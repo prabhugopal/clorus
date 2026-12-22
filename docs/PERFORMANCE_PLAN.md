@@ -70,6 +70,10 @@ is the mean of five runs after five warm-up runs.
 | `(frequencies ...)` of 100k numbers | | | 88 ms | 12 ms | |
 | `nth` 1M times on a 1,000-item vector | | | 88 ms | 16 ms | |
 | One retain + release | 32–1,467 ns | 17 ns | 17 ns | | |
+| `(count (doall (map inc (range 1000000))))` | | | 218 ms (591 before chunks) | 57 ms | |
+| `(count (doall (filter odd? v)))`, `v` a 1M vector | | | 577 ms (1,038 before) | 48 ms | |
+| `(reduce + (map inc (range 1000000)))` | | | 336 ms | 21 ms | |
+| `doseq` over `(range 1000000)` | | | 174 ms | 18 ms | |
 
 Done since the first measurement:
 
@@ -106,6 +110,18 @@ Done since the first measurement:
     a vector literal is built in one step.
   - A lazy seq or `delay` cell is one spin lock, with no operating-system
     lock or allocation when it is forced.
+  - Seqs are chunked, as Clojure's: a vector's seq, a range and `chunk-cons`
+    hand out up to 32 items at a time, and `map`, `filter`, `keep`,
+    `concat`, `doseq` and `dorun` make one lazy cell per chunk instead of
+    one per item. `reduce` and `count` step a chunk at a time.
+  - A string literal is a constant, made once and shared, as Clojure's
+    are; before, every evaluation copied the text into a new string (each
+    call of `even?` made one).
+  - A value's list of classes is computed once per class and borrowed,
+    not copied on every `instance?` check.
+  - Small runtime structs (a cons cell, a seq cursor, a range, a chunk)
+    come from the same per-thread slabs as value boxes, not the system
+    allocator.
 
 The remaining gap to Clojure has three causes, found by profiling:
 

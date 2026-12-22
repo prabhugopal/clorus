@@ -9,9 +9,9 @@ counts below.
 | | Vars |
 |---|---:|
 | `clojure.core` total | 679 |
-| Present in Clorus | 619 |
+| Present in Clorus | 627 |
 | Missing, to implement | 0 |
-| Missing, JVM-only (excluded) | 60 |
+| Missing, JVM-only (excluded) | 52 |
 
 Present does not yet mean correct: each present var still needs parity
 cases run against JVM Clojure (see `tests/parity/`). Known defects in
@@ -112,7 +112,6 @@ they are listed above, backed by native buffers.
 
 - **Java classes, interop and proxies:** `->ArrayChunk` `->Eduction` `->Vec` `->VecNode` `->VecSeq` `-cache-protocol-fn` `-reset-methods` `..` `EMPTY-NODE` `add-classpath` `bean` `construct-proxy` `enumeration-seq` `gen-class` `gen-interface` `get-proxy-class` `init-proxy` `iterator-seq` `method-sig` `munge` `namespace-munge` `primitives-classnames` `print-ctor` `proxy-call-with-super` `proxy-mappings` `proxy-name` `proxy-super` `resultset-seq` `StackTraceElement->vec` `update-proxy` `PrintWriter-on` `find-protocol-impl` `find-protocol-method`
 - **JVM compilation and class loading:** `*allow-unresolved-vars*` `*compile-files*` `*compile-path*` `*compiler-options*` `*fn-loader*` `*source-path*` `*use-context-classloader*` `*verbose-defrecords*` `compile` `with-loading-context` `load-reader`
-- **Chunked sequences (a JVM performance detail):** `chunk` `chunk-append` `chunk-buffer` `chunk-cons` `chunk-first` `chunk-next` `chunk-rest` `chunked-seq?`
 - **Java streams and executors:** `stream-into!` `stream-reduce!` `stream-seq!` `stream-transduce!` `set-agent-send-executor!` `set-agent-send-off-executor!` `send-via`
 - **Java's BigInteger:** `biginteger` (Clorus's big integers are Clojure's BigInts, `1N`)
 

@@ -325,9 +325,15 @@ unsafe fn call_frame_function(
     function(args, arg_count, env_ptr)
 }
 
+/// Set by `apply` on a call frame's argument count: after the fixed
+/// arguments the frame holds the rest seq itself, not yet realized, as
+/// Clojure's `RestFn.applyTo` passes it.
+const APPLIED_REST: i32 = 1 << 30;
+
 /// Collect the tail of a call frame for a compiler-generated variadic
 /// function. Zero trailing arguments use nil, matching direct variadic calls
 /// and keeping the representation independent of the caller (JIT or AOT).
+/// A frame `apply` made holds the rest seq itself (see `APPLIED_REST`).
 #[no_mangle]
 pub extern "C" fn clorus_call_frame_rest(
     args: *const *mut Value,
@@ -335,6 +341,9 @@ pub extern "C" fn clorus_call_frame_rest(
     arg_count: i32,
 ) -> *mut Value {
     unsafe {
+        if arg_count & APPLIED_REST != 0 {
+            return crate::interfaces::retained(*args.offset(start as isize));
+        }
         if start < 0 || arg_count < start || (arg_count > 0 && args.is_null()) {
             return Value::nil();
         }
@@ -407,7 +416,21 @@ unsafe fn call_variadic_function(
 
     // The callee borrows its parameters, the rest seq among them.
     let rest_vec = clorus_call_frame_rest(args, fixed_count, arg_count);
-    let result = match fixed_count {
+    let result = call_variadic_with_rest(func_ptr, args, fixed_count, rest_vec, env_ptr);
+    crate::value::clorus_release(rest_vec);
+    result
+}
+
+/// Call a direct-convention variadic function with its `fixed_count`
+/// arguments from `args` and the rest seq `rest_vec`, all borrowed.
+unsafe fn call_variadic_with_rest(
+    func_ptr: *const u8,
+    args: *const *mut Value,
+    fixed_count: i32,
+    rest_vec: *mut Value,
+    env_ptr: *mut i8,
+) -> *mut Value {
+    match fixed_count {
         0 => {
             let f: extern "C" fn(*mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(rest_vec, env_ptr)
@@ -435,8 +458,90 @@ unsafe fn call_variadic_function(
         _ => {
             call_error(crate::error::Kind::IllegalState, format!("internal error: no direct-call adapter for {fixed_count} fixed arguments; compiled functions are called through call frames"))
         }
+    }
+}
+
+/// What `apply` needs to know of a compiled function: its largest fixed
+/// arity, and its variadic arity, if it has one.
+struct Arities {
+    largest_fixed: Option<i32>,
+    variadic: Option<Variadic>,
+}
+
+/// A variadic arity: its fixed parameter count and how to call it.
+struct Variadic {
+    fixed: i32,
+    func_ptr: *const u8,
+    call_convention: u8,
+    env_ptr: *mut i8,
+}
+
+/// The arities of the function value `f`, or None for a value that is
+/// not a compiled function (a map, a keyword, a var).
+unsafe fn arities(f: *mut Value) -> Option<Arities> {
+    use crate::value::ValueTag;
+    let variadic = |encoded: i32, func_ptr, call_convention, env_ptr| {
+        (encoded < 0).then(|| Variadic { fixed: -encoded - 1, func_ptr, call_convention, env_ptr })
     };
-    crate::value::clorus_release(rest_vec);
+    match (*f).tag() {
+        ValueTag::Function => {
+            let data = (*f).as_function();
+            let env_ptr = if (*data).env_size > 0 { data.offset(1) as *mut i8 } else { std::ptr::null_mut() };
+            let arity = (*data).arity;
+            Some(Arities {
+                largest_fixed: (arity >= 0).then_some(arity),
+                variadic: variadic(arity, (*data).func_ptr, (*data).call_convention, env_ptr),
+            })
+        }
+        ValueTag::MultiArityFunction => {
+            let data = (*f).as_multi_arity_function();
+            let variants = std::slice::from_raw_parts(data.offset(1) as *const ArityVariant, (*data).arity_count as usize);
+            let env_ptr = if (*data).env_size > 0 {
+                (data.offset(1) as *const ArityVariant).offset((*data).arity_count as isize) as *mut i8
+            } else {
+                std::ptr::null_mut()
+            };
+            Some(Arities {
+                largest_fixed: variants.iter().map(|v| v.arity).filter(|a| *a >= 0).max(),
+                variadic: variants
+                    .iter()
+                    .find_map(|v| variadic(v.arity, v.func_ptr, (*data).call_convention, env_ptr)),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `(apply f args)` of a compiled function, as Clojure's `applyTo`: the
+/// arguments are realized only as far as choosing the arity needs. Past a
+/// variadic arity's fixed parameters, the rest of `args` is its rest seq,
+/// unrealized, so `(apply concat (map f (range)))` works on an infinite
+/// seq. Borrows both.
+unsafe fn apply_compiled(f: *mut Value, args: *mut Value, arities: Arities) -> *mut Value {
+    let limit = match (&arities.variadic, arities.largest_fixed) {
+        (Some(v), _) => v.fixed as usize,
+        (None, Some(n)) => n as usize + 1,
+        (None, None) => 0,
+    };
+    let (mut items, rest) = match crate::interfaces::items_up_to(args, limit) {
+        Ok(found) => found,
+        Err(e) => return e,
+    };
+    let result = if crate::interfaces::is_nil(rest) {
+        clorus_function_call(f, items.as_ptr(), items.len() as i32)
+    } else if let Some(v) = arities.variadic {
+        items.push(crate::interfaces::retained(rest));
+        if v.call_convention == CALL_CONVENTION_FRAME {
+            call_frame_function(v.func_ptr, items.as_ptr(), (v.fixed + 1) | APPLIED_REST, v.env_ptr)
+        } else {
+            call_variadic_with_rest(v.func_ptr, items.as_ptr(), v.fixed, rest, v.env_ptr)
+        }
+    } else {
+        // More arguments than any arity takes.
+        wrong_arg_count(limit as i32 + 1)
+    };
+    crate::value::clorus_release(rest);
+    items.into_iter().for_each(|item| crate::value::clorus_release(item));
     result
 }
 
@@ -474,6 +579,9 @@ pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
                 Err(exception) => exception,
             }
         };
+    }
+    if let Some(arities) = unsafe { arities(f) } {
+        return unsafe { apply_compiled(f, args, arities) };
     }
     match realize_items(args) {
         Ok(items) => {

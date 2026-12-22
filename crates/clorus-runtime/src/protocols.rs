@@ -12,6 +12,7 @@
 //! namespace-qualified name (`user.Point`), kept in its map's `TypeInfo`.
 
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
@@ -54,9 +55,9 @@ pub(crate) unsafe fn type_info(val: *mut Value) -> Option<&'static TypeInfo> {
 /// and interfaces Clojure dispatches on and `instance?` answers for: its
 /// class's simple name (a record's or type's qualified name), then what it
 /// inherits, from the class table (`clorus_syntax::classes`).
-pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
+pub(crate) unsafe fn type_chain(val: *mut Value) -> Cow<'static, [&'static str]> {
     if val.is_null() {
-        return vec!["nil"];
+        return Cow::Borrowed(&["nil"]);
     }
     if let Some(t) = type_info(val) {
         let head = interned(t.name.clone());
@@ -65,18 +66,18 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
                 static RECORD: OnceLock<Vec<&'static str>> = OnceLock::new();
                 let mut chain = vec![head];
                 chain.extend(RECORD.get_or_init(|| inheriting(&["IRecord", "IPersistentMap", "Map"])));
-                chain
+                Cow::Owned(chain)
             }
             TypeKind::Type | TypeKind::Reify => {
                 let mut chain = vec![head];
                 chain.extend(inheriting(&t.interfaces()));
-                chain
+                Cow::Owned(chain)
             }
-            TypeKind::Exception => host_chain(head).to_vec(),
+            TypeKind::Exception => Cow::Borrowed(host_chain(head)),
         };
     }
     let class = match (*val).tag() {
-        ValueTag::Nil => return vec!["nil"],
+        ValueTag::Nil => return Cow::Borrowed(&["nil"]),
         ValueTag::Long => "Long",
         ValueTag::BigInt => "BigInt",
         ValueTag::Ratio => "Ratio",
@@ -97,6 +98,9 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::SeqNode => "Cons",
         ValueTag::VectorSeq => "PersistentVector$ChunkedSeq",
         ValueTag::Range => "LongRange",
+        ValueTag::Chunk => "ArrayChunk",
+        ValueTag::ChunkBuffer => "ChunkBuffer",
+        ValueTag::ChunkedCons => "ChunkedCons",
         ValueTag::HashMap => {
             let map = &*((*val).as_ptr() as *const ClorusHashMap);
             if map.is_sorted() {
@@ -130,22 +134,22 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Vec<&'static str> {
         ValueTag::Reader => crate::input::reader_of(val).expect("a reader").class_name(),
         ValueTag::Host => crate::host::host_of(val).expect("a host object").class(),
         ValueTag::Array => {
-            return vec![crate::array::array_of(val).expect("an array").class_symbol(), "Object"];
+            return Cow::Owned(vec![crate::array::array_of(val).expect("an array").class_symbol(), "Object"]);
         }
         ValueTag::Transient => {
             let t = crate::transient::transient_of(val).expect("a transient");
             let mut chain = vec![simple_name(t.class_name())];
             chain.extend(inheriting(t.interfaces()));
-            return chain;
+            return Cow::Owned(chain);
         }
         ValueTag::Deferred => {
             let d = &*((*val).as_ptr() as *const crate::deferred::Deferred);
             let mut chain = vec![simple_name(d.class_name())];
             chain.extend(inheriting(d.interfaces()));
-            return chain;
+            return Cow::Owned(chain);
         }
     };
-    host_chain(class).to_vec()
+    Cow::Borrowed(host_chain(class))
 }
 
 /// What a class implementing `parents` inherits, Object last.
@@ -373,7 +377,7 @@ unsafe fn find_impl(key: &str, val: *mut Value) -> Option<*mut Value> {
     let chain = type_chain(val);
     let registry = registry().read().unwrap_or_else(|e| e.into_inner());
     let by_type = registry.get(key)?;
-    chain.into_iter().find_map(|t| by_type.get(t).map(|f| f.0))
+    chain.iter().find_map(|t| by_type.get(*t).map(|f| f.0))
 }
 
 /// The host interfaces a `deftype` or `reify` can implement, each with the
@@ -859,7 +863,7 @@ mod tests {
             // The same types as before the class table, in the same
             // places: the class first, Object last.
             let v = crate::vector::clorus_vector_empty();
-            let mut chain = type_chain(v);
+            let mut chain = type_chain(v).into_owned();
             assert_eq!((chain[0], chain[chain.len() - 1]), ("PersistentVector", "Object"));
             chain.sort();
             let mut was = vec![

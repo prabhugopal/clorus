@@ -109,8 +109,37 @@ impl ValueType for VectorSeqType {
     fn reducible(&self) -> Option<&dyn crate::interfaces::IReduceInit> {
         Some(self)
     }
+    fn chunked(&self) -> Option<&dyn crate::interfaces::IChunkedSeq> {
+        Some(self)
+    }
+    fn idrop(&self) -> Option<&dyn crate::interfaces::IDrop> {
+        Some(self)
+    }
     fn sequential(&self) -> bool {
         true
+    }
+}
+
+impl crate::interfaces::IDrop for VectorSeqType {
+    unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
+        let c = cursor(this);
+        Ok(if n < c.count() { Value::from_vector_seq(c.backing(), c.offset + n) } else { Value::nil() })
+    }
+}
+
+impl crate::interfaces::IChunkedSeq for VectorSeqType {
+    /// The rest of the leaf (or tail) the seq is in, read in place, as
+    /// Clojure's `PersistentVector$ChunkedSeq`.
+    unsafe fn chunked_first(&self, this: *mut Value) -> Raises<*mut Value> {
+        let c = cursor(this);
+        let vector = (*c.backing()).as_ptr() as *mut PersistentVector;
+        Ok(crate::chunk::of_run(c.backing(), PersistentVector::chunk_at(vector, c.offset)))
+    }
+    unsafe fn chunked_more(&self, this: *mut Value) -> Raises<*mut Value> {
+        let c = cursor(this);
+        let vector = (*c.backing()).as_ptr() as *mut PersistentVector;
+        let next = c.offset + PersistentVector::chunk_at(vector, c.offset).len() as u64;
+        Ok(if next < (*vector).count() { Value::from_vector_seq(c.backing(), next) } else { crate::list::clorus_list_empty() })
     }
 }
 

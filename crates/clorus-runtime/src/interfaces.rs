@@ -80,6 +80,31 @@ pub(crate) trait IPersistentCollection {
     unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value>;
 }
 
+/// A seq that hands out its items a chunk at a time, as Clojure's
+/// `IChunkedSeq`: `chunk-first`, `chunk-rest` and `chunk-next`.
+pub(crate) trait IChunkedSeq {
+    /// The first chunk, owned.
+    unsafe fn chunked_first(&self, this: *mut Value) -> Raises<*mut Value>;
+    /// What follows the first chunk, owned and not realized (`chunk-rest`):
+    /// a seq, a lazy seq, or `()`.
+    unsafe fn chunked_more(&self, this: *mut Value) -> Raises<*mut Value>;
+    /// The seq after the first chunk, owned, or nil (`chunk-next`).
+    unsafe fn chunked_next(&self, this: *mut Value) -> Raises<*mut Value> {
+        let more = self.chunked_more(this)?;
+        let next = seq(more);
+        clorus_release(more);
+        next
+    }
+}
+
+/// Clojure's `IDrop`: a collection that drops its first items at once,
+/// without walking them, as `drop` asks of it.
+pub(crate) trait IDrop {
+    /// The seq of `this`'s items after the first `n` (at least 1), owned,
+    /// or nil when there are none.
+    unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value>;
+}
+
 /// The interfaces a kind of value implements. Each method answers for
 /// one interface; the defaults say "not implemented".
 /// Clojure's `IObj`: a value that takes metadata. `with-meta` gives a new
@@ -130,6 +155,12 @@ pub(crate) trait ValueType: Sync {
     fn reducible(&self) -> Option<&dyn IReduceInit> {
         None
     }
+    fn chunked(&self) -> Option<&dyn IChunkedSeq> {
+        None
+    }
+    fn idrop(&self) -> Option<&dyn IDrop> {
+        None
+    }
     /// Clojure's `Sequential` marker: its items have an order that `nth`
     /// can walk and `=` compares.
     fn sequential(&self) -> bool {
@@ -152,6 +183,9 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::Vector => &crate::vector::VECTOR,
         ValueTag::VectorSeq => &crate::vector_seq::VECTOR_SEQ,
         ValueTag::Range => &crate::range::RANGE,
+        ValueTag::Chunk => &crate::chunk::CHUNK,
+        ValueTag::ChunkBuffer => &crate::chunk::CHUNK_BUFFER,
+        ValueTag::ChunkedCons => &crate::chunk::CHUNKED_CONS,
         // A deftype or reify object is a map inside, but not a collection:
         // its type implements the interfaces it has methods for.
         ValueTag::HashMap if crate::map::is_object(val) => crate::protocols::type_info(val).expect("an object's type"),
@@ -265,6 +299,21 @@ pub(crate) unsafe fn count(x: *mut Value) -> Raises<i64> {
             let rest = c.count(s);
             clorus_release(s);
             return Ok(n + rest?);
+        }
+        // A chunked seq is counted a chunk at a time.
+        if let Some(c) = type_of(s).chunked() {
+            let chunk = c.chunked_first(s).and_then(|chunk| {
+                let size = count(chunk);
+                clorus_release(chunk);
+                size
+            });
+            let next = chunk.and_then(|size| {
+                n += size;
+                c.chunked_next(s)
+            });
+            clorus_release(s);
+            s = next?;
+            continue;
         }
         n += 1;
         s = step(s)?;
@@ -492,6 +541,35 @@ pub(crate) unsafe fn last(x: *mut Value) -> Raises<*mut Value> {
 }
 
 /// The items of `x`, owned, in order: every item realized.
+/// Up to `limit` items of the seqable `x`, realized in order and owned, and
+/// the seq of the items after them, owned (nil when there are none): what
+/// `apply` realizes of its arguments, as Clojure's `RT.boundedLength`, no
+/// further than the call needs. Borrows `x`.
+pub(crate) unsafe fn items_up_to(x: *mut Value, limit: usize) -> Raises<(Vec<*mut Value>, *mut Value)> {
+    let mut items = Vec::new();
+    let mut s = seq(x)?;
+    while !is_nil(s) && items.len() < limit {
+        let next = match seq_first(s) {
+            Ok(item) => {
+                items.push(item);
+                step(s)
+            }
+            Err(e) => {
+                clorus_release(s);
+                Err(e)
+            }
+        };
+        match next {
+            Ok(next) => s = next,
+            Err(e) => {
+                items.into_iter().for_each(|item| clorus_release(item));
+                return Err(e);
+            }
+        }
+    }
+    Ok((items, s))
+}
+
 pub(crate) unsafe fn items(x: *mut Value) -> Raises<Vec<*mut Value>> {
     let release_all = |items: Vec<*mut Value>| items.into_iter().for_each(|item| clorus_release(item));
     let mut items = Vec::new();
@@ -581,6 +659,37 @@ pub(crate) unsafe fn reduce(f: *mut Value, init: *mut Value, coll: *mut Value, r
             clorus_release(s);
             clorus_release(acc);
             return out;
+        }
+        // A chunked seq is folded a chunk at a time, in this loop: a seq
+        // of many chunks takes no stack.
+        if let Some(c) = type_of(s).chunked() {
+            let folded = c.chunked_first(s).and_then(|chunk| {
+                let out = type_of(chunk).reducible().expect("a chunk reduces").reduce(chunk, f, acc, reduced);
+                clorus_release(chunk);
+                out
+            });
+            clorus_release(acc);
+            acc = match folded {
+                Ok(acc) => acc,
+                Err(e) => {
+                    clorus_release(s);
+                    return Err(e);
+                }
+            };
+            if reduced(acc) {
+                clorus_release(s);
+                return Ok(acc);
+            }
+            let next = c.chunked_next(s);
+            clorus_release(s);
+            s = match next {
+                Ok(s) => s,
+                Err(e) => {
+                    clorus_release(acc);
+                    return Err(e);
+                }
+            };
+            continue;
         }
         let next = seq_first(s).and_then(|item| {
             let next = crate::function::call(f, &[acc, item]);

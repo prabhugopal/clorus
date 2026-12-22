@@ -790,6 +790,16 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_same_type", "clorus_same_type", 2),
         ("__clorus_reduce", "clorus_reduce", 4),
         ("__clorus_long_range", "clorus_long_range", 3),
+        ("__clorus_is_chunked_seq", "clorus_is_chunked_seq", 1),
+        ("__clorus_is_idrop", "clorus_is_idrop", 1),
+        ("__clorus_idrop", "clorus_idrop", 2),
+        ("__clorus_chunk_first", "clorus_chunk_first", 1),
+        ("__clorus_chunk_next", "clorus_chunk_next", 1),
+        ("__clorus_chunk_rest", "clorus_chunk_rest", 1),
+        ("__clorus_chunk_buffer", "clorus_chunk_buffer", 1),
+        ("__clorus_chunk_append", "clorus_chunk_append", 2),
+        ("__clorus_chunk", "clorus_chunk", 1),
+        ("__clorus_chunk_cons", "clorus_chunk_cons", 2),
         ("__clorus_destructuring_map", "clorus_destructuring_map", 1),
         ("__clorus_seq_to_map", "clorus_seq_to_map", 1),
         ("__clorus_find", "clorus_find", 2),
@@ -2161,11 +2171,7 @@ impl<'ctx> CodeGen<'ctx> {
                 pos: Pos::NONE,
             }),
 
-            Expr::String(s) => {
-                // String literals now work! Box them into Value*
-                let c_str = self.builder.build_global_string_ptr(s, "str").unwrap();
-                Ok(self.box_string(c_str.as_pointer_value()))
-            }
+            Expr::String(s) => Ok(self.string_literal(s)),
 
             Expr::Char(ch) => self.box_char(*ch),
 

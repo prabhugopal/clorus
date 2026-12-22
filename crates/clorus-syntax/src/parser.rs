@@ -1112,7 +1112,30 @@ impl Parser {
         if arities.is_empty() {
             return Err(format!("Multi-arity {context} must have at least one arity clause"));
         }
+        Self::check_overloads(&arities)?;
         Ok(arities)
+    }
+
+    /// Clojure's rules for a function's arities: one variadic arity at
+    /// most, no two fixed arities of one count, and none with more
+    /// parameters than the variadic arity has before its rest, so each
+    /// argument count picks exactly one arity.
+    fn check_overloads(arities: &[crate::ast::FunctionArity]) -> Result<(), String> {
+        let variadic: Vec<usize> = arities.iter().filter(|a| a.rest_param.is_some()).map(|a| a.params.len()).collect();
+        if variadic.len() > 1 {
+            return Err("Can't have more than 1 variadic overload".to_string());
+        }
+        let mut fixed: Vec<usize> = arities.iter().filter(|a| a.rest_param.is_none()).map(|a| a.params.len()).collect();
+        fixed.sort_unstable();
+        if fixed.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("Can't have 2 overloads with same arity".to_string());
+        }
+        if let (Some(&rest_at), Some(&most)) = (variadic.first(), fixed.last()) {
+            if most > rest_at {
+                return Err("Can't have fixed arity function with more params than variadic function".to_string());
+            }
+        }
+        Ok(())
     }
 
     /// Leading metadata (`^long`, `^{:tag long}`, `^:private`): the tag it

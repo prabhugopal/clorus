@@ -3,7 +3,9 @@
 (defn assert-eq [label actual expected]
   (if (= actual expected)
     true
-    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected)
+                         " actual=" (pr-str actual))
+                    {:label label}))))
 
 (defn throws? [f]
   (try
@@ -16,9 +18,9 @@
 (defn -main [& _args]
   (do
     (assert-eq "repeat non-number throws" (throws? (fn [] (repeat "x" 1))) true)
-    (assert-eq "repeatedly non-number throws" (throws? (fn [] (repeatedly "x" (fn [] 1)))) true)
-    (assert-eq "repeatedly non-fn throws" (throws? (fn [] (repeatedly 2 1))) true)
+    (assert-eq "repeatedly non-number throws when realized" (throws? (fn [] (doall (repeatedly "x" (fn [] 1))))) true)
+    (assert-eq "repeatedly non-fn throws when realized" (throws? (fn [] (doall (repeatedly 2 1)))) true)
     (assert-eq "cycle non-coll throws" (throws? (fn [] (cycle 1))) true)
     (assert-eq "iterate non-fn throws" (throws? (fn [] (doall (take 2 (iterate 1 0))))) true)
-    (assert-eq "remove non-fn throws" (throws? (fn [] (remove 1 [1 2 3]))) true)
+    (assert-eq "remove non-fn throws when realized" (throws? (fn [] (doall (remove 1 [1 2 3])))) true)
     "PASS"))

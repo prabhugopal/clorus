@@ -18,7 +18,8 @@
                           [0 [1]])]
       (assert-eq "tree-seq is deferred before traversal" @children-calls 0)
       (assert-eq "tree-seq yields its root first" (first nodes) [0 [1]])
-      (assert-eq "tree-seq defers root children until the tail" @children-calls 0)
+      ;; As Clojure's: realizing the root computes its children.
+      (assert-eq "tree-seq computes root children with the root" @children-calls 1)
       (assert-eq "tree-seq advances into the first child" (first (rest nodes)) 0)
       (assert-eq "tree-seq evaluates children once reached" @children-calls 1))
 

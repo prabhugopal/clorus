@@ -363,7 +363,12 @@ impl Printer {
                     })
                 })
             }
-            ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range => {
+            ValueTag::List
+            | ValueTag::LazySeq
+            | ValueTag::SeqNode
+            | ValueTag::VectorSeq
+            | ValueTag::Range
+            | ValueTag::ChunkedCons => {
                 self.sequential(val, "(", ")")
             }
             // An exception, as `catch` binds it, prints as Clojure prints one,
@@ -417,7 +422,7 @@ impl Printer {
             }
             ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),
             // As Java prints an object: its class and identity.
-            ValueTag::Transient | ValueTag::Array | ValueTag::Reader => object(val),
+            ValueTag::Transient | ValueTag::Array | ValueTag::Reader | ValueTag::Chunk | ValueTag::ChunkBuffer => object(val),
             // As Clojure prints an object: its class, identity and toString.
             ValueTag::Host => format!(
                 "#object[{} 0x{:x} {}]",
@@ -634,7 +639,7 @@ unsafe fn has_method_for(dup: bool, val: *mut Value) -> bool {
     if !values.builtin && crate::protocols::type_info(val).is_none() {
         return false;
     }
-    crate::protocols::type_chain(val).into_iter().any(|name| values.names.contains(name))
+    crate::protocols::type_chain(val).iter().any(|name| values.names.contains(*name))
 }
 
 /// Record the dispatch values `print-method` (`dup` false) or `print-dup`

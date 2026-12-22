@@ -75,7 +75,9 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Host => "object",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
-        ValueTag::VectorSeq | ValueTag::Range => "seq",
+        ValueTag::VectorSeq | ValueTag::Range | ValueTag::ChunkedCons => "seq",
+        ValueTag::Chunk => "chunk",
+        ValueTag::ChunkBuffer => "chunk-buffer",
     }
 }
 
@@ -206,6 +208,12 @@ pub enum ValueTag {
     /// Clojure's LongRange: `(range start end step)` of longs (see
     /// crate::range).
     Range = 38,
+    /// A chunk of a chunked seq, Clojure's ArrayChunk (see crate::chunk).
+    Chunk = 39,
+    /// Items collected for a chunk: `chunk-buffer`.
+    ChunkBuffer = 40,
+    /// A chunk followed by a seq: `chunk-cons`.
+    ChunkedCons = 41,
 }
 
 impl ValueTag {
@@ -213,7 +221,10 @@ impl ValueTag {
     /// The one list of them, for the places that treat every seq alike.
     #[inline]
     pub(crate) fn is_seq(self) -> bool {
-        matches!(self, ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range)
+        matches!(
+            self,
+            ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range | ValueTag::ChunkedCons
+        )
     }
 }
 
@@ -697,7 +708,7 @@ impl Value {
     }
 
     pub(crate) unsafe fn from_vector_seq(vector: *mut Self, offset: u64) -> *mut Self {
-        let sequence = Box::into_raw(Box::new(crate::vector_seq::VectorSeq::new(vector, offset)));
+        let sequence = small(crate::vector_seq::VectorSeq::new(vector, offset));
         Self::from_ptr(ValueTag::VectorSeq, sequence as *mut u8)
     }
 
@@ -1028,6 +1039,39 @@ pub extern "C" fn clorus_value_as_bool(val: *mut Value) -> bool {
 
 /// Create a Value from a C string (for LLVM codegen)
 /// Takes ownership of the string - the caller is responsible for freeing the input c_char*
+/// A string literal's value, kept in `slot`, which compiled code has one
+/// of for each literal it holds. A literal is a constant, as in Clojure:
+/// its first evaluation finds or makes the one string with its text (Java
+/// interns literals, so `(identical? "a" "a")`), and every later one reads
+/// it from the slot. It is uncounted, as the shared small numbers are,
+/// except in the memory-checking build: there the table of literals holds
+/// a counted reference and each evaluation retains it, so a release too
+/// many frees it while the table holds it, which that build reports.
+#[no_mangle]
+pub extern "C" fn clorus_string_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, text: *const c_char) -> *mut Value {
+    use std::sync::atomic::Ordering;
+    let counted = cfg!(feature = "debug-rc");
+    let slot = unsafe { &*slot };
+    let mut literal = slot.load(Ordering::Acquire);
+    if literal.is_null() {
+        static INTERNED: std::sync::Mutex<Option<HashMap<String, usize>>> = std::sync::Mutex::new(None);
+        let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+        let mut interned = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
+        literal = *interned.get_or_insert_with(HashMap::new).entry(text.to_string()).or_insert_with(|| {
+            let val = Value::string(&text);
+            if !counted {
+                unsafe { (*val).header.refcount.store(shared::UNCOUNTED, Ordering::Relaxed) };
+            }
+            val as usize
+        }) as *mut Value;
+        slot.store(literal, Ordering::Release);
+    }
+    if counted {
+        clorus_retain(literal);
+    }
+    literal
+}
+
 #[no_mangle]
 pub extern "C" fn clorus_value_string(ptr: *const c_char) -> *mut Value {
     if ptr.is_null() {
@@ -1141,88 +1185,212 @@ pub extern "C" fn clorus_value_with_meta(val: *mut Value, meta: *mut Value) -> *
     }
 }
 
-/// Freed value boxes, kept by each thread for its next values: a value is
-/// the object made most often (every number past the shared small ones,
-/// every collection's handle), and taking a box from this list is a few
-/// instructions where the system allocator's malloc and free are a call
-/// each. A box freed on one thread may be reused by another; all are the
-/// global allocator's, of `Value`'s layout. Capped, so a thread that frees
-/// a large collection gives the rest back to the allocator. Off in the
-/// reference-count checking build, so a reused address cannot hide a
-/// release of a freed value.
-struct BoxPool {
-    free: std::cell::Cell<*mut Value>,
-    len: std::cell::Cell<usize>,
-}
+/// Where value boxes come from: every number past the shared small ones and
+/// every collection's handle is one, so a box is the object made most
+/// often. Each thread takes boxes from its free list, else carves them in
+/// order from a slab of its own, as a bump allocator does, so boxes made
+/// together sit together in memory; a box is freed onto the list of the
+/// thread that frees it. Free lists move whole, never walked: a list that
+/// reaches a batch's size becomes the thread's spare, and a spare already
+/// there goes to the shared depot, where a thread out of boxes takes one
+/// before carving a new slab; a thread that ends hands over all it holds. Slabs are never returned to the system: the boxes in them are
+/// reused, as a garbage-collected heap keeps its pages.
+///
+/// The reference-count checking build allocates each box from the system
+/// instead, so a reused address cannot hide a release of a freed value.
+mod boxes {
+    use super::Value;
+    use std::cell::Cell;
+    use std::ptr::null_mut;
+    use std::sync::Mutex;
 
-const BOX_POOL_CAP: usize = 4096;
+    /// Boxes carved from one slab.
+    const SLAB_BOXES: usize = 65536 / std::mem::size_of::<Value>();
+    /// The boxes a free list holds before it moves whole: to the thread's
+    /// spare, or to the depot.
+    const BATCH: usize = 16384;
 
-impl Drop for BoxPool {
-    fn drop(&mut self) {
-        let mut next = self.free.get();
-        while !next.is_null() {
-            unsafe {
-                let box_ = next;
-                next = *(box_ as *mut *mut Value);
-                std::alloc::dealloc(box_ as *mut u8, std::alloc::Layout::new::<Value>());
+    /// A chain of free boxes, each holding the address of the next.
+    struct Chain {
+        head: *mut Value,
+        len: usize,
+    }
+
+    // A chain's boxes belong to no thread while in the depot.
+    unsafe impl Send for Chain {}
+
+    static DEPOT: Mutex<Vec<Chain>> = Mutex::new(Vec::new());
+
+    struct Heap {
+        free: Cell<*mut Value>,
+        len: Cell<usize>,
+        /// A full chain of `BATCH` free boxes, or null.
+        spare: Cell<*mut Value>,
+        /// The rest of the current slab: the next box to carve, and its end.
+        next: Cell<*mut Value>,
+        end: Cell<*mut Value>,
+    }
+
+    impl Drop for Heap {
+        fn drop(&mut self) {
+            let mut depot = DEPOT.lock().unwrap_or_else(|e| e.into_inner());
+            if self.len.get() > 0 {
+                depot.push(Chain { head: self.free.get(), len: self.len.get() });
             }
+            if !self.spare.get().is_null() {
+                depot.push(Chain { head: self.spare.get(), len: BATCH });
+            }
+        }
+    }
+
+    thread_local! {
+        static HEAP: Heap = const {
+            Heap {
+                free: Cell::new(null_mut()),
+                len: Cell::new(0),
+                spare: Cell::new(null_mut()),
+                next: Cell::new(null_mut()),
+                end: Cell::new(null_mut()),
+            }
+        };
+    }
+
+    unsafe fn link(box_: *mut Value) -> *mut *mut Value {
+        box_ as *mut *mut Value
+    }
+
+    impl Heap {
+        #[inline]
+        unsafe fn take(&self) -> *mut Value {
+            let head = self.free.get();
+            if !head.is_null() {
+                self.free.set(*link(head));
+                self.len.set(self.len.get() - 1);
+                return head;
+            }
+            self.refill()
+        }
+
+        #[cold]
+        unsafe fn refill(&self) -> *mut Value {
+            let spare = self.spare.replace(null_mut());
+            if !spare.is_null() {
+                self.free.set(spare);
+                self.len.set(BATCH);
+                return self.take();
+            }
+            if let Some(chain) = DEPOT.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+                self.free.set(chain.head);
+                self.len.set(chain.len);
+                return self.take();
+            }
+            if self.next.get() == self.end.get() {
+                let layout = std::alloc::Layout::array::<Value>(SLAB_BOXES).expect("a slab's size fits");
+                let slab = std::alloc::alloc(layout) as *mut Value;
+                if slab.is_null() {
+                    std::alloc::handle_alloc_error(layout);
+                }
+                self.next.set(slab);
+                self.end.set(slab.add(SLAB_BOXES));
+            }
+            let box_ = self.next.get();
+            self.next.set(box_.add(1));
+            box_
+        }
+
+        #[inline]
+        unsafe fn give(&self, box_: *mut Value) {
+            *link(box_) = self.free.get();
+            self.free.set(box_);
+            let len = self.len.get() + 1;
+            self.len.set(len);
+            if len == BATCH {
+                self.retire_list();
+            }
+        }
+
+        /// The full free list becomes the spare; a spare already there
+        /// goes to the depot.
+        #[cold]
+        unsafe fn retire_list(&self) {
+            let full = self.free.replace(null_mut());
+            self.len.set(0);
+            let previous = self.spare.replace(full);
+            if !previous.is_null() {
+                DEPOT.lock().unwrap_or_else(|e| e.into_inner()).push(Chain { head: previous, len: BATCH });
+            }
+        }
+    }
+
+    /// A box for a value, uninitialized.
+    #[inline]
+    pub(super) fn alloc() -> *mut Value {
+        let layout = std::alloc::Layout::new::<Value>();
+        let ptr = if cfg!(feature = "debug-rc") {
+            unsafe { std::alloc::alloc(layout) as *mut Value }
+        } else {
+            // A thread being torn down has no heap: its boxes come from,
+            // and go back to, the system.
+            HEAP.try_with(|heap| unsafe { heap.take() }).unwrap_or_else(|_| unsafe { std::alloc::alloc(layout) as *mut Value })
+        };
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        ptr
+    }
+
+    /// Free `val`'s box, whose contents are already freed.
+    #[inline]
+    pub(super) unsafe fn free(val: *mut Value) {
+        if cfg!(feature = "debug-rc") {
+            std::alloc::dealloc(val as *mut u8, std::alloc::Layout::new::<Value>());
+            return;
+        }
+        // During thread teardown the box joins the depot alone: it may be
+        // part of a slab, so it never goes to the system allocator.
+        if HEAP.try_with(|heap| heap.give(val)).is_err() {
+            *link(val) = null_mut();
+            DEPOT.lock().unwrap_or_else(|e| e.into_inner()).push(Chain { head: val, len: 1 });
         }
     }
 }
 
-thread_local! {
-    static BOX_POOL: BoxPool = const { BoxPool { free: std::cell::Cell::new(std::ptr::null_mut()), len: std::cell::Cell::new(0) } };
-}
-
 impl Value {
-    /// `value` in a box of its own, from this thread's pool when it has one.
+    /// `value` in a box of its own.
     #[inline]
     fn boxed(value: Value) -> *mut Value {
-        let pooled = if cfg!(feature = "debug-rc") {
-            None
-        } else {
-            BOX_POOL
-                .try_with(|pool| {
-                    let head = pool.free.get();
-                    (!head.is_null()).then(|| {
-                        pool.free.set(unsafe { *(head as *mut *mut Value) });
-                        pool.len.set(pool.len.get() - 1);
-                        head
-                    })
-                })
-                .ok()
-                .flatten()
-        };
-        let layout = std::alloc::Layout::new::<Value>();
-        let ptr = pooled.unwrap_or_else(|| unsafe { std::alloc::alloc(layout) as *mut Value });
-        if ptr.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
+        let ptr = boxes::alloc();
         unsafe { ptr.write(value) };
         ptr
     }
 }
 
-/// Free the box of `val`, whose contents are already freed: into this
-/// thread's pool while it has room, else back to the allocator.
+/// `value`, a runtime struct no larger than a value box (a seq's cons
+/// cell, a cursor, a range), placed in a box of the value heap rather
+/// than the system allocator's: these are made and freed at the rate
+/// values are. Free it with `free_small`.
+#[inline]
+pub(crate) fn small<T>(value: T) -> *mut T {
+    const {
+        assert!(std::mem::size_of::<T>() <= std::mem::size_of::<Value>());
+        assert!(std::mem::align_of::<T>() <= std::mem::align_of::<Value>());
+    }
+    let ptr = boxes::alloc() as *mut T;
+    unsafe { ptr.write(value) };
+    ptr
+}
+
+/// Drop and free what `small` made.
+#[inline]
+pub(crate) unsafe fn free_small<T>(ptr: *mut T) {
+    std::ptr::drop_in_place(ptr);
+    boxes::free(ptr as *mut Value);
+}
+
+/// Free the box of `val`, whose contents are already freed.
 #[inline]
 unsafe fn free_box(val: *mut Value) {
-    let pooled = !cfg!(feature = "debug-rc")
-        && BOX_POOL
-            .try_with(|pool| {
-                let len = pool.len.get();
-                if len >= BOX_POOL_CAP {
-                    return false;
-                }
-                *(val as *mut *mut Value) = pool.free.get();
-                pool.free.set(val);
-                pool.len.set(len + 1);
-                true
-            })
-            .unwrap_or(false);
-    if !pooled {
-        std::alloc::dealloc(val as *mut u8, std::alloc::Layout::new::<Value>());
-    }
+    boxes::free(val);
 }
 
 /// Deallocate a value and its contents
@@ -1446,16 +1614,20 @@ unsafe fn deallocate_value(val: *mut Value) {
         }
         ValueTag::SeqNode => {
             let node = (*val).as_seq_node();
-            if !node.is_null() { drop(Box::from_raw(node)); }
+            if !node.is_null() { free_small(node); }
             free_box(val);
         }
         ValueTag::Range => {
             crate::range::release(val);
             free_box(val);
         }
+        ValueTag::Chunk | ValueTag::ChunkBuffer | ValueTag::ChunkedCons => {
+            crate::chunk::release(val);
+            free_box(val);
+        }
         ValueTag::VectorSeq => {
             let sequence = (*val).as_vector_seq();
-            if !sequence.is_null() { drop(Box::from_raw(sequence)); }
+            if !sequence.is_null() { free_small(sequence); }
             free_box(val);
         }
     }
@@ -1819,7 +1991,8 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             | ValueTag::SeqNode
             | ValueTag::LazySeq
             | ValueTag::VectorSeq
-            | ValueTag::Range => sequential_equals(left, right),
+            | ValueTag::Range
+            | ValueTag::ChunkedCons => sequential_equals(left, right),
             ValueTag::HashMap => {
                 let left_ptr = (*left).as_ptr() as *mut crate::map::ClorusHashMap;
                 let right_ptr = (*right).as_ptr() as *mut crate::map::ClorusHashMap;
@@ -1864,7 +2037,9 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
             ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Regex
             | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
-            | ValueTag::Array | ValueTag::Reader => (*left).as_ptr() == (*right).as_ptr(),
+            | ValueTag::Array | ValueTag::Reader | ValueTag::Chunk | ValueTag::ChunkBuffer => {
+                (*left).as_ptr() == (*right).as_ptr()
+            }
 
             // As the object's class's equals.
             ValueTag::Host => crate::host::equal(left, right),
@@ -1998,8 +2173,7 @@ mod tests {
             assert_eq!((*val).as_double(), 3.14);
             assert_eq!((*val).header.refcount(), 1);
         }
-        // Clean up
-        unsafe { drop(Box::from_raw(val)); }
+        clorus_release(val);
     }
 
     #[test]
@@ -2022,8 +2196,7 @@ mod tests {
             assert_eq!((*val).as_double(), 42.0);
             assert_eq!((*val).header.refcount(), 1);
         }
-        // Clean up
-        unsafe { drop(Box::from_raw(val)); }
+        clorus_release(val);
     }
 
     #[test]
