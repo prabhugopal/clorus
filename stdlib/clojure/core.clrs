@@ -1682,17 +1682,6 @@
   ([keyfn comp coll]
    (sort (fn [x y] (__clorus_compare_with comp (keyfn x) (keyfn y))) coll)))
 
-;; range - A lazy seq of numbers from start (0) by step (1) up to, not
-;; including, end (none: infinite). (range 0 10 2) is (0 2 4 6 8).
-(defn- range-unbounded [current step]
-  (lazy-seq
-    (__clorus_seq_cons current
-                       (range-unbounded (+ current step) step))))
-
-(defn- repeat-unbounded [x]
-  (lazy-seq
-    (__clorus_seq_cons x (repeat-unbounded x))))
-
 (defn- range-bounded [current end step]
   (lazy-seq
     (when (if (pos? step) (< current end) (> current end))
@@ -1703,41 +1692,36 @@
   [start end step]
   (and (__clorus_instance_of "Long" start) (__clorus_instance_of "Long" end) (__clorus_instance_of "Long" step)))
 
+(declare inc')
+
+(defn iterate
+  "A lazy seq of x, (f x), (f (f x)), ...: f, which must be free of side
+  effects, is called only for the items reached, once each, as Clojure's
+  Iterate does; reduce calls it without making the seq."
+  [f x]
+  (__clorus_iterate (ensure-fn "iterate" f) x))
+
+(defn repeat
+  "A lazy seq of x forever, or n times; reduce and drop need no seq."
+  ([x]
+   (__clorus_repeat nil x))
+  ([n x]
+   (__clorus_repeat (ensure-number "repeat" n) x)))
+
 (defn range
   "The numbers from start (0) up to end (or forever), by step (1). Of longs,
   a LongRange: counted, and reduced without a seq."
   ([]
-   (range-unbounded 0 1))
+   (iterate inc' 0))
   ([end]
    (range 0 end 1))
   ([start end]
    (range start end 1))
   ([start end step]
    (cond
-     (= step 0) (if (= start end) () (repeat-unbounded start))
+     (= step 0) (if (= start end) () (repeat start))
      (long-range? start end step) (__clorus_long_range start end step)
      :else (range-bounded start end step))))
-
-(defn- iterate-unbounded [f x]
-  (lazy-seq
-    (__clorus_seq_cons x (iterate-unbounded f (f x)))))
-
-(defn- cycle-unbounded [original remaining]
-  (lazy-seq
-    (if (empty? remaining)
-      (if (empty? original)
-        nil
-        (cycle-unbounded original original))
-      (__clorus_seq_cons (first remaining)
-                         (cycle-unbounded original (rest remaining))))))
-
-;; repeat - Clojure's one-arity form is unbounded; retain the existing finite
-;; two-arity form for source compatibility.
-(defn repeat
-  ([x]
-   (repeat-unbounded x))
-  ([n x]
-   (take (ensure-number "repeat" n) (repeat-unbounded x))))
 
 (defn repeatedly
   "A lazy seq of calls to f, a function of no arguments, presumably with
@@ -1745,14 +1729,12 @@
   ([f] (lazy-seq (cons (f) (repeatedly f))))
   ([n f] (take n (repeatedly f))))
 
-;; cycle - An infinite lazy sequence repeating coll.
-(defn cycle [coll]
-  (let [coll (ensure-coll "cycle" coll)]
-    (cycle-unbounded coll coll)))
-
-;; iterate - The infinite lazy sequence x, (f x), (f (f x)), ...
-(defn iterate [f x]
-  (iterate-unbounded (ensure-fn "iterate" f) x))
+(defn cycle
+  "A lazy seq of coll's items over and over, as Clojure's Cycle: coll's seq
+  is made at once; () when coll is empty."
+  [coll]
+  (let [s (seq coll)]
+    (if s (__clorus_cycle s) ())))
 
 ;; ============================================================================
 ;; Map Utilities
@@ -2464,11 +2446,42 @@
                                                       (concat fs# (~giter (rest ~gxs)))
                                                       (recur (rest ~gxs))))
                                      :else `(cons ~body-expr (~giter (rest ~gxs)))))]
-                      `(fn ~giter [~gxs]
-                         (lazy-seq
-                           (loop [~gxs ~gxs]
-                             (when-first [~bind ~gxs]
-                               ~(do-mod mod-pairs)))))))]
+                      (if next-groups
+                        ;; Not the innermost binding.
+                        `(fn ~giter [~gxs]
+                           (lazy-seq
+                             (loop [~gxs ~gxs]
+                               (when-first [~bind ~gxs]
+                                 ~(do-mod mod-pairs)))))
+                        ;; The innermost binding takes a chunked seq a chunk
+                        ;; at a time, as Clojure's for does.
+                        (let [gi (gensym "i__")
+                              gb (gensym "b__")
+                              do-cmod (fn do-cmod [[[k v] & etc]]
+                                        (cond
+                                          (= k :let) `(let ~v ~(do-cmod etc))
+                                          (= k :while) `(when ~v ~(do-cmod etc))
+                                          (= k :when) `(if ~v ~(do-cmod etc) (recur (inc ~gi)))
+                                          (keyword? k) (throw (__clorus_error :illegal-argument (str "Invalid 'for' keyword " k)))
+                                          :else `(do (chunk-append ~gb ~body-expr)
+                                                     (recur (inc ~gi)))))]
+                          `(fn ~giter [~gxs]
+                             (lazy-seq
+                               (loop [~gxs ~gxs]
+                                 (when-let [~gxs (seq ~gxs)]
+                                   (if (chunked-seq? ~gxs)
+                                     (let [c# (chunk-first ~gxs)
+                                           size# (count c#)
+                                           ~gb (chunk-buffer size#)]
+                                       (if (loop [~gi 0]
+                                             (if (< ~gi size#)
+                                               (let [~bind (nth c# ~gi)]
+                                                 ~(do-cmod mod-pairs))
+                                               true))
+                                         (chunk-cons (chunk ~gb) (~giter (chunk-rest ~gxs)))
+                                         (chunk-cons (chunk ~gb) nil)))
+                                     (let [~bind (first ~gxs)]
+                                       ~(do-mod mod-pairs)))))))))))]
     `(let [iter# ~(emit-bind (to-groups seq-exprs))]
        (iter# ~(second seq-exprs)))))
 
@@ -4332,6 +4345,23 @@
   ([] (__clorus_string_builder nil))
   ([init] (__clorus_string_builder init)))
 
+(defn __clorus-new-StringReader
+  "(StringReader. s): a reader of the string s."
+  [s]
+  (__clorus_new_string_reader s))
+
+(defn __clorus-new-BufferedReader
+  "(BufferedReader. r): a reader reading through the reader r; closing it
+  closes r. A size, as Java's second argument, changes nothing here."
+  ([r] (__clorus_new_buffered_reader r))
+  ([r size] (__clorus_new_buffered_reader r)))
+
+(defn __clorus-new-PushbackReader
+  "(PushbackReader. r): a reader reading through the reader r, as
+  clojure.edn/read and read take; closing it closes r."
+  ([r] (__clorus_new_pushback_reader r))
+  ([r size] (__clorus_new_pushback_reader r)))
+
 (defn __clorus-new-StringWriter
   "(StringWriter.): a writer collecting what is written to it; str of it is
   the text."
@@ -4722,20 +4752,60 @@
 
 (defmethod print-method Throwable [o w] (__clorus-print-throwable o w))
 
-(defn- transduced-seq [rf feed buffer s]
-  (lazy-seq
-    (loop [s s]
-      (let [out @buffer]
-        (if (seq out)
-          (do (vreset! buffer [])
-              (concat out (transduced-seq rf feed buffer s)))
-          (cond
-            (identical? s ::finished) nil
-            (nil? s) (do (rf nil) (recur ::finished))
-            :else (let [result (feed rf (first s))]
-                    (if (reduced? result)
-                      (do (rf nil) (recur ::finished))
-                      (recur (next s))))))))))
+(defn- transformer
+  "As Clojure's TransformerIterator: the items xform produces from the items
+  of coll (a seqable, read as it is needed), each fed to the transducer by
+  (feed xf item). Returns [has-next take-next]: (has-next) feeds items until
+  one is produced or the input ends, (take-next) hands out the one waiting."
+  [xform feed coll]
+  (let [none (Object.)
+        out (volatile! [])
+        at (volatile! 0)
+        src (volatile! coll)
+        done (volatile! false)
+        waiting (volatile! none)
+        xf (xform (fn ([] nil) ([acc] acc) ([acc o] (vswap! out conj o) acc)))
+        has-next (fn []
+                   (loop []
+                     (cond
+                       (not (identical? @waiting none)) true
+                       (< @at (count @out))
+                       (do (vreset! waiting (nth @out @at))
+                           (vswap! at inc)
+                           (when (= @at (count @out))
+                             (vreset! out [])
+                             (vreset! at 0))
+                           true)
+                       @done false
+                       :else
+                       (let [s (seq @src)]
+                         (if s
+                           (do (vreset! src (rest s))
+                               (when (reduced? (feed xf (first s)))
+                                 (xf nil)
+                                 (vreset! done true))
+                               (recur))
+                           (do (xf nil)
+                               (vreset! done true)
+                               (recur)))))))
+        take-next (fn []
+                    (let [v @waiting]
+                      (vreset! waiting none)
+                      v))]
+    [has-next take-next]))
+
+(defn- chunk-iterator-seq
+  "As Clojure's RT/chunkIteratorSeq: the items has-next and take-next hand
+  out, 32 to a chunk; nil when there are none."
+  [has-next take-next]
+  (when (has-next)
+    (lazy-seq
+      (let [b (chunk-buffer 32)]
+        (loop [n 0]
+          (when (and (has-next) (< n 32))
+            (chunk-append b (take-next))
+            (recur (inc n))))
+        (chunk-cons (chunk b) (chunk-iterator-seq has-next take-next))))))
 
 (defn sequence
   "coll as a seq (the empty list when it has no items); with xform, a lazy
@@ -4744,15 +4814,12 @@
   ([coll]
    (if (seq? coll) coll (or (seq coll) ())))
   ([xform coll]
-   (let [buffer (volatile! [])
-         rf (xform (fn ([acc] acc) ([acc x] (vswap! buffer conj x) acc)))]
-     (or (seq (transduced-seq rf (fn [rf x] (rf nil x)) buffer (seq coll))) ())))
+   (let [[has-next take-next] (transformer xform (fn [xf x] (xf nil x)) coll)]
+     (or (chunk-iterator-seq has-next take-next) ())))
   ([xform coll & colls]
-   (let [buffer (volatile! [])
-         rf (xform (fn ([acc] acc) ([acc x] (vswap! buffer conj x) acc)))]
-     (or (seq (transduced-seq rf (fn [rf tuple] (apply rf nil tuple)) buffer
-                              (seq (apply map vector coll colls))))
-         ()))))
+   (let [[has-next take-next] (transformer xform (fn [xf tuple] (apply xf nil tuple))
+                                            (apply map vector coll colls))]
+     (or (chunk-iterator-seq has-next take-next) ()))))
 
 (defn eduction
   "The items xforms (applied left to right) produce from coll, as a

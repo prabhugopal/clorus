@@ -98,6 +98,7 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Cow<'static, [&'static str]>
         ValueTag::SeqNode => "Cons",
         ValueTag::VectorSeq => "PersistentVector$ChunkedSeq",
         ValueTag::Range => "LongRange",
+        ValueTag::NativeSeq => crate::native_seq::kind_of(val).class,
         ValueTag::Chunk => "ArrayChunk",
         ValueTag::ChunkBuffer => "ChunkBuffer",
         ValueTag::ChunkedCons => "ChunkedCons",
@@ -389,11 +390,14 @@ const HOST_METHODS: &[(&str, &str)] = &[
     ("Counted", COUNT),
     ("Seqable", SEQ),
     ("Indexed", NTH),
+    ("ISeq", FIRST),
 ];
 const LOOKUP: &str = "clojure.lang.ILookup/valAt";
 const COUNT: &str = "clojure.lang.Counted/count";
 const SEQ: &str = "clojure.lang.Seqable/seq";
 const NTH: &str = "clojure.lang.Indexed/nth";
+const FIRST: &str = "clojure.lang.ISeq/first";
+const MORE: &str = "clojure.lang.ISeq/more";
 
 impl TypeInfo {
     /// This type's own implementation of `key`: its reify method, else the
@@ -450,6 +454,15 @@ impl ValueType for TypeInfo {
     fn seqable(&self) -> Option<&dyn Seqable> {
         self.implements(SEQ).then_some(self as &dyn Seqable)
     }
+    /// A type implementing `ISeq` (`first` and `more`) is walked as any
+    /// seq is; its `next` is `more`'s seq, as Clojure's `ASeq` makes it.
+    fn iseq(&self) -> Option<&dyn crate::interfaces::ISeq> {
+        (self.implements(FIRST) && self.implements(MORE)).then_some(self as &dyn crate::interfaces::ISeq)
+    }
+    /// Declared `Sequential`, as Clojure's marker interface.
+    fn sequential(&self) -> bool {
+        self.declared.iter().any(|class| *class == "Sequential")
+    }
     fn counted(&self) -> Option<&dyn Counted> {
         self.implements(COUNT).then_some(self as &dyn Counted)
     }
@@ -464,6 +477,21 @@ impl ValueType for TypeInfo {
 impl Seqable for TypeInfo {
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
         self.call(SEQ, &[this])
+    }
+}
+
+impl crate::interfaces::ISeq for TypeInfo {
+    unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
+        self.call(FIRST, &[this])
+    }
+    unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
+        let more = self.call(MORE, &[this])?;
+        // `more` is never nil, as Clojure's contract says.
+        if crate::interfaces::is_nil(more) {
+            clorus_release(more);
+            return Ok(crate::list::clorus_list_empty());
+        }
+        Ok(more)
     }
 }
 

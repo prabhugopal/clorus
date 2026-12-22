@@ -97,6 +97,12 @@ pub(crate) trait IChunkedSeq {
     }
 }
 
+/// Clojure's `IPending`: a value that may not have computed what it holds
+/// yet, as `realized?` asks.
+pub(crate) trait IPending {
+    unsafe fn is_realized(&self, this: *mut Value) -> bool;
+}
+
 /// Clojure's `IDrop`: a collection that drops its first items at once,
 /// without walking them, as `drop` asks of it.
 pub(crate) trait IDrop {
@@ -161,6 +167,9 @@ pub(crate) trait ValueType: Sync {
     fn idrop(&self) -> Option<&dyn IDrop> {
         None
     }
+    fn pending(&self) -> Option<&dyn IPending> {
+        None
+    }
     /// Clojure's `Sequential` marker: its items have an order that `nth`
     /// can walk and `=` compares.
     fn sequential(&self) -> bool {
@@ -186,6 +195,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::Chunk => &crate::chunk::CHUNK,
         ValueTag::ChunkBuffer => &crate::chunk::CHUNK_BUFFER,
         ValueTag::ChunkedCons => &crate::chunk::CHUNKED_CONS,
+        ValueTag::NativeSeq => crate::native_seq::kind_of(val).ty,
         // A deftype or reify object is a map inside, but not a collection:
         // its type implements the interfaces it has methods for.
         ValueTag::HashMap if crate::map::is_object(val) => crate::protocols::type_info(val).expect("an object's type"),

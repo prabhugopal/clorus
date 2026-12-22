@@ -321,10 +321,14 @@ pub extern "C" fn clorus_realized(x: *mut Value) -> *mut Value {
             let cell = (*x).as_lazy_seq();
             return Value::boolean((*cell).is_realized());
         }
+        if let Some(p) = crate::interfaces::type_of(x).pending() {
+            return Value::boolean(p.is_realized(x));
+        }
         if let Some(result) = crate::protocols::invoke_host("clojure.lang.IPending/isRealized", x) {
             return result;
         }
-        raise(Kind::IllegalArgument, &format!("realized? is not supported on {}", crate::protocols::type_chain(x)[0]))
+        // As Clojure's: what is not IPending cannot be cast to it.
+        crate::protocols::cast_error(x, "clojure.lang.IPending")
     }
 }
 

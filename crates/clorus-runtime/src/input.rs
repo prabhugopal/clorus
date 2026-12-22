@@ -28,6 +28,9 @@ struct State {
 enum Source {
     Stdin,
     File(BufReader<std::fs::File>),
+    /// Another reader, read through: what `(BufferedReader. r)` and
+    /// `(PushbackReader. r)` wrap, as Java's do.
+    Wraps(Arc<Reader>),
     /// All the text there is is in the buffer.
     Done,
 }
@@ -64,6 +67,13 @@ impl State {
         let read = match &mut self.source {
             Source::Stdin => std::io::stdin().lock().read_line(&mut line),
             Source::File(file) => file.read_line(&mut line),
+            Source::Wraps(inner) => match inner.take_text() {
+                Some(text) => {
+                    self.buffer.push_str(&text);
+                    return true;
+                }
+                None => Ok(0),
+            },
             Source::Done => return false,
         };
         match read {
@@ -172,9 +182,26 @@ impl Reader {
         rest
     }
 
-    /// Ends the reader: it reads nothing more, as a closed one.
+    /// Text not taken yet: what is read ahead, else another line of the
+    /// source; None at the end. What a reader wrapping this one pulls.
+    fn take_text(&self) -> Option<String> {
+        let mut state = self.state();
+        if state.rest().is_empty() && !state.pull() {
+            return None;
+        }
+        let text = state.rest().to_string();
+        let len = text.len();
+        state.take(len);
+        Some(text)
+    }
+
+    /// Ends the reader: it reads nothing more, as a closed one. A reader
+    /// wrapping another closes that one too, as Java's do.
     pub(crate) fn close(&self) {
         let mut state = self.state();
+        if let Source::Wraps(inner) = &state.source {
+            inner.close();
+        }
         state.source = Source::Done;
         state.buffer.clear();
         state.at = 0;
@@ -215,6 +242,42 @@ pub extern "C" fn clorus_string_reader(s: *mut Value) -> *mut Value {
         }
         reader_value(Reader::new(Source::Done, (*s).as_string().to_string(), "LineNumberingPushbackReader"))
     }
+}
+
+/// `(StringReader. s)`: a reader of the string `s`. Borrows `s`.
+#[no_mangle]
+pub extern "C" fn clorus_new_string_reader(s: *mut Value) -> *mut Value {
+    unsafe {
+        if s.is_null() || (*s).tag() != ValueTag::String {
+            return crate::protocols::cast_error(s, "java.lang.String");
+        }
+        reader_value(Reader::new(Source::Done, (*s).as_string().to_string(), "StringReader"))
+    }
+}
+
+/// A reader of class `class` reading through the reader `r`, as Java's
+/// `(BufferedReader. r)` and `(PushbackReader. r)` are. Borrows `r`.
+fn wrapping(r: *mut Value, class: &'static str) -> *mut Value {
+    unsafe {
+        if reader_of(r).is_none() {
+            return crate::protocols::cast_error(r, "java.io.Reader");
+        }
+        let raw = (*r).as_ptr() as *const Reader;
+        Arc::increment_strong_count(raw);
+        reader_value(Reader::new(Source::Wraps(Arc::from_raw(raw)), String::new(), class))
+    }
+}
+
+/// `(BufferedReader. r)`. Borrows `r`.
+#[no_mangle]
+pub extern "C" fn clorus_new_buffered_reader(r: *mut Value) -> *mut Value {
+    wrapping(r, "BufferedReader")
+}
+
+/// `(PushbackReader. r)`. Borrows `r`.
+#[no_mangle]
+pub extern "C" fn clorus_new_pushback_reader(r: *mut Value) -> *mut Value {
+    wrapping(r, "PushbackReader")
 }
 
 /// The rest of the reader `r`'s text, as `slurp` reads it. Borrows `r`.

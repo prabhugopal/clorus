@@ -441,6 +441,7 @@ pub fn described(val: *mut Value) -> String {
             | ValueTag::VectorSeq
             | ValueTag::Range
             | ValueTag::ChunkedCons
+            | ValueTag::NativeSeq
     );
     if !shown || unsafe { crate::protocols::type_info(val).is_some() } {
         let vowel = noun.chars().next().is_some_and(|c| "aeiou".contains(c.to_ascii_lowercase()));
@@ -470,9 +471,12 @@ pub fn value_noun(val: *mut Value) -> String {
         match (*val).tag() {
             ValueTag::Char => "character".to_string(),
             ValueTag::Function | ValueTag::MultiArityFunction => "function".to_string(),
-            ValueTag::List | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range | ValueTag::ChunkedCons => {
-                "seq".to_string()
-            }
+            ValueTag::List
+            | ValueTag::SeqNode
+            | ValueTag::VectorSeq
+            | ValueTag::Range
+            | ValueTag::ChunkedCons
+            | ValueTag::NativeSeq => "seq".to_string(),
             ValueTag::LazySeq => "lazy seq".to_string(),
             ValueTag::Array => {
                 let class = crate::array::array_of(val).map(|a| a.class_name()).unwrap_or_default();

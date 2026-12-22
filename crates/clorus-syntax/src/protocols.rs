@@ -41,8 +41,19 @@ pub const NS_CLASS_PREFIX: &str = "__clorus_ns_class_prefix";
 /// `isRealized`, get ILookup's `valAt`, count Counted's `count`, seq
 /// Seqable's `seq`, nth Indexed's `nth` and apply IFn's `applyTo`. Their
 /// methods are keyed by the interface's class name, not a protocol var.
-const HOST_INTERFACES: &[&str] =
-    &["IDeref", "IPending", "ILookup", "Counted", "Seqable", "Indexed", "IFn", "IReduceInit", "IReduce"];
+const HOST_INTERFACES: &[&str] = &[
+    "IDeref",
+    "IPending",
+    "ILookup",
+    "Counted",
+    "Seqable",
+    "Indexed",
+    "IFn",
+    "IReduceInit",
+    "IReduce",
+    "ISeq",
+    "IPersistentCollection",
+];
 
 /// The methods of each host interface, for `proxy`, whose methods are not
 /// grouped by interface: each goes to the interface that has it.
@@ -57,7 +68,35 @@ fn host_interface_has(interface: &str, method: &str) -> bool {
             | ("Indexed", "nth")
             | ("IFn", "invoke" | "applyTo")
             | ("IReduceInit" | "IReduce", "reduce")
+            | ("ISeq", "first" | "next" | "more" | "cons")
+            | ("IPersistentCollection", "count" | "cons" | "empty" | "equiv")
     )
+}
+
+/// The interfaces an interface extends, nearest first, as Clojure's do:
+/// a method written under `ISeq` may be one `ISeq` inherits.
+fn host_supers(interface: &str) -> &'static [&'static str] {
+    match interface {
+        "ISeq" => &["IPersistentCollection", "Seqable", "Counted"],
+        "IPersistentCollection" => &["Seqable", "Counted"],
+        "Indexed" => &["Counted"],
+        "IReduce" => &["IReduceInit"],
+        _ => &[],
+    }
+}
+
+/// The host interface that declares `method` among `interface` and the
+/// ones it extends: `seq` under `ISeq` is `Seqable`'s, `count` there is
+/// `Counted`'s, so the runtime finds each where it looks for it.
+fn declaring_interface<'a>(interface: &'a str, method: &str) -> &'a str {
+    if host_interface_has(interface, method) {
+        // `count` is Counted's, which the runtime consults for any count.
+        if method == "count" {
+            return "Counted";
+        }
+        return interface;
+    }
+    host_supers(interface).iter().copied().find(|i| host_interface_has(i, method)).unwrap_or(interface)
 }
 
 /// The names a type was declared with, for the runtime to record the host
@@ -228,7 +267,7 @@ fn host_interface(protocol: &str) -> Option<&str> {
 /// by `protocol` as written (`Shape`, `geo/Shape`).
 fn method_key(protocol: &str, method: &str) -> Expr {
     if let Some(interface) = host_interface(protocol) {
-        return Expr::String(format!("clojure.lang.{interface}/{method}"));
+        return Expr::String(format!("clojure.lang.{}/{method}", declaring_interface(interface, method)));
     }
     call(
         "str",

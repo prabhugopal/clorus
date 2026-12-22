@@ -368,7 +368,8 @@ impl Printer {
             | ValueTag::SeqNode
             | ValueTag::VectorSeq
             | ValueTag::Range
-            | ValueTag::ChunkedCons => {
+            | ValueTag::ChunkedCons
+            | ValueTag::NativeSeq => {
                 self.sequential(val, "(", ")")
             }
             // An exception, as `catch` binds it, prints as Clojure prints one,
@@ -389,6 +390,9 @@ impl Printer {
                         let open = format!("#{}{{", t.name);
                         self.map_entries(entries, &open, false)
                     }
+                    // A type implementing ISeq prints as a seq, as Clojure's
+                    // print-method prints any ISeq.
+                    Some(_) if crate::interfaces::type_of(val).iseq().is_some() => self.sequential(val, "(", ")"),
                     Some(_) => object(val),
                 }
             }

@@ -75,7 +75,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Host => "object",
         ValueTag::LazySeq => "lazy-seq",
         ValueTag::SeqNode => "seq",
-        ValueTag::VectorSeq | ValueTag::Range | ValueTag::ChunkedCons => "seq",
+        ValueTag::VectorSeq | ValueTag::Range | ValueTag::ChunkedCons | ValueTag::NativeSeq => "seq",
         ValueTag::Chunk => "chunk",
         ValueTag::ChunkBuffer => "chunk-buffer",
     }
@@ -214,6 +214,9 @@ pub enum ValueTag {
     ChunkBuffer = 40,
     /// A chunk followed by a seq: `chunk-cons`.
     ChunkedCons = 41,
+    /// A seq implemented in Rust, of a kind of its own (Clojure's Repeat,
+    /// Iterate, Cycle; see crate::native_seq).
+    NativeSeq = 42,
 }
 
 impl ValueTag {
@@ -223,7 +226,13 @@ impl ValueTag {
     pub(crate) fn is_seq(self) -> bool {
         matches!(
             self,
-            ValueTag::List | ValueTag::LazySeq | ValueTag::SeqNode | ValueTag::VectorSeq | ValueTag::Range | ValueTag::ChunkedCons
+            ValueTag::List
+                | ValueTag::LazySeq
+                | ValueTag::SeqNode
+                | ValueTag::VectorSeq
+                | ValueTag::Range
+                | ValueTag::ChunkedCons
+                | ValueTag::NativeSeq
         )
     }
 }
@@ -1621,6 +1630,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             crate::range::release(val);
             free_box(val);
         }
+        ValueTag::NativeSeq => {
+            crate::native_seq::release(val);
+            free_box(val);
+        }
         ValueTag::Chunk | ValueTag::ChunkBuffer | ValueTag::ChunkedCons => {
             crate::chunk::release(val);
             free_box(val);
@@ -1766,9 +1779,8 @@ pub extern "C" fn clorus_is_seq(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
-    unsafe {
-        (*val).header().tag().is_seq()
-    }
+    // A built-in seq, or a type implementing ISeq, as Clojure's seq? asks.
+    unsafe { (*val).header().tag().is_seq() || crate::interfaces::type_of(val).iseq().is_some() }
 }
 
 /// `(coll? x)`: is `x` a persistent collection (Clojure's
@@ -1992,7 +2004,8 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             | ValueTag::LazySeq
             | ValueTag::VectorSeq
             | ValueTag::Range
-            | ValueTag::ChunkedCons => sequential_equals(left, right),
+            | ValueTag::ChunkedCons
+            | ValueTag::NativeSeq => sequential_equals(left, right),
             ValueTag::HashMap => {
                 let left_ptr = (*left).as_ptr() as *mut crate::map::ClorusHashMap;
                 let right_ptr = (*right).as_ptr() as *mut crate::map::ClorusHashMap;
