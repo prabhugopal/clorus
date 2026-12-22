@@ -27,12 +27,12 @@
         (binding [*x* 300]
           (set! *x* 301)
           (throw "inner-boom"))
-        (catch e
+        (catch Throwable e
           (do
             ;; still in outer dynamic frame here
             (assert-eq "outer frame visible in inner catch" [*x* *y*] [101 201])
             (throw "outer-boom")))))
-    (catch e
+    (catch Throwable e
       :caught)))
 
 (defn -main [& _args]

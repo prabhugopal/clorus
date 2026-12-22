@@ -42,7 +42,7 @@
              (do
                (first (lazy-seq 42))
                false)
-             (catch e (string? (ex-message e)))))
+             (catch Throwable e (string? (ex-message e)))))
 
 (assert-eq "lazy count propagates thunk errors"
            true
@@ -50,7 +50,7 @@
              (do
                (count (lazy-seq 42))
                false)
-             (catch e (string? (ex-message e)))))
+             (catch Throwable e (string? (ex-message e)))))
 
 ;; `seq` is also a forcing boundary and an empty body result becomes nil.
 (let [calls (atom 0)
@@ -304,12 +304,12 @@
              (do
                (reduce + 0 (lazy-seq 42))
                false)
-             (catch e (string? (ex-message e)))))
+             (catch Throwable e (string? (ex-message e)))))
 (assert-eq "reduce propagates reducing function errors" true
            (try
              (do
                (reduce (fn [acc x] (throw "reduce boom")) 0 [1])
                false)
-             (catch e (string? e))))
+             (catch Throwable e (string? e))))
 
 (println "native lazy-seq passed")

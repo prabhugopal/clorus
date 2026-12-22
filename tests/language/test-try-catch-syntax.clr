@@ -5,7 +5,7 @@
 (defn -main []
   (let [a (try
             42
-            (catch e
+            (catch Throwable e
               0))
         b (try
             7

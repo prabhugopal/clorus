@@ -1,0 +1,3 @@
+;; As Clojure's, a catch names the class it catches.
+(ns user)
+(defn safe [f] (try (f) (catch e :failed)))

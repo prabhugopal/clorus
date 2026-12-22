@@ -20,7 +20,7 @@
     (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual)) {}))))
 
 (defn caught [f]
-  (try (f) :no-exception (catch e (ex-message e))))
+  (try (f) :no-exception (catch Throwable e (ex-message e))))
 
 (defn -main [& _]
   (assert-eq "*ns* while loading" load-time-ns "tests.language.test-namespaces-runtime")

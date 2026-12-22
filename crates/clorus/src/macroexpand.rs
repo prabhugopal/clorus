@@ -265,16 +265,15 @@ impl Expander<'_> {
         Ok(out)
     }
 
-    /// `(try body... (catch Type e body...) (finally body...))`; a catch
-    /// may also leave out the type, `(catch e body...)`, as the parser
-    /// reads it: typed when two symbols lead and a body follows them.
+    /// `(try body... (catch Class e body...) (finally body...))`, as
+    /// Clojure's: a catch's class and binding are not expanded, its body
+    /// is, with the binding a local.
     fn try_form(&mut self, items: &[Form], locals: &Locals) -> Result<Vec<Form>, String> {
         let mut out = vec![items[0].clone()];
         for item in &items[1..] {
             match item {
                 Form::List(parts, pos) if matches!(parts.first(), Some(Form::Symbol(s)) if s == "catch") => {
-                    let typed = parts.len() > 3 && matches!((&parts[1], &parts[2]), (Form::Symbol(_), Form::Symbol(_)));
-                    let body_at = if typed { 3 } else { 2 };
+                    let body_at = 3;
                     let binding = parts.get(body_at - 1).map(symbols_of).unwrap_or_default();
                     let mut catch = parts[..body_at.min(parts.len())].to_vec();
                     catch.extend(self.all(parts.get(body_at..).unwrap_or(&[]), &locals.with(binding))?);
@@ -369,9 +368,8 @@ mod tests {
         assert_eq!(expanded("(fn [x] (twice x))"), "(fn [x] (do x x))");
         assert_eq!(expanded("(letfn [(twice [x] x)] (twice 1))"), "(letfn [(twice [x] x)] (twice 1))");
         assert_eq!(expanded("(try (twice a) (catch E twice (twice 1)))"), "(try (do a a) (catch E twice (twice 1)))");
-        // The untyped catch binds its first symbol; its body is expanded.
-        assert_eq!(expanded("(try a (catch e (twice e)))"), "(try a (catch e (do e e)))");
-        assert_eq!(expanded("(try a (catch twice (twice 1)))"), "(try a (catch twice (twice 1)))");
+        // A catch's body is expanded, with its binding a local.
+        assert_eq!(expanded("(try a (catch E e (twice e)))"), "(try a (catch E e (do e e)))");
     }
 
     #[test]

@@ -869,9 +869,13 @@ impl<'ctx> Program<'ctx> {
         expanded.to_tokens(&mut tokens);
         tokens.push(Token::Eof(Span::dummy()));
         let context = self.codegen.borrow().get_namespace().clone();
-        let exprs = Parser::in_namespace(tokens, &context.current, context.aliases).parse().map_err(|e| {
-            // The form as macros expanded it, when they changed it: what the
-            // error is about.
+        let mut parser = Parser::in_namespace(tokens, &context.current, context.aliases);
+        let exprs = parser.parse().map_err(|e| {
+            // At the form that is wrong, when the parser knows it; else the
+            // form as macros expanded it, when they changed it.
+            if let Some(pos) = parser.error_at() {
+                *self.error_place.borrow_mut() = Some(ErrorPlace { pos, subject: None });
+            }
             if expanded == *form { e } else { format!("{e}, in its expansion {expanded}") }
         })?;
         for mut expr in exprs {

@@ -10,7 +10,7 @@
     (do
       (f)
       false)
-    (catch e
+    (catch Throwable e
       true)))
 
 (defn -main [& _args]

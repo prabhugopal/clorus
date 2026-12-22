@@ -18,7 +18,7 @@
 (defn rethrow-once [ex]
   (try
     (throw ex)
-    (catch e
+    (catch Throwable e
       (throw e))))
 
 (defn -main [& _args]

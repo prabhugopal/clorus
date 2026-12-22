@@ -50,7 +50,7 @@
                  (try
                    (binding [*x* 9]
                      (throw "boom"))
-                   (catch e :caught))
+                   (catch Throwable e :caught))
                  *x*)
                1)
 

@@ -26,7 +26,7 @@
   (assert-eq "value ignored" (with-out-str 42) "")
   (assert-eq "nested" (with-out-str (print "a") (print (with-out-str (print "b"))) (print "c")) "abc")
   (assert-eq "restored after a throw"
-             (do (try (with-out-str (print "lost") (throw (ex-info "boom" {}))) (catch e nil))
+             (do (try (with-out-str (print "lost") (throw (ex-info "boom" {}))) (catch Throwable e nil))
                  (with-out-str (print "after")))
              "after")
   (assert-eq "binding *out* to itself" (with-out-str (binding [*out* *out*] (print "z"))) "z")

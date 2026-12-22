@@ -428,7 +428,7 @@ impl Hints {
 /// Single catch clause in a try expression
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CatchClause {
-    pub exception_type: Option<String>, // None = catch all
+    pub exception_type: String,          // The class it catches
     pub binding: String,                 // Variable name to bind exception to
     pub handler: Box<Expr>,              // Handler expression
 }

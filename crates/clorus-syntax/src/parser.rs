@@ -71,6 +71,9 @@ pub struct Parser {
     /// Depth inside reader-conditional branches that are not selected:
     /// their forms are read but not evaluated, so tags need no reader.
     unselected: usize,
+    /// Where the last error arose: the innermost list being parsed then,
+    /// so a diagnostic points at the form that is wrong, not the top one.
+    error_at: Option<Pos>,
 }
 
 /// The platform features reader conditionals select, besides `:default`:
@@ -97,6 +100,7 @@ impl Parser {
             namespace: namespace.to_string(),
             aliases,
             unselected: 0,
+            error_at: None,
         }
     }
 
@@ -436,9 +440,19 @@ impl Parser {
     }
 
     fn parse_list_or_special(&mut self) -> Result<Expr, String> {
-        let at = self.current_token().span().into();
+        let at: Pos = self.current_token().span().into();
         self.expect(Token::LParen(Span::dummy()))?;
-        self.parse_list_contents(at)
+        let parsed = self.parse_list_contents(at);
+        if parsed.is_err() && self.error_at.is_none() && at.is_known() {
+            self.error_at = Some(at);
+        }
+        parsed
+    }
+
+    /// Where the last error arose, when known: the innermost list form the
+    /// parser was in.
+    pub fn error_at(&self) -> Option<Pos> {
+        self.error_at
     }
 
     /// Parse a list form after its opening paren: a special form, a call or
@@ -1739,36 +1753,23 @@ impl Parser {
                 Token::Symbol(s, _) if s == "catch" => {
                     self.advance(); // consume 'catch'
 
-                    // Parse catch forms:
-                    // 1) (catch ExceptionType e handler*), as Clojure's:
-                    //    two symbols are always the class and the binding,
-                    //    so (catch Exception _) has an empty body (nil).
-                    // 2) (catch e handler)  ; shorthand catch-all, whose
-                    //    handler is not a bare symbol
-                    let (exception_type, binding) = match self.current_token() {
-                        Token::Symbol(first, _) => {
-                            let first_sym = first.clone();
-                            let second_sym = match self.tokens.get(self.position + 1) {
-                                Some(Token::Symbol(sym, _)) => Some(sym.clone()),
-                                _ => None,
-                            };
-                            match (second_sym.is_some(), second_sym) {
-                                (true, Some(sym)) => {
-                                    // Two symbols => typed catch
-                                    self.advance(); // consume exception type
-                                    let bind = sym;
-                                    self.advance(); // consume binding
-                                    (Some(first_sym), bind)
-                                }
-                                _ => {
-                                    // One symbol => shorthand catch-all binding
-                                    self.advance(); // consume binding
-                                    (None, first_sym)
-                                }
-                            }
-                        }
-                        _ => return Err("catch requires a binding variable".to_string()),
+                    // (catch Class e handler*), as Clojure's: the class
+                    // and the binding are both symbols, always.
+                    let exception_type = match self.current_token() {
+                        Token::Symbol(class, _) => class.clone(),
+                        _ => return Err("catch requires a class and a binding: (catch Exception e ...)".to_string()),
                     };
+                    let binding = match self.tokens.get(self.position + 1) {
+                        Some(Token::Symbol(binding, _)) => binding.clone(),
+                        _ => {
+                            return Err(format!(
+                                "Unable to resolve classname: {exception_type}; a catch names the class it catches \
+                                 and then its binding: (catch Exception {exception_type} ...) catches any exception"
+                            ))
+                        }
+                    };
+                    self.advance(); // consume the class
+                    self.advance(); // consume the binding
 
                     let handler = self.parse_body("catch")?; // consumes )
 
@@ -3366,7 +3367,7 @@ mod tests {
             assert_eq!(catch_clauses.len(), 1);
             assert_eq!(
                 catch_clauses[0].exception_type,
-                Some("Exception".to_string())
+                "Exception".to_string()
             );
             assert_eq!(catch_clauses[0].binding, "e");
 
@@ -3381,7 +3382,7 @@ mod tests {
     fn test_parse_try_multiple_body_forms() {
         // Clojure: try, catch and finally each take any number of forms.
         let exprs = parse_str(
-            "(try (a) (b) :c (catch e (log e) :caught) (finally (x) (y)))",
+            "(try (a) (b) :c (catch Exception e (log e) :caught) (finally (x) (y)))",
         )
         .unwrap();
         let Expr::Try { body, catch_clauses, finally_block } = &exprs[0] else {
@@ -3415,9 +3416,12 @@ mod tests {
         let exprs = parse_str("(try)").unwrap();
         assert!(matches!(&exprs[0], Expr::Try { body, catch_clauses, finally_block: None }
             if matches!(**body, Expr::Nil) && catch_clauses.is_empty()));
-        let exprs = parse_str("(try (f) (catch e))").unwrap();
+        let exprs = parse_str("(try (f) (catch Exception e))").unwrap();
         let Expr::Try { catch_clauses, .. } = &exprs[0] else { panic!() };
         assert!(matches!(*catch_clauses[0].handler, Expr::Nil));
+        // As Clojure's: a catch names its class, so (catch e ...) is an error.
+        let error = parse_str("(try (f) (catch e :caught))").unwrap_err();
+        assert!(error.starts_with("Unable to resolve classname: e"), "{error}");
     }
 
     #[test]

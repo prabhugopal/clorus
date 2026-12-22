@@ -1363,7 +1363,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
     fn generate_error_slot_helper(original_name: &str) -> String {
         let take_fn = Self::rust_wrapper_export_symbol(original_name, "take_last_error");
         format!(
-            "thread_local! {{\n    static __CLORUS_FFI_LAST_ERROR: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);\n}}\n\nfn __clorus_ffi_set_last_error(msg: String) {{\n    __CLORUS_FFI_LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(msg));\n}}\n\n#[no_mangle]\npub extern \"C\" fn {take_fn}() -> *mut c_char {{\n    let msg = __CLORUS_FFI_LAST_ERROR.with(|slot| slot.borrow_mut().take());\n    match msg {{\n        Some(m) => unsafe {{ CString::new(m).unwrap_or_else(|_| CString::new(\"<error message contained a NUL byte>\").unwrap()).into_raw() }},\n        None => std::ptr::null_mut(),\n    }}\n}}\n\n",
+            "thread_local! {{\n    static __CLORUS_FFI_LAST_ERROR: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);\n}}\n\nfn __clorus_ffi_set_last_error(msg: String) {{\n    __CLORUS_FFI_LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(msg));\n}}\n\n/// An Err's text: its Display, as Rust prints an error, else its Debug.\n/// Chosen at compile time by method resolution (the Display impl is on the\n/// more-referenced type, so it is found first when it exists).\nstruct __ClorusErrText<'a, T>(&'a T);\ntrait __ClorusDisplayText {{\n    fn text(&self) -> String;\n}}\nimpl<T: std::fmt::Display> __ClorusDisplayText for &__ClorusErrText<'_, T> {{\n    fn text(&self) -> String {{\n        self.0.to_string()\n    }}\n}}\ntrait __ClorusDebugText {{\n    fn text(&self) -> String;\n}}\nimpl<T: std::fmt::Debug> __ClorusDebugText for __ClorusErrText<'_, T> {{\n    fn text(&self) -> String {{\n        format!(\"{{:?}}\", self.0)\n    }}\n}}\n\n#[no_mangle]\npub extern \"C\" fn {take_fn}() -> *mut c_char {{\n    let msg = __CLORUS_FFI_LAST_ERROR.with(|slot| slot.borrow_mut().take());\n    match msg {{\n        Some(m) => unsafe {{ CString::new(m).unwrap_or_else(|_| CString::new(\"<error message contained a NUL byte>\").unwrap()).into_raw() }},\n        None => std::ptr::null_mut(),\n    }}\n}}\n\n",
             take_fn = take_fn
         )
     }
@@ -1610,7 +1610,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
                 let (ok_ty, _err_ty) = Self::result_inner_types(rust_type).unwrap();
                 let ok_expr = Self::rust_to_c_conversion("v", &ok_ty);
                 format!(
-                    "    match {name} {{\n        Ok(v) => {{\n{ok_expr}\n        }}\n        Err(e) => {{\n            __clorus_ffi_set_last_error(format!(\"{{:?}}\", e));\n            std::ptr::null_mut()\n        }}\n    }}",
+                    "    match {name} {{\n        Ok(v) => {{\n{ok_expr}\n        }}\n        Err(e) => {{\n            __clorus_ffi_set_last_error((&&__ClorusErrText(&e)).text());\n            std::ptr::null_mut()\n        }}\n    }}",
                     name = name, ok_expr = ok_expr
                 )
             }

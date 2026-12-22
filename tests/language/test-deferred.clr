@@ -18,8 +18,8 @@
     (assert-eq "force non-delay" (force 5) 5))
   (let [calls (atom 0)
         d (delay (swap! calls inc) (throw (ex-info "boom" {})))]
-    (assert-eq "delay throws" (try @d (catch e (ex-message e))) "boom")
-    (assert-eq "delay throws again" (try @d (catch e (ex-message e))) "boom")
+    (assert-eq "delay throws" (try @d (catch Throwable e (ex-message e))) "boom")
+    (assert-eq "delay throws again" (try @d (catch Throwable e (ex-message e))) "boom")
     (assert-eq "failed delay ran once" @calls 1))
   ;; promise
   (let [p (promise)]
@@ -38,7 +38,7 @@
   (let [results (map (fn [i] (future (* i i))) (range 10))]
     (assert-eq "many futures" (map deref results) [0 1 4 9 16 25 36 49 64 81]))
   (let [f (future (throw (ex-info "in future" {})))]
-    (assert-eq "future exception" (try @f (catch e :caught)) :caught))
+    (assert-eq "future exception" (try @f (catch Throwable e :caught)) :caught))
   ;; volatile
   (let [v (volatile! 1)]
     (assert-eq "vswap!" (vswap! v + 10 20) 31)
@@ -46,5 +46,5 @@
     (assert-eq "volatile value" @v 40)
     (assert-eq "volatile?" [(volatile? v) (volatile? (atom 1))] [true false]))
   ;; deref of a non-reference throws, as Clojure's ClassCastException
-  (assert-eq "deref non-ref" (try @5 (catch e :cannot-deref)) :cannot-deref)
+  (assert-eq "deref non-ref" (try @5 (catch Throwable e :cannot-deref)) :cannot-deref)
   :PASS)

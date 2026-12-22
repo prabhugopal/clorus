@@ -39,7 +39,7 @@
 (def refused-message
   (try
     (example-rust-lib/make-counter-checked 0 true)
-    (catch e (str e))))
+    (catch Exception e (ex-message e))))
 
 ; Regression coverage: Rust-interop method-call syntax (lib.Type/method).
 ; &mut self mutates the real underlying value (not a copy), &self reads it
@@ -53,17 +53,17 @@
 
 (if (and (= greeting "Hello, Clorus!")
          (= upper "SEAMLESS RUST INTEROP")
-         (= len 12)
+         (= len 12.0)
          (= negated-true false)
          (= negated-false true)
-         (= (example-rust-lib/counter-value counter) 5)
+         (= (example-rust-lib/counter-value counter) 5.0)
          (= missing-counter nil)
-         (= (example-rust-lib/counter-value checked-counter) 9)
-         (some? (re-find #"refused" refused-message))
-         (= peek0 0)
-         (= bump1 1)
-         (= bump2 2)
-         (= reset10 10)
-         (= peek-after 10))
+         (= (example-rust-lib/counter-value checked-counter) 9.0)
+         (= refused-message "counter creation refused for start=0")
+         (= peek0 0.0)
+         (= bump1 1.0)
+         (= bump2 2.0)
+         (= reset10 10.0)
+         (= peek-after 10.0))
   (do (println "PASS") fact)
-  (throw "FFI regression assertion failed"))
+  (throw (ex-info "FFI regression assertion failed" {})))

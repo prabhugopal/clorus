@@ -24,7 +24,7 @@
                (try
                  (transduce (filter (fn [x] (> x 2))) (fn [result input] (conj result input)) [] [1 2 3 4])
                  :no-error
-                 (catch e (ex-message e)))
+                 (catch Throwable e (ex-message e)))
                "Wrong number of args (1) passed to function")
     (assert-eq "completing wraps a 2-arity rf"
                (transduce

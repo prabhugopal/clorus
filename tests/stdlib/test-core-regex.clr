@@ -10,7 +10,7 @@
     (throw (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual)))))
 
 (defn throws? [f]
-  (try (f) false (catch e true)))
+  (try (f) false (catch Throwable e true)))
 
 (defn -main [& _args]
   (do

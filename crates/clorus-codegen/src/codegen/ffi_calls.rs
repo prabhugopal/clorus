@@ -525,10 +525,11 @@ impl<'ctx> CodeGen<'ctx> {
             .unwrap()
             .into_pointer_value();
         let err_msg_val = self.box_owned_c_string(err_cstr);
+        // The Err as a RuntimeException of its text (it takes the string).
         let wrap_fn = self
             .module
-            .get_function("clorus_value_exception")
-            .ok_or("clorus_value_exception not declared")?;
+            .get_function("clorus_rust_error")
+            .ok_or("clorus_rust_error not declared")?;
         let exception_val = self
             .builder
             .build_call(wrap_fn, &[err_msg_val.into()], "result_ret_exception")

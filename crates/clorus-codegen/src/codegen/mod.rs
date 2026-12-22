@@ -2612,10 +2612,7 @@ impl<'ctx> CodeGen<'ctx> {
                     for (i, catch_clause) in catch_clauses.iter().enumerate() {
                         self.builder.position_at_end(current_check_bb);
 
-                        let type_match = match &catch_clause.exception_type {
-                            Some(class) => self.catch_matches(class, payload, i)?,
-                            None => self.context.bool_type().const_int(1, false),
-                        };
+                        let type_match = self.catch_matches(&catch_clause.exception_type, payload, i)?;
 
                         let handler_bb = self
                             .context

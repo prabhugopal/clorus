@@ -24,7 +24,7 @@
   (assert-eq "case vectors" (case [1 2] [1 2] :vec :no) :vec)
   (assert-eq "case nil" (case nil nil :nil :no) :nil)
   (assert-eq "case without a match throws"
-             (try (case 9 1 :a) (catch e (ex-message e)))
+             (try (case 9 1 :a) (catch Throwable e (ex-message e)))
              "No matching clause: 9")
   (assert-eq "reader conditional :default" #?(:clj 1 :cljs 2 :default 3) 3)
   (assert-eq "reader conditional :clorus" #?(:clorus :me :clj :jvm) :me)

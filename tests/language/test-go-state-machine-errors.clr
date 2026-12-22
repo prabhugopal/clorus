@@ -4,7 +4,7 @@
   (if (= actual expected) true
     (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
 
-(defn throws? [f] (try (do (f) false) (catch error true)))
+(defn throws? [f] (try (do (f) false) (catch Throwable error true)))
 
 (defn -main [& _args]
   (do

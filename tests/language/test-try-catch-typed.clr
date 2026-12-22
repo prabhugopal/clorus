@@ -17,7 +17,7 @@
             (throw :kw)
             (catch Number e
               "wrong")
-            (catch e
+            (catch Throwable e
               "ok"))]
     (if (and (= a "ok") (= b "ok") (= c "ok"))
       "PASS"

@@ -5,7 +5,7 @@
 (defn two [a b] [a b])
 
 (defn -main [& _args]
-  (let [message (fn [f] (try (f) nil (catch e (ex-message e))))]
+  (let [message (fn [f] (try (f) nil (catch Throwable e (ex-message e))))]
     (assert (= "Wrong number of args (1) passed to: clojure.core/update"
                (message #(update {:a 1}))))
     (assert (= "Wrong number of args (3) passed to: tests.stdlib.test-core-update-arity-error/two"

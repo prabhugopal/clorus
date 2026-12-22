@@ -162,7 +162,7 @@ The corresponding Clorus code is ordinary data-oriented code:
 
 (try
   (app/find-user -1)
-  (catch e
+  (catch Exception e
     (if (= (:type (ex-data e)) :app/not-found)
       nil
       (throw e))))
@@ -308,7 +308,7 @@ Native errors preserve a stable, inspectable shape:
 ```clojure
 (try
   (db.Connection/open "not-a-url")
-  (catch e
+  (catch Exception e
     (ex-data e)))
 ;; => {:type :acme.db/invalid-url
 ;;     :message "invalid database URL"

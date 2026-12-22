@@ -8,7 +8,7 @@
 (defn throws? [f]
   (try
     (do (f) false)
-    (catch e true)))
+    (catch Throwable e true)))
 
 (defn -main [& _args]
   (do

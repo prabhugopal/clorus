@@ -53,7 +53,7 @@
                    (binding [*x* 7 *y* 8]
                      (mutate-both! 70 80)
                      (throw "boom"))
-                   (catch e :caught))
+                   (catch Throwable e :caught))
                  [*x* *y*])
                [1 100])
 

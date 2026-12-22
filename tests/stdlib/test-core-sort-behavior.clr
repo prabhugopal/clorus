@@ -17,7 +17,7 @@
 
 ;; Clojure's compare and sort throw when items cannot be ordered.
 (defn assert-throws [label f]
-  (when (= ::none (try (f) ::none (catch e ::thrown)))
+  (when (= ::none (try (f) ::none (catch Throwable e ::thrown)))
     (throw (str "assert failed [" label "] expected an exception"))))
 
 (defn -main [& _args]

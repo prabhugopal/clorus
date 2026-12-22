@@ -64,7 +64,7 @@ Simplified MVP implementation:
   (do
     (println "Trying operation")
     (risky-operation))
-  (catch e
+  (catch Exception e
     (println "Caught:" e)
     (handle-error e))
   (finally
