@@ -1,0 +1,5 @@
+;; Recursion with no end: a StackOverflowError at the call that had no
+;; stack left, not a crash.
+(ns user)
+(defn depth [n] (inc (depth (inc n))))
+(depth 0)

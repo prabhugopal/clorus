@@ -190,6 +190,61 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(())
     }
 
+    /// As the JVM: a call with no stack left for it raises
+    /// StackOverflowError (crate `clorus_runtime::stack`), here on entry,
+    /// before the function has made or taken anything, so the error
+    /// returns to its caller with nothing to release.
+    ///
+    /// The precise check (a call, reading the thread's limit) runs only
+    /// when the stack pointer is in the lowest `STACK_WINDOW` bytes of a
+    /// `STACK_BLOCK`-aligned block: a stack that grows by frames smaller
+    /// than the window stops in each window it passes, so deep recursion
+    /// is checked every block, while a call at a fixed depth pays a mask
+    /// and a compare (and the call only when its frame is in a window).
+    fn check_stack(&mut self) -> Result<(), String> {
+        const STACK_BLOCK: u64 = 64 * 1024;
+        const STACK_WINDOW: u64 = 512;
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("stack check outside a function")?;
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let i64_type = self.context.i64_type();
+        // The frame's address: where on its stack this call is, read with
+        // no side effect, so it does not stand in the way of optimizing.
+        let frameaddress = inkwell::intrinsics::Intrinsic::find("llvm.frameaddress")
+            .and_then(|i| i.get_declaration(&self.module, &[ptr.into()]))
+            .ok_or("llvm.frameaddress is unavailable")?;
+        let sp = self
+            .builder
+            .build_call(frameaddress, &[self.context.i32_type().const_zero().into()], "frame")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or("llvm.frameaddress returns a value")?
+            .into_pointer_value();
+        let sp = self.builder.build_ptr_to_int(sp, i64_type, "sp_int").unwrap();
+        let offset = self.builder.build_and(sp, i64_type.const_int(STACK_BLOCK - 1, false), "sp_in_block").unwrap();
+        let near = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::ULT, offset, i64_type.const_int(STACK_WINDOW, false), "sp_in_window")
+            .unwrap();
+        let check_bb = self.context.append_basic_block(function, "stack_check");
+        let cont_bb = self.context.append_basic_block(function, "stack_ok");
+        self.builder.build_conditional_branch(near, check_bb, cont_bb).unwrap();
+        self.builder.position_at_end(check_bb);
+        let check = self.module.get_function("clorus_stack_check").ok_or("clorus_stack_check not declared")?;
+        let raised = self
+            .builder
+            .build_call(check, &[], "stack_check")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or("clorus_stack_check returns a value")?
+            .into_pointer_value();
+        self.raise_if_exception(raised);
+        self.builder.build_unconditional_branch(cont_bb).unwrap();
+        self.builder.position_at_end(cont_bb);
+        Ok(())
+    }
+
     fn compile_function_body_in_scope(
         &mut self,
         function: FunctionValue<'ctx>,
@@ -200,6 +255,7 @@ impl<'ctx> CodeGen<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let entry = self.context.append_basic_block(function, "entry");
         self.builder.position_at_end(entry);
+        self.check_stack()?;
 
         let bound = arity.params.len() + usize::from(arity.rest_param.is_some());
         let env = function

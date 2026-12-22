@@ -107,6 +107,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_ptr_fn("clorus_extract_opaque_pointer");
         self.declare_value_fn("clorus_value_exception", 1);
         self.declare_value_fn("clorus_rust_error", 1);
+        self.declare_value_fn("clorus_stack_check", 0);
         self.declare_value_fn("clorus_exception_payload", 1);
         self.declare_value_to_i32_fn("clorus_is_exception_i32");
         self.declare_value_to_i32_fn("clorus_report_uncaught_exception");

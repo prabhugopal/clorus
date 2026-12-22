@@ -169,6 +169,16 @@ pub extern "C" fn clorus_exception_report(caught: *mut Value) -> *mut Value {
 /// place in the program it came from, the source there, its data and
 /// causes, and the functions it passed through. Frames in the standard
 /// library are counted, not listed, unless `CLORUS_BACKTRACE=full`.
+/// What a report says an exception is: its message; for one with none
+/// (a StackOverflowError), its class, as the JVM names it then; a value
+/// thrown as it is, printed.
+fn headline(payload: *mut Value) -> String {
+    field(payload, "message").unwrap_or_else(|| match crate::error::payload_class(payload) {
+        Some(class) => class.name.to_string(),
+        None => printed(payload),
+    })
+}
+
 pub fn report(exception: *mut Value) -> String {
     let payload = clorus_exception_payload(exception);
     // A compile error is shown where in the source it is, as compiling
@@ -178,14 +188,14 @@ pub fn report(exception: *mut Value) -> String {
     }
     let full = std::env::var("CLORUS_BACKTRACE").is_ok_and(|v| v == "full");
     let frames = frames(payload);
-    let message = field(payload, "message").unwrap_or_else(|| printed(payload));
+    let message = headline(payload);
     let mut notes = Vec::new();
     if let Some(data) = field_printed(payload, "data") {
         notes.push(format!("data: {data}"));
     }
     let mut cause = field_value(payload, "cause");
     while let Some(value) = cause {
-        notes.push(format!("caused by: {}", field(value, "message").unwrap_or_else(|| printed(value))));
+        notes.push(format!("caused by: {}", headline(value)));
         let next = field_value(value, "cause");
         clorus_release(value);
         cause = next;

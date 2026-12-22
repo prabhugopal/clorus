@@ -156,6 +156,8 @@ pub static CLASSES: &[Class] = &[
     exception("java.net", "BindException", &["SocketException"], "io"),
     exception("java.net", "ConnectException", &["SocketException"], "io"),
     exception(LANG, "AssertionError", &["Error"], "assertion"),
+    class(LANG, "VirtualMachineError", &["Error"]),
+    exception(LANG, "StackOverflowError", &["VirtualMachineError"], "stack-overflow"),
     exception(LANG, "IllegalAccessError", &["Error"], "illegal-access"),
     exception("clojure.lang.LispReader", "ReaderException", &["RuntimeException"], "read"),
     exception("clojure.lang.Compiler", "CompilerException", &["RuntimeException"], "compile"),

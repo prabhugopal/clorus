@@ -54,6 +54,8 @@ pub enum Kind {
     /// (Java's ExecutionException, an Exception but not a
     /// RuntimeException).
     Execution,
+    /// A call with no stack left for it (StackOverflowError, an Error).
+    StackOverflow,
     /// What code constructs as a plain Exception, Error or Throwable.
     Exception,
     Error,
@@ -61,7 +63,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 18] = [
+    pub const ALL: [Kind; 19] = [
         Kind::Cast,
         Kind::Nil,
         Kind::Arithmetic,
@@ -77,6 +79,7 @@ impl Kind {
         Kind::Compile,
         Kind::Runtime,
         Kind::Execution,
+        Kind::StackOverflow,
         Kind::Exception,
         Kind::Error,
         Kind::Throwable,
@@ -100,6 +103,7 @@ impl Kind {
             Kind::Compile => "compile",
             Kind::Runtime => "runtime",
             Kind::Execution => "execution",
+            Kind::StackOverflow => "stack-overflow",
             Kind::Exception => "exception",
             Kind::Error => "error",
             Kind::Throwable => "throwable",
@@ -124,6 +128,7 @@ impl Kind {
             Kind::Compile => "CompilerException",
             Kind::Runtime => "RuntimeException",
             Kind::Execution => "ExecutionException",
+            Kind::StackOverflow => "StackOverflowError",
             Kind::Exception => "Exception",
             Kind::Error => "Error",
             Kind::Throwable => "Throwable",
@@ -140,6 +145,12 @@ impl Kind {
 /// An error of kind `kind` saying `message`.
 pub fn raise(kind: Kind, message: &str) -> *mut Value {
     raise_with(kind, message, Value::nil())
+}
+
+/// An error of kind `kind` with no message, as the JVM's
+/// StackOverflowError has none.
+pub fn raise_without_message(kind: Kind) -> *mut Value {
+    thrown(exception_of(kind.class(), Value::nil(), Value::nil(), Value::nil()))
 }
 
 /// An error of kind `kind` saying `message`, with `data` (taken), for

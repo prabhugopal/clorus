@@ -80,11 +80,20 @@
       (assert-eq "closed take select" (nth (<!! task) 0) nil)
       (close! a))
 
+    ;; A put select on a channel closed before it: the put fails (false).
     (let [a (chan)
-          b (chan)
-          task (go (alts! [[a 1] [b 2]]))]
+          b (chan)]
       (close! b)
-      (assert-eq "closed put select" (nth (<!! task) 0) false)
+      (assert-eq "closed put select" (nth (<!! (go (alts! [[a 1] [b 2]]))) 0) false)
       (close! a))
+
+    ;; As core.async: a put already waiting when its channel closes stays
+    ;; pending, and a take still gets it.
+    (let [b (chan)
+          task (go (alts! [[b 2]]))
+          taken (<!! b)]
+      (close! b)
+      (assert-eq "pending put is taken" taken 2)
+      (assert-eq "and its select succeeds" (nth (<!! task) 0) true))
 
     (println "go parking alts test passed")))
