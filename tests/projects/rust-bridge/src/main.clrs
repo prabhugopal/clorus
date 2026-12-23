@@ -3,9 +3,36 @@
          [geo::Point]
          [geo::PathBuilder]
          [std::collections::HashMap]
-         [std::collections::BinaryHeap]))
+         [std::collections::BinaryHeap]
+         [geo::Shape]
+         [geo::Source]
+         [geo::Scene]))
+
+;; Rust traits implemented with reify: passed as `impl Shape`, `&T`, `&dyn
+;; Shape` and `Box<dyn Shape>`, to functions and to a method; the trait's
+;; default methods are those a reify leaves out.
+(def square (reify Shape (area [this] 4.0)))
+(def circle (reify Shape (area [this] 9.0) (name [this] "circle")))
+
+(defn counting [n]
+  (let [left (atom n)]
+    (reify Source (pull [this] (when (pos? @left) (swap! left dec))))))
+
+(defn traits []
+  (println "traits" (g/area-of square) (g/describe square) (g/describe circle)
+           (g/dyn-area circle) (g/boxed-name square) (g/boxed-name circle)
+           (g/count-all (counting 3)))
+  (let [scene (Scene/new)]
+    (.add scene square)
+    (.add scene circle)
+    (println "trait errors" (.total scene)
+             (try (g/area-of 5) (catch Exception e (ex-message e)))
+             (try (g/area-of (reify Shape (area [this] (throw (ex-info "boom" {:at :area})))))
+                  (catch Exception e [(ex-message e) (ex-data e)]))
+             (try (g/area-of (reify Shape (area [this] "big"))) (catch Exception e (ex-message e))))))
 
 (defn -main [& _]
+  (traits)
   (let [a (Point/new 3.0 4.0)
         o (Point/origin)]
     (println "point" (str a) (str (Point/scaled a 2)))

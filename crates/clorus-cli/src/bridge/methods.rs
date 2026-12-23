@@ -326,10 +326,13 @@ fn entry_source(
         // Accepted types say which arguments are copies.
         let copied: BTreeSet<usize> =
             open.iter().enumerate().filter(|(at, _)| types.iter().any(|t| t[*at] == BY_COPY)).map(|(_, i)| *i).collect();
-        let arms: Vec<(Vec<&str>, String)> = combinations(open, &copied, &named_among(types))
+        // The reifies passed, as accepted types name them.
+        let mut reified: Vec<String> = types.iter().flatten().filter(|t| traits::is_way(t)).cloned().collect();
+        reified.dedup();
+        let arms: Vec<Arm> = combinations(open, &copied, &named_among(types), &reified)
             .into_iter()
             .filter(|(_, t)| types.iter().any(|accepted| accepted == t))
-            .map(|(kinds, t)| (kinds, invoke(&t)))
+            .map(|(kinds, t)| Arm { kinds, expression: invoke(&t), types: t })
             .collect();
         dispatching_body(&label, open, &arms)
     };
@@ -416,7 +419,8 @@ impl BridgeHost {
             return Ok(());
         }
         let spec = self.function_spec();
-        let key = dependencies_key(&spec, &bridge_dir(&self.target), &cargo_toml(&spec)?)?;
+        // A new reify is a new way of passing an argument: settled again.
+        let key = format!("{} {}", dependencies_key(&spec, &bridge_dir(&self.target), &cargo_toml(&spec)?)?, self.reified_ways().join(" "));
         if self.methods.key != key {
             self.methods = Methods { key, ..Methods::default() };
         }
@@ -524,6 +528,7 @@ impl BridgeHost {
     /// the value that `rustc` could not tell an argument's type for, which
     /// types it accepts; the first way any is accepted for is the entry.
     fn probe_methods(&mut self, spec: &BridgeSpec, methods: &[(clorus::RustCall, usize, Vec<Rejected>)]) -> Result<(), String> {
+        let reified = self.reified_ways();
         let mut probes = BTreeMap::new();
         for (call, k, said) in methods {
             let expr = &self.methods.candidates[*k].expr;
@@ -532,7 +537,7 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                for (i, (_, types)) in combinations(&open, &rejected.copies(), &named_types(&rejected.said)).into_iter().enumerate() {
+                for (i, (_, types)) in combinations(&open, &rejected.copies(), &named_types(&rejected.said), &reified).into_iter().enumerate() {
                     let name = format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag());
                     let types: Vec<Vec<String>> = vec![types];
                     probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &open, &types, false));
@@ -548,7 +553,7 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                let types: Vec<Vec<String>> = combinations(&open, &rejected.copies(), &named_types(&rejected.said))
+                let types: Vec<Vec<String>> = combinations(&open, &rejected.copies(), &named_types(&rejected.said), &reified)
                     .into_iter()
                     .enumerate()
                     .filter(|(i, _)| !refused.contains_key(&format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag())))

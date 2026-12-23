@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -194,6 +194,14 @@ pub struct Api {
     /// Call `f` with `n` arguments, borrowed: its result, or the exception
     /// it raised.
     pub call: unsafe extern "C" fn(f: RawValue, args: *const RawValue, n: usize) -> RawValue,
+    /// The names of the methods a value's own type (a `reify`'s, a
+    /// `deftype`'s) defines of the protocol named, a vector of strings; nil
+    /// for a value whose type defines none.
+    pub own_methods: unsafe extern "C" fn(RawValue, protocol: *const u8, len: usize) -> RawValue,
+    /// Call protocol method `key` (`protocol/method`) with `n` arguments,
+    /// borrowed, the first the value it dispatches on: its result, or the
+    /// exception it raised.
+    pub invoke: unsafe extern "C" fn(key: *const u8, len: usize, args: *const RawValue, n: usize) -> RawValue,
 }
 
 /// A Rust type whose values Clorus holds as handles: how the runtime
@@ -1351,6 +1359,91 @@ impl<'b> FromArg<'b> for Function {
             Err(Error::expected("a function", value))
         }
     }
+}
+
+/// A Clorus value implementing a Rust trait: a `reify` of the trait, which
+/// the bridge's struct for that `reify` holds and calls back, method by
+/// method, as a closure calls its function (see docs/RUST_INTEROP.md).
+#[derive(Clone)]
+pub struct Reified {
+    value: Owned,
+    /// The trait, as the program's protocol names it (`geo::Shape`).
+    protocol: &'static str,
+}
+
+// SAFETY: a Clorus value may be used from any thread.
+unsafe impl Send for Reified {}
+unsafe impl Sync for Reified {}
+
+impl std::fmt::Debug for Reified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.value.borrow().describe())
+    }
+}
+
+/// Whether `value` is a reify of `protocol` defining exactly `methods`:
+/// the `reify` a bridge struct was generated for. (Another of the same
+/// trait defining other methods has its own struct: the trait's default
+/// methods are those it leaves out.)
+pub fn reifies(value: Value<'_>, protocol: &str, methods: &[&str]) -> bool {
+    let names = unsafe { Owned::from_raw((api().own_methods)(value.raw(), protocol.as_ptr(), protocol.len())) };
+    if names.borrow().is_nil() {
+        return false;
+    }
+    let mut defined: Vec<String> = Vec::new();
+    let read = names.borrow().each_item(|name| {
+        defined.push(name.as_str().unwrap_or_default().to_string());
+        Ok(())
+    });
+    defined.sort();
+    let mut wanted: Vec<&str> = methods.to_vec();
+    wanted.sort();
+    read.is_ok() && defined.iter().map(String::as_str).eq(wanted)
+}
+
+/// An argument that is a reify of `protocol` defining `methods`, for the
+/// struct implementing the trait for it.
+pub fn reified(arg: &Arg, protocol: &'static str, methods: &[&str]) -> Result<Reified, Error> {
+    let value = arg.value();
+    if reifies(value, protocol, methods) {
+        Ok(Reified { value: value.to_owned(), protocol })
+    } else {
+        Err(arg.named(Error::expected(&format!("a reify of {protocol}"), value)))
+    }
+}
+
+impl Reified {
+    /// Call its method `name`, as the trait's method does: with the value
+    /// itself first, then `args`. What the method raises, or a value that is
+    /// not an `R`, unwinds to the Clorus code that called into Rust.
+    pub fn invoke<R: FromCallback>(&self, name: &str, args: &[Owned]) -> R {
+        let key = format!("{}/{name}", self.protocol);
+        let mut raw: Vec<RawValue> = vec![self.value.borrow().raw()];
+        raw.extend(args.iter().map(|a| a.borrow().raw()));
+        let result = unsafe { Owned::from_raw((api().invoke)(key.as_ptr(), key.len(), raw.as_ptr(), raw.len())) };
+        if result.borrow().kind() == Kind::Exception {
+            throw(result);
+        }
+        match R::from_callback(result) {
+            Ok(value) => value,
+            Err(Error::New { kind, message }) => {
+                let message = format!("{}::{name}: the reify's method returned a value Rust cannot take: {message}", self.protocol);
+                throw(unsafe { Owned::from_raw(Error::new(kind, message).into_exception()) })
+            }
+            Err(error) => throw(unsafe { Owned::from_raw(error.into_exception()) }),
+        }
+    }
+}
+
+/// A method of a bridge struct implementing a trait: call the reify's
+/// method `name` with the method's arguments, each as a Clorus value
+/// (converted, or a handle), and give back its value as the trait's method
+/// returns it.
+#[macro_export]
+macro_rules! invoked {
+    ($reified:expr, $name:expr $(, $arg:expr)* $(,)?) => {
+        $reified.invoke($name, &[$($crate::callback_arg($crate::value_of!($arg))),*])
+    };
 }
 
 /// An argument of a closure, as the Clorus function it calls gets it: what

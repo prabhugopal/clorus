@@ -258,6 +258,24 @@ pub fn import(namespace: &str, qualified: &str) -> Result<String, String> {
     Ok(simple.to_string())
 }
 
+/// Each namespace's Rust imports (`(:rust [geo::Shape])`): the name an
+/// import goes by there, and the Rust path it names. Not classes: a Rust
+/// trait a `reify` names is one of these (see `protocols`).
+static RUST_IMPORTS: std::sync::LazyLock<std::sync::RwLock<HashMap<String, BTreeMap<String, String>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Make `name` name the Rust path `path` in `namespace`, as its `ns`
+/// form's `(:rust ...)` import does.
+pub fn import_rust(namespace: &str, name: &str, path: &str) {
+    RUST_IMPORTS.write().unwrap().entry(namespace.to_string()).or_default().insert(name.to_string(), path.to_string());
+}
+
+/// The Rust path `symbol` names in the current namespace, when a Rust
+/// import makes it name one.
+pub fn rust_path(symbol: &str) -> Option<String> {
+    RUST_IMPORTS.read().unwrap().get(&namespace())?.get(symbol).cloned()
+}
+
 /// What `namespace` imports: simple name, qualified name.
 pub fn imports(namespace: &str) -> Vec<(String, String)> {
     IMPORTS

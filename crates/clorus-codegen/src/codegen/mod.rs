@@ -939,6 +939,7 @@ impl<'ctx> CodeGen<'ctx> {
             || func == clorus_syntax::parser::DEFONCE_VALUE
             || func == clorus_syntax::protocols::NS_CLASS_PREFIX
             || func == clorus_syntax::protocols::NS_QUALIFIED
+            || func == clorus_syntax::protocols::RUST_REIFIED
         {
             return true;
         }
@@ -3063,6 +3064,8 @@ impl<'ctx> CodeGen<'ctx> {
                     let path = rust_import.library.split("::").map(rust_bridge::rust_name).collect::<Vec<_>>().join("::");
                     let alias = rust_bridge::rust_import_alias(&rust_import.library, rust_import.alias.as_deref());
                     self.namespace.aliases.insert(alias.clone(), format!("{}{path}", rust_bridge::RUST_PATH_PREFIX));
+                    // For a `reify` naming an imported Rust trait.
+                    clorus_syntax::classes::import_rust(name, &alias, &path);
                     if rust_import.only.is_some() || !rust_import.rename.is_empty() {
                         let selection = crate::namespace_context::RustSelection {
                             only: rust_import.only.clone(),

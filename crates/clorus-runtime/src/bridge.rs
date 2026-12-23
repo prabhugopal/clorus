@@ -360,6 +360,8 @@ static API: Api = Api {
     end,
     callable,
     call,
+    own_methods,
+    invoke,
 };
 
 unsafe extern "C" fn callable(f: RawValue) -> bool {
@@ -368,6 +370,23 @@ unsafe extern "C" fn callable(f: RawValue) -> bool {
 
 unsafe extern "C" fn call(f: RawValue, args: *const RawValue, n: usize) -> RawValue {
     raw(crate::function::clorus_function_call(val(f), args as *const *mut Value, n as i32))
+}
+
+unsafe extern "C" fn own_methods(value: RawValue, protocol: *const u8, len: usize) -> RawValue {
+    let protocol = std::str::from_utf8_unchecked(std::slice::from_raw_parts(protocol, len));
+    match crate::protocols::own_method_names(val(value), protocol) {
+        Some(names) => {
+            let items: Vec<RawValue> = names.iter().map(|name| raw(Value::string(name))).collect();
+            vector(items.as_ptr(), items.len())
+        }
+        None => raw(Value::nil()),
+    }
+}
+
+unsafe extern "C" fn invoke(key: *const u8, len: usize, args: *const RawValue, n: usize) -> RawValue {
+    let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len));
+    let args = std::slice::from_raw_parts(args as *const *mut Value, n);
+    raw(crate::protocols::invoke_keyed(key, args))
 }
 
 /// The methods bridge libraries registered: by the type's key, the name the

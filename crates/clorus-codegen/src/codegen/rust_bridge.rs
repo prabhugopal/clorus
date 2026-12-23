@@ -47,6 +47,11 @@ pub struct RustCall {
     /// item: the bridge holds it in the module `path` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// For a `reify` of a Rust trait (`path`), the methods it defines: each
+    /// one's name as the program writes it and its arity besides the value
+    /// itself. The bridge implements the trait for such values with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reified: Vec<(String, usize)>,
 }
 
 impl RustCall {
@@ -60,7 +65,16 @@ impl RustCall {
     pub fn generic(path: &str, arity: usize, types: &[String]) -> Self {
         let name = if types.is_empty() { format!("fn {path}/{arity}") } else { format!("fn {path}<{}>/{arity}", types.join(", ")) };
         let symbol = format!("clorus_rs_{:016x}", fnv1a(&name));
-        RustCall { symbol, path: path.to_string(), arity, method: None, types: types.to_vec(), generics_on_function: false, source: None }
+        RustCall {
+            symbol,
+            path: path.to_string(),
+            arity,
+            method: None,
+            types: types.to_vec(),
+            generics_on_function: false,
+            source: None,
+            reified: Vec::new(),
+        }
     }
 
     /// A call of `name`, a function the program writes in Rust: `item`
@@ -121,7 +135,34 @@ impl RustCall {
             types: Vec::new(),
             generics_on_function: false,
             source: None,
+            reified: Vec::new(),
         }
+    }
+
+    /// A `reify` of the Rust trait at `path` defining `methods` (each one's
+    /// name and arity besides the value): what the bridge implements the
+    /// trait with, for values of that `reify`. Two of the same trait
+    /// defining the same methods are one.
+    pub fn reified(path: &str, methods: &[(String, usize)]) -> Self {
+        let mut methods = methods.to_vec();
+        methods.sort();
+        let named: Vec<String> = methods.iter().map(|(name, arity)| format!("{name}/{arity}")).collect();
+        let symbol = format!("clorus_rt_{:016x}", fnv1a(&format!("reify {path} {}", named.join(" "))));
+        RustCall {
+            symbol,
+            path: path.to_string(),
+            arity: 0,
+            method: None,
+            types: Vec::new(),
+            generics_on_function: false,
+            source: None,
+            reified: methods,
+        }
+    }
+
+    /// Whether this is a `reify` of a Rust trait rather than a call.
+    pub fn is_reified(&self) -> bool {
+        !self.reified.is_empty()
     }
 
     /// Each of Clojure's functions on Rust values (`+`, `count`, `seq`),
@@ -138,6 +179,7 @@ impl RustCall {
                 types: Vec::new(),
                 generics_on_function: false,
                 source: None,
+                reified: Vec::new(),
             })
             .collect()
     }
@@ -243,7 +285,31 @@ impl<'ctx> CodeGen<'ctx> {
     /// Whether the program calls a Rust function: then it links a bridge
     /// (a method is only ever called on a value one returned).
     pub fn calls_rust(&self) -> bool {
-        self.rust_calls.values().any(|call| !call.is_method())
+        self.rust_calls.values().any(|call| !call.is_method() && !call.is_reified())
+    }
+
+    /// `(__clorus_rust_reified "geo::Shape" [["area" 0] ...] instance)`, a
+    /// `reify` of a Rust trait: the instance, recorded for the bridge to
+    /// implement the trait for (see `RustCall::reified`).
+    pub(super) fn compile_rust_reified(&mut self, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let [Expr::String(path), Expr::Vector(methods), instance] = args else {
+            return Err(format!("{} takes a trait's path, its methods and an instance", clorus_syntax::protocols::RUST_REIFIED));
+        };
+        let methods = methods
+            .iter()
+            .map(|method| match method {
+                Expr::Vector(parts) => match parts.as_slice() {
+                    [Expr::String(name), Expr::Long(arity)] => Ok((name.clone(), *arity as usize)),
+                    _ => Err(format!("{path}: a reified method is its name and arity")),
+                },
+                _ => Err(format!("{path}: a reified method is its name and arity")),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        // Only with a bridge to build it, as a method is recorded.
+        if self.rust_bridge.is_some() {
+            self.record_rust_call(&RustCall::reified(path, &methods));
+        }
+        self.compile_expr(instance)
     }
 
     /// A call's arguments, and its generic arguments: `:types [T ...]` as

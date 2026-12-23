@@ -364,6 +364,29 @@ unsafe fn methods_of(info: &TypeInfo) -> Option<*mut ClorusHashMap> {
     Some((*methods).as_ptr() as *mut ClorusHashMap)
 }
 
+/// The names of the methods of `protocol` that `val`'s own type defines
+/// (a `reify`'s, a `deftype`'s inline methods); None for a value whose type
+/// defines none.
+pub(crate) unsafe fn own_method_names(val: *mut Value, protocol: &str) -> Option<Vec<String>> {
+    let methods = own_methods(val)?;
+    let prefix = format!("{protocol}/");
+    let names: Vec<String> = (*methods)
+        .entries_iter()
+        .into_iter()
+        .filter_map(|(k, _)| string_of(k)?.strip_prefix(&prefix).map(str::to_string))
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
+/// Call protocol method `key` (`protocol/method`) with `args`, borrowed,
+/// the first the dispatch value: its result, or the exception raised.
+pub(crate) unsafe fn invoke_keyed(key: &str, args: &[*mut Value]) -> *mut Value {
+    let key = Value::string(key);
+    let result = invoke_with(key, args);
+    clorus_release(key);
+    result
+}
+
 /// The implementation of `key` by `val`'s own type (a `deftype`'s or
 /// `reify`'s method), borrowed; None for other values.
 pub(crate) unsafe fn own_implementation(val: *mut Value, key: &str) -> Option<*mut Value> {

@@ -223,3 +223,63 @@ impl Point {
         self.y = f(self.y);
     }
 }
+
+/// A trait a Clorus program implements with `reify`: one method required,
+/// two with defaults.
+pub trait Shape {
+    fn area(&self) -> f64;
+    fn name(&self) -> String {
+        "shape".to_string()
+    }
+    fn label(&self, prefix: &str) -> String {
+        format!("{prefix}{}", self.name())
+    }
+}
+
+/// A trait with an associated type, and a method taking `&mut self`.
+pub trait Source {
+    type Item;
+    fn pull(&mut self) -> Option<Self::Item>;
+}
+
+pub fn area_of(shape: impl Shape) -> f64 {
+    shape.area()
+}
+
+pub fn describe<T: Shape>(shape: &T) -> String {
+    format!("{} of area {}", shape.label("a "), shape.area())
+}
+
+pub fn dyn_area(shape: &dyn Shape) -> f64 {
+    shape.area()
+}
+
+pub fn boxed_name(shape: Box<dyn Shape + Send>) -> String {
+    shape.name()
+}
+
+pub fn count_all(mut source: impl Source) -> usize {
+    let mut n = 0;
+    while source.pull().is_some() {
+        n += 1;
+    }
+    n
+}
+
+/// Shapes added through a method taking a trait object.
+#[derive(Default)]
+pub struct Scene {
+    total: f64,
+}
+
+impl Scene {
+    pub fn new() -> Scene {
+        Scene::default()
+    }
+    pub fn add(&mut self, shape: &dyn Shape) {
+        self.total += shape.area();
+    }
+    pub fn total(&self) -> f64 {
+        self.total
+    }
+}

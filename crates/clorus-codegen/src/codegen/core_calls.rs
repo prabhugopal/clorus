@@ -42,6 +42,9 @@ impl<'ctx> CodeGen<'ctx> {
         if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
             return self.compile_runtime_primitive(func, runtime_name, arity, args);
         }
+        if func == clorus_syntax::protocols::RUST_REIFIED {
+            return self.compile_rust_reified(args);
+        }
         if func == clorus_syntax::parser::DEFONCE_VALUE {
             return self.compile_defonce_value(args);
         }

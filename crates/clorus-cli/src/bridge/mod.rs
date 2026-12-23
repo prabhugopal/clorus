@@ -21,6 +21,7 @@
 
 pub mod interface;
 mod methods;
+mod traits;
 
 use crate::manifest::RustDependency;
 use std::collections::{BTreeMap, BTreeSet};
@@ -331,7 +332,10 @@ fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
     let mut named: Vec<String> = Vec::new();
     for ty in accepted.iter().flatten() {
         let ty = ty.strip_prefix(BY_COPY_OF).unwrap_or(ty);
-        let known = ty == BY_COPY || ty.starts_with(CLOSURE) || PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
+        let known = ty == BY_COPY
+            || ty.starts_with(CLOSURE)
+            || traits::is_way(ty)
+            || PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
         if !known && !named.iter().any(|n| n == ty) {
             named.push(ty.to_string());
         }
@@ -341,9 +345,10 @@ fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
 
 /// Each combination of types the `open` arguments of a call can be passed
 /// as, those in `copied` as copies and the rest as `PASSED_AS` says, then
-/// as the types `named`: the kinds of value, and the types they are passed
-/// as.
-fn combinations(open: &[usize], copied: &BTreeSet<usize>, named: &[String]) -> Vec<(Vec<&'static str>, Vec<String>)> {
+/// as the program's reifies (`reified`, the ways `traits::ways` gives),
+/// the types `named` and closures: the kinds of value, and the types they
+/// are passed as.
+fn combinations(open: &[usize], copied: &BTreeSet<usize>, named: &[String], reified: &[String]) -> Vec<(Vec<&'static str>, Vec<String>)> {
     // Each combination: the kinds, and the types the open arguments get.
     let mut combinations: Vec<(Vec<&str>, Vec<String>)> = vec![(Vec::new(), Vec::new())];
     for i in open {
@@ -354,6 +359,10 @@ fn combinations(open: &[usize], copied: &BTreeSet<usize>, named: &[String]) -> V
             for (kind, _, candidates) in PASSED_AS {
                 ways.extend(candidates.iter().map(|ty| (*kind, ty.to_string())));
             }
+            // A reify of a Rust trait, as the struct implementing it: tried
+            // before the ways that take any kind of value, as its arm
+            // takes only its reify's values.
+            ways.extend(reified.iter().map(|ty| (traits::REIFIED.0, ty.clone())));
             // A type `rustc` named takes a value converting to it, or a
             // copy of a handle's value of it.
             ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
@@ -384,8 +393,9 @@ fn probes_for(
     open: &[usize],
     copied: &BTreeSet<usize>,
     named: &[String],
+    reified: &[String],
 ) -> Vec<(String, Vec<&'static str>, Vec<String>)> {
-    combinations(open, copied, named)
+    combinations(open, copied, named, reified)
         .into_iter()
         .enumerate()
         .map(|(i, (kinds, types))| (format!("{}_probe_{i}", call.symbol), kinds, types))
@@ -403,6 +413,7 @@ fn arguments<S: AsRef<str>>(callee: &str, arity: usize, open: &[usize], types: &
                 Some(BY_COPY) => format!("clorus_interop::cloned({arg})?"),
                 Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::cloned::<{}>({arg})?", &ty[BY_COPY_OF.len()..]),
                 Some(ty) if ty.starts_with(CLOSURE) => closure(&format!("clorus_interop::arg_at({arg})?"), ty),
+                Some(ty) if traits::is_way(ty) => traits::argument(ty, &arg).expect("a reify's way"),
                 Some(ty) => format!("clorus_interop::arg_at::<{ty}>({arg})?"),
                 None => format!("clorus_interop::arg_at({arg})?"),
             }
@@ -417,6 +428,7 @@ fn typed_arguments<S: AsRef<str>>(arity: usize, open: &[usize], types: &[S]) -> 
         .map(|i| match open.iter().position(|o| *o == i).map(|at| types[at].as_ref()) {
             Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::never::<{}>()", &ty[BY_COPY_OF.len()..]),
             Some(ty) if ty.starts_with(CLOSURE) => closure("clorus_interop::never()", ty),
+            Some(ty) if traits::is_way(ty) => traits::never(ty).expect("a reify's way"),
             Some(ty) if ty != BY_COPY => format!("clorus_interop::never::<{ty}>()"),
             _ => "clorus_interop::never()".to_string(),
         })
@@ -442,13 +454,17 @@ fn dispatching_adapter(
     open: &[usize],
     copied: &BTreeSet<usize>,
     named: &[String],
+    reified: &[String],
     accepted: &BTreeSet<String>,
 ) -> Option<(String, Vec<Vec<String>>)> {
-    let mut arms: Vec<(Vec<&str>, String)> = Vec::new();
+    let mut arms: Vec<Arm> = Vec::new();
     let mut accepted_types = Vec::new();
-    for (name, kinds, types) in probes_for(call, open, copied, named) {
-        if accepted.contains(&name) && !arms.iter().any(|(k, _)| *k == kinds) {
-            arms.push((kinds, call_expression(call, open, &types)));
+    for (name, kinds, types) in probes_for(call, open, copied, named, reified) {
+        // One arm for each kind of value, but one for each reify (its
+        // guard tells it).
+        let same = |arm: &Arm| arm.kinds == kinds && (!kinds.contains(&traits::REIFIED.0) || reifies_of(&arm.types) == reifies_of(&types));
+        if accepted.contains(&name) && !arms.iter().any(same) {
+            arms.push(Arm { kinds, expression: call_expression(call, open, &types), types: types.clone() });
             accepted_types.push(types);
         }
     }
@@ -474,18 +490,36 @@ fn dispatching_adapter(
     ))
 }
 
+/// An arm of a dispatching adapter: the kinds of value its open arguments
+/// are, the types they are passed as, and the call passing them.
+struct Arm<'k> {
+    kinds: Vec<&'k str>,
+    types: Vec<String>,
+    expression: String,
+}
+
+/// The reifies among a combination's types.
+fn reifies_of(types: &[String]) -> Vec<&String> {
+    types.iter().filter(|ty| traits::is_way(ty)).collect()
+}
+
 /// A call's body that passes each `open` argument as the first type its
-/// kind of value can be that the callee accepts (`arms`: the kinds, and
-/// the call passing them), and refuses any other kind of value, naming
-/// `callee`.
-fn dispatching_body(callee: &str, open: &[usize], arms: &[(Vec<&str>, String)]) -> String {
+/// kind of value can be that the callee accepts (`arms`), and refuses any
+/// other kind of value, naming `callee`.
+fn dispatching_body(callee: &str, open: &[usize], arms: &[Arm]) -> String {
     let scrutinee: Vec<String> =
         open.iter().map(|i| format!("clorus_interop::Value::from_raw(a{i}).kind()")).collect();
     let mut body = String::new();
-    for (kinds, expression) in arms {
-        let pattern: Vec<String> =
-            kinds.iter().map(|k| if *k == ANY_KIND || *k == CALLABLE.0 { "_".to_string() } else { format!("clorus_interop::Kind::{k}") }).collect();
-        body.push_str(&format!("            ({},) => {expression},\n", pattern.join(", ")));
+    for arm in arms {
+        let pattern: Vec<String> = arm
+            .kinds
+            .iter()
+            .map(|k| if [ANY_KIND, CALLABLE.0, traits::REIFIED.0].contains(k) { "_".to_string() } else { format!("clorus_interop::Kind::{k}") })
+            .collect();
+        // A reify's arm takes its reify's values alone.
+        let guards: Vec<String> = arm.types.iter().zip(open).filter_map(|(ty, i)| traits::guard(ty, *i)).collect();
+        let guard = if guards.is_empty() { String::new() } else { format!(" if {}", guards.join(" && ")) };
+        body.push_str(&format!("            ({},){guard} => {},\n", pattern.join(", "), arm.expression));
     }
     // What each open argument may be, for the error a value of another
     // kind gets.
@@ -493,12 +527,14 @@ fn dispatching_body(callee: &str, open: &[usize], arms: &[(Vec<&str>, String)]) 
         .iter()
         .enumerate()
         .map(|(at, i)| {
-            let mut names: Vec<&str> = Vec::new();
-            for (kinds, _) in arms {
-                let described = PASSED_AS.iter().chain([&COPIED]).find(|(k, _, _)| *k == kinds[at]).map(|(_, d, _)| *d);
-                let Some(described) = described.or((kinds[at] == CALLABLE.0).then_some(CALLABLE.1)) else {
-                    continue;
-                };
+            let mut names: Vec<String> = Vec::new();
+            for arm in arms {
+                let kind = arm.kinds[at];
+                let described = PASSED_AS.iter().chain([&COPIED]).find(|(k, _, _)| *k == kind).map(|(_, d, _)| d.to_string());
+                let described = described
+                    .or((kind == CALLABLE.0).then(|| CALLABLE.1.to_string()))
+                    .or_else(|| traits::described(&arm.types[at]));
+                let Some(described) = described else { continue };
                 if !names.contains(&described) {
                     names.push(described);
                 }
@@ -640,9 +676,11 @@ fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, Stri
                 // A parameter of a type Clorus does not convert to (`rustc`
                 // names it, unsatisfied by `FromArg`) takes a copy of a
                 // handle's value; one of a type it cannot tell is probed for.
+                // A trait object (`&dyn Shape`) is probed for too: a reify
+                // is passed as one.
                 let unconvertible = code.as_deref() == Some("E0277")
                     && diagnostic["message"].as_str().is_some_and(|m| m.contains("FromArg<"))
-                    && unsatisfied_type(&text).is_some_and(|ty| !uninferred(ty));
+                    && unsatisfied_type(&text).is_some_and(|ty| !uninferred(ty) && !ty.contains("dyn "));
                 match (argument, unconvertible) {
                     (Some(argument), true) => {
                         entry.copied.insert(argument);
@@ -880,6 +918,10 @@ struct Resolved {
     source: String,
     open: Vec<usize>,
     types: Vec<Vec<String>>,
+    /// The reifies it was probed with (their ways): with others, it is
+    /// probed again.
+    #[serde(default)]
+    reified: Vec<String>,
 }
 
 /// What a program calls Rust through, for the length of a session: the
@@ -903,6 +945,12 @@ pub struct BridgeHost {
     resolved: BTreeMap<String, Resolved>,
     /// What `rustc` settled of the program's methods (see `methods`).
     methods: methods::Methods,
+    /// What `rustc` settled of the program's reifies of Rust traits (see
+    /// `traits`).
+    traits: traits::Traits,
+    /// The reifies settled this session: one that fails to build is an
+    /// error, where one settled before is settled again.
+    settled_now: BTreeSet<String>,
     built: Option<Bridge>,
     loaded: Vec<LoadedBridge>,
     /// The dependencies' contracts (`.clri`): what a program may call.
@@ -957,6 +1005,7 @@ impl BridgeHost {
             .collect();
         let resolved = read_json(&resolved_file(&target)).unwrap_or_default();
         let methods = read_json(&methods::file(&target)).unwrap_or_default();
+        let traits = read_json(&traits::file(&target)).unwrap_or_default();
         BridgeHost {
             dependencies,
             target,
@@ -965,6 +1014,8 @@ impl BridgeHost {
             called: Default::default(),
             resolved,
             methods,
+            traits,
+            settled_now: Default::default(),
             built: None,
             loaded: Vec::new(),
             contracts: Default::default(),
@@ -1031,7 +1082,59 @@ impl BridgeHost {
     /// The function calls the bridge builds, as it builds them (see
     /// `effective`).
     fn functions(&self) -> impl Iterator<Item = clorus::RustCall> + '_ {
-        self.calls.values().filter(|call| !call.is_method()).filter_map(|call| self.effective(call))
+        self.calls.values().filter(|call| !call.is_method() && !call.is_reified()).filter_map(|call| self.effective(call))
+    }
+
+    /// The ways an argument can be a reify of the program's (see
+    /// `traits::ways`): those settled.
+    fn reified_ways(&self) -> Vec<String> {
+        let reified: Vec<(String, String)> = self
+            .calls
+            .values()
+            .filter(|call| call.is_reified() && self.traits.settled.contains_key(&call.symbol))
+            .map(|call| (call.symbol.clone(), call.path.clone()))
+            .collect();
+        traits::ways(&reified)
+    }
+
+    /// Settle the reifies this session made that are not settled, in one
+    /// check: what each trait's impl is written from. A reify that cannot
+    /// implement its trait is an error, at the reify.
+    fn settle_traits(&mut self) -> Result<(), Vec<clorus::RustCallError>> {
+        let bare = BridgeSpec { dependencies: self.dependencies.clone(), adapters: BTreeMap::new(), registrations: Vec::new() };
+        let unsettled: Vec<clorus::RustCall> = self
+            .calls
+            .values()
+            .filter(|call| call.is_reified() && self.called.contains(&call.symbol) && !self.traits.settled.contains_key(&call.symbol))
+            .cloned()
+            .collect();
+        if unsettled.is_empty() {
+            return Ok(());
+        }
+        let probes: BTreeMap<String, String> = unsettled.iter().map(traits::probe_source).collect();
+        crate::status::status("Checking", format!("Rust traits the program reifies ({})", unsettled.len()));
+        let said = check(&bare, &probes, &self.target).map_err(|e| vec![e.into()])?;
+        let mut errors = Vec::new();
+        for call in &unsettled {
+            let (name, _) = traits::probe_source(call);
+            let said = said.get(&name).map(|r| r.said.as_str()).unwrap_or_default();
+            match traits::settle(call, said) {
+                Ok(settled) => {
+                    self.traits.settled.insert(call.symbol.clone(), settled);
+                    self.settled_now.insert(call.symbol.clone());
+                }
+                Err(message) => {
+                    self.calls.remove(&call.symbol);
+                    errors.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message });
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            self.remember();
+            Err(errors)
+        }
     }
 
     /// Build `new` calls, with every one known, into a bridge, and load it.
@@ -1056,7 +1159,7 @@ impl BridgeHost {
         // What a contract does not list, or lists taking other arguments.
         let refused: Vec<clorus::RustCallError> = new
             .iter()
-            .filter(|call| !call.is_method() && call.source.is_none())
+            .filter(|call| !call.is_method() && call.source.is_none() && !call.is_reified())
             .filter_map(|call| {
                 let message = match self.contracts.function(&call.path) {
                     interface::Lookup::Unlisted(message) => message,
@@ -1093,6 +1196,11 @@ impl BridgeHost {
         for call in clorus::RustCall::clojure_functions() {
             self.calls.entry(call.symbol.clone()).or_insert(call);
         }
+        // The program's reifies, settled; a call probed with others is
+        // probed again, as each is a way of passing an argument.
+        self.settle_traits()?;
+        let ways = self.reified_ways();
+        self.resolved.retain(|_, resolved| resolved.reified == ways);
         let bridge = loop {
             let bridge = self.build_functions()?;
             let before = lib_rs(&self.spec()).0;
@@ -1140,6 +1248,23 @@ impl BridgeHost {
                 let rejected = &rejected;
                 let Some(call) = self.calls.get(symbol).cloned() else { continue };
                 let mine = self.called.contains(symbol);
+                // A reify's impl that does not build: settled again when it
+                // was settled before (its crate changed), else an error.
+                if call.is_reified() {
+                    self.traits.settled.remove(symbol);
+                    if !self.settled_now.contains(symbol) {
+                        if mine {
+                            self.settle_traits()?;
+                        }
+                        continue;
+                    }
+                    self.calls.remove(symbol);
+                    ours.push(clorus::RustCallError {
+                        symbol: Some(call.symbol.clone()),
+                        message: format!("this reify cannot implement {}: {}", call.path, rejected.said),
+                    });
+                    continue;
+                }
                 // Generic arguments `rustc` rejects on a type go on its
                 // function instead (`Point::convert::<f64>`), once.
                 if !call.types.is_empty() && call.of_a_type() && !call.generics_on_function {
@@ -1228,6 +1353,12 @@ impl BridgeHost {
                 (c.symbol.clone(), source)
             })
             .collect();
+        // The impls of the program's reifies, beside the adapters passing them.
+        for call in self.calls.values().filter(|call| call.is_reified()) {
+            if let Some(settled) = self.traits.settled.get(&call.symbol) {
+                adapters.insert(call.symbol.clone(), traits::impl_source(call, settled));
+            }
+        }
         let (entries, registrations) = self.methods.entries(&self.calls, &self.contracts);
         if let Some(guard) = self.contracts.guard_source() {
             adapters.insert("clorus_contract_refuses".to_string(), guard);
@@ -1263,13 +1394,14 @@ impl BridgeHost {
     /// error.
     fn probe(&mut self, spec: &BridgeSpec, calls: &[(clorus::RustCall, Rejected)]) -> Result<(), Vec<clorus::RustCallError>> {
         const MOST_OPEN: usize = 2;
+        let reified = self.reified_ways();
         let mut probes = BTreeMap::new();
         for (call, rejected) in calls {
             let open = rejected.passed();
             if rejected.open.len() > MOST_OPEN {
                 return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said) }]);
             }
-            for (name, _, types) in probes_for(call, &open, &rejected.copies(), &named_types(&rejected.said)) {
+            for (name, _, types) in probes_for(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified) {
                 probes.insert(name.clone(), probe_source(&name, call, &open, &types));
             }
         }
@@ -1282,9 +1414,9 @@ impl BridgeHost {
         let accepted: BTreeSet<String> = probes.keys().filter(|name| !rejected.contains_key(*name)).cloned().collect();
         for (call, rejected) in calls {
             let open = rejected.passed();
-            match dispatching_adapter(call, &open, &rejected.copies(), &named_types(&rejected.said), &accepted) {
+            match dispatching_adapter(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified, &accepted) {
                 Some((source, types)) => {
-                    self.resolved.insert(call.symbol.clone(), Resolved { source, open, types });
+                    self.resolved.insert(call.symbol.clone(), Resolved { source, open, types, reified: reified.clone() });
                 }
                 None => {
                     self.calls.remove(&call.symbol);
@@ -1303,6 +1435,7 @@ impl BridgeHost {
         write_json(&calls_file(&self.target), &calls);
         write_json(&resolved_file(&self.target), &self.resolved);
         write_json(&methods::file(&self.target), &self.methods);
+        write_json(&traits::file(&self.target), &self.traits);
     }
 }
 
@@ -1356,7 +1489,7 @@ mod tests {
             "{ let function: clorus_interop::Function = f; move || -> clorus_interop::Owned { clorus_interop::called!(function) } }"
         );
         // An open argument is tried as each shape, beside the values it can be.
-        let ways: Vec<String> = combinations(&[1], &BTreeSet::new(), &[]).into_iter().map(|(_, t)| t[0].clone()).collect();
+        let ways: Vec<String> = combinations(&[1], &BTreeSet::new(), &[], &[]).into_iter().map(|(_, t)| t[0].clone()).collect();
         assert!(ways.contains(&"i64".to_string()) && ways.contains(&format!("{CLOSURE}3")) && ways.contains(&format!("{CLOSURE}1{RETURNING_VALUE}")));
         // As an argument: the function the value is, then the closure.
         let args = arguments("geo::twice", 2, &[1], &[format!("{CLOSURE}1")]);
@@ -1372,7 +1505,7 @@ mod tests {
         // Not `!` or `_`, not one `PASSED_AS` tries anyway, not a reference.
         assert_eq!(named_types(said), vec!["(f64, f64)".to_string()]);
         let open = [1];
-        let ways = combinations(&open, &BTreeSet::new(), &named_types(said));
+        let ways = combinations(&open, &BTreeSet::new(), &named_types(said), &[]);
         let named: Vec<(&str, &str)> =
             ways.iter().filter(|(k, _)| !["String", "Long", "Double", "Bool", CALLABLE.0].contains(&k[0])).map(|(k, t)| (k[0], t[0].as_str())).collect();
         assert_eq!(named, vec![(ANY_KIND, "(f64, f64)"), ("Handle", "<copy>:(f64, f64)")]);
@@ -1380,7 +1513,7 @@ mod tests {
         let args = arguments("geo::Point::from", 1, &open, &["<copy>:Point"]);
         assert_eq!(args, vec![format!("clorus_interop::cloned::<Point>(&{ARG_NEW}1, 1, \"geo::Point::from\"))?")]);
         assert_eq!(named_among(&[vec!["<copy>:Point".to_string()], vec!["i64".to_string()]]), vec!["Point".to_string()]);
-        let body = dispatching_body("f", &open, &[(vec![ANY_KIND], "call()".into())]);
+        let body = dispatching_body("f", &open, &[Arm { kinds: vec![ANY_KIND], types: vec!["Point".into()], expression: "call()".into() }]);
         assert!(body.contains("(_,) => call(),"), "{body}");
     }
 

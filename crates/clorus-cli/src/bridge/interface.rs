@@ -196,7 +196,7 @@ fn witnessed(said: &str) -> Option<(String, bool)> {
 /// `rustc` spells their paths out because another crate has an item of the
 /// name. (A crate whose own type shadows one is no longer matched by the
 /// contract, which the next run says, at its line.)
-fn by_prelude_names(text: &str) -> String {
+pub(super) fn by_prelude_names(text: &str) -> String {
     const PRELUDE: [(&str, &str); 5] = [
         ("string::String", "String"),
         ("vec::Vec", "Vec"),
@@ -225,7 +225,7 @@ fn by_prelude_names(text: &str) -> String {
 }
 
 /// `&'a str` as `&str`.
-fn without_lifetimes(text: &str) -> String {
+pub(super) fn without_lifetimes(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -244,7 +244,7 @@ fn without_lifetimes(text: &str) -> String {
 }
 
 /// `a, Vec<(b, c)>, d` as its three items.
-fn split_top_level(text: &str) -> Vec<String> {
+pub(super) fn split_top_level(text: &str) -> Vec<String> {
     let mut items = Vec::new();
     let (mut depth, mut current) = (0, String::new());
     for c in text.chars() {

@@ -769,14 +769,26 @@ fn proxy(args: &[Expr]) -> Result<Expr, String> {
     Ok(Expr::Do { exprs: constructor_args.iter().cloned().chain([instance]).collect() })
 }
 
-/// A reify of `protocols`, each with its methods.
+/// A reify of `protocols`, each with its methods. A protocol may be a Rust
+/// trait an `ns` imports (`(:rust [geo::Shape])`): its methods are keyed by
+/// the trait's path, and the instance is marked, for the bridge, as
+/// implementing the trait with them (see `rust_trait`).
 fn reified(protocols: Vec<(String, Vec<ProtocolMethodImpl>)>) -> Result<Expr, String> {
     let declared = declared_names(&protocols);
     let (invoke, protocols) = split_invoke(&protocols, None);
     let mut entries = Vec::new();
+    let mut traits = Vec::new();
     for (protocol, methods) in &protocols {
+        let rust_path = crate::classes::rust_path(protocol);
+        if let Some(path) = &rust_path {
+            traits.push(rust_trait(path, methods)?);
+        }
         for (name, function) in method_fns(methods, None) {
-            entries.push((method_key(protocol, &name), function));
+            let key = match &rust_path {
+                Some(path) => Expr::String(format!("{path}/{name}")),
+                None => method_key(protocol, &name),
+            };
+            entries.push((key, function));
         }
     }
     let prototype = call(
@@ -791,7 +803,36 @@ fn reified(protocols: Vec<(String, Vec<ProtocolMethodImpl>)>) -> Result<Expr, St
             declared,
         ],
     );
-    Ok(call("__clorus_new_instance", vec![prototype, Expr::Nil]))
+    let instance = call("__clorus_new_instance", vec![prototype, Expr::Nil]);
+    Ok(traits.into_iter().fold(instance, |instance, (path, methods)| {
+        call(RUST_REIFIED, vec![Expr::String(path), Expr::Vector(methods), instance])
+    }))
+}
+
+/// The compiler primitive marking a reify as implementing a Rust trait:
+/// `(__clorus_rust_reified "geo::Shape" [["area" 0] ["label" 1]] instance)`
+/// is the instance; the trait's path and each method's name and arity
+/// (besides the value itself) are what the bridge implements the trait
+/// with.
+pub const RUST_REIFIED: &str = "__clorus_rust_reified";
+
+/// The trait at `path` and its methods' names and arities, as
+/// `RUST_REIFIED` takes them: a Rust method has one arity, and takes the
+/// value it is called on.
+fn rust_trait(path: &str, methods: &[ProtocolMethodImpl]) -> Result<(String, Vec<Expr>), String> {
+    let mut named: Vec<Expr> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for method in methods {
+        if seen.contains(&method.name.as_str()) {
+            return Err(format!("{path}/{}: a Rust trait's method has one arity, so a reify defines it once", method.name));
+        }
+        let Some(arity) = method.params.len().checked_sub(1) else {
+            return Err(format!("{path}/{}: a method takes the value it is called on first, as [this ...]", method.name));
+        };
+        seen.push(&method.name);
+        named.push(Expr::Vector(vec![Expr::String(method.name.clone()), Expr::Long(arity as i64)]));
+    }
+    Ok((path.to_string(), named))
 }
 
 /// Calls whose head is protocol or type syntax, rewritten; others as is.
@@ -887,7 +928,59 @@ fn method_call(target: &Expr, method: &str, args: &[Expr]) -> Expr {
 
 #[cfg(test)]
 mod tests {
-    use super::munge;
+    use super::*;
+
+    /// The forms `source` lowers to, compiled in namespace `ns`.
+    fn lowered(ns: &str, source: &str) -> Vec<Expr> {
+        crate::classes::set_namespace(ns);
+        crate::parse_and_expand(source).unwrap()
+    }
+
+    fn calls<'e>(expr: &'e Expr, name: &str, found: &mut Vec<&'e [Expr]>) {
+        match expr {
+            Expr::Call { func, args, .. } => {
+                if func == name {
+                    found.push(args);
+                }
+                args.iter().for_each(|a| calls(a, name, found));
+            }
+            Expr::Def { value: Some(value), .. } => calls(value, name, found),
+            Expr::Do { exprs } => exprs.iter().for_each(|e| calls(e, name, found)),
+            Expr::Map(entries) => entries.iter().for_each(|(k, v)| {
+                calls(k, name, found);
+                calls(v, name, found)
+            }),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_reify_of_a_rust_trait_is_marked_with_its_methods() {
+        crate::classes::import_rust("test.reify-rust", "Shape", "geo::Shape");
+        let forms = lowered("test.reify-rust", "(def sq (reify Shape (area [this] 4.0) (label [this prefix] prefix)))");
+        let mut marks = Vec::new();
+        calls(&forms[0], RUST_REIFIED, &mut marks);
+        let [mark] = marks.as_slice() else { panic!("one mark: {forms:?}") };
+        assert_eq!(mark[0], Expr::String("geo::Shape".into()));
+        let pair = |name: &str, arity: i64| Expr::Vector(vec![Expr::String(name.into()), Expr::Long(arity)]);
+        assert_eq!(mark[1], Expr::Vector(vec![pair("area", 0), pair("label", 1)]));
+        // Its methods are keyed by the trait's path, as the bridge calls them.
+        let text = format!("{forms:?}");
+        assert!(text.contains("String(\"geo::Shape/area\")"), "{text}");
+        // A protocol's reify is not marked.
+        let protocol = lowered("test.reify-protocol", "(def p (reify Shape (area [this] 4.0)))");
+        let mut none = Vec::new();
+        calls(&protocol[0], RUST_REIFIED, &mut none);
+        assert!(none.is_empty(), "{protocol:?}");
+    }
+
+    #[test]
+    fn a_rust_traits_method_has_one_arity() {
+        crate::classes::import_rust("test.reify-arity", "Shape", "geo::Shape");
+        let forms = lowered("test.reify-arity", "(reify Shape (area [this] 1.0) (area [this x] x))");
+        let text = format!("{forms:?}");
+        assert!(text.contains("a Rust trait's method has one arity"), "{text}");
+    }
 
     #[test]
     fn munges_as_clojure() {

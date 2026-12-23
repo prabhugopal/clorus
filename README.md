@@ -94,7 +94,8 @@ checks it, caching the result, so a run that makes no new kind of call
 never waits for `rustc`. Calling Rust needs Cargo and rustc
 ([rustup](https://rustup.rs)); nothing else in Clorus does, and an
 executable built with `clorus build` runs without them. Methods, Rust's
-borrowing rules, generics, closures, `rust/try`, inline Rust (`rust/defn`)
+borrowing rules, generics, closures, Rust traits implemented with `reify`,
+`rust/try`, inline Rust (`rust/defn`)
 and typed crate contracts (`.clri`) are in
 [`docs/RUST_INTEROP.md`](docs/RUST_INTEROP.md).
 

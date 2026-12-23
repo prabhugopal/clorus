@@ -431,6 +431,49 @@ as a function: a keyword, a map, a set.
 A parameter of a boxed closure type (`Box<dyn Fn(i64) -> i64>`) or a plain
 function pointer (`fn(i64) -> i64`) does not take a Clorus function yet.
 
+### Traits: `reify`
+
+A Clorus value implements a Rust trait the way Clojure implements a Java
+interface: with `reify`, naming the trait an `ns` imports.
+
+```clojure
+(ns app (:rust [geo::Shape] [geo::Source] [geo :as g]))
+
+(def square (reify Shape (area [this] 4.0)))
+(def circle (reify Shape (area [this] 9.0) (name [this] "circle")))
+
+(g/area-of square)      ; fn area_of(s: impl Shape)
+(g/describe circle)     ; fn describe<T: Shape>(s: &T)
+(g/dyn-area circle)     ; fn dyn_area(s: &dyn Shape)
+(g/boxed-name square)   ; fn boxed_name(s: Box<dyn Shape + Send>)
+(.add scene square)     ; fn add(&mut self, s: &dyn Shape): a method's, too
+
+(let [left (atom 3)]    ; type Item, and next on &mut self
+  (g/count-all (reify Source (pull [this] (when (pos? @left) (swap! left dec))))))
+```
+
+- **The methods it leaves out are the trait's defaults.** `square` has no
+  `name`, so Rust's default runs; a method the trait requires and the
+  reify leaves out is an error at the reify, as is a method the trait does
+  not have, or one taking another number of arguments.
+- **It is passed as the parameter takes it:** by value, `&`, `&mut` or
+  boxed, to a generic parameter (`impl Shape`, `T: Shape`) or a trait
+  object (`&dyn Shape`, `Box<dyn Shape>`); `rustc` settles which, as it
+  settles any generic argument.
+- **Its methods are called as closures are.** Arguments reach them as
+  Clorus values, their values convert as a closure's do, and what they
+  throw reaches the Clorus caller unchanged.
+- **An associated type** (`type Item`) is a Clorus value: the trait's
+  methods take and return Clorus values for it.
+- **How it is built:** for each reify, by the methods it defines, the
+  bridge holds a struct wrapping the value and an impl of the trait whose
+  methods call the reify's back; `rustc` says each method's signature, and
+  what the trait requires, in one check.
+
+Not yet: a reify in a collection of trait objects (`&[&dyn Shape]`,
+`Vec<Box<dyn Shape>>`); a trait whose methods are generic, or that has
+constants; `deftype` and `extend-type` implementing a Rust trait.
+
 ### Borrowing
 
 A handle's value follows Rust's borrowing rules, checked as it is used:
@@ -459,7 +502,8 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M2** Handles and methods | `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. The older wrapper path removed: `(use rust.x)` is an error saying to import in `ns` | Done |
 | **M3** Results and contracts | `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports; inline Rust (`rust/defn`), whose body is where Rust's macros are used; a crate's typed contract (`.clri`), and `clorus interface` writing one | Done |
 | After M3 | Closures: a Clorus function where Rust takes one, its shape settled by `rustc` | Done |
-| Next | Clorus types implementing Rust traits; async | |
+| After M3 | Rust traits implemented with `reify`: passed by value, `&`, `&mut` or boxed, to generic parameters and trait objects; default methods kept; associated types as Clorus values | Done |
+| Next | Async: Rust futures awaited from Clorus | |
 
 ## Candidate sugar
 
