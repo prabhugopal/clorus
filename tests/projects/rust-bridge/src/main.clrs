@@ -1,7 +1,9 @@
 (ns main
   (:rust [geo :as g]
          [geo::Point]
-         [geo::PathBuilder]))
+         [geo::PathBuilder]
+         [std::collections::HashMap]
+         [std::collections::BinaryHeap]))
 
 (defn -main [& _]
   (let [a (Point/new 3.0 4.0)
@@ -34,4 +36,32 @@
         (doseq [x (range 4)] (.push b (Point/new x 0.0)))
         (let [path (.build b)]
           (println "path" (.len path) (.length path))
-          (println "taken" (try (.push b p) (catch Exception e (ex-message e)))))))))
+          (println "taken" (try (.push b p) (catch Exception e (ex-message e))))))
+      ;; Generic arguments, on the type or on the function.
+      ;; A Rust collection with a Clojure meaning is Clojure data.
+      (println "map" (HashMap/new :types [String i64]))
+      (let [h (BinaryHeap/new :types [i64])]
+        (doseq [x [5 1 9 3]] (.push h x))
+        (println "generic" (.len h) (.peek h) (.into-sorted-vec h) (.len h)
+                 (Point/coordinate p :types [f64])))
+      ;; From/Into is a call of the type's from; numbers are range-checked.
+      (println "from" (str (Point/from [5.0 6.0]))
+               (try (rust/std::char::from-u32 70000000000)
+                    (catch Exception e (ex-message e))))
+      ;; Clojure's functions on Rust values, through the types' traits.
+      (let [a (Point/new 1.0 2.0)
+            b (Point/new 4.0 6.0)]
+        (println "operators" (str (+ a b)) (str (* a 2.0)) (str (- a)) (.length (- b a))
+                 (str (+ a b a)) (str a)
+                 (try (+ a 1) (catch Exception e (ex-message e))))
+        (let [h (BinaryHeap/new :types [i64])
+              path (.build (doto (PathBuilder/new) (.push a) (.push b)))
+              ps (.points path)]
+          (doseq [x [5 1 9 3]] (.push h x))
+          (println "collections" (count h) (sort (seq h)) (count h) (reduce + h)
+                   (count ps) (str (get ps 1)) (get ps 7) (get ps -1)
+                   (mapv str ps) (seqable? a) (counted? h))
+          (let [c (rust/geo::countdown 3)]
+            (println "iterator" (vec c) (vec c) (first (rust/geo::countdown 5)) (take 2 (rust/geo::countdown 1000000000))
+                     (try (count a) (catch Exception e (ex-message e)))
+                     (try (seq a) (catch Exception e (ex-message e))))))))))

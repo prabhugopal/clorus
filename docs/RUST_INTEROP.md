@@ -19,17 +19,17 @@ parentheses. So:
 - **Other Rust values are handles,** and Clojure's own functions work on
   them through the Rust traits that mean the same thing:
 
-  | Clojure        | Rust trait          |
+  | Clojure        | Rust                |
   |----------------|---------------------|
   | `str`          | `Display`           |
   | `pr`           | `Debug`             |
   | `=`            | `PartialEq`         |
   | `hash`         | `Hash`              |
   | `compare`      | `PartialOrd`        |
-  | `count`        | `len()`             |
-  | `seq`, `map`, `reduce` | `IntoIterator` |
-  | `+`, `*`, ...  | `Add`, `Mul`, ...   |
-  | `get`          | `Index`             |
+  | `count`        | its `len()`         |
+  | `seq`, `map`, `reduce`, ... | `IntoIterator` (of a copy), `Iterator` |
+  | `+`, `-`, `*`, `/` | `Add`, `Sub`, `Mul`, `Div`; `(- x)` is `Neg` |
+  | `get`          | its `get`           |
 
   A handle is dropped, running its `Drop`, when Clorus releases it.
 - **Rust syntax only at the edges:** a crate path in `(:rust [...])` and
@@ -41,7 +41,7 @@ parentheses. So:
 
 ## What it looks like
 
-This works today (M0, M1 and M2's methods):
+This works today (M0, M1 and M2):
 
 ```bash
 clorus add uuid --features v4
@@ -61,14 +61,15 @@ clorus add uuid --features v4
 (rust/std::cmp::max 3 9)              ; generic: settled by asking rustc
 (.to-string id)                       ; a method, found on the value's type
 (.as-hyphenated id)                   ; returns another Rust type: a handle
+(BinaryHeap/new :types [i64])         ; generic arguments, given
+(Point/from [5.0 6.0])                ; From: Point::from((5.0, 6.0))
+(+ a b) (* a 2.0) (- a)               ; Add, Mul<f64>, Neg of a's type
+(count heap) (seq heap) (get ps 1)    ; len, a copy's items, get
 ```
 
-What remains of M2 and M3 adds explicit generics, conversions and errors as
-values:
+M3 adds errors as values:
 
 ```clojure
-(HashMap/new :types [String i64])
-(rust/as 300 :u8)
 (rust/try (json/from-str "{\"a\": 1}"))
 ```
 
@@ -192,10 +193,25 @@ A parameter whose type is generic (`S: AsRef<str>`, `T: Ord`) cannot be
 inferred. Clorus asks `rustc` which types it accepts, with one `cargo check`
 over probes of the candidates for each kind of Clorus value: a string as
 `&str` or `String`, an integer as `i64`, `u64`, `i32`, `u32` or `usize`, a
-double as `f64` or `f32`, a boolean as `bool`. The adapter it then
-generates passes each value as the first of its kind's types the function
-accepts, and refuses any other kind of value with an error saying which
-kinds the argument takes.
+double as `f64` or `f32`, a boolean as `bool`; and, beside them, each type
+`rustc` itself named as the one it expected (the `(f64, f64)` of a
+`From<(f64, f64)>`), taking any value that converts to it or a copy of a
+handle's. The adapter it then generates passes each value as the first of
+its kind's types the function accepts, and refuses any other kind of value
+with an error saying which kinds the argument takes.
+
+Generic arguments the program gives go last, as `:types` and a vector:
+`(HashMap/new :types [String i64])`. A type is a symbol (`String`, `i64`,
+an imported Rust type's alias) or a string in Rust's own spelling
+(`"Vec<u8>"`). They go on the type when the path names a type's function
+(`HashMap::<String, i64>::new`), else on the function
+(`std::mem::size_of::<u64>`); when `rustc` rejects them on the type, they
+are moved to the function, once.
+
+Conversions need no functions of their own. `From` is a call of the type's
+`from`: `(Point/from [5.0 6.0])`. An integer passed where Rust takes a
+`u8` must fit one, or the call raises saying it does not; to wrap instead,
+as Rust's `as` does, Clojure's `unchecked-byte` and `bit-and` say so.
 
 The adapters a project has called are kept in `target/clorus-bridge`
 (`calls.json`, and `adapters.json` for the generic ones as probing settled
@@ -242,6 +258,34 @@ cached with the bridge (`methods.json`) until a dependency changes. The
 methods a bridge registers are those the program's own code calls,
 macros expanded in it included (`with-open`'s `.close`).
 
+### Clojure's functions on Rust values
+
+`+`, `count`, `seq` and the rest of the table above are, to the bridge,
+methods like any the program calls: `clorus-interop` defines each as a
+method of every type with the trait it needs (`clorus_add` for `Add`), and
+the bridge settles them on every type the program's values can have, as it
+settles `.method` calls. So `(- b a)` on two `Point`s returns whatever
+`Point`'s `Sub` does (an `Offset`, a handle of its own), and a type without
+the trait has no such function, so Clojure's own error says so (`count is
+not supported on a geo::Point`). Unlike a method, these never take the
+value: `(seq builder)` leaves the builder as it was.
+
+- **Operators** apply to a Rust value on the left: `(* v 2.0)` is `Mul<f64>`
+  of `v`'s type. `(+ a b c)` adds left to right, as Clojure does.
+- **`seq`** of a collection walks a copy of it (its `IntoIterator`), so the
+  collection is unchanged. An iterator that can be copied is walked as a
+  copy too; one that cannot is moved into the seq the first time, and the
+  value keeps that seq, so every `seq` of it is the same items. Items are
+  taken when first reached, so `(take 2 (counter))` of an endless iterator
+  takes two.
+- **`get`** is the type's `get`: nil when it gives `None`, and nil for a
+  key it cannot take (`(get v -1)` of a `Vec`), as Clojure's `get` is.
+- **`count`** is the type's `len()`, without walking it.
+
+Each `(type, function)` pair costs `rustc` one line to rule out, and only
+the pairs a type has are probed further, so a program's first run settles
+dozens of types in a few checks.
+
 ### Borrowing
 
 A handle's value follows Rust's borrowing rules, checked as it is used:
@@ -276,7 +320,7 @@ and dropping it from another leaks it rather than drop it unsoundly.
 |---|---|---|
 | **M0** Cargo-native dependencies | `[rust-dependencies]` as Cargo specs; `clorus add`/`remove`; the bridge crate, its cache and loader; `clorus-interop` and the runtime's table; handles as host objects | Done |
 | **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
-| **M2** Handles and methods | Done: `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread. Next: `:types` generics, `rust/as` and `rust/into`, operators and the trait table above; then the older wrapper path removed | In progress |
+| **M2** Handles and methods | Done: `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. Next: the older wrapper path removed | In progress |
 | **M3** Results and contracts | `rust/try`, `.clri` as the optional contract, macros inside adapters, inline Rust | |
 | After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
 

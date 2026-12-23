@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -185,6 +185,9 @@ pub struct Api {
     /// given, taking `arity` arguments, call the function given. `name` is
     /// as the program writes it, and static.
     pub add_method: unsafe extern "C" fn(type_key: u64, name: *const u8, name_len: usize, arity: usize, f: MethodFn),
+    /// What a step of a Rust iterator returns when it has no more items
+    /// (see [`clojure::Step`]): a value of its own, never an item.
+    pub end: unsafe extern "C" fn() -> RawValue,
 }
 
 /// A Rust type whose values Clorus holds as handles: how the runtime
@@ -1031,6 +1034,117 @@ pub unsafe fn receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() ->
 
 /// A value of any type, for code that is type-checked and never run: it
 /// names what a call returns without making the call.
+/// What a step of an iterator returns at its end (see [`clojure::Step`]).
+pub fn end() -> Owned {
+    unsafe { Owned::from_raw((api().end)()) }
+}
+
+/// Clojure's functions on Rust values, as methods of every type that has
+/// what each needs: the bridge settles them on each type the program's
+/// values can have, as it settles the methods the program calls, so `(+ a
+/// b)` on two `Vec3`s calls `Vec3`'s `Add` and returns what it returns.
+/// (`count` and `get` are the types' own `len` and `get`.)
+pub mod clojure {
+    /// Each of Clojure's functions on Rust values: the name the runtime
+    /// looks it up by (no Rust method can be called by it), how many
+    /// arguments it takes beside the value, and the Rust method it calls.
+    pub const FUNCTIONS: &[(&str, usize, &str)] = &[
+        (ADD, 1, "clorus_add"),
+        (SUB, 1, "clorus_sub"),
+        (MUL, 1, "clorus_mul"),
+        (DIV, 1, "clorus_div"),
+        (NEGATE, 0, "clorus_neg"),
+        (NEXT, 0, "clorus_next"),
+        (ITEMS, 0, "clorus_iter"),
+        (MOVE_ITEMS, 0, "clorus_iter"),
+        (COUNT, 0, "len"),
+        (GET, 1, "get"),
+    ];
+
+    pub const ADD: &str = "clojure.core/+";
+    pub const SUB: &str = "clojure.core/-";
+    pub const MUL: &str = "clojure.core/*";
+    pub const DIV: &str = "clojure.core//";
+    /// `(- x)`.
+    pub const NEGATE: &str = "clojure.core/negate";
+    /// One step of `seq` over an iterator.
+    pub const NEXT: &str = "clojure.core/next-item";
+    /// The iterator `seq` walks over a collection: of a copy of it.
+    pub const ITEMS: &str = "clojure.core/items";
+    /// An iterator that cannot be copied, moved into the seq that walks it
+    /// (the first time `seq` is called on it; the value keeps that seq).
+    pub const MOVE_ITEMS: &str = "clojure.core/move-items";
+    pub const COUNT: &str = "clojure.core/count";
+    pub const GET: &str = "clojure.core/get";
+
+    /// One step of an iterator: an item, or the end.
+    pub enum Step<T> {
+        Item(T),
+        End,
+    }
+
+    macro_rules! operator {
+        ($trait_:ident, $method:ident, $std:ident, $op:ident) => {
+            /// The operator, as Clojure's function of the same name calls it.
+            pub trait $trait_<R> {
+                type Output;
+                fn $method(self, r: R) -> Self::Output;
+            }
+            impl<T: std::ops::$std<R>, R> $trait_<R> for T {
+                type Output = <T as std::ops::$std<R>>::Output;
+                fn $method(self, r: R) -> Self::Output {
+                    std::ops::$std::$op(self, r)
+                }
+            }
+        };
+    }
+
+    operator!(ClorusAdd, clorus_add, Add, add);
+    operator!(ClorusSub, clorus_sub, Sub, sub);
+    operator!(ClorusMul, clorus_mul, Mul, mul);
+    operator!(ClorusDiv, clorus_div, Div, div);
+
+    /// `(- x)`: `Neg`.
+    pub trait ClorusNeg {
+        type Output;
+        fn clorus_neg(self) -> Self::Output;
+    }
+    impl<T: std::ops::Neg> ClorusNeg for T {
+        type Output = T::Output;
+        fn clorus_neg(self) -> T::Output {
+            -self
+        }
+    }
+
+    /// The next item of an iterator, as `seq` walks one.
+    pub trait ClorusNext {
+        type Item;
+        fn clorus_next(&mut self) -> Step<Self::Item>;
+    }
+    impl<T: Iterator> ClorusNext for T {
+        type Item = T::Item;
+        fn clorus_next(&mut self) -> Step<T::Item> {
+            match self.next() {
+                Some(item) => Step::Item(item),
+                None => Step::End,
+            }
+        }
+    }
+
+    /// An iterator over a collection's items, as `seq` walks one: of a copy
+    /// of it, as Clojure's `seq` leaves its collection as it was.
+    pub trait ClorusIter {
+        type IntoIter;
+        fn clorus_iter(self) -> Self::IntoIter;
+    }
+    impl<T: IntoIterator> ClorusIter for T {
+        type IntoIter = T::IntoIter;
+        fn clorus_iter(self) -> T::IntoIter {
+            self.into_iter()
+        }
+    }
+}
+
 pub fn never<T>() -> T {
     unreachable!("names a type; never called")
 }
@@ -1402,12 +1516,17 @@ macro_rules! returned {
                 use $crate::dispatch::{
                     CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _,
                     DisplayYes as _, EqNo as _, EqYes as _, HashNo as _, HashYes as _, OptionNo as _,
-                    OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _, SyncNo as _,
-                    SyncYes as _, ViaBound as _, ViaInto as _, ViaShared as _,
+                    OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _, StepNo as _,
+                    StepYes as _, SyncNo as _, SyncYes as _, ViaBound as _, ViaInto as _, ViaShared as _,
                 };
-                // An `Err` is raised, as an exception saying its `Display`;
-                // `None` is nil; a reference is to a copy of what it refers
-                // to; what is left is returned as any value is.
+                // The end of an iterator's items is said as such; an `Err`
+                // is raised, as an exception saying its `Display`; `None`
+                // is nil; a reference is to a copy of what it refers to;
+                // what is left is returned as any value is.
+                let value = match (&$crate::dispatch::Stage::new(value)).stage_step() {
+                    Some(value) => value,
+                    None => return Ok($crate::end()),
+                };
                 let value = (&$crate::dispatch::Stage::new(value)).stage_result()?;
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
                     Some(value) => value,
@@ -1438,7 +1557,14 @@ macro_rules! returned_type {
         match $value {
             value => {
                 #[allow(unused_imports)]
-                use $crate::dispatch::{OptionNo as _, OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _};
+                use $crate::dispatch::{
+                    OptionNo as _, OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _, StepNo as _,
+                    StepYes as _,
+                };
+                let value = match (&$crate::dispatch::Stage::new(value)).stage_step() {
+                    Some(value) => value,
+                    None => unreachable!(),
+                };
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_result() {
                     Ok(value) => value,
                     Err(_) => unreachable!(),
@@ -1537,6 +1663,33 @@ pub mod dispatch {
 
         fn take(&self) -> T {
             self.0.take().expect("a staged value is unwrapped once")
+        }
+    }
+
+    pub trait StepYes {
+        type Out;
+        fn stage_step(&self) -> Option<Self::Out>;
+    }
+
+    impl<T> StepYes for Stage<crate::clojure::Step<T>> {
+        type Out = T;
+        fn stage_step(&self) -> Option<T> {
+            match self.take() {
+                crate::clojure::Step::Item(item) => Some(item),
+                crate::clojure::Step::End => None,
+            }
+        }
+    }
+
+    pub trait StepNo {
+        type Out;
+        fn stage_step(&self) -> Option<Self::Out>;
+    }
+
+    impl<T> StepNo for &Stage<T> {
+        type Out = T;
+        fn stage_step(&self) -> Option<T> {
+            Some(self.take())
         }
     }
 

@@ -35,20 +35,88 @@ pub struct RustCall {
     /// which the runtime finds it by; `path` is then its Rust name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    /// Generic arguments the program gives (`:types [String i64]`), as Rust
+    /// types.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
+    /// Whether they go on the function rather than its type: what the
+    /// bridge settles when `rustc` rejects them on the type.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generics_on_function: bool,
 }
 
 impl RustCall {
     /// A call of the function at `path` with `arity` arguments.
     pub fn function(path: &str, arity: usize) -> Self {
-        let symbol = format!("clorus_rs_{:016x}", fnv1a(&format!("fn {path}/{arity}")));
-        RustCall { symbol, path: path.to_string(), arity, method: None }
+        Self::generic(path, arity, &[])
+    }
+
+    /// A call of the function at `path` with `arity` arguments and the
+    /// generic arguments `types`.
+    pub fn generic(path: &str, arity: usize, types: &[String]) -> Self {
+        let name = if types.is_empty() { format!("fn {path}/{arity}") } else { format!("fn {path}<{}>/{arity}", types.join(", ")) };
+        let symbol = format!("clorus_rs_{:016x}", fnv1a(&name));
+        RustCall { symbol, path: path.to_string(), arity, method: None, types: types.to_vec(), generics_on_function: false }
+    }
+
+    /// Whether the path names a function of a type (`HashMap::new`), whose
+    /// generic arguments are the type's by Rust's convention.
+    pub fn of_a_type(&self) -> bool {
+        let mut segments = self.path.rsplit("::");
+        segments.next();
+        segments.next().is_some_and(|ty| ty.starts_with(char::is_uppercase))
+    }
+
+    /// The path an adapter calls: with the generic arguments on the type
+    /// (`HashMap::<String, i64>::new`) or on the function
+    /// (`std::mem::size_of::<u64>`).
+    pub fn target(&self) -> String {
+        if self.types.is_empty() {
+            return self.path.clone();
+        }
+        let generics = format!("::<{}>", self.types.join(", "));
+        match self.path.rsplit_once("::") {
+            Some((ty, function)) if self.of_a_type() && !self.generics_on_function => format!("{ty}{generics}::{function}"),
+            _ => format!("{}{generics}", self.path),
+        }
     }
 
     /// A call of the method the program calls `name`, with `arity`
     /// arguments besides the value it is called on.
     pub fn method(name: &str, arity: usize) -> Self {
         let symbol = format!("clorus_rm_{:016x}", fnv1a(&format!("method {name}/{arity}")));
-        RustCall { symbol, path: rust_name(name), arity, method: Some(name.to_string()) }
+        RustCall {
+            symbol,
+            path: rust_name(name),
+            arity,
+            method: Some(name.to_string()),
+            types: Vec::new(),
+            generics_on_function: false,
+        }
+    }
+
+    /// Each of Clojure's functions on Rust values (`+`, `count`, `seq`),
+    /// as a method the bridge settles on every type the program's values
+    /// can have (see `clorus_interop::clojure`).
+    pub fn clojure_functions() -> Vec<RustCall> {
+        clorus_interop::clojure::FUNCTIONS
+            .iter()
+            .map(|(name, arity, rust)| RustCall {
+                symbol: format!("clorus_rc_{:016x}", fnv1a(&format!("clojure {name}/{arity}"))),
+                path: rust.to_string(),
+                arity: *arity,
+                method: Some(name.to_string()),
+                types: Vec::new(),
+                generics_on_function: false,
+            })
+            .collect()
+    }
+
+    /// Whether this is one of Clojure's functions rather than a method the
+    /// program calls: it never takes the value it is called on, and a type
+    /// it cannot be called on simply has no such function.
+    pub fn is_clojure_function(&self) -> bool {
+        self.symbol.starts_with("clorus_rc_")
     }
 
     pub fn is_method(&self) -> bool {
@@ -136,6 +204,30 @@ impl<'ctx> CodeGen<'ctx> {
         self.rust_calls.values().any(|call| !call.is_method())
     }
 
+    /// A call's arguments, and its generic arguments: `:types [T ...]` as
+    /// its last two forms. A type is a symbol (`String`, `i64`, an imported
+    /// Rust type's alias) or a string in Rust's own spelling (`"Vec<u8>"`).
+    fn rust_generic_arguments<'e>(&self, path: &str, args: &'e [Expr]) -> Result<(&'e [Expr], Vec<String>), String> {
+        let [rest @ .., Expr::Keyword(option), Expr::Vector(types)] = args else { return Ok((args, Vec::new())) };
+        if option.trim_start_matches(':') != "types" {
+            return Ok((args, Vec::new()));
+        }
+        let types = types
+            .iter()
+            .map(|ty| match ty {
+                Expr::Symbol(name) => Ok(match self.namespace.aliases.get(name).and_then(|t| t.strip_prefix(RUST_PATH_PREFIX)) {
+                    Some(imported) => imported.to_string(),
+                    None => name.clone(),
+                }),
+                Expr::String(spelled) => Ok(spelled.clone()),
+                other => Err(format!(
+                    "{path}: :types holds Rust types, as symbols (String, i64) or strings (\"Vec<u8>\"), not {other:?}"
+                )),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((rest, types))
+    }
+
     /// Record `(.name target args…)`, a call of `__clorus_method_call` with
     /// its name and arguments as written, for the bridge to register on the
     /// Rust types that have the method. Only with a bridge to build it.
@@ -173,7 +265,8 @@ impl<'ctx> CodeGen<'ctx> {
     /// `(path args...)`: a call of the Rust function at `path`, through its
     /// adapter.
     pub(super) fn compile_rust_bridge_call(&mut self, path: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
-        let call = RustCall::function(path, args.len());
+        let (args, types) = self.rust_generic_arguments(path, args)?;
+        let call = RustCall::generic(path, args.len(), &types);
         let ptr = self.context.ptr_type(AddressSpace::default());
         let function = match self.module.get_function(&call.symbol) {
             Some(function) => function,
@@ -185,6 +278,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.record_rust_call(&call);
         let mark = self.temporaries.len();
         let values = self.compile_arguments(args)?;
+        let path = call.target();
         let call_args: Vec<BasicMetadataValueEnum> = values.iter().map(|v| (*v).into()).collect();
         let result = self
             .builder
@@ -217,6 +311,40 @@ mod tests {
             codegen.wrap_in_function(expr, &format!("form_{i}"))?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn generic_arguments_go_on_the_type_or_the_function() {
+        let types = ["String".to_string(), "i64".to_string()];
+        let new = RustCall::generic("std::collections::HashMap::new", 0, &types);
+        assert_eq!(new.target(), "std::collections::HashMap::<String, i64>::new");
+        assert_ne!(new.symbol, RustCall::function("std::collections::HashMap::new", 0).symbol);
+        let size = RustCall::generic("std::mem::size_of", 0, &["u64".to_string()]);
+        assert_eq!(size.target(), "std::mem::size_of::<u64>");
+        let mut convert = RustCall::generic("geo::Point::convert", 1, &["f64".to_string()]);
+        assert_eq!(convert.target(), "geo::Point::<f64>::convert");
+        convert.generics_on_function = true;
+        assert_eq!(convert.target(), "geo::Point::convert::<f64>");
+        assert_eq!(RustCall::function("geo::area", 1).target(), "geo::area");
+    }
+
+    #[test]
+    fn types_are_given_after_the_arguments() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        compile(
+            &mut codegen,
+            "(ns app (:rust [std::collections::HashMap] [geo::Point]))
+             (HashMap/new :types [String Point]) (HashMap/with-capacity 4 :types [\"Vec<u8>\" i64])",
+        )
+        .unwrap();
+        let calls = codegen.rust_calls();
+        let new = calls.iter().find(|c| c.path.ends_with("::new")).unwrap();
+        assert_eq!((new.arity, new.types.clone()), (0, vec!["String".to_string(), "geo::Point".to_string()]));
+        let sized = calls.iter().find(|c| c.path.ends_with("::with_capacity")).unwrap();
+        assert_eq!((sized.arity, sized.types.clone()), (1, vec!["Vec<u8>".to_string(), "i64".to_string()]));
+        let wrong = compile(&mut codegen, "(HashMap/new :types [:k])").unwrap_err();
+        assert!(wrong.contains(":types holds Rust types"), "{wrong}");
     }
 
     #[test]

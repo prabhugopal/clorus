@@ -147,10 +147,22 @@ struct Ops {
     /// In the math context, which the result is rounded to.
     decimal: fn(&Decimal, &Decimal, Option<MathContext>) -> Raises<Num>,
     double: fn(f64, f64) -> Raises<Num>,
+    /// What a Rust value whose type has the operator is asked for by
+    /// (`clorus_interop::clojure::ADD`); None for an operation no Rust
+    /// type has.
+    host: Option<&'static str>,
 }
 
 /// `ops` applied to `a` and `b`, borrowed.
 unsafe fn binary(a: *mut Value, b: *mut Value, ops: &Ops) -> *mut Value {
+    // A Rust value is its type's operator (`Add` for `+`), when it has it.
+    if let Some(name) = ops.host {
+        if crate::value::tag_of(a) == ValueTag::Host {
+            if let Some(result) = crate::bridge::operate(name, a, Some(b)) {
+                return result.unwrap_or_else(|e| e);
+            }
+        }
+    }
     match apply(a, b, ops) {
         Ok(n) => n.boxed(),
         Err(e) => e,
@@ -221,6 +233,7 @@ const ADD: Ops = Ops {
     ratio: |x, y| ratio(x + y),
     decimal: |x, y, mc| decimal(Ok(x.add(y)), mc),
     double: |x, y| double(x + y),
+    host: Some(clorus_interop::clojure::ADD),
 };
 
 const SUB: Ops = Ops {
@@ -229,6 +242,7 @@ const SUB: Ops = Ops {
     ratio: |x, y| ratio(x - y),
     decimal: |x, y, mc| decimal(Ok(x.subtract(y)), mc),
     double: |x, y| double(x - y),
+    host: Some(clorus_interop::clojure::SUB),
 };
 
 const MUL: Ops = Ops {
@@ -237,6 +251,7 @@ const MUL: Ops = Ops {
     ratio: |x, y| ratio(x * y),
     decimal: |x, y, mc| decimal(x.multiply(y), mc),
     double: |x, y| double(x * y),
+    host: Some(clorus_interop::clojure::MUL),
 };
 
 #[no_mangle]
@@ -300,6 +315,7 @@ pub extern "C" fn clorus_div(a: *mut Value, b: *mut Value) -> *mut Value {
             false => decimal(x.divide(y, mc), None),
         },
         double: |x, y| double(x / y),
+        host: Some(clorus_interop::clojure::DIV),
     };
     unsafe { binary(a, b, &OPS) }
 }
@@ -329,6 +345,7 @@ pub extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value {
             true => Err(divide_by_zero()),
             false => double((x / y).trunc()),
         },
+        host: None,
     };
     unsafe { binary(a, b, &OPS) }
 }
@@ -361,6 +378,7 @@ const REM: Ops = Ops {
         true => Err(divide_by_zero()),
         false => double(x % y),
     },
+    host: None,
 };
 
 /// `mod`: floored remainder; its sign follows the divisor
@@ -392,6 +410,7 @@ pub extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
             let Num::Double(r) = (REM.double)(x, y)? else { unreachable!() };
             double(if r != 0.0 && (r < 0.0) != (y < 0.0) { r + y } else { r })
         },
+        host: None,
     };
     unsafe { binary(a, b, &OPS) }
 }
@@ -425,6 +444,7 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Raises<Option<std:
         decimal: |x, y, _| Ok(Num::Long(x.compare(y) as i64)),
         // NaN is unordered: 2 stands for it.
         double: |x, y| Ok(Num::Long(x.partial_cmp(&y).map_or(2, |o| o as i64))),
+        host: None,
     };
     match apply(a, b, &OPS)? {
         Num::Long(-1) => Ok(Some(std::cmp::Ordering::Less)),
@@ -544,6 +564,12 @@ pub extern "C" fn clorus_mul_variadic(args: *const *mut Value, count: i32, _env:
 pub extern "C" fn clorus_sub_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe {
         fold(frame(args, count), clorus_sub, None, |x| {
+            // `(- x)` of a Rust value is its type's `Neg`, when it has it.
+            if crate::value::tag_of(x) == ValueTag::Host {
+                if let Some(result) = crate::bridge::operate(clorus_interop::clojure::NEGATE, x, None) {
+                    return result.unwrap_or_else(|e| e);
+                }
+            }
             let zero = Value::long(0);
             let negated = clorus_sub(zero, x);
             crate::value::clorus_release(zero);

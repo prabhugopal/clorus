@@ -1,13 +1,19 @@
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (13 adapters)
-    Checking Rust calls generic in their arguments (3)
-   Compiling Rust bridge (13 adapters)
-    Checking Rust methods (12 on 15 types)
-    Checking Rust methods (12 on 24 types)
-    Checking Rust methods (12 on 26 types)
-   Compiling Rust bridge (24 adapters)
+   Compiling Rust bridge (19 adapters)
+    Checking Rust calls generic in their arguments (4)
+   Compiling Rust bridge (19 adapters)
+    Checking Rust methods (25 on 21 types)
+    Checking Rust methods (25 on 21 types)
+    Checking Rust methods (25 on 41 types)
+    Checking Rust methods (25 on 41 types)
+    Checking Rust methods (25 on 49 types)
+    Checking Rust methods (25 on 49 types)
+    Checking Rust methods (25 on 53 types)
+    Checking Rust methods (25 on 53 types)
+    Checking Rust methods (25 on 57 types)
+   Compiling Rust bridge (62 adapters)
 point (3, 4) (6, 8)
 distance 5.0
 equal true false
@@ -25,6 +31,12 @@ borrowing Point.coords returns a value that borrows what it is called on or give
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
 taken the geo::PathBuilder was taken by a method that takes it by value
+map {}
+generic 4 9 [1 3 5 9] 4 2.0
+from (5, 6) std::char::from_u32: argument 1: 70000000000 does not fit in u32
+operators (5, 8) (2, 4) (-1, -2) 5.0 (6, 10) (1, 2) + on a Point: argument 1 must be a Rust value
+collections 4 (1 3 5 9) 4 18 2 (4, 6) nil nil [(1, 2) (4, 6)] false false
+iterator [3 2 1] [3 2 1] 5 (1000000000 999999999) count is not supported on a geo::Point can't make a seq of a geo::Point
 exit 0
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
@@ -46,6 +58,12 @@ borrowing Point.coords returns a value that borrows what it is called on or give
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
 taken the geo::PathBuilder was taken by a method that takes it by value
+map {}
+generic 4 9 [1 3 5 9] 4 2.0
+from (5, 6) std::char::from_u32: argument 1: 70000000000 does not fit in u32
+operators (5, 8) (2, 4) (-1, -2) 5.0 (6, 10) (1, 2) + on a Point: argument 1 must be a Rust value
+collections 4 (1 3 5 9) 4 18 2 (4, 6) nil nil [(1, 2) (4, 6)] false false
+iterator [3 2 1] [3 2 1] 5 (1000000000 999999999) count is not supported on a geo::Point can't make a seq of a geo::Point
 exit 0
 point (3, 4) (6, 8)
 distance 5.0
@@ -64,10 +82,16 @@ borrowing Point.coords returns a value that borrows what it is called on or give
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
 taken the geo::PathBuilder was taken by a method that takes it by value
+map {}
+generic 4 9 [1 3 5 9] 4 2.0
+from (5, 6) std::char::from_u32: argument 1: 70000000000 does not fit in u32
+operators (5, 8) (2, 4) (-1, -2) 5.0 (6, 10) (1, 2) + on a Point: argument 1 must be a Rust value
+collections 4 (1 3 5 9) 4 18 2 (4, 6) nil nil [(1, 2) (4, 6)] false false
+iterator [3 2 1] [3 2 1] 5 (1000000000 999999999) count is not supported on a geo::Point can't make a seq of a geo::Point
 exit 0
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (25 adapters)
-error: src/main.clrs:12:20: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
+   Compiling Rust bridge (63 adapters)
+error: src/main.clrs:14:20: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
 exit 1

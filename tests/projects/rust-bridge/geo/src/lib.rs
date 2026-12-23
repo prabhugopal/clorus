@@ -12,6 +12,12 @@ impl std::fmt::Display for Point {
     }
 }
 
+impl From<(f64, f64)> for Point {
+    fn from((x, y): (f64, f64)) -> Self {
+        Point { x, y }
+    }
+}
+
 impl Point {
     pub fn new(x: f64, y: f64) -> Point {
         Point { x, y }
@@ -50,10 +56,73 @@ impl Point {
         std::slice::from_ref(&self.x).iter()
     }
 
+    /// Generic in what it returns: the program says which type.
+    pub fn coordinate<T: From<f32>>(&self) -> T {
+        T::from(self.x as f32)
+    }
+
     /// Generic in its argument.
     pub fn label<S: AsRef<str>>(&self, name: S) -> String {
         format!("{}{}", name.as_ref(), self)
     }
+}
+
+impl std::ops::Add for Point {
+    type Output = Point;
+    fn add(self, o: Point) -> Point {
+        Point { x: self.x + o.x, y: self.y + o.y }
+    }
+}
+
+/// The difference of two points is a vector, a type of its own.
+impl std::ops::Sub for Point {
+    type Output = Offset;
+    fn sub(self, o: Point) -> Offset {
+        Offset { dx: self.x - o.x, dy: self.y - o.y }
+    }
+}
+
+impl std::ops::Mul<f64> for Point {
+    type Output = Point;
+    fn mul(self, k: f64) -> Point {
+        Point { x: self.x * k, y: self.y * k }
+    }
+}
+
+impl std::ops::Neg for Point {
+    type Output = Point;
+    fn neg(self) -> Point {
+        Point { x: -self.x, y: -self.y }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Offset {
+    pub dx: f64,
+    pub dy: f64,
+}
+
+impl Offset {
+    pub fn length(&self) -> f64 {
+        self.dx.hypot(self.dy)
+    }
+}
+
+/// Counts down to 1: an iterator that cannot be copied, so `seq` takes
+/// its items as they are reached.
+pub struct Countdown(pub u32);
+
+impl Iterator for Countdown {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        let n = self.0;
+        self.0 = n.saturating_sub(1);
+        (n > 0).then_some(n)
+    }
+}
+
+pub fn countdown(n: u32) -> Countdown {
+    Countdown(n)
 }
 
 /// Built step by step; `build` takes it, as it cannot be copied.
@@ -80,6 +149,10 @@ impl PathBuilder {
 }
 
 impl Path {
+    pub fn points(&self) -> Vec<Point> {
+        self.points.clone()
+    }
+
     pub fn len(&self) -> usize {
         self.points.len()
     }

@@ -576,3 +576,80 @@ impl IReduceInit for CycleType {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The items of a Rust iterator
+// ---------------------------------------------------------------------------
+
+/// The items of a Rust iterator (a handle), as Clojure's `iterator-seq`:
+/// each taken from the iterator once, when first reached, and kept, so the
+/// seq is a value however often it is walked.
+struct RustItems {
+    /// The iterator, a handle.
+    handle: *mut Value,
+    /// Takes its next item (see `crate::bridge::items_after`).
+    step: clorus_interop::MethodFn,
+    /// This item.
+    item: *mut Value,
+    /// The seq after this item, once made (null until then).
+    next: Mutex<*mut Value>,
+}
+
+unsafe impl Send for RustItems {}
+unsafe impl Sync for RustItems {}
+
+impl Drop for RustItems {
+    fn drop(&mut self) {
+        let next = *self.next.get_mut().unwrap_or_else(|e| e.into_inner());
+        for v in [self.handle, self.item, next] {
+            if !v.is_null() {
+                clorus_release(v);
+            }
+        }
+    }
+}
+
+static RUST_ITEMS_KIND: Kind = Kind { ty: &RUST_ITEMS, class: "IteratorSeq", release: release_data::<RustItems> };
+struct RustItemsType;
+static RUST_ITEMS: RustItemsType = RustItemsType;
+
+/// The items of the iterator `handle` (borrowed, retained), the first
+/// `item` (taken), the rest taken by `step` when reached.
+pub(crate) unsafe fn rust_items(handle: *mut Value, step: clorus_interop::MethodFn, item: *mut Value) -> *mut Value {
+    value(&RUST_ITEMS_KIND, RustItems { handle: retained(handle), step, item, next: Mutex::new(std::ptr::null_mut()) })
+}
+
+impl ValueType for RustItemsType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn iseq(&self) -> Option<&dyn ISeq> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+    fn sequential(&self) -> bool {
+        true
+    }
+}
+
+seq_collection!(RustItemsType);
+
+impl ISeq for RustItemsType {
+    unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(retained(data::<RustItems>(this).item))
+    }
+
+    /// The items after this one, taken from the iterator the first time
+    /// they are asked for: under the lock, as the iterator gives each item
+    /// once.
+    unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
+        let items = data::<RustItems>(this);
+        let mut next = items.next.lock().unwrap_or_else(|e| e.into_inner());
+        if next.is_null() {
+            *next = crate::bridge::items_after(items.handle, items.step)?;
+        }
+        Ok(retained(*next))
+    }
+}

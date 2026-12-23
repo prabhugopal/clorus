@@ -12,7 +12,8 @@
 
 use crate::host::HostObject;
 use crate::value::{clorus_release, clorus_retain, tag_of, Value, ValueTag};
-use clorus_interop::{Api, EntryFn, HandleClass, ItemFn, Kind, MethodFn, RawValue, WriteFn, ABI_VERSION};
+use crate::interfaces::{Counted, ILookup, Raises, Seqable, ValueType};
+use clorus_interop::{clojure, Api, EntryFn, HandleClass, ItemFn, Kind, MethodFn, RawValue, WriteFn, ABI_VERSION};
 use std::collections::HashMap;
 use std::any::Any;
 use std::cmp::Ordering;
@@ -285,7 +286,34 @@ unsafe extern "C" fn handle(object: *mut c_void, class: *const HandleClass) -> R
     if class.is_null() || (*class).abi_version != ABI_VERSION {
         return raw(crate::error::raise(crate::error::Kind::IllegalState, "a Rust handle of another bridge version"));
     }
-    raw(crate::host::host_value(Foreign { object, class: &*class }))
+    let class = &*class;
+    let has = |name: &str, arity: usize| methods().read().unwrap_or_else(|e| e.into_inner()).contains_key(&(class.type_key, name, arity));
+    let mut interfaces = 0;
+    if has(clojure::NEXT, 0) || has(clojure::ITEMS, 0) {
+        interfaces |= SEQABLE;
+    }
+    if has(clojure::COUNT, 0) {
+        interfaces |= COUNTED;
+    }
+    if has(clojure::GET, 1) {
+        interfaces |= LOOKUP;
+    }
+    raw(crate::host::host_value(Foreign { object, class, interfaces, items: std::sync::Mutex::new(std::ptr::null_mut()) }))
+}
+
+/// What a step of an iterator returns at its end: a value of its own,
+/// made once and never freed, that is never an item.
+unsafe extern "C" fn end() -> RawValue {
+    raw(end_value())
+}
+
+fn end_value() -> *mut Value {
+    static END: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *END.get_or_init(|| {
+        let end = Value::string("<end of a Rust iterator's items>");
+        unsafe { crate::value::make_permanent(end) };
+        end as usize
+    }) as *mut Value
 }
 
 unsafe extern "C" fn handle_of(v: RawValue, type_key: u64) -> *mut c_void {
@@ -329,6 +357,7 @@ static API: Api = Api {
     handle,
     handle_of,
     add_method,
+    end,
 };
 
 /// The methods bridge libraries registered: by the type's key, the name the
@@ -357,7 +386,18 @@ pub extern "C" fn clorus_bridge_api() -> *const Api {
 struct Foreign {
     object: *mut c_void,
     class: &'static HandleClass,
+    /// Which of Clojure's interfaces its type has (`SEQABLE`, ...): what
+    /// the bridge registered of Clojure's functions on it.
+    interfaces: u8,
+    /// For an iterator that cannot be copied, the seq it was moved into the
+    /// first time `seq` was called on it (null before; `end_value()` for
+    /// none), so every `seq` of it is the same.
+    items: std::sync::Mutex<*mut Value>,
 }
+
+const SEQABLE: u8 = 1;
+const COUNTED: u8 = 2;
+const LOOKUP: u8 = 4;
 
 // What a handle holds is a `clorus_interop::Slot`, which guards its value
 // across threads itself.
@@ -366,6 +406,10 @@ unsafe impl Sync for Foreign {}
 
 impl Drop for Foreign {
     fn drop(&mut self) {
+        let items = *self.items.get_mut().unwrap_or_else(|e| e.into_inner());
+        if !items.is_null() {
+            clorus_release(items);
+        }
         unsafe { (self.class.drop)(self.object) }
     }
 }
@@ -376,6 +420,24 @@ unsafe extern "C" fn collect_text(context: *mut c_void, text: *const u8, len: us
 }
 
 impl Foreign {
+    /// The function registered for its type by `name`, taking `arity`
+    /// arguments beside the value.
+    fn function(&self, name: &str, arity: usize) -> Option<MethodFn> {
+        methods().read().unwrap_or_else(|e| e.into_inner()).get(&(self.class.type_key, name, arity)).copied()
+    }
+
+    /// Call `f` on `this` (borrowed) with `args` (borrowed): its result
+    /// owned, or what it raised.
+    unsafe fn call(f: MethodFn, this: *mut Value, args: &[*mut Value]) -> Raises<*mut Value> {
+        let args: Vec<RawValue> = args.iter().map(|a| raw(*a)).collect();
+        let result = val(f(raw(this), args.as_ptr()));
+        if crate::error::is_exception(result) {
+            Err(result)
+        } else {
+            Ok(result)
+        }
+    }
+
     fn name(&self) -> &'static str {
         unsafe { text(self.class.name, self.class.name_len) }
     }
@@ -440,6 +502,139 @@ impl HostObject for Foreign {
 
 unsafe fn foreign_of<'a>(v: *mut Value) -> Option<&'a Foreign> {
     crate::host::host_of(v).and_then(|object| object.as_any().downcast_ref::<Foreign>())
+}
+
+// --- Clojure's functions on Rust values ---------------------------------------
+
+/// The interfaces of a Rust value, as its type has what each needs: one
+/// kind per combination, so `seqable?` and `counted?` say what they say of
+/// any value.
+struct ForeignType<const INTERFACES: u8>;
+
+static FOREIGN_TYPES: [&dyn ValueType; 8] = [
+    &ForeignType::<0>,
+    &ForeignType::<1>,
+    &ForeignType::<2>,
+    &ForeignType::<3>,
+    &ForeignType::<4>,
+    &ForeignType::<5>,
+    &ForeignType::<6>,
+    &ForeignType::<7>,
+];
+
+/// The interfaces of `val`, when it is a Rust value.
+pub(crate) unsafe fn value_type(val: *mut Value) -> Option<&'static dyn ValueType> {
+    foreign_of(val).map(|foreign| FOREIGN_TYPES[foreign.interfaces as usize])
+}
+
+impl<const INTERFACES: u8> ValueType for ForeignType<INTERFACES> {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        (INTERFACES & SEQABLE != 0).then_some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        (INTERFACES & COUNTED != 0).then_some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        (INTERFACES & LOOKUP != 0).then_some(self)
+    }
+}
+
+unsafe fn foreign<'a>(this: *mut Value) -> &'a Foreign {
+    foreign_of(this).expect("a Rust value")
+}
+
+impl<const INTERFACES: u8> Seqable for ForeignType<INTERFACES> {
+    /// A collection's items, of a copy of it (its iterator's); an
+    /// iterator's, of a copy of it, or, when it cannot be copied, of itself,
+    /// moved into the seq the first time: every `seq` of a value is the
+    /// same items, as Clojure's are.
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        let foreign = foreign(this);
+        let copy = foreign.function(clojure::ITEMS, 0);
+        let Some(step) = foreign.function(clojure::NEXT, 0) else {
+            let iterator = Foreign::call(copy.expect("a seqable Rust value"), this, &[])?;
+            let seq = crate::interfaces::seq(iterator);
+            clorus_release(iterator);
+            return seq;
+        };
+        if let Some(copy) = copy {
+            let iterator = Foreign::call(copy, this, &[])?;
+            let seq = items(iterator, step);
+            clorus_release(iterator);
+            return seq;
+        }
+        let mut kept = foreign.items.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.is_null() {
+            let Some(take) = foreign.function(clojure::MOVE_ITEMS, 0) else {
+                return items(this, step);
+            };
+            let iterator = Foreign::call(take, this, &[])?;
+            let seq = items(iterator, step);
+            clorus_release(iterator);
+            let seq = seq?;
+            *kept = if crate::interfaces::is_nil(seq) { end_value() } else { seq };
+        }
+        Ok(if *kept == end_value() { Value::nil() } else { crate::interfaces::retained(*kept) })
+    }
+}
+
+impl<const INTERFACES: u8> Counted for ForeignType<INTERFACES> {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        let n = Foreign::call(foreign(this).function(clojure::COUNT, 0).expect("a counted Rust value"), this, &[])?;
+        let count = if tag_of(n) == ValueTag::Long { Ok(crate::value::long_of(n)) } else { Err(()) };
+        clorus_release(n);
+        count.map_err(|_| crate::error::raise(crate::error::Kind::IllegalState, "a Rust len that is no integer"))
+    }
+}
+
+impl<const INTERFACES: u8> ILookup for ForeignType<INTERFACES> {
+    /// Its `get`: None when that gives nothing (`None`), or when the key is
+    /// no value its `get` takes (`-1` for a `Vec`'s index), as Clojure's
+    /// `get` finds nothing at a key no collection could hold.
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+        use crate::error::Kind as E;
+        let f = foreign(this).function(clojure::GET, 1).expect("a Rust value with get");
+        let value = match Foreign::call(f, this, &[key]) {
+            Err(e) if matches!(crate::error::kind_of(e), Some(E::Cast | E::IllegalArgument | E::Nil)) => {
+                clorus_release(e);
+                return Ok(None);
+            }
+            other => other?,
+        };
+        if crate::interfaces::is_nil(value) {
+            clorus_release(value);
+            return Ok(None);
+        }
+        Ok(Some(value))
+    }
+}
+
+/// The seq of the items of the Rust iterator `handle` (borrowed), whose
+/// next item `step` takes: nil when it has none. Each item is taken once,
+/// when first reached, and kept, as Clojure's `iterator-seq` keeps them.
+unsafe fn items(handle: *mut Value, step: MethodFn) -> Raises<*mut Value> {
+    let item = Foreign::call(step, handle, &[])?;
+    if item == end_value() {
+        return Ok(Value::nil());
+    }
+    Ok(crate::native_seq::rust_items(handle, step, item))
+}
+
+/// The seq after an item of the iterator `handle`: its next item onward,
+/// or the empty list.
+pub(crate) unsafe fn items_after(handle: *mut Value, step: MethodFn) -> Raises<*mut Value> {
+    let rest = items(handle, step)?;
+    Ok(if crate::interfaces::is_nil(rest) { crate::list::clorus_list_empty() } else { rest })
+}
+
+/// `(op a b)` (or `(op a)` when `b` is None) when `a` is a Rust value whose
+/// type has the operator: its result owned, or what it raised. None when
+/// it has not, for the operator to say so of a value that is no number.
+pub(crate) unsafe fn operate(name: &str, a: *mut Value, b: Option<*mut Value>) -> Option<Raises<*mut Value>> {
+    let foreign = foreign_of(a)?;
+    let args: Vec<*mut Value> = b.into_iter().collect();
+    let f = foreign.function(name, args.len())?;
+    Some(Foreign::call(f, a, &args))
 }
 
 #[cfg(test)]

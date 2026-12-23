@@ -42,6 +42,28 @@ pub(super) enum Receiver {
 
 const RECEIVERS: [Receiver; 4] = [Receiver::Shared, Receiver::Exclusive, Receiver::Copied, Receiver::Taken];
 
+/// The ways `call` may be passed the value it is called on: Clojure's
+/// functions never take it (`(seq builder)` leaves the builder as it was).
+fn receivers(call: &clorus::RustCall) -> &'static [Receiver] {
+    match call.method.as_deref() {
+        // Except the one moving an iterator into its seq.
+        Some(clorus_interop::clojure::MOVE_ITEMS) => &RECEIVERS[3..],
+        _ if call.is_clojure_function() => &RECEIVERS[..3],
+        _ => &RECEIVERS,
+    }
+}
+
+/// What a call that cannot be made on a type settles as: an entry raising
+/// why, for a method the program calls; none for Clojure's functions, so
+/// the type has no such function and Clojure's own error says so.
+fn cannot_settle(call: &clorus::RustCall, message: String) -> Settled {
+    if call.is_clojure_function() {
+        Settled::Absent
+    } else {
+        Settled::Refused { message }
+    }
+}
+
 impl Receiver {
     /// The receiver, from the handle's slot `receiver`.
     fn from_slot(self) -> &'static str {
@@ -169,7 +191,7 @@ impl Methods {
         for (call, open, all_types) in functions {
             for types in all_types {
                 let types: Vec<&str> = types.iter().map(String::as_str).collect();
-                exprs.push(format!("{}({})", call.path, typed_arguments(call.arity, open, &types).join(", ")));
+                exprs.push(format!("{}({})", call.target(), typed_arguments(call.arity, open, &types).join(", ")));
             }
         }
         for call in methods {
@@ -198,7 +220,7 @@ impl Methods {
         let (Some(call), Ok(candidate)) = (calls.get(symbol), candidate.parse::<usize>()) else { return };
         let type_name = self.handle_name(candidate).unwrap_or("?").to_string();
         let message = format!("{type_name}.{} cannot be called with {} argument{}: {said}", call.path, call.arity, plural(call.arity));
-        self.settled.entry(symbol.to_string()).or_default().insert(candidate, Settled::Refused { message });
+        self.settled.entry(symbol.to_string()).or_default().insert(candidate, cannot_settle(call, message));
     }
 
     /// The entries to build, by symbol, and the initializer's statements
@@ -214,10 +236,7 @@ impl Methods {
                 let name = format!("{}_t{candidate}", call.symbol);
                 let source = match settled {
                     Settled::Absent => continue,
-                    Settled::Entry { receiver, open, types } => {
-                        let types: Vec<Vec<&str>> = types.iter().map(|t| t.iter().map(String::as_str).collect()).collect();
-                        entry_source(&name, call, type_name, expr, *receiver, open, &types)
-                    }
+                    Settled::Entry { receiver, open, types } => entry_source(&name, call, type_name, expr, *receiver, open, types),
                     Settled::Refused { message } => refused_source(&name, call, type_name, message),
                 };
                 entries.insert(name.clone(), source);
@@ -247,21 +266,25 @@ fn entry_source(
     expr: &str,
     receiver: Receiver,
     open: &[usize],
-    types: &[Vec<&str>],
+    types: &[Vec<String>],
 ) -> String {
-    // What a conversion's error names: the type's method, as Rust names it.
-    let label = format!("{type_name}.{}", call.path);
-    let invoke = |types: &[&str]| {
+    // What a conversion's error names: the type's method, as Rust names
+    // it, or the Clojure function (`+ on a geo::Point`).
+    let label = match call.method.as_deref().and_then(|m| m.strip_prefix("clojure.core/")) {
+        Some(function) if call.is_clojure_function() => format!("{function} on a {type_name}"),
+        _ => format!("{type_name}.{}", call.path),
+    };
+    let invoke = |types: &[String]| {
         let args = arguments(&label, call.arity, open, types);
         format!("clorus_interop::returned!({}.{}({}))", receiver.from_slot(), call.path, args.join(", "))
     };
     let body = if open.is_empty() {
-        invoke(&[])
+        invoke(&[] as &[String])
     } else {
         // Accepted types say which arguments are copies.
         let copied: BTreeSet<usize> =
             open.iter().enumerate().filter(|(at, _)| types.iter().any(|t| t[*at] == BY_COPY)).map(|(_, i)| *i).collect();
-        let arms: Vec<(Vec<&str>, String)> = combinations(open, &copied)
+        let arms: Vec<(Vec<&str>, String)> = combinations(open, &copied, &named_among(types))
             .into_iter()
             .filter(|(_, t)| types.iter().any(|accepted| accepted == t))
             .map(|(kinds, t)| (kinds, invoke(&t)))
@@ -289,6 +312,20 @@ fn refused_source(name: &str, call: &clorus::RustCall, type_name: &str, message:
          unsafe extern \"C\" fn {name}(receiver: clorus_interop::RawValue, args: *const clorus_interop::RawValue) -> clorus_interop::RawValue {{\n    \
          clorus_interop::call(|| Err(clorus_interop::Error::new(clorus_interop::ErrorKind::IllegalArgument, {message:?})))\n}}\n",
         label = label(call),
+    )
+}
+
+/// Whether the type `expr` returns has `call` at all, taking its value
+/// however the method does (method calls borrow as they need): `rustc`
+/// rejects it with `ABSENT`'s errors when not.
+fn exists_source(name: &str, call: &clorus::RustCall, expr: &str) -> String {
+    let args: Vec<&str> = (0..call.arity).map(|_| "clorus_interop::never()").collect();
+    format!(
+        "#[allow(unreachable_code, unused)]\nfn {name}() {{\n    \
+         let _ = {of}.{method}({args});\n}}\n",
+        of = returned_of(expr),
+        method = call.path,
+        args = args.join(", "),
     )
 }
 
@@ -342,10 +379,14 @@ impl BridgeHost {
             self.methods = Methods { key, ..Methods::default() };
         }
         let functions = self.function_calls();
-        for _ in 0..MOST_ROUNDS {
+        // The calls each type is known to have, by one probe each, whose
+        // ways of passing the value are probed next: most types have few of
+        // the calls, so few are.
+        let mut present: BTreeSet<(String, usize)> = BTreeSet::new();
+        for _ in 0..MOST_ROUNDS * 2 {
             self.methods.add_candidates(&functions, &methods);
             let unnamed: Vec<usize> = (0..self.methods.candidates.len()).filter(|k| self.methods.candidates[*k].name.is_none()).collect();
-            let pending: Vec<(&clorus::RustCall, usize)> = methods
+            let unsettled: Vec<(&clorus::RustCall, usize)> = methods
                 .iter()
                 .flat_map(|call| (0..self.methods.candidates.len()).map(move |k| (call, k)))
                 .filter(|(call, k)| {
@@ -353,7 +394,9 @@ impl BridgeHost {
                         && !self.methods.settled.get(&call.symbol).is_some_and(|s| s.contains_key(k))
                 })
                 .collect();
-            if unnamed.is_empty() && pending.is_empty() {
+            let (pending, unknown): (Vec<_>, Vec<_>) =
+                unsettled.into_iter().partition(|(call, k)| present.contains(&(call.symbol.clone(), *k)));
+            if unnamed.is_empty() && unknown.is_empty() && pending.is_empty() {
                 break;
             }
             crate::status::status(
@@ -364,23 +407,37 @@ impl BridgeHost {
             for k in &unnamed {
                 probes.insert(format!("clorus_witness_t{k}"), witness_source(&format!("clorus_witness_t{k}"), &self.methods.candidates[*k].expr));
             }
+            for (call, k) in &unknown {
+                let name = format!("{}_t{k}_exists", call.symbol);
+                probes.insert(name.clone(), exists_source(&name, call, &self.methods.candidates[*k].expr));
+            }
             for (call, k) in &pending {
-                for receiver in RECEIVERS {
+                for receiver in receivers(call) {
                     let name = format!("{}_t{k}_{}", call.symbol, receiver.tag());
                     let expr = &self.methods.candidates[*k].expr;
-                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, receiver, &[], &[]));
+                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &[], &[]));
                 }
             }
             let rejected = check(&spec, &probes, &self.target)?;
             self.name_candidates(&unnamed, &rejected);
+            for (call, k) in unknown {
+                let absent = rejected
+                    .get(&format!("{}_t{k}_exists", call.symbol))
+                    .is_some_and(|r| !r.codes.is_empty() && r.codes.iter().all(|c| ABSENT.contains(&c.as_str())));
+                if absent {
+                    self.methods.settled.entry(call.symbol.clone()).or_default().insert(k, Settled::Absent);
+                } else {
+                    present.insert((call.symbol.clone(), k));
+                }
+            }
 
             let mut to_probe = Vec::new();
             for (call, k) in pending {
                 let Some(type_name) = self.methods.handle_name(k).map(str::to_string) else { continue };
                 let said: Vec<Option<&Rejected>> =
-                    RECEIVERS.iter().map(|r| rejected.get(&format!("{}_t{k}_{}", call.symbol, r.tag()))).collect();
+                    receivers(call).iter().map(|r| rejected.get(&format!("{}_t{k}_{}", call.symbol, r.tag()))).collect();
                 let settled = if let Some(at) = said.iter().position(Option::is_none) {
-                    Settled::Entry { receiver: RECEIVERS[at], open: Vec::new(), types: vec![Vec::new()] }
+                    Settled::Entry { receiver: receivers(call)[at], open: Vec::new(), types: vec![Vec::new()] }
                 } else {
                     let said: Vec<&Rejected> = said.into_iter().flatten().collect();
                     if said.iter().all(|r| r.codes.iter().all(|c| ABSENT.contains(&c.as_str()))) {
@@ -389,7 +446,7 @@ impl BridgeHost {
                         to_probe.push((call.clone(), k, said.iter().map(|r| (*r).clone()).collect::<Vec<_>>()));
                         continue;
                     } else {
-                        Settled::Refused { message: refusal(call, &type_name, &said) }
+                        cannot_settle(call, refusal(call, &type_name, &said))
                     }
                 };
                 self.methods.settled.entry(call.symbol.clone()).or_default().insert(k, settled);
@@ -424,14 +481,14 @@ impl BridgeHost {
         let mut probes = BTreeMap::new();
         for (call, k, said) in methods {
             let expr = &self.methods.candidates[*k].expr;
-            for (receiver, rejected) in RECEIVERS.iter().zip(said) {
+            for (receiver, rejected) in receivers(call).iter().zip(said) {
                 let open = rejected.passed();
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                for (i, (_, types)) in combinations(&open, &rejected.copies()).into_iter().enumerate() {
+                for (i, (_, types)) in combinations(&open, &rejected.copies(), &named_types(&rejected.said)).into_iter().enumerate() {
                     let name = format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag());
-                    let types: Vec<Vec<&str>> = vec![types];
+                    let types: Vec<Vec<String>> = vec![types];
                     probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &open, &types));
                 }
             }
@@ -440,29 +497,32 @@ impl BridgeHost {
         for (call, k, said) in methods {
             let type_name = self.methods.handle_name(*k).unwrap_or("?").to_string();
             let mut settled = None;
-            for (receiver, rejected) in RECEIVERS.iter().zip(said) {
+            for (receiver, rejected) in receivers(call).iter().zip(said) {
                 let open = rejected.passed();
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                let types: Vec<Vec<String>> = combinations(&open, &rejected.copies())
+                let types: Vec<Vec<String>> = combinations(&open, &rejected.copies(), &named_types(&rejected.said))
                     .into_iter()
                     .enumerate()
                     .filter(|(i, _)| !refused.contains_key(&format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag())))
-                    .map(|(_, (_, types))| types.iter().map(|t| t.to_string()).collect())
+                    .map(|(_, (_, types))| types)
                     .collect();
                 if !types.is_empty() {
                     settled = Some(Settled::Entry { receiver: *receiver, open, types });
                     break;
                 }
             }
-            let settled = settled.unwrap_or_else(|| Settled::Refused {
-                message: format!(
-                    "{type_name}.{} cannot be called with {} argument{}: no kind of value Clorus passes is one it takes",
-                    call.path,
-                    call.arity,
-                    plural(call.arity)
-                ),
+            let settled = settled.unwrap_or_else(|| {
+                cannot_settle(
+                    call,
+                    format!(
+                        "{type_name}.{} cannot be called with {} argument{}: no kind of value Clorus passes is one it takes",
+                        call.path,
+                        call.arity,
+                        plural(call.arity)
+                    ),
+                )
             });
             self.methods.settled.entry(call.symbol.clone()).or_default().insert(*k, settled);
         }
@@ -473,6 +533,29 @@ impl BridgeHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clojures_functions_never_take_the_value_but_to_move_an_iterator() {
+        let functions = clorus::RustCall::clojure_functions();
+        let of = |name: &str| functions.iter().find(|c| c.method.as_deref() == Some(name)).expect(name);
+        assert!(!receivers(of(clorus_interop::clojure::ADD)).contains(&Receiver::Taken));
+        assert!(!receivers(of(clorus_interop::clojure::ITEMS)).contains(&Receiver::Taken));
+        assert_eq!(receivers(of(clorus_interop::clojure::MOVE_ITEMS)), &[Receiver::Taken]);
+        let method = clorus::RustCall::method("build", 0);
+        assert_eq!(receivers(&method), &RECEIVERS);
+        // A Clojure function a type cannot have is none; a method the
+        // program calls says why.
+        assert_eq!(cannot_settle(of(clorus_interop::clojure::COUNT), "no".into()), Settled::Absent);
+        assert_eq!(cannot_settle(&method, "no".into()), Settled::Refused { message: "no".into() });
+    }
+
+    #[test]
+    fn whether_a_type_has_a_call_is_one_line_letting_rust_borrow_as_it_needs() {
+        let call = clorus::RustCall::method("dist", 1);
+        let source = exists_source("p", &call, "geo::Point::new(clorus_interop::never())");
+        assert!(source.contains("returned_type!(geo::Point::new(clorus_interop::never()))).dist(clorus_interop::never());"), "{source}");
+        assert!(!source.contains("receiver"), "{source}");
+    }
 
     #[test]
     fn a_witness_names_a_handle_and_nothing_else() {

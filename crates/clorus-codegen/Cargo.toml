@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 clorus-syntax = { path = "../clorus-syntax" }
 clorus-runtime = { path = "../clorus-runtime" }
+clorus-interop = { path = "../clorus-interop" }
 clorus-types = { path = "../clorus-types" }
 inkwell = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
