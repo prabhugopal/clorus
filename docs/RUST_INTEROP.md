@@ -309,7 +309,8 @@ from the crate's source.
 ### Threads
 
 Clorus values cross threads. A handle of a `Send` type can be used from any
-thread, its borrows guarding its value; when the type is also `Sync`,
+thread, its borrows guarding its value: threads calling `&mut self`
+methods on one value take turns, and when the type is also `Sync`,
 threads share `&` borrows at once. A type that is not `Send` stays on the
 thread that made it: using it from another is an `:illegal-state` error,
 and dropping it from another leaks it rather than drop it unsoundly.
@@ -336,5 +337,7 @@ adapters or the compiler.
 
 An `async fn` is called through a function of the crate's that runs it to
 completion on the crate's runtime (`smol::block_on`, `tokio`'s
-`Runtime::block_on`), as `examples/async-demo` does. Calling futures
+`Runtime::block_on`), as `examples/async-demo` does: there one function
+runs smol tasks at once, Clorus futures call it from their own threads,
+and eight threads add to one Rust value. Calling futures
 directly, with Clorus's own scheduling, comes after M3.

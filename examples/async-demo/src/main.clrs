@@ -1,7 +1,28 @@
-;; An async Rust function, run to completion on the smol runtime by the
-;; crate's blocking function (rust-lib/src/lib.rs).
+;; Async Rust on smol, called from Clorus: the crate runs its tasks to
+;; completion behind plain functions (rust-lib/src/lib.rs), and Clorus's own
+;; threads call into Rust at once.
 (ns main
-  (:rust [async-demo :as demo]))
+  (:rust [async-demo :as demo]
+         [async-demo::Tally]))
+
+(defn elapsed-ms [f]
+  (let [start (System/nanoTime)
+        result (f)]
+    [result (quot (- (System/nanoTime) start) 1000000)]))
 
 (defn -main [& _]
-  (println (demo/hello-blocking)))
+  (println (demo/hello-blocking))
+
+  ;; Three smol tasks at once: about 300 ms, not 600.
+  (let [[delays ms] (elapsed-ms #(demo/sleep-all [300 100 200]))]
+    (println "smol tasks" delays (if (< ms 550) "ran at once" (str "ran one by one: " ms " ms"))))
+
+  ;; Clorus futures, each calling Rust on its own thread.
+  (let [[results ms] (elapsed-ms #(mapv deref (mapv (fn [d] (future (demo/sleep-all [d]))) [300 300 300])))]
+    (println "futures" results (if (< ms 550) "ran at once" (str "ran one by one: " ms " ms"))))
+
+  ;; One Rust value, changed by &mut self from 8 threads, 1000 times each.
+  (let [tally (Tally/new)
+        workers (mapv (fn [_] (future (dotimes [_ 1000] (.add tally 1)))) (range 8))]
+    (run! deref workers)
+    (println "tally" (.total tally) (.adds tally))))

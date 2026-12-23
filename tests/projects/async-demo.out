@@ -1,0 +1,17 @@
+   Compiling async-demo v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (3 adapters)
+    Checking Rust methods (13 on 3 types)
+    Checking Rust methods (13 on 6 types)
+   Compiling Rust bridge (6 adapters)
+Hello from async world!
+smol tasks [300 100 200] ran at once
+futures [[300] [300] [300]] ran at once
+tally 8000 8000
+exit 0
+Hello from async world!
+smol tasks [300 100 200] ran at once
+futures [[300] [300] [300]] ran at once
+tally 8000 8000
+exit 0
