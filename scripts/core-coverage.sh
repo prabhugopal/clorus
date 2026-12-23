@@ -25,7 +25,8 @@ core=$(grep -v '^#' "$list" | awk -F'\t' '$2 == "core" {print $1}')
   echo '(defn -main [] (doseq [n names] (when-not (resolve (symbol "clojure.core" n)) (println "MISSING" n))))'
 } > "$work/coverage.clrs"
 
-missing=$(CLORUS_HOME="$root" CLORUS_TARGET_DIR="$work/target" CLORUS_ENTRY_FILE="$work/coverage.clrs" \
+# Run in the test suite's project (tests/Clorus.toml).
+missing=$(cd "$root/tests" && CLORUS_HOME="$root" CLORUS_TARGET_DIR="$work/target" CLORUS_ENTRY_FILE="$work/coverage.clrs" \
   "$clorus" run 2>&1 | sed -n 's/^MISSING //p')
 
 count() { grep -v '^#' "$list" | awk -F'\t' -v s="$1" '$2 == s' | wc -l | tr -d ' '; }

@@ -28,20 +28,20 @@
      :says (str/includes? (str (ex-message e) " " (some-> e ex-cause ex-message)) says)}))
 
 (defn -main [& _]
-  (check "load-file returns the last value" 42 (load-file "tests/fixtures/loaded_by_load.clrs"))
+  (check "load-file returns the last value" 42 (load-file "fixtures/loaded_by_load.clrs"))
   (check "its vars are defined" 42 @(resolve 'fixtures.loaded-by-load/answer))
   (check "its functions can be called" 10 ((resolve 'fixtures.loaded-by-load/twice) 5))
   (check "*ns* is as before" "user" (str *ns*))
   (check "*file* is as before" "NO_SOURCE_PATH" *file*)
   (check "it is a loaded lib" true (contains? (loaded-libs) 'fixtures.loaded-by-load))
-  (check "a file that is not there" "tests/fixtures/not_there.clrs (No such file or directory)"
-         (message #(load-file "tests/fixtures/not_there.clrs")))
+  (check "a file that is not there" "fixtures/not_there.clrs (No such file or directory)"
+         (message #(load-file "fixtures/not_there.clrs")))
   (check "a compile error while loading"
          {:compiler-exception true :phase :compile-syntax-check :at [5 3] :source true :says true}
-         (load-error "tests/fixtures/compile_error_at_load.clrs" "Unable to resolve symbol: no-such-function"))
+         (load-error "fixtures/compile_error_at_load.clrs" "Unable to resolve symbol: no-such-function"))
   (check "a read error while loading"
          {:compiler-exception true :phase :read-source :at [6 1] :source true :says true}
-         (load-error "tests/fixtures/unreadable_at_load.clrs" "EOF"))
+         (load-error "fixtures/unreadable_at_load.clrs" "EOF"))
   (check "load from the source paths" nil (load "/fixtures/loaded_by_load"))
   (check "load relative to *ns*" nil
          (binding [*ns* (the-ns 'fixtures.loaded-by-load)] (load "loaded_by_load")))

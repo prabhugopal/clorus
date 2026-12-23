@@ -1,12 +1,8 @@
-//! Clorus - Clojure-inspired Systems Programming Language
-//!
-//! This is the main library crate that re-exports all functionality.
-//!
-//! ## Architecture
-//!
-//! - `clorus-syntax` - Lexer, Parser, AST
-//! - `clorus-codegen` - LLVM code generation
-//! - `clorus` - This crate (re-exports everything)
+//! Loading Clorus programs, as Clojure loads them: each form is read, its
+//! macros expanded by running them, then compiled and run in a JIT session
+//! (`program`, `load`), with the compiled code cached between runs. The CLI
+//! and the REPL use this crate; it re-exports the syntax and code generation
+//! crates they need. See docs/ARCHITECTURE.md.
 
 // Code as data, and macros that run as code
 pub mod aot;

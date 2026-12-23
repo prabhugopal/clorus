@@ -10,4 +10,4 @@ Run from the repository root.
 
 The test suite is `tests/run_all_tests.sh` (both engines, error snapshots,
 REPL transcripts, library projects); parity with Clojure is
-`tests/parity/run_core_parity.py`. See `tests/README.md`.
+`tests/parity/run_core_parity.py`. See `docs/guides/TESTING.md`.

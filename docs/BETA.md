@@ -58,7 +58,7 @@ measurement named beside it.
 
 ### 4. Fast enough to build real software
 - [x] No debug tracking in normal builds; atomic reference counts with no
-      global lock (`PERFORMANCE_PLAN.md` step 1).
+      global lock ([`design/PERFORMANCE.md`](design/PERFORMANCE.md) step 1).
 - [ ] Type-hinted numeric code compiles to unboxed native arithmetic,
       within 3× of Rust on a benchmark set. *(Done for hints, `loop` locals
       and primitive calls between hinted functions: the spring benchmark
@@ -68,7 +68,7 @@ measurement named beside it.
       place, Clojure's transient builders, and `conj`/`assoc` editing in
       place at a local's last read: those loops are 2–3× Clojure's.
       `reduce`, `map` and `filter` are still 2–16× slower and transients
-      about 6×, from boxed numbers and var reads; `PERFORMANCE_PLAN.md`,
+      about 6×, from boxed numbers and var reads; [`design/PERFORMANCE.md`](design/PERFORMANCE.md),
       "Where it stands".)*
 - [ ] Benchmarks run in CI and fail on regressions.
 
@@ -106,4 +106,4 @@ measurement named beside it.
 4. **Compute and graphics:** unboxed types, typed arrays and kernels over
    one IR (`design/COMPUTE.md`).
 5. **Optimization:** Copy-and-Patch compilation for fast startup, and the
-   rest of `PERFORMANCE_PLAN.md`.
+   rest of [`design/PERFORMANCE.md`](design/PERFORMANCE.md).

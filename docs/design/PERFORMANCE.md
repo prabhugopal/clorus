@@ -204,11 +204,11 @@ The keyword could be resolved once, when the module loads.
 - Keywords are interned, so keyword equality is pointer equality.
 
 ### 5. Other limits found in the code
-- **Rust interop** (`crates/clorus-cli/src/rust_ffi.rs`,
-  `is_supported_ffi_type`): numbers, `bool`, `String`/`&str`, `*mut u8`,
+- **Rust interop** (then a wrapper generator, since replaced by the bridge
+  of `docs/RUST_INTEROP.md`): numbers, `bool`, `String`/`&str`, `*mut u8`,
   `*const u8`, opaque handles, and `Option`/`Result` of pointer-shaped
   types. No `Vec`, slices, structs by value, generics or callbacks, so a
-  batch of numbers cannot cross in one call.
+  batch of numbers could not cross in one call.
 - **Targets** (`crates/clorus-cli/src/commands.rs`): only
   `TargetMachine::get_default_triple()`. Output is an executable, or a
   `-shared` library for packs. Compiled functions take and return
@@ -231,7 +231,7 @@ recorded here.
 
 ### Step 1: debug tracking only when asked (days). Done: 9–77×
 Done: tracking is behind the `debug-rc` feature (`src/rc_debug.rs`, see
-`docs/DEBUGGING_MEMORY.md`), the decrement uses `Arc`'s ordering, the
+`docs/guides/DEBUGGING_MEMORY.md`), the decrement uses `Arc`'s ordering, the
 global lock is gone, and a header flag replaces the metadata lookup on
 free. The suite run with double-free detection found two hidden bugs
 (`set!`, an atom test), both fixed. Still to do from this step: the
@@ -291,7 +291,13 @@ This is the step that changes what Clorus can be used for.
   runtime and 18,000 of codegen), so do it only if step 3's unboxing leaves
   too much on the table.
 
-### Step 4: batched data across the Rust boundary (a week or two)
+### Step 4: batched data across the Rust boundary (a week or two). Partly done
+
+Done by the bridge (see `docs/RUST_INTEROP.md`): `Vec`, slices and Rust
+structs cross (collections by conversion, a copy; structs as handles), and a
+Clorus function is passed as a Rust closure. Open: a typed number array
+passed to `&[f64]`/`&mut [f64]` without copying.
+
 - A typed number array value (`double-array`, `long-array`), backed by a
   `Vec<f64>`/`Vec<i64>`, with `aget`/`aset`/`alength` compiled to direct
   loads and stores when the type is known.
@@ -345,7 +351,8 @@ narrower (numbers, strings, handles), and step 4 widens it.
 ## How this was checked
 - Code read at `f0dc081`: `crates/clorus-runtime/src/{value,arithmetic,vector,map,keyword}.rs`,
   `crates/clorus-codegen/src/codegen/{mod,arithmetic,calls,functions}.rs`,
-  `crates/clorus-cli/src/{rust_ffi,commands}.rs`.
+  `crates/clorus-cli/src/{rust_ffi,commands}.rs` (the wrapper generator,
+  since removed).
 - `cargo test -p clorus-runtime` on a clean copy of HEAD: 94 passed,
   1 ignored.
 - Benchmarks: `core_costs` on HEAD. The "debug tracking off" column is a

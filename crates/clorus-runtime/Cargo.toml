@@ -2,7 +2,8 @@
 name = "clorus-runtime"
 version = "0.1.0"
 edition = "2021"
-description = "Runtime library for Clorus - persistent data structures with reference counting"
+description = "The Clorus runtime: values, persistent collections, seqs, concurrency and the rest of what compiled programs call"
+license = "MIT"
 
 [lib]
 # staticlib: what `clorus build` links into executables; rlib: the compiler
@@ -25,5 +26,5 @@ clorus-interop = { path = "../clorus-interop" }
 
 [features]
 # Reference-count debugging: double-free detection with backtraces and
-# value tracing (see src/rc_debug.rs and docs/DEBUGGING_MEMORY.md).
+# value tracing (see src/rc_debug.rs and docs/guides/DEBUGGING_MEMORY.md).
 debug-rc = []

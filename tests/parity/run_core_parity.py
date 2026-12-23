@@ -29,8 +29,8 @@ def reference_clojure_command():
     return None
 
 
-def run_cmd(cmd, env=None):
-    p = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=ROOT)
+def run_cmd(cmd, env=None, cwd=ROOT):
+    p = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=cwd)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -96,7 +96,8 @@ def clorus_eval_all(cases, expected_literals, engine: str):
         cmd = [CLORUS_BIN, "run"]
         if engine == "aot":
             cmd.append("--aot")
-        code, out, err = run_cmd(cmd, env=env)
+        # Run in the test suite's project (tests/Clorus.toml).
+        code, out, err = run_cmd(cmd, env=env, cwd=ROOT / "tests")
         if code != 0:
             msg = (out + "\n" + err).strip()
             return False, f"clorus failed: {msg}"

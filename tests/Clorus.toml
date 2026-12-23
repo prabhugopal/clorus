@@ -1,12 +1,8 @@
-# The test suite's project: each test is run as its entry file
-# (CLORUS_ENTRY_FILE; see run_all_tests.sh).
+# The test suite's project: run_all_tests.sh runs each test from here, as
+# its entry file (CLORUS_ENTRY_FILE).
 [package]
 name = "clorus-tests"
 version = "0.1.0"
 
 [build]
-src = ["."]  # tests/ itself, so error snapshots can require fixtures/
-
-[link]
-libraries = []
-frameworks = []
+src = ["."]  # tests/ itself, so a test can require fixtures.*

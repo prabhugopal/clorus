@@ -5,7 +5,7 @@
 //!
 //!     cargo run --release -p clorus-runtime --example core_costs
 //!
-//! See docs/PERFORMANCE_PLAN.md for the results and what to change.
+//! See docs/design/PERFORMANCE.md for the results and what to change.
 use clorus_runtime::arithmetic::*;
 use clorus_runtime::keyword::*;
 use clorus_runtime::map::*;

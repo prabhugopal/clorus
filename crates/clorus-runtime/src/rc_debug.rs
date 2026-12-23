@@ -16,7 +16,7 @@
 //!   while investigating.
 //!
 //! Build with: `cargo build --release --workspace --features clorus-runtime/debug-rc`.
-//! See docs/DEBUGGING_MEMORY.md.
+//! See docs/guides/DEBUGGING_MEMORY.md.
 
 use crate::value::{Value, ValueTag};
 

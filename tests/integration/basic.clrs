@@ -1,5 +1,5 @@
 ;; Basic integration smoke test.
-;; Keep this test fast and deterministic across JIT and legacy engines.
+;; Fast and deterministic on both engines.
 
 (defn -main [& _args]
   (let [sum (+ 2 3)

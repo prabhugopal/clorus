@@ -1,4 +1,4 @@
-# Test infrastructure
+# Testing
 
 How Clorus is tested, and which command to run for what.
 
@@ -8,16 +8,48 @@ How Clorus is tested, and which command to run for what.
 | Clojure parity | `python3 tests/parity/run_core_parity.py` | `tests/parity/core_cases.json`: expressions whose Clorus results must match JVM Clojure's |
 | Rust unit tests | `cargo test --workspace --release` | Lexer, parser, macro expansion, destructuring, code generation, runtime |
 | Everything | `make test` | The Rust tests and the language suite |
-| Memory checks | see `docs/DEBUGGING_MEMORY.md` | The suite on the `debug-rc` build (double frees), ThreadSanitizer, AddressSanitizer |
+| Memory checks | see [DEBUGGING_MEMORY.md](DEBUGGING_MEMORY.md) | The suite on the `debug-rc` build (double frees), ThreadSanitizer, AddressSanitizer |
 
 Build first, with the workspace flag so the runtime archive the AOT engine
 links is rebuilt too: `cargo build --release --workspace`.
 
+## The test tree
+
+| Folder | Contents |
+|---|---|
+| `tests/language/` | The language: special forms, macros, destructuring, protocols, concurrency, errors |
+| `tests/stdlib/` | The standard library: `clojure.core` and the other namespaces |
+| `tests/compiler/` | Compiler and code generation edge cases |
+| `tests/integration/` | Small end-to-end programs |
+| `tests/errors/` | Error snapshots: each program fails on purpose, and its stderr must match (see `tests/errors/README.md`) |
+| `tests/repl/` | REPL sessions: input fed to `clorus repl`, output compared |
+| `tests/projects/` | Whole projects driven through the CLI (below) |
+| `tests/fixtures/` | Namespaces other tests require |
+| `tests/parity/` | The differential harness against JVM Clojure |
+| `tests/coverage/` | Clojure's var list, for `scripts/core-coverage.sh` |
+
+Rust unit tests live beside the code they test (`#[cfg(test)] mod tests`).
+
 ## The language suite
 
-Runner settings, engines and parallelism are described in `tests/README.md`.
-The suite runs test files in parallel and takes about two minutes on a
-12-thread machine.
+`./tests/run_all_tests.sh` runs every test on both engines. Each (file,
+engine) pair is an independent job, `CLORUS_TEST_JOBS` at a time (default:
+all but two logical CPUs), reported in the order a sequential run would
+report them. Other settings:
+
+| Variable | Default | |
+|---|---|---|
+| `CLORUS_BIN` | `./target/release/clorus` | The compiler to test |
+| `CLORUS_TEST_ENGINES` | `jit aot` | The engines to run |
+| `CLORUS_TEST_TIMEOUT_SECONDS` | 20 | Per job |
+| `CLORUS_TEST_ISOLATE` | 1 | Separate Cargo and temporary directories per engine |
+
+The runner never stops at the first failure: it runs everything and prints
+a summary, and that summary is the current count.
+
+To run one test, from `tests/` (the suite's project):
+`CLORUS_ENTRY_FILE=language/test-vectors.clrs clorus run` (add `--aot` for
+the other engine).
 
 A test is a namespace with a `-main`. It passes when the program exits 0 and
 fails on a non-zero exit, which an uncaught exception causes. Tests assert

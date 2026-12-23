@@ -2,7 +2,7 @@
 name = "clorus"
 version = "0.1.0"
 edition = "2024"
-description = "Clojure-inspired systems programming language"
+description = "Loading Clorus programs: macro expansion, the JIT session and the compiled-code caches"
 license = "MIT"
 
 [dependencies]

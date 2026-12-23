@@ -2,7 +2,8 @@
 name = "clorus-cli"
 version = "0.1.0"
 edition = "2021"
-description = "Clorus CLI tool and demo"
+description = "The clorus command: projects, run, build, test, packages and the Rust bridge"
+license = "MIT"
 
 [[bin]]
 name = "clorus"

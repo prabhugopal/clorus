@@ -1,7 +1,0 @@
-[package]
-name = "clorus-test-suite"
-version = "0.1.0"
-
-[build]
-entry = "tests/language/test-capture-works.clrs"
-src = ["tests", "stdlib"]  # Search tests/ first, then stdlib/

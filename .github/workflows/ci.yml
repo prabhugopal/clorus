@@ -24,12 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-latest is the fast, cheap primary gate for core
-        # language/stdlib correctness (no macOS-only deps in this
-        # workspace). macos-14 runs on Apple Silicon (arm64) -- the exact
-        # platform class of the still-unverified ARM64e FFI/`let` bug
-        # documented in coral's CODEGEN-BUG-REPORT.md, so this is real
-        # continuous coverage for it, not just a second OS box to tick.
+        # Linux (x86-64) and macOS (Apple Silicon): the platforms Clorus supports.
         os: [ubuntu-latest, macos-14]
     steps:
       - uses: actions/checkout@v4

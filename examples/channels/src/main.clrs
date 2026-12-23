@@ -1,0 +1,34 @@
+;; core.async, as in Clojure: go blocks, channels, alts!, a pipeline.
+(ns main
+  (:require [clojure.core.async :as a :refer [chan go go-loop <! >! <!! >!! alts!! close! timeout]]))
+
+(defn squares
+  "A channel of the squares of `xs`, computed in go blocks at once."
+  [xs]
+  (a/merge (map (fn [x] (go (* x x))) xs)))
+
+(defn producer
+  "Puts `n` numbers on a new channel, then closes it."
+  [n]
+  (let [out (chan 10)]
+    (go-loop [i 0]
+      (if (< i n)
+        (do (>! out i) (recur (inc i)))
+        (close! out)))
+    out))
+
+(defn -main [& _]
+  ;; A go block's channel holds its value.
+  (println "go:" (<!! (go (+ 100 200))))
+  ;; Many go blocks at once, collected as they finish.
+  (println "squares:" (sort (<!! (a/into [] (squares [1 2 3 4 5])))))
+  ;; Whichever channel is ready first.
+  (let [fast (chan) slow (chan)]
+    (go (<! (timeout 1000)) (>! slow :slow))
+    (go (>! fast :fast))
+    (let [[value _] (alts!! [fast slow])]
+      (println "alts:" value)))
+  ;; A pipeline: produce, transform with a transducer, consume.
+  (let [out (chan 10 (comp (filter even?) (map #(* 10 %))))]
+    (a/pipe (producer 10) out)
+    (println "pipeline:" (<!! (a/into [] out)))))

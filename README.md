@@ -82,6 +82,7 @@ clorus add uuid --features v4
 
 (def id (Uuid/new-v4))
 (str id)                          ; "67e55044-10b1-426f-9247-bb680e5fe0c8"
+(.get-version-num id)             ; methods, as Clojure calls Java's
 (Uuid/parse-str "nope")           ; raises, with uuid's own message
 (rust/std::cmp::max 3 9)          ; any path, no import needed
 ```
@@ -92,25 +93,28 @@ that `str`, `=` and `hash` understand. Clorus generates the glue and `rustc`
 checks it, caching the result, so a run that makes no new kind of call
 never waits for `rustc`. Calling Rust needs Cargo and rustc
 ([rustup](https://rustup.rs)); nothing else in Clorus does, and an
-executable built with `clorus build` runs without them. Method calls,
-borrowing and explicit generics come next; see
+executable built with `clorus build` runs without them. Methods, Rust's
+borrowing rules, generics, closures, `rust/try`, inline Rust (`rust/defn`)
+and typed crate contracts (`.clri`) are in
 [`docs/RUST_INTEROP.md`](docs/RUST_INTEROP.md).
 
 ## The repository
 
 ```
 crates/
-  clorus-syntax/    reader, parser, macro expansion, the class table
+  clorus-syntax/    reader, parser, destructuring, the class table
   clorus-codegen/   LLVM IR generation (inkwell)
   clorus-runtime/   values, persistent collections, STM, agents, channels, the runtime library
-  clorus/           loading programs: the JIT session, the compiled-code caches
+  clorus/           loading programs: macro expansion, the JIT session, the compiled-code caches
   clorus-cli/       the `clorus` command
   clorus-repl/      the REPL
   clorus-interop/   the boundary Rust adapters convert values through
+examples/           projects: Rust interop, async Rust, channels
 stdlib/clojure/     clojure.core and Clojure's other namespaces, written in Clorus
 stdlib/clorus/      Clorus's own namespaces: clorus.http, clorus.net, clorus.error
+stdlib/rust.clrs    the Rust interop forms: rust/try, rust/defn
 tests/              both engines, error snapshots, REPL transcripts, parity with Clojure
-docs/
+docs/               start at docs/README.md
 ```
 
 The test suite is `tests/run_all_tests.sh`; it runs every test on the JIT
@@ -119,4 +123,4 @@ and ahead of time, and CI runs it on macOS and Linux. See
 
 ## License
 
-MIT
+MIT; see [`LICENSE`](LICENSE).

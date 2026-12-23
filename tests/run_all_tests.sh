@@ -1,11 +1,6 @@
 #!/bin/bash
-# Clorus Comprehensive Test Suite Runner
-# Run this before any build to ensure all features work
-# Updated for reorganized test structure:
-#   - tests/language/ - Language feature tests (conditionals, loops, functions)
-#   - tests/stdlib/ - Standard library tests
-#   - tests/compiler/ - Compiler-specific tests
-#   - tests/integration/ - Integration and system tests
+# The Clorus test suite: every test under tests/, on both engines, plus the
+# REPL sessions, error snapshots and project tests. See docs/guides/TESTING.md.
 
 # NOTE: deliberately no `set -e`. Every test failure is captured via
 # PASSED/FAILED/SKIPPED counters and test_failures.log; the script must run
@@ -97,7 +92,9 @@ invoke_clorus() {
 
     local target_dir
     target_dir=$(mktemp -d "/tmp/clorus-test-target.XXXXXX")
-    local env_vars=(CLORUS_ENTRY_FILE="$test_file" CLORUS_TARGET_DIR="$target_dir")
+    # Run from tests/, the suite's project (tests/Clorus.toml), so a test
+    # requires fixtures.* as any project requires its namespaces.
+    local env_vars=(CLORUS_ENTRY_FILE="${test_file#"$TEST_DIR"/}" CLORUS_TARGET_DIR="$target_dir")
     if [ "$CLORUS_TEST_ISOLATE" = "1" ]; then
         local root="${CLORUS_TEST_ISOLATION_ROOT}/${mode}"
         mkdir -p "$root/cargo-target" "$root/tmp"
@@ -105,7 +102,7 @@ invoke_clorus() {
     fi
 
     local code=0
-    env "${env_vars[@]}" $TIMEOUT_CMD "$CLORUS_BIN" run $run_flag >"$output" 2>&1 || code=$?
+    (cd "$TEST_DIR" && env "${env_vars[@]}" $TIMEOUT_CMD "$CLORUS_BIN_ABS" run $run_flag) >"$output" 2>&1 || code=$?
     rm -rf "$target_dir"
     return $code
 }
@@ -189,7 +186,7 @@ run_job() {
 
 # Parallel workers are separate shells: they need these.
 export -f invoke_clorus run_one expected_compile_error run_test_mode run_job
-export CLORUS_BIN TIMEOUT_CMD CLORUS_TEST_ISOLATE CLORUS_TEST_ISOLATION_ROOT
+export CLORUS_BIN CLORUS_BIN_ABS TEST_DIR TIMEOUT_CMD CLORUS_TEST_ISOLATE CLORUS_TEST_ISOLATION_ROOT
 
 # Run every test in a category, all engines, CLORUS_TEST_JOBS at a time;
 # results are reported in the same order as a sequential run.

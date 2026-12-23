@@ -58,9 +58,9 @@ cargo test --workspace --release
 ./tests/run_all_tests.sh
 ```
 
-`tests/README.md` describes the suite's settings, and
-`docs/guides/TEST_INFRASTRUCTURE.md` the other checks: parity with Clojure,
-error snapshots, REPL transcripts, and the reference-count checking build.
+[`docs/guides/TESTING.md`](docs/guides/TESTING.md) describes the suite, its
+settings, and the other checks: parity with Clojure, error snapshots, REPL
+transcripts, project tests, and the reference-count checking build.
 
 ## Caches
 

@@ -2,7 +2,7 @@
 name = "clorus-syntax"
 version = "0.1.0"
 edition = "2024"
-description = "Syntax parsing for Clorus language (lexer, parser, AST)"
+description = "The Clorus reader and parser: source text to forms, forms to the AST"
 license = "MIT"
 
 [dependencies]

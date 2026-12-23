@@ -1,0 +1,10 @@
+go: 300
+squares: (1 4 9 16 25)
+alts: :fast
+pipeline: [0 20 40 60 80]
+exit 0
+go: 300
+squares: (1 4 9 16 25)
+alts: :fast
+pipeline: [0 20 40 60 80]
+exit 0
