@@ -19,6 +19,7 @@
 //! has one loaded can load the next beside it: a library is never
 //! unloaded while values it made may still be alive.
 
+pub mod interface;
 mod methods;
 
 use crate::manifest::RustDependency;
@@ -784,6 +785,36 @@ pub fn adapter_source(call: &clorus::RustCall) -> String {
     )
 }
 
+/// The adapter for `call`, whose contract states its types (`item`): each
+/// argument passed as its stated type, and the value it returns taken as
+/// the stated one, so `rustc` checks the contract against the crate and a
+/// generic function is called as the types say. Its types are named as in
+/// the crate (`Counter` is `counters::Counter`): its items are in scope.
+fn typed_adapter_source(call: &clorus::RustCall, item: &interface::Item) -> String {
+    let root = call.path.split("::").next().unwrap_or_default();
+    let (open, types): (Vec<usize>, Vec<String>) = match &item.params {
+        Some(params) => ((1..=call.arity).collect(), params.clone()),
+        None => (Vec::new(), Vec::new()),
+    };
+    let invoke = format!("{}({})", call.target(), arguments(&call.path, call.arity, &open, &types).join(", "));
+    let expression = match &item.returns {
+        Some(returns) => format!("{{ let value: {returns} = {invoke}; value }}"),
+        None => invoke,
+    };
+    format!(
+        "/// `{path}`, called with {arity} argument{s}, as `{at}` types it.\n\
+         #[no_mangle]\n\
+         pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
+         clorus_interop::call(|| {{\n        #[allow(unused_imports)]\n        use {root}::*;\n        clorus_interop::returned!({expression})\n    }})\n}}\n",
+        path = call.path,
+        arity = call.arity,
+        s = if call.arity == 1 { "" } else { "s" },
+        at = item.at,
+        symbol = call.symbol,
+        params = parameters(call),
+    )
+}
+
 /// A probe: the call as `probes_for` names it, as a function `rustc`
 /// checks and no one calls.
 /// Wrapped as the adapter is, so `rustc` infers what it does there.
@@ -828,9 +859,48 @@ pub struct BridgeHost {
     methods: methods::Methods,
     built: Option<Bridge>,
     loaded: Vec<LoadedBridge>,
+    /// The dependencies' contracts (`.clri`): what a program may call.
+    contracts: interface::Contracts,
 }
 
 impl BridgeHost {
+    /// The host, calling only what `contracts` let a program call.
+    pub fn with_contracts(mut self, contracts: interface::Contracts) -> Self {
+        self.contracts = contracts;
+        self
+    }
+
+    /// `call` as the bridge builds it: a function its crate's contract
+    /// lists by another name calls it by its Rust name. None for one the
+    /// contract does not list, or lists taking other arguments (an earlier
+    /// run's, before the contract changed).
+    fn effective(&self, call: &clorus::RustCall) -> Option<clorus::RustCall> {
+        if call.is_method() || call.source.is_some() {
+            return Some(call.clone());
+        }
+        match self.contracts.function(&call.path) {
+            interface::Lookup::Free => Some(call.clone()),
+            interface::Lookup::Listed(item) if item.params.as_ref().is_some_and(|p| p.len() != call.arity) => None,
+            interface::Lookup::Listed(item) => {
+                let root = call.path.split("::").next().unwrap_or_default();
+                let mut call = call.clone();
+                call.path = format!("{root}::{}", item.rust);
+                Some(call)
+            }
+            interface::Lookup::Unlisted(_) => None,
+        }
+    }
+
+    /// The contract's item for a function call, when it states types: what
+    /// its adapter passes and returns.
+    fn typed(&self, symbol: &str) -> Option<&interface::Item> {
+        let call = self.calls.get(symbol)?;
+        match self.contracts.function(&call.path) {
+            interface::Lookup::Listed(item) if item.params.is_some() || item.returns.is_some() => Some(item),
+            _ => None,
+        }
+    }
+
     /// A host for a project whose Rust dependencies are `dependencies`
     /// (paths absolute), building in `target`.
     pub fn new(dependencies: BTreeMap<String, RustDependency>, target: PathBuf, verbose: bool) -> Self {
@@ -851,7 +921,60 @@ impl BridgeHost {
             methods,
             built: None,
             loaded: Vec::new(),
+            contracts: Default::default(),
         }
+    }
+
+    /// The contract (`.clri` text) of the crate a dependency `name` names,
+    /// from the calls the program made when it last ran: each function it
+    /// calls, typed as `rustc` says it is (a generic one untyped, its types
+    /// for the program to state), and each method by the type it is called
+    /// on.
+    pub fn interface_source(&self, name: &str) -> Result<String, String> {
+        let root = name.replace('-', "_");
+        let mut paths: Vec<&str> = self
+            .calls
+            .values()
+            .filter(|c| !c.is_method() && c.source.is_none() && c.path.split("::").next() == Some(root.as_str()))
+            .map(|c| c.path.as_str())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        let methods = self.methods.called_on(&self.calls, &root);
+        if paths.is_empty() && methods.is_empty() {
+            return Err(format!(
+                "no calls into {name} are recorded: run the program once, with no interface for {name}, so Clorus knows what it calls"
+            ));
+        }
+        // What `rustc` says each function is: a `()` it is not. In a module
+        // of its own, where nothing else is imported, so `rustc` names types
+        // as briefly as it can (`String`).
+        let spec = BridgeSpec { dependencies: self.dependencies.clone(), adapters: BTreeMap::new(), registrations: Vec::new() };
+        let probes: BTreeMap<String, String> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let name = format!("clorus_signature_{i}");
+                (name.clone(), format!("#[allow(dead_code)]\nmod {name} {{\n    fn signature() {{ let _: () = ::{path}; }}\n}}\n"))
+            })
+            .collect();
+        crate::status::status("Checking", format!("{} function{} of {name}", paths.len(), if paths.len() == 1 { "" } else { "s" }));
+        let said = check(&spec, &probes, &self.target)?;
+        let mut functions = Vec::new();
+        let mut types: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (i, path) in paths.iter().enumerate() {
+            let signature = said.get(&format!("clorus_signature_{i}")).and_then(|r| interface::signature(&r.said));
+            let rest = &path[root.len() + 2..];
+            match rest.rsplit_once("::") {
+                Some((ty, function)) => types.entry(ty.to_string()).or_default().push(interface::function_item(function, signature.as_ref())),
+                None => functions.push(interface::function_item(rest, signature.as_ref())),
+            }
+        }
+        for (ty, called) in &methods {
+            let items = types.entry(ty.clone()).or_default();
+            items.extend(called.iter().map(|method| format!("(method {method})")));
+        }
+        Ok(interface::source(name, &functions, &types))
     }
 
     /// The bridge last built, for an executable to link.
@@ -859,8 +982,10 @@ impl BridgeHost {
         self.built.as_ref()
     }
 
-    fn functions(&self) -> impl Iterator<Item = &clorus::RustCall> {
-        self.calls.values().filter(|call| !call.is_method())
+    /// The function calls the bridge builds, as it builds them (see
+    /// `effective`).
+    fn functions(&self) -> impl Iterator<Item = clorus::RustCall> + '_ {
+        self.calls.values().filter(|call| !call.is_method()).filter_map(|call| self.effective(call))
     }
 
     /// Build `new` calls, with every one known, into a bridge, and load it.
@@ -882,8 +1007,31 @@ impl BridgeHost {
                 })
             })
             .collect();
-        if !strangers.is_empty() {
-            return Err(strangers);
+        // What a contract does not list, or lists taking other arguments.
+        let refused: Vec<clorus::RustCallError> = new
+            .iter()
+            .filter(|call| !call.is_method() && call.source.is_none())
+            .filter_map(|call| {
+                let message = match self.contracts.function(&call.path) {
+                    interface::Lookup::Unlisted(message) => message,
+                    interface::Lookup::Listed(item) => match &item.params {
+                        Some(params) if params.len() != call.arity => format!(
+                            "{} takes {} argument{}, as {} says, not {}",
+                            call.path,
+                            params.len(),
+                            if params.len() == 1 { "" } else { "s" },
+                            item.at,
+                            call.arity
+                        ),
+                        _ => return None,
+                    },
+                    interface::Lookup::Free => return None,
+                };
+                Some(clorus::RustCallError { symbol: Some(call.symbol.clone()), message })
+            })
+            .collect();
+        if !strangers.is_empty() || !refused.is_empty() {
+            return Err(strangers.into_iter().chain(refused).collect());
         }
         for call in new {
             self.called.insert(call.symbol.clone());
@@ -944,16 +1092,25 @@ impl BridgeHost {
                     self.resolved.remove(symbol);
                     continue;
                 }
-                if mine && call.source.is_none() && !rejected.passed().is_empty() && !self.resolved.contains_key(symbol) {
+                let typed = self.typed(symbol).cloned();
+                if mine && call.source.is_none() && typed.is_none() && !rejected.passed().is_empty() && !self.resolved.contains_key(symbol) {
+                    let Some(call) = self.effective(&call) else { continue };
                     to_probe.push((call, rejected.clone()));
                     continue;
                 }
                 self.calls.remove(symbol);
                 self.resolved.remove(symbol);
                 if mine {
-                    let message = match call.inline_name() {
-                        Some(name) => format!("the Rust of {name} does not compile: {}", rejected.said_with_code),
-                        None => cannot_call(&call, &rejected.said),
+                    let message = match (call.inline_name(), &typed) {
+                        (Some(name), _) => format!("the Rust of {name} does not compile: {}", rejected.said_with_code),
+                        (None, Some(item)) => format!(
+                            "{} does not match ({}) in {}: {}",
+                            call.path,
+                            item.signature(),
+                            item.at,
+                            rejected.said
+                        ),
+                        (None, None) => cannot_call(&call, &rejected.said),
                     };
                     ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message });
                 }
@@ -971,9 +1128,19 @@ impl BridgeHost {
     fn spec(&self) -> BridgeSpec {
         let mut adapters: BTreeMap<String, String> = self
             .functions()
-            .map(|c| (c.symbol.clone(), self.resolved.get(&c.symbol).map(|r| r.source.clone()).unwrap_or_else(|| adapter_source(c))))
+            .map(|c| {
+                let source = match (self.resolved.get(&c.symbol), self.typed(&c.symbol)) {
+                    (Some(resolved), _) => resolved.source.clone(),
+                    (None, Some(item)) => typed_adapter_source(&c, item),
+                    (None, None) => adapter_source(&c),
+                };
+                (c.symbol.clone(), source)
+            })
             .collect();
-        let (entries, registrations) = self.methods.entries(&self.calls);
+        let (entries, registrations) = self.methods.entries(&self.calls, &self.contracts);
+        if let Some(guard) = self.contracts.guard_source() {
+            adapters.insert("clorus_contract_refuses".to_string(), guard);
+        }
         adapters.extend(entries);
         BridgeSpec { dependencies: self.dependencies.clone(), adapters, registrations }
     }
@@ -990,9 +1157,11 @@ impl BridgeHost {
     /// in each way it is called: what names the types it returns.
     fn function_calls(&self) -> Vec<(clorus::RustCall, Vec<usize>, Vec<Vec<String>>)> {
         self.functions()
-            .map(|call| match self.resolved.get(&call.symbol) {
-                Some(resolved) => (call.clone(), resolved.open.clone(), resolved.types.clone()),
-                None => (call.clone(), Vec::new(), vec![Vec::new()]),
+            .map(|call| match (self.resolved.get(&call.symbol), self.typed(&call.symbol).and_then(|item| item.params.clone())) {
+                (Some(resolved), _) => (call.clone(), resolved.open.clone(), resolved.types.clone()),
+                // As its contract types it.
+                (None, Some(params)) => (call.clone(), (1..=call.arity).collect(), vec![params]),
+                (None, None) => (call.clone(), Vec::new(), vec![Vec::new()]),
             })
             .collect()
     }

@@ -211,13 +211,45 @@ checked where the call is compiled. They choose what is called through
 the import; methods, which belong to a value's type, are not restricted by
 them.
 
-### Advanced: a crate's contract (`.clri`), planned
+### Advanced: a crate's contract (`.clri`)
 
 For a crate a project wants to pin down beyond `:only` and `:rename`, a
-`.clri` file will be its contract, as OCaml's `.mli` is a module's: the
-items a program may call, methods included, with types `rustc` checks
-against the crate (and that settle generic arguments without probing).
-It is optional; nothing needs one.
+`.clri` file is its contract, as OCaml's `.mli` is a module's. It is
+optional: nothing needs one.
+
+```clojure
+;; interfaces/counters.clri
+(interface counters
+  (fn add [f64 f64] f64)                 ; types optional
+  (fn greet [&str] String)
+  (fn checked-counter :as make-counter)  ; called (c/make-counter ...)
+  (type Counter
+    (fn new [i64] Counter)
+    (method bump)
+    (method peek)))
+```
+
+```toml
+[rust-dependencies]
+counters = { path = "rust-lib", interface = true }   # interfaces/counters.clri
+```
+
+- **What a program may call.** A function, or a type's associated
+  function, the contract does not list is an error where it is called
+  (`counters::factorial is not in interfaces/counters.clri`); a method it
+  does not list on its type is an error as it is called. A type of the
+  crate with no `type` form has no methods a program may call.
+- **Names.** `:as` gives a function the name the program calls it by; its
+  Rust name is then not callable, and the error says what it is called.
+- **Types, checked.** Stated types are named as in the crate (`Counter` is
+  `counters::Counter`), and `rustc` checks them: a crate whose function no
+  longer matches is an error at the call, naming the contract's line.
+  Stated types also settle a generic function's arguments, with no
+  probing. A method is listed by name alone.
+- **Writing one.** `clorus interface counters` writes the contract from
+  what the program called when it last ran, each function typed as
+  `rustc` says, and sets `interface = true`; trim and rename from there.
+  `interface = "path"` names a contract elsewhere.
 
 ### Errors as values: `rust/try`
 
@@ -393,8 +425,19 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M0** Cargo-native dependencies | `[rust-dependencies]` as Cargo specs; `clorus add`/`remove`; the bridge crate, its cache and loader; `clorus-interop` and the runtime's table; handles as host objects | Done |
 | **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
 | **M2** Handles and methods | `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. The older wrapper path removed: `(use rust.x)` is an error saying to import in `ns` | Done |
-| **M3** Results and contracts | Done: `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports; inline Rust (`rust/defn`), whose body is where Rust's macros are used. Next: the typed `.clri` contract | In progress |
+| **M3** Results and contracts | `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports; inline Rust (`rust/defn`), whose body is where Rust's macros are used; a crate's typed contract (`.clri`), and `clorus interface` writing one | Done |
 | After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
+
+## Candidate sugar
+
+Forms that may join `rust/defn` once real programs show they are wanted,
+each a macro over what exists, with no new reader syntax:
+
+- **Type aliases for hints:** `(rust/type Points "Vec<f64>")`, then
+  `^Points xs`.
+- **A body from a file:** `(rust/defn mean ^f64 [^"Vec<f64>" xs]
+  (rust/include "native/mean.rs"))`, with no quotes to escape and an
+  editor's Rust support for the code.
 
 ## Building against the API source
 

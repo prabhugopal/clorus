@@ -23,6 +23,53 @@ pub fn add(args: &[String]) -> Result<(), String> {
     add_in(&project, &target, args)
 }
 
+/// `clorus interface NAME`: write the Rust dependency `NAME`'s contract,
+/// `interfaces/NAME.clri`, from what the program called of it when it last
+/// ran, and name it in `Clorus.toml` (`interface = true`).
+pub fn interface(name: &str) -> Result<(), String> {
+    let project = std::env::current_dir().map_err(|e| format!("cannot read the current directory: {e}"))?;
+    let manifest = crate::manifest::Manifest::from_file(&project.join(MANIFEST))?;
+    if !manifest.rust_dependencies.contains_key(name) {
+        return Err(format!("{name} is not a Rust dependency of this project; add it with `clorus add {name}`"));
+    }
+    let relative = Path::new("interfaces").join(format!("{name}.clri"));
+    let file = project.join(&relative);
+    if file.exists() {
+        return Err(format!("{} exists: edit it, or remove it to write a new one", relative.display()));
+    }
+    let dependencies = manifest.rust_dependencies.iter().map(|(n, d)| (n.clone(), d.rebased(&project))).collect();
+    let target = clorus::toolchain::project_target_dir();
+    let target = if target.is_absolute() { target } else { project.join(target) };
+    let source = crate::bridge::BridgeHost::new(dependencies, target, false).interface_source(name)?;
+    fs::create_dir_all(project.join("interfaces")).map_err(|e| format!("cannot create interfaces/: {e}"))?;
+    fs::write(&file, source).map_err(|e| format!("cannot write {}: {e}", relative.display()))?;
+    // Named in the manifest: `interface = true` is interfaces/NAME.clri.
+    let manifest_path = project.join(MANIFEST);
+    let mut document = read_document(&manifest_path)?;
+    let table = dependency_table_mut(&mut document);
+    match table.get_mut(name) {
+        Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(spec))) => {
+            spec.insert("interface", true.into());
+            spec.fmt();
+        }
+        Some(toml_edit::Item::Table(spec)) => {
+            spec.insert("interface", toml_edit::value(true));
+        }
+        Some(item) => {
+            let version = item.as_str().unwrap_or_default().to_string();
+            let mut spec = toml_edit::InlineTable::new();
+            spec.insert("version", version.into());
+            spec.insert("interface", true.into());
+            spec.fmt();
+            *item = toml_edit::Item::Value(toml_edit::Value::InlineTable(spec));
+        }
+        None => return Err(format!("{MANIFEST} has no Rust dependency `{name}`")),
+    }
+    write_document(&manifest_path, &document)?;
+    crate::status::status("Wrote", format!("{}, the contract of {name}", relative.display()));
+    Ok(())
+}
+
 /// `clorus remove NAME...`.
 pub fn remove(names: &[String]) -> Result<(), String> {
     let project = std::env::current_dir().map_err(|e| format!("cannot read the current directory: {e}"))?;

@@ -226,7 +226,11 @@ impl Methods {
     /// The entries to build, by symbol, and the initializer's statements
     /// registering them: for each method the program calls, on each type
     /// that has it.
-    pub(super) fn entries(&self, calls: &BTreeMap<String, clorus::RustCall>) -> (BTreeMap<String, String>, Vec<String>) {
+    pub(super) fn entries(
+        &self,
+        calls: &BTreeMap<String, clorus::RustCall>,
+        contracts: &super::interface::Contracts,
+    ) -> (BTreeMap<String, String>, Vec<String>) {
         let mut entries = BTreeMap::new();
         let mut registrations = Vec::new();
         for call in calls.values().filter(|c| c.is_method()) {
@@ -234,9 +238,14 @@ impl Methods {
                 let Some(type_name) = self.handle_name(*candidate) else { continue };
                 let expr = &self.candidates[*candidate].expr;
                 let name = format!("{}_t{candidate}", call.symbol);
+                // A method a contract may not list is checked as it is
+                // called (Clojure's functions are no methods it lists).
+                let guarded = !contracts.is_empty() && !call.is_clojure_function();
                 let source = match settled {
                     Settled::Absent => continue,
-                    Settled::Entry { receiver, open, types } => entry_source(&name, call, type_name, expr, *receiver, open, types),
+                    Settled::Entry { receiver, open, types } => {
+                        entry_source(&name, call, type_name, expr, *receiver, open, types, guarded)
+                    }
                     Settled::Refused { message } => refused_source(&name, call, type_name, message),
                 };
                 entries.insert(name.clone(), source);
@@ -248,6 +257,28 @@ impl Methods {
             }
         }
         (entries, registrations)
+    }
+}
+
+impl Methods {
+    /// The methods the program calls on values of types a crate (`root`)
+    /// makes, by type (its name, last segment), as the program names them:
+    /// what `clorus interface` lists in the crate's contract.
+    pub(super) fn called_on(&self, calls: &BTreeMap<String, clorus::RustCall>, root: &str) -> BTreeMap<String, BTreeSet<String>> {
+        let made_by = format!("{root}::");
+        let mut by_type: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for call in calls.values().filter(|c| c.is_method() && !c.is_clojure_function()) {
+            for (candidate, settled) in self.settled.get(&call.symbol).into_iter().flatten() {
+                let Some(type_name) = self.handle_name(*candidate) else { continue };
+                if matches!(settled, Settled::Absent) || !self.candidates[*candidate].expr.contains(&made_by) {
+                    continue;
+                }
+                let plain = type_name.split('<').next().unwrap_or(type_name);
+                let short = plain.rsplit("::").next().unwrap_or(plain).to_string();
+                by_type.entry(short).or_default().insert(call.method.clone().unwrap_or_else(|| call.path.clone()));
+            }
+        }
+        by_type
     }
 }
 
@@ -267,7 +298,18 @@ fn entry_source(
     receiver: Receiver,
     open: &[usize],
     types: &[Vec<String>],
+    guarded: bool,
 ) -> String {
+    // A contract the method's type's crate has may not list it.
+    let guard = if guarded {
+        format!(
+            "if let Some(why) = crate::clorus_contract_refuses(clorus_interop::type_name_of(|| clorus_interop::returned_type!({expr})), {method:?}) {{\n            \
+             return Err(clorus_interop::Error::new(clorus_interop::ErrorKind::IllegalArgument, why));\n        }}\n        ",
+            method = call.path,
+        )
+    } else {
+        String::new()
+    };
     // What a conversion's error names: the type's method, as Rust names
     // it, or the Clojure function (`+ on a geo::Point`).
     let label = match call.method.as_deref().and_then(|m| m.strip_prefix("clojure.core/")) {
@@ -296,7 +338,7 @@ fn entry_source(
         "/// `{written}` with {arity} argument{s} on `{type_name}`, passing it as {how}.\n\
          unsafe extern \"C\" fn {name}(receiver: clorus_interop::RawValue, args: *const clorus_interop::RawValue) -> clorus_interop::RawValue {{\n\
          {args}    clorus_interop::call(|| {{\n        \
-         let receiver = clorus_interop::receiver(receiver, || clorus_interop::returned_type!({expr}))?;\n        \
+         {guard}let receiver = clorus_interop::receiver(receiver, || clorus_interop::returned_type!({expr}))?;\n        \
          {body}\n    }})\n}}\n",
         written = self::label(call),
         arity = call.arity,
@@ -419,7 +461,7 @@ impl BridgeHost {
                 for receiver in receivers(call) {
                     let name = format!("{}_t{k}_{}", call.symbol, receiver.tag());
                     let expr = &self.methods.candidates[*k].expr;
-                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &[], &[]));
+                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &[], &[], false));
                 }
             }
             let rejected = check(&spec, &probes, &self.target)?;
@@ -493,7 +535,7 @@ impl BridgeHost {
                 for (i, (_, types)) in combinations(&open, &rejected.copies(), &named_types(&rejected.said)).into_iter().enumerate() {
                     let name = format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag());
                     let types: Vec<Vec<String>> = vec![types];
-                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &open, &types));
+                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &open, &types, false));
                 }
             }
         }
@@ -572,9 +614,16 @@ mod tests {
     #[test]
     fn an_entry_passes_the_value_as_its_receiver_says() {
         let call = clorus::RustCall::method("scale-by", 1);
-        let source = entry_source("e", &call, "Point", "geo::origin()", Receiver::Exclusive, &[], &[]);
+        let source = entry_source("e", &call, "Point", "geo::origin()", Receiver::Exclusive, &[], &[], false);
         assert!(source.contains("(&mut *receiver.write()?).scale_by("), "{source}");
         assert!(source.contains("let a1 = *args.add(0);"), "{source}");
         assert!(source.contains("clorus_interop::Arg::new(a1, 1, \"Point.scale_by\")"), "{source}");
+        assert!(!source.contains("clorus_contract_refuses"), "{source}");
+        // With contracts, the method is checked against them as it is called.
+        let guarded = entry_source("e", &call, "Point", "geo::origin()", Receiver::Exclusive, &[], &[], true);
+        assert!(
+            guarded.contains("crate::clorus_contract_refuses(clorus_interop::type_name_of(|| clorus_interop::returned_type!(geo::origin())), \"scale_by\")"),
+            "{guarded}"
+        );
     }
 }

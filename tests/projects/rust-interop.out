@@ -81,3 +81,61 @@ error: the Rust of histogram does not compile: mismatched types, in `words.iter(
   = note: method defined here
   = help: you can convert a `u8` to a `usize`
 exit 1
+exit 0
+    Checking 8 functions of counters
+       Wrote interfaces/counters.clri, the contract of counters
+exit 0
+;; What this program may call of counters, written by `clorus interface counters`
+;; from what it called when it last ran. Leave out what it should not
+;; call, rename with :as, and state the types of a generic function.
+(interface counters
+  (fn add [f64 f64] f64)
+  (fn checked-counter [i64] "Result<Counter, String>")
+  (fn counter-from [i64] "Option<Counter>")
+  (fn factorial [u64] u64)
+  (fn greet [&str] String)
+  (fn negate [bool] bool)
+  (fn shout [&str] String)
+  (type Counter
+    (fn new [i64] Counter)
+    (method bump)
+    (method peek)
+    (method reset)))
+counters = { path = "rust-lib", interface = true }
+clorus ######
+exit 0
+   Compiling rust-interop v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (13 adapters)
+error: counters::factorial is not in interfaces/counters.clri
+  --> src/main.clrs:16:26
+   |
+16 |   (println (c/add 10 20) (c/factorial 5) (c/negate true))
+   |                          ^^^^^^^^^^^^^^^
+exit 1
+   Compiling rust-interop v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (14 adapters)
+   Compiling Rust bridge (13 adapters)
+   Compiling Rust bridge (14 adapters)
+error: counters::add does not match (add [f64 f64] i64) in interfaces/counters.clri:5: mismatched types
+  --> src/main.clrs:16:12
+   |
+16 |   (println (c/add 10 20) (c/factorial 5) (c/negate true))
+   |            ^^^^^^^^^^^^^
+exit 1
+   Compiling rust-interop v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (13 adapters)
+   Compiling Rust bridge (14 adapters)
+30.0 120 false
+Hello, Clorus! SEAMLESS RUST INTEROP
+error: Counter.peek is not in interfaces/counters.clri
+  --> src/main.clrs:24:14
+   |
+24 |     (println (.peek counter) (str counter))
+   |              ^^^^^^^^^^^^^^^
+exit 1

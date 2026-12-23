@@ -1171,6 +1171,13 @@ pub fn type_of<T>(_f: impl FnOnce() -> T) -> T {
     unreachable!("names a type; never called")
 }
 
+/// The full name of the type of the value `f` returns (`counters::Counter`),
+/// for code that is never run: what a project's contracts are checked
+/// against (see the bridge's `clorus_contract_refuses`).
+pub fn type_name_of<T>(_f: impl FnOnce() -> T) -> &'static str {
+    std::any::type_name::<T>()
+}
+
 /// Write `text` to `write`: what a class's `display` and `debug` do.
 ///
 /// # Safety

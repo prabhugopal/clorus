@@ -138,6 +138,12 @@ enum Command {
         #[arg(required = true)]
         names: Vec<String>,
     },
+    /// Write a Rust crate's contract (interfaces/NAME.clri) from what the
+    /// program calls of it
+    Interface {
+        /// The Rust dependency
+        name: String,
+    },
     /// Print version information
     Version,
 }
@@ -197,6 +203,7 @@ fn main() -> ExitCode {
         Command::Install { path, local } => pack::install(&path, local),
         Command::Add { args } => clorus_cli::add::add(&args),
         Command::Remove { names } => clorus_cli::add::remove(&names),
+        Command::Interface { name } => clorus_cli::add::interface(&name),
         Command::Version => {
             println!("clorus {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

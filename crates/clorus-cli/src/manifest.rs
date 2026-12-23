@@ -262,9 +262,9 @@ pub enum GitRef {
 /// A Rust dependency: a Cargo dependency spec, as `Cargo.toml` writes one
 /// (`"1.0"`, or a table with `version`, `path`, `git`, `branch`, `tag`,
 /// `rev`, `features`, `default-features`, `package`...), passed to Cargo as
-/// it is. Clorus adds one key of its own, `interface`: the `.clri` file
-/// describing the crate's API (a path), `true` for one generated from its
-/// source, or `false` for none; Cargo never sees it.
+/// it is. Clorus adds one key of its own, `interface`: the crate's `.clri`
+/// contract, what a program may call of it (a path), `true` for
+/// `interfaces/<name>.clri`, or `false` for none; Cargo never sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RustDependency {
     spec: toml::Value,

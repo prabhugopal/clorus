@@ -48,11 +48,11 @@ impl<'ctx> Session<'ctx> {
         let dependencies = manifest
             .map(|m| m.rust_dependencies.iter().map(|(name, dep)| (name.clone(), dep.rebased(&project_root))).collect())
             .unwrap_or_default();
-        let bridge = std::rc::Rc::new(std::cell::RefCell::new(crate::bridge::BridgeHost::new(
-            dependencies,
-            project_root.join(clorus::toolchain::project_target_dir()),
-            verbose,
-        )));
+        let contracts = crate::bridge::interface::Contracts::load(&crate::bridge::interface::files(&dependencies, &project_root))?;
+        let bridge = std::rc::Rc::new(std::cell::RefCell::new(
+            crate::bridge::BridgeHost::new(dependencies, project_root.join(clorus::toolchain::project_target_dir()), verbose)
+                .with_contracts(contracts),
+        ));
         let mut source_dirs = match manifest {
             Some(manifest) => {
                 crate::deps::warn_if_no_stdlib(manifest, Path::new("Clorus.toml"));

@@ -17,6 +17,7 @@ works in the directory of a project's `Clorus.toml`.
 | `clorus install PATH` | Install a `.clip` package |
 | `clorus add CRATE [OPTIONS]` | Add a Rust crate to `[rust-dependencies]`, as `cargo add` does |
 | `clorus remove CRATE...` | Remove Rust crates from `[rust-dependencies]` |
+| `clorus interface CRATE` | Write a Rust crate's contract, `interfaces/CRATE.clri`, from what the program calls of it |
 | `clorus version` | Print the version |
 
 What a command is doing (`Compiling`, `Finished`, `Running`, ...) goes to
@@ -193,6 +194,14 @@ clorus add web --git https://github.com/me/web --branch main
 clorus add uuid@1.10 --no-default-features
 clorus remove serde_json
 ```
+
+## `clorus interface`
+
+`clorus interface CRATE` writes `interfaces/CRATE.clri`, the crate's
+contract (see `docs/RUST_INTEROP.md`), from what the program called of it
+when it last ran: each function, typed as `rustc` says, and the methods
+called on each of its types. It sets `interface = true` on the dependency,
+and leaves an existing contract alone.
 
 ## Environment
 
