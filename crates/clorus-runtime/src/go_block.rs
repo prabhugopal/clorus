@@ -121,11 +121,11 @@ pub extern "C" fn clorus_go_start(continuation: *mut Value, captures: *mut Value
 /// result channel. Closing makes every later take terminate as well.
 pub(crate) fn complete_go(result: *mut Value, value: *mut Value) {
     unsafe {
-        if result.is_null() || (*result).tag() != crate::value::ValueTag::Channel {
+        if result.is_null() || crate::value::tag_of(result) != crate::value::ValueTag::Channel {
             return;
         }
         let channel = &*((*result).as_ptr() as *mut crate::channel::ClorusChannel);
-        if !value.is_null() && (*value).tag() != crate::value::ValueTag::Nil {
+        if !value.is_null() && crate::value::tag_of(value) != crate::value::ValueTag::Nil {
             channel.put(value);
         }
         channel.close();
@@ -166,11 +166,11 @@ pub extern "C" fn clorus_go(func_ptr: *mut Value, captures: *mut Value) -> *mut 
     // Retain captures and result channel
     if !captures.is_null() {
         unsafe {
-            (*captures).header().retain();
+            crate::value::header_of(captures).retain();
         }
     }
     unsafe {
-        (*result_chan).header().retain();
+        crate::value::header_of(result_chan).retain();
     }
 
     // Execute in pool
@@ -231,10 +231,10 @@ mod tests {
             let result = clorus_go_start(complete as *mut Value, capture);
             clorus_release(capture);
             let value = result_channel(result).take_timeout(5_000);
-            assert_eq!((*value).as_long(), 73);
+            assert_eq!(crate::value::long_of(value), 73);
             clorus_release(value);
             let after = result_channel(result).take_timeout(5_000);
-            assert_eq!((*after).tag(), ValueTag::Nil);
+            assert_eq!(crate::value::tag_of(after), ValueTag::Nil);
             assert!(result_channel(result).is_closed());
             clorus_release(after);
             clorus_release(result);
@@ -253,7 +253,7 @@ mod tests {
         unsafe {
             let result = clorus_go_start(complete as *mut Value, std::ptr::null_mut());
             let value = result_channel(result).take_timeout(5_000);
-            assert_eq!((*value).tag(), ValueTag::Nil);
+            assert_eq!(crate::value::tag_of(value), ValueTag::Nil);
             assert!(result_channel(result).is_closed());
             clorus_release(value);
             clorus_release(result);
@@ -272,10 +272,10 @@ mod tests {
         unsafe {
             let result = clorus_go_start(fail as *mut Value, std::ptr::null_mut());
             let error = result_channel(result).take_timeout(5_000);
-            assert_eq!((*error).tag(), ValueTag::Exception);
+            assert_eq!(crate::value::tag_of(error), ValueTag::Exception);
             clorus_release(error);
             let after = result_channel(result).take_timeout(5_000);
-            assert_eq!((*after).tag(), ValueTag::Nil);
+            assert_eq!(crate::value::tag_of(after), ValueTag::Nil);
             assert!(result_channel(result).is_closed());
             clorus_release(after);
             clorus_release(result);
@@ -297,10 +297,10 @@ mod tests {
             let task = crate::parking::ParkedTask::new(complete, std::ptr::null_mut(), result);
             task.resume(Value::long(91));
             let value = result_channel(result).take_timeout(5_000);
-            assert_eq!((*value).as_long(), 91);
+            assert_eq!(crate::value::long_of(value), 91);
             clorus_release(value);
             let after = result_channel(result).take_timeout(5_000);
-            assert_eq!((*after).tag(), ValueTag::Nil);
+            assert_eq!(crate::value::tag_of(after), ValueTag::Nil);
             assert!(result_channel(result).is_closed());
             clorus_release(after);
             clorus_release(result);
@@ -340,7 +340,7 @@ mod tests {
         // Should return a channel immediately
         unsafe {
             assert_eq!(
-                (*result_chan).header().tag(),
+                crate::value::header_of(result_chan).tag(),
                 crate::value::ValueTag::Channel
             );
         }

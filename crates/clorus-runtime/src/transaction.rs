@@ -311,12 +311,12 @@ mod tests {
     }
 
     extern "C" fn inc(x: *mut Value, _env: *mut i8) -> *mut Value {
-        unsafe { Value::long((*x).as_long() + 1) }
+        unsafe { Value::long(crate::value::long_of(x) + 1) }
     }
 
     unsafe fn long_of(ref_val: *mut Value) -> i64 {
         let v = clorus_ref_deref(ref_val);
-        let n = (*v).as_long();
+        let n = crate::value::long_of(v);
         clorus_release(v);
         n
     }
@@ -357,7 +357,7 @@ mod tests {
             let f = crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0);
             CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
             let here = clorus_commute(ref_val, f, Value::nil());
-            assert_eq!((*here).as_long(), 2);
+            assert_eq!(crate::value::long_of(here), 2);
             clorus_release(here);
             // Another transaction commits 5 meanwhile.
             let r = crate::ref_type::ref_of(ref_val).unwrap();

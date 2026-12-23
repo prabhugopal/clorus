@@ -284,7 +284,7 @@ pub fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
         .filter(|m| !is_nil(*m))
         .map(|m| {
             let text = unsafe {
-                if (*m).tag() == ValueTag::String {
+                if crate::value::tag_of(m) == ValueTag::String {
                     (*m).as_string().to_string()
                 } else {
                     crate::string::value_to_print_string(m)
@@ -295,7 +295,7 @@ pub fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
         })
         .unwrap_or_else(|| format!("threw {}", described(cause)));
     if !cause.is_null() {
-        unsafe { (*cause).header().retain() };
+        unsafe { crate::value::header_of(cause).retain() };
     }
     clorus_release(exception);
     thrown(exception_of(kind.class(), Value::string(&message), Value::nil(), cause))
@@ -306,13 +306,13 @@ pub fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_error(kind: *mut Value, message: *mut Value) -> *mut Value {
     unsafe {
-        let named = (!kind.is_null() && (*kind).tag() == ValueTag::Keyword)
+        let named = (!kind.is_null() && crate::value::tag_of(kind) == ValueTag::Keyword)
             .then(|| crate::string::value_to_print_string(kind))
             .and_then(|name| Kind::named(name.trim_start_matches(':')));
         let Some(kind) = named else {
             return raise(Kind::IllegalArgument, "__clorus_error: unknown error kind");
         };
-        let text = if !message.is_null() && (*message).tag() == ValueTag::String {
+        let text = if !message.is_null() && crate::value::tag_of(message) == ValueTag::String {
             (*message).as_string().to_string()
         } else {
             crate::string::value_to_print_string(message)
@@ -328,7 +328,7 @@ pub extern "C" fn clorus_error(kind: *mut Value, message: *mut Value) -> *mut Va
 #[no_mangle]
 pub extern "C" fn clorus_rust_error(message: *mut Value) -> *mut Value {
     unsafe {
-        let text = if !message.is_null() && (*message).tag() == ValueTag::String {
+        let text = if !message.is_null() && crate::value::tag_of(message) == ValueTag::String {
             (*message).as_string().to_string()
         } else {
             "a Rust function returned an error".to_string()
@@ -360,7 +360,7 @@ pub fn index(index: i64, count: i64) -> *mut Value {
 }
 
 fn is_nil(val: *mut Value) -> bool {
-    val.is_null() || unsafe { (*val).tag() } == ValueTag::Nil
+    val.is_null() || unsafe { crate::value::tag_of(val) } == ValueTag::Nil
 }
 
 /// What Clojure's class or interface `class` is, in Clorus's words: "a
@@ -428,7 +428,7 @@ pub fn described(val: *mut Value) -> String {
     }
     let noun = value_noun(val);
     let shown = matches!(
-        unsafe { (*val).tag() },
+        unsafe { crate::value::tag_of(val) },
         ValueTag::Long
             | ValueTag::Double
             | ValueTag::Bool
@@ -471,7 +471,7 @@ pub fn value_noun(val: *mut Value) -> String {
         if let Some(info) = crate::protocols::type_info(val) {
             return info.name.rsplit(['.', '/']).next().unwrap_or(&info.name).to_string();
         }
-        match (*val).tag() {
+        match crate::value::tag_of(val) {
             ValueTag::Char => "character".to_string(),
             ValueTag::Function | ValueTag::MultiArityFunction => "function".to_string(),
             ValueTag::List
@@ -530,7 +530,7 @@ pub extern "C" fn clorus_catches(payload: *mut Value, class: u32) -> i32 {
 /// Whether `value` is a raised exception, which a runtime function
 /// returns in place of its result.
 pub(crate) fn is_exception(value: *mut Value) -> bool {
-    !value.is_null() && unsafe { (*value).header().tag() } == crate::value::ValueTag::Exception
+    !value.is_null() && unsafe { crate::value::header_of(value).tag() } == crate::value::ValueTag::Exception
 }
 
 /// Is `payload` (borrowed) an exception as `catch` binds one?
@@ -571,7 +571,7 @@ pub extern "C" fn clorus_ex_info(message: *mut Value, data: *mut Value, cause: *
 /// string) with `message` and `cause` (either nil). Borrows its arguments.
 #[no_mangle]
 pub extern "C" fn clorus_new_exception(class: *mut Value, message: *mut Value, cause: *mut Value) -> *mut Value {
-    let named = unsafe { (!is_nil(class) && (*class).tag() == ValueTag::String).then(|| (*class).as_string()) };
+    let named = unsafe { (!is_nil(class) && crate::value::tag_of(class) == ValueTag::String).then(|| (*class).as_string()) };
     match named.and_then(classes::find).filter(|c| c.is_throwable()) {
         Some(class) => construct(class, message, Value::nil(), cause),
         None => raise(Kind::IllegalArgument, &format!("no exception class named {}", described(class))),

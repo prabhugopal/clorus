@@ -87,7 +87,7 @@ pub unsafe extern "C" fn clorus_trace(
     column: i32,
 ) {
     let payload = clorus_exception_payload(exception);
-    if payload.is_null() || (*payload).tag() != ValueTag::HashMap || function.is_null() || file.is_null() {
+    if payload.is_null() || crate::value::tag_of(payload) != ValueTag::HashMap || function.is_null() || file.is_null() {
         return;
     }
     let frame = RawFrame {
@@ -96,7 +96,7 @@ pub unsafe extern "C" fn clorus_trace(
         line: line.max(0) as u32,
         column: column.max(0) as u32,
     };
-    (*payload).header().set_flag(HEADER_HAS_TRACE);
+    crate::value::header_of(payload).set_flag(HEADER_HAS_TRACE);
     let mut traces = traces();
     let frames = traces.entry(payload as usize).or_default();
     if (thrown != 0 && !frames.is_empty()) || frames.last() == Some(&frame) {
@@ -108,14 +108,14 @@ pub unsafe extern "C" fn clorus_trace(
 /// Drop the frames of `val`, which is being freed.
 #[inline]
 pub(crate) fn forget(val: *mut Value) {
-    if unsafe { (*val).header().has_flag(HEADER_HAS_TRACE) } {
+    if unsafe { crate::value::header_of(val).has_flag(HEADER_HAS_TRACE) } {
         traces().remove(&(val as usize));
     }
 }
 
 /// The frames of the exception whose payload is `payload`, innermost first.
 pub fn frames(payload: *mut Value) -> Vec<Frame> {
-    if payload.is_null() || !unsafe { (*payload).header().has_flag(HEADER_HAS_TRACE) } {
+    if payload.is_null() || !unsafe { crate::value::header_of(payload).has_flag(HEADER_HAS_TRACE) } {
         return Vec::new();
     }
     let raw = traces().get(&(payload as usize)).cloned().unwrap_or_default();
@@ -246,7 +246,7 @@ fn trace_line(frames: &[Frame], at: Option<usize>, full: bool) -> Option<String>
 /// The string at `key` of the map `map`, when it is one.
 fn field(map: *mut Value, key: &str) -> Option<String> {
     let value = field_value(map, key)?;
-    let text = unsafe { ((*value).tag() == ValueTag::String).then(|| (*value).as_string().to_string()) };
+    let text = unsafe { (crate::value::tag_of(value) == ValueTag::String).then(|| (*value).as_string().to_string()) };
     clorus_release(value);
     text
 }
@@ -261,13 +261,13 @@ fn field_printed(map: *mut Value, key: &str) -> Option<String> {
 
 /// The value at `key` of the map `map`, owned; None for nil or no map.
 fn field_value(map: *mut Value, key: &str) -> Option<*mut Value> {
-    if map.is_null() || unsafe { (*map).tag() } != ValueTag::HashMap {
+    if map.is_null() || unsafe { crate::value::tag_of(map) } != ValueTag::HashMap {
         return None;
     }
     let key = Value::keyword(key);
     let value = crate::map::clorus_map_get(map, key);
     clorus_release(key);
-    if value.is_null() || unsafe { (*value).tag() } == ValueTag::Nil {
+    if value.is_null() || unsafe { crate::value::tag_of(value) } == ValueTag::Nil {
         clorus_release(value);
         return None;
     }

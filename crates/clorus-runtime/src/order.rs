@@ -71,7 +71,7 @@ fn sign(ordering: Option<Ordering>) -> i64 {
 }
 
 fn tag_of(val: *mut Value) -> ValueTag {
-    if val.is_null() { ValueTag::Nil } else { unsafe { (*val).tag() } }
+    if val.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(val) } }
 }
 
 /// Order `a` and `b` as Clojure's `compare`: negative, zero or positive,
@@ -91,10 +91,10 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<i64, *mut V
     match at {
         ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => match (at, bt) {
             // Longs and doubles, the common case, directly.
-            (ValueTag::Long, ValueTag::Long) => Ok(sign((*a).as_long().partial_cmp(&(*b).as_long()))),
+            (ValueTag::Long, ValueTag::Long) => Ok(sign(crate::value::long_of(a).partial_cmp(&crate::value::long_of(b)))),
             (ValueTag::Long | ValueTag::Double, ValueTag::Long | ValueTag::Double) => {
-                let x = if at == ValueTag::Long { (*a).as_long() as f64 } else { (*a).as_double() };
-                let y = if bt == ValueTag::Long { (*b).as_long() as f64 } else { (*b).as_double() };
+                let x = if at == ValueTag::Long { crate::value::long_of(a) as f64 } else { (*a).as_double() };
+                let y = if bt == ValueTag::Long { crate::value::long_of(b) as f64 } else { (*b).as_double() };
                 Ok(sign(x.partial_cmp(&y)))
             }
             _ if crate::value::clorus_is_number(b) => Ok(sign(crate::arithmetic::compare(a, b)?)),
@@ -154,7 +154,7 @@ pub(crate) unsafe fn compare_with(f: *mut Value, a: *mut Value, b: *mut Value) -
     let call = |x: *mut Value, y: *mut Value| crate::function::call(f, &[x, y]);
     let result = call(a, b)?;
     let order = match tag_of(result) {
-        ValueTag::Long => Ok((*result).as_long()),
+        ValueTag::Long => Ok(crate::value::long_of(result)),
         ValueTag::Double => Ok((*result).as_double() as i64),
         ValueTag::Bool | ValueTag::Nil => {
             if crate::value::clorus_is_truthy(result) != 0 {
@@ -233,7 +233,7 @@ pub extern "C" fn clorus_sort(comp: *mut Value, coll: *mut Value) -> *mut Value 
         Ok(items) => items,
         Err(e) => return e,
     };
-    let natural = comp.is_null() || unsafe { (*comp).tag() } == crate::value::ValueTag::Nil;
+    let natural = comp.is_null() || unsafe { crate::value::tag_of(comp) } == crate::value::ValueTag::Nil;
     let mut failure: Option<*mut Value> = None;
     items.sort_by(|&a, &b| {
         if failure.is_some() {

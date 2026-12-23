@@ -37,7 +37,7 @@ pub(crate) fn define(chain: &[&'static str], bases: Vec<&'static str>) {
 /// implement it. Returns its class, the symbol naming it.
 #[no_mangle]
 pub extern "C" fn clorus_define_interface(name: *mut Value) -> *mut Value {
-    if name.is_null() || unsafe { (*name).tag() } != ValueTag::String {
+    if name.is_null() || unsafe { crate::value::tag_of(name) } != ValueTag::String {
         return crate::error::expected_but(name, "a string");
     }
     let name = unsafe { (*name).as_string() };
@@ -62,7 +62,7 @@ pub(crate) fn is_defined_interface(name: &str) -> bool {
 /// The direct parents and ancestors of the class the symbol `c` names,
 /// or None when it names none.
 unsafe fn class_named(c: *mut Value) -> Option<(Vec<&'static str>, Vec<&'static str>)> {
-    if c.is_null() || (*c).tag() != ValueTag::Symbol {
+    if c.is_null() || crate::value::tag_of(c) != ValueTag::Symbol {
         return None;
     }
     let name = (*c).as_string();
@@ -78,7 +78,7 @@ unsafe fn class_named(c: *mut Value) -> Option<(Vec<&'static str>, Vec<&'static 
 /// whether it is an array or interface class, and whether a value is an
 /// instance of it. None when `c` names no class, or for other methods.
 pub(crate) unsafe fn method(c: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
-    if c.is_null() || (*c).tag() != ValueTag::Symbol {
+    if c.is_null() || crate::value::tag_of(c) != ValueTag::Symbol {
         return None;
     }
     let class = (*c).as_string();

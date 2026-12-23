@@ -23,7 +23,7 @@ pub fn default_reader(tag: &str, value: *mut Value) -> Option<*mut Value> {
 /// "…"`): the tag and the string. None for any other value.
 pub fn literal(value: *mut Value) -> Option<(&'static str, String)> {
     unsafe {
-        match (*value).tag() {
+        match crate::value::tag_of(value) {
             ValueTag::Uuid => Some(("uuid", data_readers::format_uuid((*value).as_uuid()))),
             ValueTag::Inst => Some(("inst", data_readers::format_instant((*value).as_inst()))),
             _ => None,
@@ -35,7 +35,7 @@ pub fn literal(value: *mut Value) -> Option<(&'static str, String)> {
 /// another value: nil is a null, anything else a cast.
 fn text_of(value: *mut Value) -> Result<String, *mut Value> {
     unsafe {
-        match (*value).tag() {
+        match crate::value::tag_of(value) {
             ValueTag::String => Ok((*value).as_string().to_string()),
             ValueTag::Nil => Err(error::raise(Kind::Nil, "expected a string, got nil")),
             _ => Err(crate::protocols::cast_error(value, "java.lang.String")),
@@ -83,7 +83,7 @@ pub extern "C" fn clorus_random_uuid() -> *mut Value {
 /// Whether `x` is a UUID.
 #[no_mangle]
 pub extern "C" fn clorus_uuid_p(x: *mut Value) -> *mut Value {
-    Value::boolean(!x.is_null() && unsafe { (*x).tag() } == ValueTag::Uuid)
+    Value::boolean(!x.is_null() && unsafe { crate::value::tag_of(x) } == ValueTag::Uuid)
 }
 
 /// The milliseconds since the epoch of the instant `x` (Clojure's
@@ -91,7 +91,7 @@ pub extern "C" fn clorus_uuid_p(x: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_inst_millis(x: *mut Value) -> *mut Value {
     unsafe {
-        if !x.is_null() && (*x).tag() == ValueTag::Inst {
+        if !x.is_null() && crate::value::tag_of(x) == ValueTag::Inst {
             Value::long((*x).as_inst())
         } else {
             crate::protocols::cast_error(x, "java.util.Date")

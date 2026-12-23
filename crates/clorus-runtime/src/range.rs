@@ -44,7 +44,7 @@ pub(crate) unsafe fn release(val: *mut Value) {
 /// Borrows its arguments.
 #[no_mangle]
 pub extern "C" fn clorus_long_range(start: *mut Value, end: *mut Value, step: *mut Value) -> *mut Value {
-    let (start, end, step) = unsafe { ((*start).as_long(), (*end).as_long(), (*step).as_long()) };
+    let (start, end, step) = unsafe { (crate::value::long_of(start), crate::value::long_of(end), crate::value::long_of(step)) };
     // The count, in 128 bits so no difference overflows.
     let (span, by) = if step > 0 { (end as i128 - start as i128, step as i128) } else { (start as i128 - end as i128, -(step as i128)) };
     let count = if span <= 0 { 0 } else { (span + by - 1) / by };

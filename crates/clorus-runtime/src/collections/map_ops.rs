@@ -14,7 +14,7 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
     unsafe {
         // nil stays nil; anything but a map (a type's instance is not one)
         // is Clojure's error.
-        match (*map_val).header().tag() {
+        match crate::value::header_of(map_val).tag() {
             ValueTag::Nil => return Value::nil(),
             ValueTag::HashMap if !crate::map::is_object(map_val) => {}
             _ => return crate::error::cast(map_val, "clojure.lang.IPersistentMap"),
@@ -25,7 +25,7 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
         // As in Clojure, removing a declared field of a record leaves a
         // plain map; removing any other key keeps the record.
         let type_info = (*map_ptr).type_info().filter(|t| {
-            let field = (*key).header().tag() == ValueTag::Keyword
+            let field = crate::value::header_of(key).tag() == ValueTag::Keyword
                 && t.fields.iter().any(|f| f == (*key).as_keyword());
             !(t.kind == crate::map::TypeKind::Record && field)
         });
@@ -50,7 +50,7 @@ pub extern "C" fn clorus_map_get_in_or(
 ) -> *mut Value {
     if map_val.is_null() {
         if !not_found.is_null() {
-            unsafe { (*not_found).header().retain(); }
+            unsafe { crate::value::header_of(not_found).retain(); }
             return not_found;
         }
         return Value::nil();
@@ -66,14 +66,14 @@ pub extern "C" fn clorus_map_get_in_or(
         let count = match path_count(keys) {
             Some(c) => c,
             None => {
-                (*not_found).header().retain();
+                crate::value::header_of(not_found).retain();
                 return not_found;
             }
         };
 
         // Empty key path returns the original value.
         if count == 0 {
-            (*map_val).header().retain();
+            crate::value::header_of(map_val).retain();
             return map_val;
         }
 
@@ -84,7 +84,7 @@ pub extern "C" fn clorus_map_get_in_or(
             let key = clorus_nth(keys, i as i64);
             let contains = clorus_contains(current, key);
             let key_present = !contains.is_null()
-                && (*contains).header().tag() == ValueTag::Bool
+                && crate::value::header_of(contains).tag() == ValueTag::Bool
                 && (*contains).as_bool();
             crate::value::clorus_release(contains);
 
@@ -93,7 +93,7 @@ pub extern "C" fn clorus_map_get_in_or(
                 if owns_current {
                     crate::value::clorus_release(current);
                 }
-                (*not_found).header().retain();
+                crate::value::header_of(not_found).retain();
                 return not_found;
             }
 
@@ -116,7 +116,7 @@ unsafe fn path_count(keys: *mut Value) -> Option<u64> {
         return Some(0);
     }
 
-    match (*keys).header().tag() {
+    match crate::value::header_of(keys).tag() {
         ValueTag::Nil => Some(0),
         ValueTag::Vector => {
             let vec_ptr = (*keys).as_ptr() as *mut PersistentVector;

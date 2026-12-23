@@ -58,8 +58,8 @@ fn write_stdout(text: &str, newline: bool) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_sleep(ms: *mut Value) -> *mut Value {
     unsafe {
-        let ms = match ms.as_ref().map(|m| m.tag()) {
-            Some(crate::value::ValueTag::Long) => (*ms).as_long() as f64,
+        let ms = match (!ms.is_null()).then(|| crate::value::tag_of(ms)) {
+            Some(crate::value::ValueTag::Long) => crate::value::long_of(ms) as f64,
             Some(crate::value::ValueTag::Double) => (*ms).as_double(),
             _ => return crate::error::cast(ms, "java.lang.Number"),
         };

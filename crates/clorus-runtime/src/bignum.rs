@@ -54,7 +54,7 @@ pub unsafe fn as_ratio<'a>(val: *mut Value) -> &'a BigRational {
 
 /// Free a BigInt or Ratio's number; the caller frees the value.
 pub unsafe fn release(val: *mut Value) {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::BigInt => drop(Box::from_raw((*val).as_ptr() as *mut BigInt)),
         ValueTag::Ratio => drop(Box::from_raw((*val).as_ptr() as *mut BigRational)),
         _ => {}
@@ -63,7 +63,7 @@ pub unsafe fn release(val: *mut Value) {
 
 /// How `pr` and `print` show a BigInt or Ratio: `12N`, `1/2`.
 pub unsafe fn printed(val: *mut Value) -> String {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::BigInt => format!("{}N", as_bigint(val)),
         _ => text(val),
     }
@@ -71,7 +71,7 @@ pub unsafe fn printed(val: *mut Value) -> String {
 
 /// How `str` shows a BigInt or Ratio: `12`, `1/2`.
 pub unsafe fn text(val: *mut Value) -> String {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::BigInt => as_bigint(val).to_string(),
         _ => {
             let r = as_ratio(val);
@@ -122,7 +122,7 @@ pub(crate) fn java_biginteger_hash(n: &BigInt) -> i32 {
 /// long (BigInt.hasheq), a larger one as Java's BigInteger; a Ratio as
 /// Java's `Ratio.hashCode`, its parts' hashes combined.
 pub unsafe fn hasheq(val: *mut Value) -> i32 {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::BigInt => {
             let n = as_bigint(val);
             n.to_i64().map_or_else(|| java_biginteger_hash(n), crate::hash::hash_long)
@@ -133,7 +133,7 @@ pub unsafe fn hasheq(val: *mut Value) -> i32 {
 
 /// Java's `hashCode` of a BigInt or Ratio (`.hashCode`).
 pub unsafe fn java_hash(val: *mut Value) -> i32 {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::BigInt => {
             let n = as_bigint(val);
             n.to_i64().map_or_else(|| java_biginteger_hash(n), |l| (l ^ (l >> 32)) as i32)
@@ -149,8 +149,8 @@ fn ratio_hash(r: &BigRational) -> i32 {
 /// `=` between integers, a long and a BigInt or two BigInts: by value, as
 /// Clojure's `=` treats them as one category.
 pub unsafe fn integers_equal(a: *mut Value, b: *mut Value) -> bool {
-    let of = |v: *mut Value| match (*v).tag() {
-        ValueTag::Long => Some(std::borrow::Cow::Owned(BigInt::from((*v).as_long()))),
+    let of = |v: *mut Value| match crate::value::tag_of(v) {
+        ValueTag::Long => Some(std::borrow::Cow::Owned(BigInt::from(crate::value::long_of(v)))),
         ValueTag::BigInt => Some(std::borrow::Cow::Borrowed(as_bigint(v))),
         _ => None,
     };
@@ -191,9 +191,9 @@ fn ten_to(power: i64) -> BigInt {
 #[no_mangle]
 pub extern "C" fn clorus_bigint(x: *mut Value) -> *mut Value {
     unsafe {
-        let tag = if x.is_null() { ValueTag::Nil } else { (*x).tag() };
+        let tag = if x.is_null() { ValueTag::Nil } else { crate::value::tag_of(x) };
         match tag {
-            ValueTag::Long => bigint(BigInt::from((*x).as_long())),
+            ValueTag::Long => bigint(BigInt::from(crate::value::long_of(x))),
             ValueTag::BigInt => {
                 crate::value::clorus_retain(x);
                 x
@@ -227,7 +227,7 @@ pub extern "C" fn clorus_bigint(x: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_rationalize(x: *mut Value) -> *mut Value {
     unsafe {
-        let tag = if x.is_null() { ValueTag::Nil } else { (*x).tag() };
+        let tag = if x.is_null() { ValueTag::Nil } else { crate::value::tag_of(x) };
         match tag {
             ValueTag::Long | ValueTag::BigInt | ValueTag::Ratio => {
                 crate::value::clorus_retain(x);
@@ -259,7 +259,7 @@ pub extern "C" fn clorus_rationalize(x: *mut Value) -> *mut Value {
 /// `(numerator r)` and `(denominator r)` of a ratio: a long when it fits,
 /// else a BigInt. Borrows `r`.
 unsafe fn ratio_part(r: *mut Value, part: fn(&BigRational) -> &BigInt) -> *mut Value {
-    if r.is_null() || (*r).tag() != ValueTag::Ratio {
+    if r.is_null() || crate::value::tag_of(r) != ValueTag::Ratio {
         return cast(r, "clojure.lang.Ratio");
     }
     reduced(part(as_ratio(r)).clone())

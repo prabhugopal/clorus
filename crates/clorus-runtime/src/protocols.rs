@@ -34,7 +34,7 @@ use crate::map::{ClorusHashMap, FieldType, TypeInfo, TypeKind};
 use std::sync::Arc;
 
 unsafe fn string_of(val: *mut Value) -> Option<&'static str> {
-    if val.is_null() || (*val).tag() != ValueTag::String {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::String {
         return None;
     }
     // The string lives as long as `val`; callers use it while `val` is held.
@@ -44,7 +44,7 @@ unsafe fn string_of(val: *mut Value) -> Option<&'static str> {
 /// The type of a record, `deftype` or `reify` instance, borrowed for as
 /// long as `val` is held.
 pub(crate) unsafe fn type_info(val: *mut Value) -> Option<&'static TypeInfo> {
-    if val.is_null() || (*val).tag() != ValueTag::HashMap {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::HashMap {
         return None;
     }
     let map = (*val).as_ptr() as *mut ClorusHashMap;
@@ -99,9 +99,9 @@ pub(crate) unsafe fn class_head(val: *mut Value) -> Head {
     if val.is_null() {
         return Head::Fixed(&["nil"]);
     }
-    let class = match (*val).tag() {
+    let class = match crate::value::tag_of(val) {
         ValueTag::Nil => return Head::Fixed(&["nil"]),
-        ValueTag::Long => (*val).header().narrow().map_or("Long", crate::value::Narrow::class),
+        ValueTag::Long => crate::value::header_of(val).narrow().map_or("Long", crate::value::Narrow::class),
         ValueTag::BigInt => "BigInt",
         ValueTag::Ratio => "Ratio",
         ValueTag::Decimal => "BigDecimal",
@@ -113,7 +113,7 @@ pub(crate) unsafe fn class_head(val: *mut Value) -> Head {
         ValueTag::Symbol => "Symbol",
         ValueTag::Vector if crate::vector::is_typed(val) => "Vec",
         // An entry of a map (its seq, find): a vector of two, as Clojure's.
-        ValueTag::Vector if (*val).header().is_map_entry() => "MapEntry",
+        ValueTag::Vector if crate::value::header_of(val).is_map_entry() => "MapEntry",
         ValueTag::Vector => "PersistentVector",
         ValueTag::List if crate::interfaces::count(val) == Ok(0) => "PersistentList$EmptyList",
         ValueTag::List => "PersistentList",
@@ -231,13 +231,13 @@ fn simple_name(class: &'static str) -> &'static str {
 /// `clojure.lang.PersistentVector`, a record's or type's qualified name;
 /// `nil` for nil.
 pub(crate) unsafe fn class_name(val: *mut Value) -> String {
-    if val.is_null() || (*val).tag() == ValueTag::Nil {
+    if val.is_null() || crate::value::tag_of(val) == ValueTag::Nil {
         return "nil".into();
     }
     if let Some(t) = type_info(val) {
         return t.name.clone();
     }
-    let name = match (*val).tag() {
+    let name = match crate::value::tag_of(val) {
         ValueTag::Long => "java.lang.Long",
         ValueTag::BigInt => "clojure.lang.BigInt",
         ValueTag::Ratio => "clojure.lang.Ratio",
@@ -276,7 +276,7 @@ pub(crate) unsafe fn simple_class_name(val: *mut Value) -> String {
 
 /// Whether `val` is a value tagged `tag`.
 unsafe fn is_tag(val: *mut Value, tag: ValueTag) -> bool {
-    !val.is_null() && (*val).tag() == tag
+    !val.is_null() && crate::value::tag_of(val) == tag
 }
 
 /// Clojure's error for `val` used as a `target` it is not (a class name:
@@ -290,7 +290,7 @@ pub(crate) fn cast_error(val: *mut Value, target: &str) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_cast_error(val: *mut Value, target: *mut Value) -> *mut Value {
     let target = unsafe {
-        if !target.is_null() && (*target).tag() == ValueTag::String { (*target).as_string().to_string() } else { "Object".into() }
+        if !target.is_null() && crate::value::tag_of(target) == ValueTag::String { (*target).as_string().to_string() } else { "Object".into() }
     };
     cast_error(val, &target)
 }
@@ -303,7 +303,7 @@ pub extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mut Value
         // A keyword names a declared field by its position: the record's or
         // type's map keeps its fields first, in order.
         if let (Some(info), false) = (type_info(val), field.is_null()) {
-            if (*field).tag() == ValueTag::Keyword {
+            if crate::value::tag_of(field) == ValueTag::Keyword {
                 if let Some(at) = info.field_index(field) {
                     let map = &*((*val).as_ptr() as *const ClorusHashMap);
                     if let Some(found) = map.entry_at(at, field) {
@@ -312,7 +312,7 @@ pub extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mut Value
                 }
             }
         }
-        let name: std::borrow::Cow<str> = if !field.is_null() && (*field).tag() == ValueTag::Keyword {
+        let name: std::borrow::Cow<str> = if !field.is_null() && crate::value::tag_of(field) == ValueTag::Keyword {
             std::borrow::Cow::Borrowed((*field).as_keyword().trim_start_matches(':'))
         } else {
             std::borrow::Cow::Owned(crate::string::value_to_print_string(field))
@@ -360,7 +360,7 @@ unsafe fn own_methods(val: *mut Value) -> Option<*mut ClorusHashMap> {
 /// A reify type's own methods map, if `info` is one.
 unsafe fn methods_of(info: &TypeInfo) -> Option<*mut ClorusHashMap> {
     let methods = info.methods;
-    if methods.is_null() || (*methods).tag() != ValueTag::HashMap {
+    if methods.is_null() || crate::value::tag_of(methods) != ValueTag::HashMap {
         return None;
     }
     Some((*methods).as_ptr() as *mut ClorusHashMap)
@@ -387,7 +387,7 @@ pub(crate) unsafe fn method_named(val: *mut Value, name: &str) -> Option<*mut Va
     let named = |key: &str| key.ends_with(&suffix);
     if let Some(methods) = methods_of(info) {
         for (key, method) in (*methods).entries_iter() {
-            if !key.is_null() && (*key).tag() == ValueTag::String && named((*key).as_string()) {
+            if !key.is_null() && crate::value::tag_of(key) == ValueTag::String && named((*key).as_string()) {
                 crate::value::clorus_retain(method);
                 return Some(method);
             }
@@ -567,7 +567,7 @@ impl crate::interfaces::ISeq for TypeInfo {
 impl Counted for TypeInfo {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
         let n = self.call(COUNT, &[this])?;
-        let count = if (*n).tag() == ValueTag::Long { Ok((*n).as_long()) } else { Err(cast_error(n, "java.lang.Number")) };
+        let count = if crate::value::tag_of(n) == ValueTag::Long { Ok(crate::value::long_of(n)) } else { Err(cast_error(n, "java.lang.Number")) };
         clorus_release(n);
         count
     }
@@ -799,7 +799,7 @@ pub extern "C" fn clorus_protocol_extenders(protocol: *mut Value) -> *mut Value 
 #[no_mangle]
 pub extern "C" fn clorus_type_name(val: *mut Value) -> *mut Value {
     unsafe {
-        if val.is_null() || (*val).tag() == ValueTag::Nil {
+        if val.is_null() || crate::value::tag_of(val) == ValueTag::Nil {
             return Value::nil();
         }
         Value::string(type_chain(val)[0])
@@ -812,7 +812,7 @@ pub extern "C" fn clorus_type_name(val: *mut Value) -> *mut Value {
 pub extern "C" fn clorus_instance_of(type_name_value: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         // A class is its name, a symbol, or the name as a string.
-        let class_name = if !type_name_value.is_null() && (*type_name_value).tag() == ValueTag::Symbol {
+        let class_name = if !type_name_value.is_null() && crate::value::tag_of(type_name_value) == ValueTag::Symbol {
             Some(&*((*type_name_value).as_symbol() as *const str))
         } else {
             string_of(type_name_value)
@@ -820,7 +820,7 @@ pub extern "C" fn clorus_instance_of(type_name_value: *mut Value, val: *mut Valu
         let Some(type_name) = class_name else {
             return crate::error::raise(crate::error::Kind::IllegalArgument, "instance?: expected a type");
         };
-        if val.is_null() || (*val).tag() == ValueTag::Nil {
+        if val.is_null() || crate::value::tag_of(val) == ValueTag::Nil {
             return Value::boolean(false);
         }
         let is = |val: *mut Value| type_chain(val).contains(&type_name);
@@ -852,7 +852,7 @@ pub extern "C" fn clorus_define_type(
     declared: *mut Value,
 ) -> *mut Value {
     unsafe {
-        let kind_name = (!kind.is_null() && (*kind).tag() == ValueTag::Keyword).then(|| (*kind).as_keyword());
+        let kind_name = (!kind.is_null() && crate::value::tag_of(kind) == ValueTag::Keyword).then(|| (*kind).as_keyword());
         let kind = match kind_name {
             Some("record") => TypeKind::Record,
             Some("type") => TypeKind::Type,
@@ -864,13 +864,13 @@ pub extern "C" fn clorus_define_type(
         };
         let mut field_names = Vec::new();
         for field in items_of(fields) {
-            if !field.is_null() && (*field).tag() == ValueTag::Keyword {
+            if !field.is_null() && crate::value::tag_of(field) == ValueTag::Keyword {
                 field_names.push((*field).as_keyword().to_string());
             }
             clorus_release(field);
         }
         let owned = |val: *mut Value| {
-            if val.is_null() || (*val).tag() == ValueTag::Nil {
+            if val.is_null() || crate::value::tag_of(val) == ValueTag::Nil {
                 std::ptr::null_mut()
             } else {
                 clorus_retain(val);
@@ -879,7 +879,7 @@ pub extern "C" fn clorus_define_type(
         };
         let mut hints = Vec::new();
         for hint in items_of(field_types) {
-            hints.push((!hint.is_null() && (*hint).tag() == ValueTag::Keyword).then(|| (*hint).as_keyword().to_string()));
+            hints.push((!hint.is_null() && crate::value::tag_of(hint) == ValueTag::Keyword).then(|| (*hint).as_keyword().to_string()));
             clorus_release(hint);
         }
         let mut types = Vec::new();
@@ -939,7 +939,7 @@ pub extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut Value)
             return crate::error::raise(crate::error::Kind::IllegalArgument, "new instance: not a type");
         };
         let proto_map = (*prototype).as_ptr() as *mut ClorusHashMap;
-        let source = (!fields.is_null() && (*fields).tag() == ValueTag::HashMap)
+        let source = (!fields.is_null() && crate::value::tag_of(fields) == ValueTag::HashMap)
             .then(|| (*fields).as_ptr() as *mut ClorusHashMap);
         // The declared fields in order (nil when absent), then the rest.
         let mut entries: Vec<(*mut Value, *mut Value)> = Vec::new();
@@ -966,7 +966,7 @@ pub extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut Value)
         }
         if let Some(source) = source {
             for (key, val) in (*source).entries_iter() {
-                let declared = (*key).tag() == ValueTag::Keyword && info.fields.iter().any(|f| f == (*key).as_keyword());
+                let declared = crate::value::tag_of(key) == ValueTag::Keyword && info.fields.iter().any(|f| f == (*key).as_keyword());
                 if !declared {
                     crate::value::clorus_retain(key);
                     crate::value::clorus_retain(val);

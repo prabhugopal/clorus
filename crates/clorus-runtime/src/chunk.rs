@@ -105,7 +105,7 @@ impl Drop for ChunkBuffer {
 }
 
 unsafe fn buffer_of<'a>(val: *mut Value) -> Option<&'a ChunkBuffer> {
-    (!val.is_null() && (*val).tag() == ValueTag::ChunkBuffer).then(|| &*((*val).as_ptr() as *const ChunkBuffer))
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::ChunkBuffer).then(|| &*((*val).as_ptr() as *const ChunkBuffer))
 }
 
 /// A chunk followed by the rest of a seq.
@@ -150,7 +150,7 @@ unsafe fn cons_of<'a>(val: *mut Value) -> &'a ChunkedCons {
 /// Free what a chunk, chunk buffer or chunked cons value holds.
 pub(crate) unsafe fn release(val: *mut Value) {
     let ptr = (*val).as_ptr();
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::Chunk => crate::value::free_small(ptr as *mut Chunk),
         ValueTag::ChunkBuffer => drop(Box::from_raw(ptr as *mut ChunkBuffer)),
         ValueTag::ChunkedCons => crate::value::free_small(ptr as *mut ChunkedCons),
@@ -376,7 +376,7 @@ pub extern "C" fn clorus_chunk_rest(s: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_chunk_buffer(capacity: *mut Value) -> *mut Value {
     unsafe {
-        let capacity = if !capacity.is_null() && (*capacity).tag() == ValueTag::Long { (*capacity).as_long().clamp(0, 1 << 20) } else { 32 };
+        let capacity = if !capacity.is_null() && crate::value::tag_of(capacity) == ValueTag::Long { crate::value::long_of(capacity).clamp(0, 1 << 20) } else { 32 };
         let buffer = ChunkBuffer(SpinLock::new(Collected { items: Some(Vec::with_capacity(capacity as usize)), count: 0 }));
         Value::from_ptr(ValueTag::ChunkBuffer, Box::into_raw(Box::new(buffer)) as *mut u8)
     }
@@ -418,7 +418,7 @@ pub extern "C" fn clorus_chunk(b: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_chunk_cons(chunk: *mut Value, rest: *mut Value) -> *mut Value {
     unsafe {
-        if chunk.is_null() || (*chunk).tag() != ValueTag::Chunk {
+        if chunk.is_null() || crate::value::tag_of(chunk) != ValueTag::Chunk {
             return crate::protocols::cast_error(chunk, "clojure.lang.IChunk");
         }
         if chunk_of(chunk).items().is_empty() {

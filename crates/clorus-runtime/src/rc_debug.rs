@@ -133,7 +133,7 @@ mod hooks {
         }
         match &settings.trace_tag {
             Some(wanted) => {
-                let tag = format!("{:?}", unsafe { (*val).header().tag() });
+                let tag = format!("{:?}", unsafe { crate::value::header_of(val).tag() });
                 tag.eq_ignore_ascii_case(wanted.trim())
             }
             None => true,
@@ -142,7 +142,7 @@ mod hooks {
 
     fn trace(event: &str, val: *mut Value) {
         if traced(val) {
-            let (tag, rc) = unsafe { ((*val).header().tag(), (*val).header().refcount()) };
+            let (tag, rc) = unsafe { (crate::value::header_of(val).tag(), crate::value::header_of(val).refcount()) };
             eprintln!("[clorus] {event} ptr={val:p} tag={tag:?} rc={rc}");
             if settings().release_backtraces {
                 eprintln!("[clorus] {event} backtrace:\n{}", Backtrace::force_capture());
@@ -196,7 +196,7 @@ mod hooks {
         }
         trace("release", val);
         if settings().log_releases {
-            let (tag, rc) = unsafe { ((*val).header().tag(), (*val).header().refcount()) };
+            let (tag, rc) = unsafe { (crate::value::header_of(val).tag(), crate::value::header_of(val).refcount()) };
             eprintln!("[clorus] release ptr={val:p} tag={tag:?} rc_before={rc}");
         }
         true
@@ -204,7 +204,7 @@ mod hooks {
 
     pub(crate) fn on_deallocate(val: *mut Value) {
         LIVE.fetch_sub(1, Ordering::SeqCst);
-        let tag = unsafe { (*val).header().tag() };
+        let tag = unsafe { crate::value::header_of(val).tag() };
         trace("deallocate", val);
         let mut tracker = tracker();
         tracker.allocated.remove(&(val as usize));

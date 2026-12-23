@@ -194,7 +194,7 @@ impl ClorusChannel {
                 return false;
             }
             if let Some(task) = Self::claim_one_parked_take(&mut state) {
-                unsafe { (*value).header().retain(); }
+                unsafe { crate::value::header_of(value).retain(); }
                 drop(state);
                 unsafe { task.resume(value); }
                 return true;
@@ -205,7 +205,7 @@ impl ClorusChannel {
 
         // Retain the value for storage in channel
         unsafe {
-            (*value).header().retain();
+            crate::value::header_of(value).retain();
         }
 
         // Put value in buffer
@@ -234,7 +234,7 @@ impl ClorusChannel {
                 return false;
             }
             if let Some(task) = Self::claim_one_parked_take(&mut state) {
-                unsafe { (*value).header().retain(); }
+                unsafe { crate::value::header_of(value).retain(); }
                 drop(state);
                 unsafe { task.resume(value); }
                 return true;
@@ -257,7 +257,7 @@ impl ClorusChannel {
 
         // Retain the value
         unsafe {
-            (*value).header().retain();
+            crate::value::header_of(value).retain();
         }
 
         state.buffer.add(value);
@@ -548,7 +548,7 @@ impl ClorusChannel {
             unsafe { task.resume(Value::boolean(true)); }
             return;
         }
-        unsafe { (*value).header().retain(); }
+        unsafe { crate::value::header_of(value).retain(); }
         state.parked_putters.push_back(ParkedPut { task: waiter, value: Some(value) });
         drop(state);
             }
@@ -775,7 +775,7 @@ impl ClorusChannel {
             }
             if let Some((put_task, take_task)) = Waiter::claim_pair(&mut waiter, &mut state.parked_takers[i]) {
                 state.parked_takers.remove(i);
-                unsafe { (*value).header().retain(); }
+                unsafe { crate::value::header_of(value).retain(); }
                 drop(state);
                 unsafe {
                     take_task.resume(value);
@@ -788,13 +788,13 @@ impl ClorusChannel {
         }
         if self.can_accept_value(&state) {
             let Some(task) = waiter.claim() else { return; };
-            unsafe { (*value).header().retain(); }
+            unsafe { crate::value::header_of(value).retain(); }
             state.buffer.add(value);
             self.not_empty.notify_one();
             drop(state);
             unsafe { task.resume(Value::boolean(true)); }
         } else {
-            unsafe { (*value).header().retain(); }
+            unsafe { crate::value::header_of(value).retain(); }
             state.parked_putters.push_back(ParkedPut { task: waiter, value: Some(value) });
             drop(state);
         }
@@ -845,7 +845,7 @@ pub extern "C" fn clorus_chan(capacity: i64) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_chan_put(chan_val: *mut Value, value: *mut Value) -> *mut Value {
     unsafe {
-        if chan_val.is_null() || (*chan_val).header().tag() != ValueTag::Channel {
+        if chan_val.is_null() || crate::value::header_of(chan_val).tag() != ValueTag::Channel {
             return crate::error::cast(chan_val, "Channel");
         }
 
@@ -861,7 +861,7 @@ pub extern "C" fn clorus_chan_put(chan_val: *mut Value, value: *mut Value) -> *m
 #[no_mangle]
 pub extern "C" fn clorus_chan_offer(chan_val: *mut Value, value: *mut Value) -> *mut Value {
     unsafe {
-        if chan_val.is_null() || (*chan_val).tag() != ValueTag::Channel {
+        if chan_val.is_null() || crate::value::tag_of(chan_val) != ValueTag::Channel {
             return crate::error::cast(chan_val, "Channel");
         }
         let chan = &*((*chan_val).as_ptr() as *const ClorusChannel);
@@ -875,7 +875,7 @@ pub extern "C" fn clorus_chan_offer(chan_val: *mut Value, value: *mut Value) -> 
 #[no_mangle]
 pub extern "C" fn clorus_chan_take(chan_val: *mut Value) -> *mut Value {
     unsafe {
-        if chan_val.is_null() || (*chan_val).header().tag() != ValueTag::Channel {
+        if chan_val.is_null() || crate::value::header_of(chan_val).tag() != ValueTag::Channel {
             return crate::error::cast(chan_val, "Channel");
         }
 
@@ -906,7 +906,7 @@ pub extern "C" fn clorus_chan_park_take(
     result_channel: *mut Value,
 ) -> *mut Value {
     unsafe {
-        if chan_val.is_null() || (*chan_val).header().tag() != ValueTag::Channel {
+        if chan_val.is_null() || crate::value::header_of(chan_val).tag() != ValueTag::Channel {
             if let Some(task) = parked_task_from_ffi(continuation, captures, result_channel) {
                 task.resume(Value::nil());
             }
@@ -931,7 +931,7 @@ pub extern "C" fn clorus_chan_park_put(
 ) -> *mut Value {
     unsafe {
         let task = parked_task_from_ffi(continuation, captures, result_channel);
-        if chan_val.is_null() || value.is_null() || (*chan_val).header().tag() != ValueTag::Channel {
+        if chan_val.is_null() || value.is_null() || crate::value::header_of(chan_val).tag() != ValueTag::Channel {
             if let Some(task) = task { task.resume(Value::boolean(false)); }
             return Value::nil();
         }
@@ -964,7 +964,7 @@ pub extern "C" fn clorus_chan_park_alts(
 #[no_mangle]
 pub extern "C" fn clorus_chan_close(chan_val: *mut Value) -> *mut Value {
     unsafe {
-        if chan_val.is_null() || (*chan_val).header().tag() != ValueTag::Channel {
+        if chan_val.is_null() || crate::value::header_of(chan_val).tag() != ValueTag::Channel {
             return crate::error::cast(chan_val, "Channel");
         }
         (*((*chan_val).as_ptr() as *mut ClorusChannel)).close();
@@ -985,7 +985,7 @@ unsafe fn outputs(f: *mut Value, args: &[*mut Value]) -> (Vec<*mut Value>, bool)
         return (Vec::new(), false);
     }
     let pair = !result.is_null()
-        && (*result).tag() == ValueTag::Vector
+        && crate::value::tag_of(result) == ValueTag::Vector
         && crate::vector::clorus_vector_count(result) == 2
         && args.len() == 1;
     let (items, finished) = if pair {
@@ -998,7 +998,7 @@ unsafe fn outputs(f: *mut Value, args: &[*mut Value]) -> (Vec<*mut Value>, bool)
         (result, false)
     };
     crate::value::clorus_release(result);
-    let count = if items.is_null() || (*items).tag() == ValueTag::Nil { 0 } else { crate::collections::clorus_count(items) };
+    let count = if items.is_null() || crate::value::tag_of(items) == ValueTag::Nil { 0 } else { crate::collections::clorus_count(items) };
     let values = (0..count).map(|i| crate::collections::clorus_nth(items, i)).collect();
     crate::value::clorus_release(items);
     (values, finished)
@@ -1006,7 +1006,7 @@ unsafe fn outputs(f: *mut Value, args: &[*mut Value]) -> (Vec<*mut Value>, bool)
 
 /// The channel `val` is, borrowed.
 unsafe fn channel_of<'a>(val: *mut Value) -> Option<&'a ClorusChannel> {
-    (!val.is_null() && (*val).tag() == ValueTag::Channel).then(|| &*((*val).as_ptr() as *const ClorusChannel))
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Channel).then(|| &*((*val).as_ptr() as *const ClorusChannel))
 }
 
 /// `(chan ...)`'s channel: `size` its buffer's size (nil for none, an
@@ -1020,13 +1020,13 @@ pub extern "C" fn clorus_chan_new(size: *mut Value, kind: *mut Value, step: *mut
             Some(n) => Some(n.max(0) as usize),
             None => Some(0),
         };
-        let kind = match (!kind.is_null() && (*kind).tag() == ValueTag::Keyword).then(|| (*kind).as_keyword()) {
+        let kind = match (!kind.is_null() && crate::value::tag_of(kind) == ValueTag::Keyword).then(|| (*kind).as_keyword()) {
             Some("sliding") => BufferKind::Sliding,
             Some("dropping") => BufferKind::Dropping,
             Some("promise") => BufferKind::Promise,
             _ => BufferKind::Fixed,
         };
-        let present = |f: *mut Value| !f.is_null() && (*f).tag() != ValueTag::Nil;
+        let present = |f: *mut Value| !f.is_null() && crate::value::tag_of(f) != ValueTag::Nil;
         let xform = (present(step) && present(complete)).then(|| {
             crate::value::clorus_retain(step);
             crate::value::clorus_retain(complete);
@@ -1067,7 +1067,7 @@ pub extern "C" fn clorus_chan_closed(chan_val: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_chan_alts_now(ports: *mut Value) -> *mut Value {
     unsafe {
-        let count = if ports.is_null() || (*ports).tag() == ValueTag::Nil { 0 } else { crate::collections::clorus_count(ports) };
+        let count = if ports.is_null() || crate::value::tag_of(ports) == ValueTag::Nil { 0 } else { crate::collections::clorus_count(ports) };
         for i in 0..count {
             let port = crate::collections::clorus_nth(ports, i);
             let done = if let Some(chan) = channel_of(port) {
@@ -1213,7 +1213,7 @@ mod tests {
         value: *mut Value,
         _result_channel: *mut Value,
     ) -> *mut Value {
-        PARKED_VALUE.store((*value).as_long(), Ordering::SeqCst);
+        PARKED_VALUE.store(crate::value::long_of(value), Ordering::SeqCst);
         Value::nil()
     }
 
@@ -1240,7 +1240,7 @@ mod tests {
         unsafe {
             let chan = clorus_chan(10);
             assert!(!chan.is_null());
-            assert_eq!((*chan).header().tag(), ValueTag::Channel);
+            assert_eq!(crate::value::header_of(chan).tag(), ValueTag::Channel);
             crate::value::clorus_release(chan);
         }
     }
@@ -1280,7 +1280,7 @@ mod tests {
 
             // Take should return nil
             let taken = clorus_chan_take(chan);
-            assert_eq!((*taken).header().tag(), ValueTag::Nil);
+            assert_eq!(crate::value::header_of(taken).tag(), ValueTag::Nil);
 
             crate::value::clorus_release(put_result);
             crate::value::clorus_release(taken);
@@ -1348,7 +1348,7 @@ mod tests {
                 .is_err());
 
             let value = clorus_chan_take(chan);
-            assert_eq!((*value).as_long(), 42);
+            assert_eq!(crate::value::long_of(value), 42);
             crate::value::clorus_release(value);
 
             finished_rx.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -1453,10 +1453,10 @@ mod tests {
             );
             assert_eq!(PARKED_PUT_RESULT.load(Ordering::SeqCst), -1);
             let taken = channel.take();
-            assert_eq!((*taken).as_long(), 1);
+            assert_eq!(crate::value::long_of(taken), 1);
             wait_for_atomic(&PARKED_PUT_RESULT, 1);
             let admitted = channel.take();
-            assert_eq!((*admitted).as_long(), 2);
+            assert_eq!(crate::value::long_of(admitted), 2);
             crate::value::clorus_release(first);
             crate::value::clorus_release(second);
             crate::value::clorus_release(taken);
@@ -1478,7 +1478,7 @@ mod tests {
             assert_eq!(PARKED_PUT_RESULT.load(Ordering::SeqCst), -1);
 
             let taken = channel.take();
-            assert_eq!((*taken).as_long(), 27);
+            assert_eq!(crate::value::long_of(taken), 27);
             wait_for_atomic(&PARKED_PUT_RESULT, 1);
             crate::value::clorus_release(value);
             crate::value::clorus_release(taken);

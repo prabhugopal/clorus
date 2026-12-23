@@ -27,7 +27,7 @@ unsafe impl Sync for Order {}
 impl Order {
     /// Order by `by` (borrowed), or by `compare` when null or nil.
     pub(crate) fn new(by: *mut Value) -> Arc<Order> {
-        let natural = by.is_null() || unsafe { (*by).tag() } == crate::value::ValueTag::Nil;
+        let natural = by.is_null() || unsafe { crate::value::tag_of(by) } == crate::value::ValueTag::Nil;
         if !natural {
             crate::value::clorus_retain(by);
         }
@@ -243,7 +243,7 @@ mod tests {
     fn keys(link: &Link, ascending: bool) -> Vec<i64> {
         let mut out = Vec::new();
         entries(link, ascending, &mut out);
-        out.iter().map(|(k, _)| unsafe { (**k).as_long() }).collect()
+        out.iter().map(|(k, _)| unsafe { crate::value::long_of(*k) }).collect()
     }
 
     fn check_balanced(link: &Link) -> u32 {
@@ -290,10 +290,10 @@ mod tests {
         let from = Value::long(100);
         let mut out = Vec::new();
         unsafe { entries_from(&tree, &order, from, true, &mut out) }.unwrap();
-        assert_eq!(unsafe { (*out[0].0).as_long() }, 101);
+        assert_eq!(unsafe { crate::value::long_of(out[0].0) }, 101);
         out.clear();
         unsafe { entries_from(&tree, &order, from, false, &mut out) }.unwrap();
-        assert_eq!(unsafe { (*out[0].0).as_long() }, 99);
+        assert_eq!(unsafe { crate::value::long_of(out[0].0) }, 99);
         crate::value::clorus_release(from);
     }
 }

@@ -19,9 +19,9 @@ pub(crate) unsafe fn conj(coll: *mut Value, x: *mut Value) -> bool {
     }
     // A map takes a [key value] pair; anything else (a map of entries, a
     // vector of another size) takes the persistent path, with its errors.
-    if (*coll).tag() == ValueTag::HashMap
+    if crate::value::tag_of(coll) == ValueTag::HashMap
         && !x.is_null()
-        && (*x).tag() == ValueTag::Vector
+        && crate::value::tag_of(x) == ValueTag::Vector
         && crate::vector::clorus_vector_count(x) == 2
     {
         if let Some(map) = crate::map::owned_only(coll) {
@@ -34,7 +34,7 @@ pub(crate) unsafe fn conj(coll: *mut Value, x: *mut Value) -> bool {
         }
     }
     // A set already holding an equal element keeps it, as Clojure's.
-    if (*coll).tag() == ValueTag::HashSet {
+    if crate::value::tag_of(coll) == ValueTag::HashSet {
         if let Some(set) = crate::map::owned_only(coll) {
             if !matches!((*set).lookup(x), Ok(Some(_))) {
                 crate::map::ClorusHashMap::assoc_mut(set, x, x);
@@ -48,7 +48,7 @@ pub(crate) unsafe fn conj(coll: *mut Value, x: *mut Value) -> bool {
 /// Map `k` to `v` in the map `coll` in place, as `assoc` would, when `coll`
 /// is the only reference to it; false otherwise. Borrows `k` and `v`.
 pub(crate) unsafe fn assoc(coll: *mut Value, k: *mut Value, v: *mut Value) -> bool {
-    if coll.is_null() || (*coll).tag() != ValueTag::HashMap {
+    if coll.is_null() || crate::value::tag_of(coll) != ValueTag::HashMap {
         return false;
     }
     match crate::map::owned_only(coll) {

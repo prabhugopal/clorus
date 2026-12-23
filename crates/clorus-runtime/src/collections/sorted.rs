@@ -27,7 +27,7 @@ pub(crate) unsafe fn sorted_map_of<'a>(coll: *mut Value) -> Option<(&'a ClorusHa
     if coll.is_null() {
         return None;
     }
-    let (map, as_map) = match (*coll).tag() {
+    let (map, as_map) = match crate::value::tag_of(coll) {
         ValueTag::HashMap => (&*((*coll).as_ptr() as *const ClorusHashMap), true),
         ValueTag::HashSet => ((*((*coll).as_ptr() as *const ClorusHashSet)).as_map(), false),
         _ => return None,
@@ -61,7 +61,7 @@ pub extern "C" fn clorus_sorted_seq(coll: *mut Value, ascending: *mut Value, fro
             return crate::protocols::cast_error(coll, "clojure.lang.Sorted");
         };
         let ascending = crate::value::clorus_is_truthy(ascending) != 0;
-        let from = (!from.is_null() && (*from).tag() == ValueTag::Vector).then(|| {
+        let from = (!from.is_null() && crate::value::tag_of(from) == ValueTag::Vector).then(|| {
             crate::vector::PersistentVector::nth((*from).as_ptr() as *mut crate::vector::PersistentVector, 0)
         });
         let entries = map.sorted_entries(ascending, from).expect("a sorted map");

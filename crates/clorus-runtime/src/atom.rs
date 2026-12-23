@@ -158,7 +158,7 @@ pub extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
     }
 
     unsafe {
-        let tag = (*atom_val).header().tag();
+        let tag = crate::value::header_of(atom_val).tag();
 
         // Handle atoms
         if tag == ValueTag::Atom {
@@ -201,7 +201,7 @@ pub extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
 /// The atom `val` is, borrowed, or the cast error `swap!` and the rest
 /// raise for anything else.
 unsafe fn atom_of<'a>(val: *mut Value) -> Result<&'a ClorusAtom, *mut Value> {
-    if val.is_null() || (*val).header().tag() != ValueTag::Atom {
+    if val.is_null() || crate::value::header_of(val).tag() != ValueTag::Atom {
         return Err(crate::protocols::cast_error(val, "clojure.lang.IAtom"));
     }
     Ok(&*((*val).as_ptr() as *mut ClorusAtom))
@@ -350,7 +350,7 @@ mod tests {
         let atom = clorus_atom(val);
 
         unsafe {
-            assert_eq!((*atom).header().tag(), ValueTag::Atom);
+            assert_eq!(crate::value::header_of(atom).tag(), ValueTag::Atom);
 
             let derefed = clorus_deref(atom);
             assert_eq!((*derefed).as_double(), 42.0);
@@ -384,7 +384,7 @@ mod tests {
     }
 
     extern "C" fn increment(value: *mut Value, _env: *mut i8) -> *mut Value {
-        Value::long(unsafe { (*value).as_long() } + 1)
+        Value::long(unsafe { crate::value::long_of(value) } + 1)
     }
 
     extern "C" fn fail(_value: *mut Value, _env: *mut i8) -> *mut Value {
@@ -419,7 +419,7 @@ mod tests {
                             crate::value::clorus_release(new);
                         } else {
                             let seen = clorus_deref(atom);
-                            assert_eq!(unsafe { (*seen).header().tag() }, ValueTag::Long);
+                            assert_eq!(unsafe { crate::value::header_of(seen).tag() }, ValueTag::Long);
                             crate::value::clorus_release(seen);
                         }
                     }
@@ -431,7 +431,7 @@ mod tests {
         }
 
         let last = clorus_deref(atom);
-        assert_eq!(unsafe { (*last).as_long() }, (THREADS as i64 / 2) * UPDATES);
+        assert_eq!(unsafe { crate::value::long_of(last) }, (THREADS as i64 / 2) * UPDATES);
         crate::value::clorus_release(last);
         crate::value::clorus_release(inc);
         crate::value::clorus_release(atom);
@@ -447,7 +447,7 @@ mod tests {
         let result = clorus_swap(atom, failing, std::ptr::null_mut());
         assert!(is_exception(result));
         let current = clorus_deref(atom);
-        assert_eq!(unsafe { (*current).as_long() }, 7);
+        assert_eq!(unsafe { crate::value::long_of(current) }, 7);
 
         for value in [result, current, failing, atom] {
             crate::value::clorus_release(value);

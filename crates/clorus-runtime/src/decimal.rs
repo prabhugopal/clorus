@@ -620,7 +620,7 @@ pub extern "C" fn clorus_math_context(precision: *mut Value, mode: *mut Value) -
         if precision < 0 || precision > u32::MAX as i64 {
             return raise(Kind::IllegalArgument, "Digits < 0");
         }
-        let rounding = if mode.is_null() || (*mode).tag() == ValueTag::Nil {
+        let rounding = if mode.is_null() || crate::value::tag_of(mode) == ValueTag::Nil {
             Rounding::HalfUp
         } else {
             match rounding_of(mode) {
@@ -642,8 +642,8 @@ pub extern "C" fn clorus_math_context(precision: *mut Value, mode: *mut Value) -
 #[no_mangle]
 pub extern "C" fn clorus_decimal_of(unscaled: *mut Value, scale: *mut Value) -> *mut Value {
     unsafe {
-        let unscaled = match if unscaled.is_null() { ValueTag::Nil } else { (*unscaled).tag() } {
-            ValueTag::Long => BigInt::from((*unscaled).as_long()),
+        let unscaled = match if unscaled.is_null() { ValueTag::Nil } else { crate::value::tag_of(unscaled) } {
+            ValueTag::Long => BigInt::from(crate::value::long_of(unscaled)),
             ValueTag::BigInt => crate::bignum::as_bigint(unscaled).clone(),
             _ => return crate::error::expected_but(unscaled, "an integer"),
         };
@@ -660,7 +660,7 @@ pub extern "C" fn clorus_decimal_of(unscaled: *mut Value, scale: *mut Value) -> 
 #[no_mangle]
 pub extern "C" fn clorus_decimal_exact(d: *mut Value) -> *mut Value {
     unsafe {
-        if d.is_null() || (*d).tag() != ValueTag::Double {
+        if d.is_null() || crate::value::tag_of(d) != ValueTag::Double {
             return crate::error::expected_but(d, "a double");
         }
         let value = (*d).as_double();
@@ -684,15 +684,15 @@ pub extern "C" fn clorus_decimal_exact(d: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_bigdec(x: *mut Value) -> *mut Value {
     unsafe {
-        if x.is_null() || (*x).tag() == ValueTag::Nil {
+        if x.is_null() || crate::value::tag_of(x) == ValueTag::Nil {
             return raise(Kind::Nil, "Cannot make a decimal of nil");
         }
-        let result = match (*x).tag() {
+        let result = match crate::value::tag_of(x) {
             ValueTag::Decimal => {
                 crate::value::clorus_retain(x);
                 return x;
             }
-            ValueTag::Long => Ok(Decimal::of_integer(BigInt::from((*x).as_long()))),
+            ValueTag::Long => Ok(Decimal::of_integer(BigInt::from(crate::value::long_of(x)))),
             ValueTag::BigInt => Ok(Decimal::of_integer(crate::bignum::as_bigint(x).clone())),
             ValueTag::Double => Decimal::of_double((*x).as_double()).map_err(|e| number_format(&e)),
             ValueTag::Ratio => {
@@ -753,7 +753,7 @@ pub(crate) unsafe fn method(this: *mut Value, name: &str, args: &[*mut Value]) -
             };
             ok(d.with_scale(scale, mode))
         }
-        ("compareTo", [other]) if !other.is_null() && (**other).tag() == ValueTag::Decimal => {
+        ("compareTo", [other]) if !other.is_null() && crate::value::tag_of(*other) == ValueTag::Decimal => {
             Value::long(d.compare(as_decimal(*other)) as i64)
         }
         _ => return None,

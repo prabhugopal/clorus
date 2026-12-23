@@ -87,7 +87,7 @@ pub(crate) unsafe fn release_transient_value(val: *mut Value) {
 
 /// The transient a Transient value is, borrowed.
 pub(crate) unsafe fn transient_of<'a>(val: *mut Value) -> Option<&'a Transient> {
-    (!val.is_null() && (*val).tag() == ValueTag::Transient).then(|| &*((*val).as_ptr() as *const Transient))
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Transient).then(|| &*((*val).as_ptr() as *const Transient))
 }
 
 /// The collection the transient `val` currently is, retained, for reading
@@ -112,7 +112,7 @@ fn used_after_persistent() -> *mut Value {
 pub extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
     unsafe {
         let sorted = crate::collections::sorted::sorted_map_of(coll).is_some();
-        let kind = match if coll.is_null() { ValueTag::Nil } else { (*coll).tag() } {
+        let kind = match if coll.is_null() { ValueTag::Nil } else { crate::value::tag_of(coll) } {
             // A vector vector-of made has no transient, as Clojure's.
             ValueTag::Vector if crate::vector::is_typed(coll) => None,
             ValueTag::Vector => Some(Kind::Vector),
@@ -128,7 +128,7 @@ pub extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
         };
         // Without its metadata: a transient has none, and neither has the
         // collection persistent! makes of it, as Clojure's.
-        let coll = if (*coll).header().has_metadata() {
+        let coll = if crate::value::header_of(coll).has_metadata() {
             crate::value::clorus_value_with_meta(coll, Value::nil())
         } else {
             clorus_retain(coll);

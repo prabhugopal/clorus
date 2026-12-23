@@ -105,7 +105,7 @@ impl Drop for ClorusRef {
 
 /// The ref `val` is (borrowed), or the cast error to raise.
 pub(crate) unsafe fn ref_of<'a>(val: *mut Value) -> Result<&'a ClorusRef, *mut Value> {
-    if val.is_null() || (*val).tag() != ValueTag::Ref {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::Ref {
         return Err(crate::protocols::cast_error(val, "clojure.lang.Ref"));
     }
     Ok(&*((*val).as_ptr() as *const ClorusRef))
@@ -272,13 +272,13 @@ pub extern "C" fn clorus_ref_history(ref_val: *mut Value, max: *mut Value, n: *m
             Err(e) => return e,
         };
         let setting = if crate::value::clorus_is_truthy(max) != 0 { &r.max_history } else { &r.min_history };
-        if n.is_null() || (*n).tag() == ValueTag::Nil {
+        if n.is_null() || crate::value::tag_of(n) == ValueTag::Nil {
             return Value::long(setting.load(Ordering::Relaxed));
         }
-        if (*n).tag() != ValueTag::Long {
+        if crate::value::tag_of(n) != ValueTag::Long {
             return crate::protocols::cast_error(n, "java.lang.Number");
         }
-        setting.store((*n).as_long(), Ordering::Relaxed);
+        setting.store(crate::value::long_of(n), Ordering::Relaxed);
         clorus_retain(ref_val);
         ref_val
     }

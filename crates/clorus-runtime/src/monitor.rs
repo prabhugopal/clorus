@@ -22,9 +22,9 @@ enum Key {
 }
 
 unsafe fn key_of(val: *mut Value) -> Key {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::Keyword => Key::Keyword((*val).as_keyword().to_string()),
-        ValueTag::Long => Key::Long((*val).as_long()),
+        ValueTag::Long => Key::Long(crate::value::long_of(val)),
         ValueTag::Char => Key::Char((*val).as_char()),
         ValueTag::Bool => Key::Bool((*val).as_bool()),
         _ => Key::Address(val as usize),
@@ -48,7 +48,7 @@ fn monitors() -> &'static Mutex<HashMap<Key, (Arc<Monitor>, usize)>> {
 #[no_mangle]
 pub extern "C" fn clorus_locking(x: *mut Value, f: *mut Value) -> *mut Value {
     unsafe {
-        if x.is_null() || (*x).tag() == ValueTag::Nil {
+        if x.is_null() || crate::value::tag_of(x) == ValueTag::Nil {
             return crate::error::raise(crate::error::Kind::Nil, "locking: can't lock nil");
         }
         let key = key_of(x);

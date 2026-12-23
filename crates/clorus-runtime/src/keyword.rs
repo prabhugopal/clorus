@@ -81,7 +81,7 @@ pub extern "C" fn clorus_is_keyword(val: *mut Value) -> bool {
     }
 
     unsafe {
-        (*val).header().tag() == crate::value::ValueTag::Keyword
+        crate::value::header_of(val).tag() == crate::value::ValueTag::Keyword
     }
 }
 
@@ -99,7 +99,7 @@ pub extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
     }
 
     unsafe {
-        if (*val).header().tag() == crate::value::ValueTag::Keyword {
+        if crate::value::header_of(val).tag() == crate::value::ValueTag::Keyword {
             let name = (*val).as_keyword();
             match std::ffi::CString::new(name) {
                 Ok(c_str) => c_str.into_raw(),
@@ -181,7 +181,7 @@ pub extern "C" fn clorus_symbol_in(ns: *mut Value, name: *mut Value) -> *mut Val
 }
 
 unsafe fn tag_of(val: *mut Value) -> ValueTag {
-    if val.is_null() { ValueTag::Nil } else { (*val).tag() }
+    if val.is_null() { ValueTag::Nil } else { crate::value::tag_of(val) }
 }
 
 /// `a/b` is `b`; `/` (the division symbol) is itself.
@@ -237,7 +237,7 @@ mod tests {
 #[no_mangle]
 pub extern "C" fn clorus_find_keyword(name: *mut Value) -> *mut Value {
     unsafe {
-        let text = match (!name.is_null()).then(|| (*name).tag()) {
+        let text = match (!name.is_null()).then(|| crate::value::tag_of(name)) {
             Some(ValueTag::String) => (*name).as_string().to_string(),
             Some(ValueTag::Symbol) => (*name).as_symbol().to_string(),
             _ => return crate::protocols::cast_error(name, "java.lang.String"),

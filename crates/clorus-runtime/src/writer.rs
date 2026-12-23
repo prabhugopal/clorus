@@ -106,7 +106,7 @@ pub(crate) unsafe fn release_writer_value(val: *mut Value) {
 
 /// The writer a Writer value is, borrowed.
 pub(crate) unsafe fn writer_of<'a>(val: *mut Value) -> Option<&'a Writer> {
-    (!val.is_null() && (*val).tag() == ValueTag::Writer).then(|| &*((*val).as_ptr() as *const Writer))
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Writer).then(|| &*((*val).as_ptr() as *const Writer))
 }
 
 /// The var `clojure.core/name` once core has defined it.

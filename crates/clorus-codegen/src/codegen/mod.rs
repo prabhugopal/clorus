@@ -1397,9 +1397,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.build_conditional_branch(is_null, cont, check_tag).unwrap();
 
         self.builder.position_at_end(check_tag);
-        let offset = self.context.i64_type().const_int(clorus_runtime::value::VALUE_TAG_OFFSET as u64, false);
-        let tag_ptr = unsafe { self.builder.build_gep(i8_type, value, &[offset], "exc_tag_ptr") }.unwrap();
-        let tag = self.builder.build_load(i8_type, tag_ptr, "exc_tag").unwrap().into_int_value();
+        let tag = self.value_tag(value);
         let exception_tag = i8_type.const_int(clorus_runtime::value::ValueTag::Exception as u64, false);
         let is_exception = self
             .builder

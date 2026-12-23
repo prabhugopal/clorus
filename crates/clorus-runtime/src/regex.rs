@@ -210,7 +210,7 @@ pub fn match_failed(message: String) -> *mut Value {
 
 /// The pattern `val` holds, if it is one.
 pub unsafe fn pattern_of(val: *mut Value) -> Option<&'static Pattern> {
-    if val.is_null() || (*val).tag() != ValueTag::Regex {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::Regex {
         return None;
     }
     Some(&*((*val).as_ptr() as *const Pattern))
@@ -228,7 +228,7 @@ fn pattern_value(pattern: Pattern) -> *mut Value {
 }
 
 unsafe fn string_arg(val: *mut Value) -> Option<&'static str> {
-    if val.is_null() || (*val).tag() != ValueTag::String {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::String {
         return None;
     }
     Some(std::mem::transmute::<&str, &'static str>((*val).as_string()))

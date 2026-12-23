@@ -554,7 +554,7 @@ impl TypeInfo {
     /// `val` as the field `key` holds it: converted, owned, when `key` is a
     /// primitive field; None when it is stored as it is.
     pub(crate) unsafe fn convert_field(&self, key: *mut Value, val: *mut Value) -> Result<Option<*mut Value>, *mut Value> {
-        if key.is_null() || (*key).tag() != crate::value::ValueTag::Keyword {
+        if key.is_null() || crate::value::tag_of(key) != crate::value::ValueTag::Keyword {
             return Ok(None);
         }
         let name = (*key).as_keyword();
@@ -566,7 +566,7 @@ impl TypeInfo {
             Some(FieldType::Double) => crate::arithmetic::clorus_to_double(val),
             _ => return Ok(None),
         };
-        if (*converted).tag() == crate::value::ValueTag::Exception {
+        if crate::value::tag_of(converted) == crate::value::ValueTag::Exception {
             return Err(converted);
         }
         Ok(Some(converted))
@@ -952,7 +952,7 @@ impl ClorusHashMap {
         }
         if let Some(info) = self.type_info.as_ref().filter(|t| t.kind == TypeKind::Record) {
             let field_at = |k: *mut Value| unsafe {
-                ((*k).tag() == crate::value::ValueTag::Keyword)
+                (crate::value::tag_of(k) == crate::value::ValueTag::Keyword)
                     .then(|| info.fields.iter().position(|f| f == (*k).as_keyword()))
                     .flatten()
             };
@@ -996,7 +996,7 @@ pub extern "C" fn clorus_map_assoc(
     unsafe {
         let target_map = if map_val.is_null() {
             clorus_map_empty()
-        } else if (*map_val).header().tag() != crate::value::ValueTag::HashMap {
+        } else if crate::value::header_of(map_val).tag() != crate::value::ValueTag::HashMap {
             clorus_map_empty()
         } else if (*map_val).as_ptr().is_null() {
             clorus_map_empty()
@@ -1029,7 +1029,7 @@ pub extern "C" fn clorus_map_get(map_val: *mut Value, key: *mut Value) -> *mut V
     }
 
     unsafe {
-        if (*map_val).header().tag() != crate::value::ValueTag::HashMap {
+        if crate::value::header_of(map_val).tag() != crate::value::ValueTag::HashMap {
             return Value::nil();
         }
         let map_ptr = (*map_val).as_ptr() as *mut ClorusHashMap;
@@ -1047,7 +1047,7 @@ pub extern "C" fn clorus_map_count(map_val: *mut Value) -> u64 {
     }
 
     unsafe {
-        if (*map_val).header().tag() != crate::value::ValueTag::HashMap {
+        if crate::value::header_of(map_val).tag() != crate::value::ValueTag::HashMap {
             return 0;
         }
         let map_ptr = (*map_val).as_ptr() as *mut ClorusHashMap;
@@ -1066,7 +1066,7 @@ mod tests {
     fn test_empty_map() {
         let map_val = clorus_map_empty();
         unsafe {
-            assert_eq!((*map_val).header().tag(), crate::value::ValueTag::HashMap);
+            assert_eq!(crate::value::header_of(map_val).tag(), crate::value::ValueTag::HashMap);
         }
         crate::value::clorus_release(map_val);
     }
@@ -1142,7 +1142,7 @@ mod tests {
             assert_eq!(clorus_map_count(map), 200);
             for i in 0..200i64 {
                 let result = clorus_map_get(map, keys[i as usize]);
-                assert_eq!((*result).as_long(), i * 10);
+                assert_eq!(crate::value::long_of(result), i * 10);
                 crate::value::clorus_release(result);
             }
 
@@ -1169,7 +1169,7 @@ mod tests {
         unsafe {
             assert_eq!(clorus_map_count(map2), 1);
             let result = clorus_map_get(map2, key);
-            assert_eq!((*result).as_long(), 2);
+            assert_eq!(crate::value::long_of(result), 2);
             crate::value::clorus_release(result);
 
             crate::value::clorus_release(map);
@@ -1196,7 +1196,7 @@ mod tests {
 
     unsafe fn keys_of(map: *mut Value) -> Vec<i64> {
         let ptr = (*map).as_ptr() as *mut ClorusHashMap;
-        (*ptr).entries_iter().iter().map(|(k, _)| (**k).as_long()).collect()
+        (*ptr).entries_iter().iter().map(|(k, _)| crate::value::long_of(*k)).collect()
     }
 
     unsafe fn dissoc(map: *mut Value, key: i64) -> *mut Value {
@@ -1232,7 +1232,7 @@ mod tests {
             for k in 0..9 {
                 let key = Value::long(k);
                 let got = clorus_map_get(map, key);
-                assert_eq!((*got).as_long(), k * 10);
+                assert_eq!(crate::value::long_of(got), k * 10);
                 crate::value::clorus_release(got);
                 crate::value::clorus_release(key);
             }
@@ -1293,7 +1293,7 @@ mod tests {
             // The one entry left in the bucket moves up to the root's parent:
             // every node on the way held nothing else.
             let Some(Child::Entry(k, v)) = remove(node, 0, 0, k1) else { panic!("removal") };
-            assert_eq!(((*k).as_long(), (*v).as_long()), (2, 20));
+            assert_eq!((crate::value::long_of(k), crate::value::long_of(v)), (2, 20));
             release_child(Child::Entry(k, v));
             let absent = Value::long(3);
             assert!(remove(node, 0, 0, absent).is_none());
@@ -1341,8 +1341,8 @@ unsafe fn map_of<'a>(this: *mut Value) -> &'a ClorusHashMap {
 /// or type's fields, which transients do not edit in place.
 pub(crate) unsafe fn owned_only(v: *mut Value) -> Option<*mut ClorusHashMap> {
     if v.is_null()
-        || !matches!((*v).tag(), crate::value::ValueTag::HashMap | crate::value::ValueTag::HashSet)
-        || !(*v).header().is_unique()
+        || !matches!(crate::value::tag_of(v), crate::value::ValueTag::HashMap | crate::value::ValueTag::HashSet)
+        || !crate::value::header_of(v).is_unique()
     {
         return None;
     }
@@ -1425,7 +1425,7 @@ impl IPersistentCollection for MapType {
         if crate::interfaces::is_nil(item) {
             return Ok(crate::interfaces::retained(this));
         }
-        if (*item).tag() == crate::value::ValueTag::Vector {
+        if crate::value::tag_of(item) == crate::value::ValueTag::Vector {
             if crate::vector::clorus_vector_count(item) != 2 {
                 return Err(crate::error::raise(crate::error::Kind::IllegalArgument, "Vector arg to map conj must be a pair"));
             }
@@ -1441,7 +1441,7 @@ impl IPersistentCollection for MapType {
         while !crate::interfaces::is_nil(s) {
             let entry = crate::interfaces::first(s);
             let step = entry.and_then(|entry| {
-                let added = if !entry.is_null() && (*entry).header().is_map_entry() {
+                let added = if !entry.is_null() && crate::value::header_of(entry).is_map_entry() {
                     let k = crate::vector::clorus_vector_nth(entry, 0);
                     let v = crate::vector::clorus_vector_nth(entry, 1);
                     let added = assoc_value(result, k, v);

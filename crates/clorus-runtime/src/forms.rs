@@ -160,18 +160,20 @@ pub fn from_value(value: *mut Value) -> Result<Form, String> {
         return Ok(Form::Nil);
     }
     let form = unsafe {
-        let v = &*value;
-        match v.tag() {
+        // Read through the pointer only once its tag says it is a box: a
+        // long may be held in the pointer itself.
+        let v = || &*value;
+        match crate::value::tag_of(value) {
             ValueTag::Nil => Form::Nil,
-            ValueTag::Bool => Form::Bool(v.as_bool()),
-            ValueTag::Long => Form::Long(v.as_long()),
-            ValueTag::Double => Form::Double(v.as_double()),
+            ValueTag::Bool => Form::Bool(v().as_bool()),
+            ValueTag::Long => Form::Long(crate::value::long_of(value)),
+            ValueTag::Double => Form::Double(v().as_double()),
             ValueTag::BigInt | ValueTag::Ratio => Form::BigNum(crate::bignum::printed(value)),
             ValueTag::Decimal => Form::BigNum(crate::decimal::printed(value)),
-            ValueTag::String => Form::String(v.as_string().to_string()),
-            ValueTag::Char => Form::Char(v.as_char()),
-            ValueTag::Symbol => Form::Symbol(v.as_symbol().to_string()),
-            ValueTag::Keyword => Form::Keyword(v.as_keyword().trim_start_matches(':').to_string()),
+            ValueTag::String => Form::String(v().as_string().to_string()),
+            ValueTag::Char => Form::Char(v().as_char()),
+            ValueTag::Symbol => Form::Symbol(v().as_symbol().to_string()),
+            ValueTag::Keyword => Form::Keyword(v().as_keyword().trim_start_matches(':').to_string()),
             ValueTag::Regex => Form::Regex(
                 crate::regex::pattern_of(value).expect("a regex value holds a pattern").source.clone(),
             ),
@@ -210,7 +212,7 @@ pub fn from_value(value: *mut Value) -> Result<Form, String> {
 /// The elements of a seqable value, as forms.
 fn elements(coll: *mut Value) -> Result<Vec<Form>, String> {
     use crate::collections::{clorus_first, clorus_rest, clorus_seq};
-    let is_empty = |seq: *mut Value| seq.is_null() || unsafe { (*seq).tag() } == ValueTag::Nil;
+    let is_empty = |seq: *mut Value| seq.is_null() || unsafe { crate::value::tag_of(seq) } == ValueTag::Nil;
     let mut forms = Vec::new();
     let mut seq = clorus_seq(coll);
     while !is_empty(seq) {
@@ -235,7 +237,7 @@ fn with_meta(value: *mut Value, form: Form) -> Result<Form, String> {
     if meta.is_null() {
         return Ok(form);
     }
-    let result = if unsafe { (*meta).tag() } == ValueTag::Nil {
+    let result = if unsafe { crate::value::tag_of(meta) } == ValueTag::Nil {
         Ok(form)
     } else {
         from_value(meta).map(|meta| placed(form, meta))

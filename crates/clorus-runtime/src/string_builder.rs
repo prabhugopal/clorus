@@ -21,7 +21,7 @@ impl StringBuilder {
 /// text)`: a builder holding nothing, or `text`.
 #[no_mangle]
 pub unsafe extern "C" fn clorus_string_builder(init: *mut Value) -> *mut Value {
-    let text = if init.is_null() || (*init).tag() == ValueTag::Nil || (*init).tag() == ValueTag::Long {
+    let text = if init.is_null() || crate::value::tag_of(init) == ValueTag::Nil || crate::value::tag_of(init) == ValueTag::Long {
         Vec::new()
     } else {
         match crate::string::str_of(init) {
@@ -35,7 +35,7 @@ pub unsafe extern "C" fn clorus_string_builder(init: *mut Value) -> *mut Value {
 /// What `append` and `insert` add for `val`, as Java's `String.valueOf`:
 /// `"null"` for nil, else its text.
 unsafe fn text_of(val: *mut Value) -> Result<String, *mut Value> {
-    if val.is_null() || (*val).tag() == ValueTag::Nil {
+    if val.is_null() || crate::value::tag_of(val) == ValueTag::Nil {
         Ok("null".to_string())
     } else {
         crate::string::str_of(val)
@@ -96,7 +96,7 @@ impl HostObject for StringBuilder {
                 }
                 ("setCharAt", [i, c]) => {
                     let i = index(int_arg(*i).ok_or_else(|| error::expected_but(*i, "an index"))?, chars.len(), false)?;
-                    if (**c).tag() != ValueTag::Char {
+                    if crate::value::tag_of(*c) != ValueTag::Char {
                         return Err(error::expected_but(*c, "a character"));
                     }
                     chars[i] = (**c).as_char();

@@ -54,7 +54,7 @@ pub extern "C" fn clorus_eval(form: *mut Value) -> *mut Value {
 /// order; what the last evaluates to, nil when there is none.
 #[no_mangle]
 pub extern "C" fn clorus_load_string(source: *mut Value) -> *mut Value {
-    if source.is_null() || unsafe { (*source).tag() } != ValueTag::String {
+    if source.is_null() || unsafe { crate::value::tag_of(source) } != ValueTag::String {
         return error::expected_but(source, "a string");
     }
     evaluate(Input::Source(unsafe { (*source).as_string() }))
@@ -65,7 +65,7 @@ pub extern "C" fn clorus_load_string(source: *mut Value) -> *mut Value {
 /// last evaluates to.
 #[no_mangle]
 pub extern "C" fn clorus_load_file(path: *mut Value) -> *mut Value {
-    if path.is_null() || unsafe { (*path).tag() } != ValueTag::String {
+    if path.is_null() || unsafe { crate::value::tag_of(path) } != ValueTag::String {
         return error::expected_but(path, "a string");
     }
     evaluate(Input::File(unsafe { (*path).as_string() }))
@@ -75,7 +75,7 @@ pub extern "C" fn clorus_load_file(path: *mut Value) -> *mut Value {
 /// relative to the source paths and without its extension) loaded again.
 #[no_mangle]
 pub extern "C" fn clorus_load_lib(path: *mut Value) -> *mut Value {
-    if path.is_null() || unsafe { (*path).tag() } != ValueTag::String {
+    if path.is_null() || unsafe { crate::value::tag_of(path) } != ValueTag::String {
         return error::expected_but(path, "a string");
     }
     evaluate(Input::Lib(unsafe { (*path).as_string() }))

@@ -66,7 +66,7 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
             value
         };
         let (message, data) = (field("message"), field("data"));
-        let said = (!message.is_null() && (*message).tag() != ValueTag::Nil).then(|| str_of(message)).transpose();
+        let said = (!message.is_null() && crate::value::tag_of(message) != ValueTag::Nil).then(|| str_of(message)).transpose();
         let data_text = (class.name == "ExceptionInfo").then(|| print_value(data, PrintMode::Readable));
         crate::value::clorus_release(message);
         crate::value::clorus_release(data);
@@ -98,7 +98,7 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
     // As Java's Object.toString: a record, type or reify instance, and the
     // references (atoms, refs, agents, delays, promises, futures).
     if crate::protocols::type_info(val).is_some()
-        || matches!((*val).tag(), ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Deferred)
+        || matches!(crate::value::tag_of(val), ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Deferred)
     {
         return Ok(crate::printer::identity_string(val));
     }
@@ -107,9 +107,9 @@ pub(crate) unsafe fn str_of(val: *mut Value) -> Result<String, *mut Value> {
     if crate::vector::is_typed(val) {
         return Ok(format!("{}@{:x}", crate::protocols::class_name(val), crate::hash::java_hash(val)? as u32));
     }
-    Ok(match (*val).header().tag() {
+    Ok(match crate::value::header_of(val).tag() {
         // Their toString, which no print setting changes.
-        ValueTag::Long => (*val).as_long().to_string(),
+        ValueTag::Long => crate::value::long_of(val).to_string(),
         ValueTag::BigInt | ValueTag::Ratio => crate::bignum::text(val),
         ValueTag::Decimal => crate::decimal::text(val),
         ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
@@ -151,7 +151,7 @@ unsafe fn get_string_value(val: *mut Value) -> Option<String> {
         return None;
     }
 
-    if (*val).header().tag() == ValueTag::String {
+    if crate::value::header_of(val).tag() == ValueTag::String {
         Some(value_to_rust_string(val))
     } else {
         None
@@ -177,7 +177,7 @@ pub extern "C" fn clorus_str(args: *mut Value) -> *mut Value {
 
     unsafe {
         // Args should be a vector
-        if (*args).header().tag() != ValueTag::Vector {
+        if crate::value::header_of(args).tag() != ValueTag::Vector {
             return rust_string_to_value(String::new());
         }
 
@@ -188,7 +188,7 @@ pub extern "C" fn clorus_str(args: *mut Value) -> *mut Value {
         // `(.toString s)` is.
         if count == 1 {
             let only = PersistentVector::nth(vec_ptr, 0);
-            if !only.is_null() && (*only).header().tag() == ValueTag::String {
+            if !only.is_null() && crate::value::header_of(only).tag() == ValueTag::String {
                 return only;
             }
             crate::value::clorus_release(only);
@@ -289,7 +289,7 @@ pub extern "C" fn clorus_join(sep: *mut Value, coll: *mut Value) -> *mut Value {
 
         let mut parts = Vec::new();
         loop {
-            if current.is_null() || (*current).tag() == ValueTag::Nil {
+            if current.is_null() || crate::value::tag_of(current) == ValueTag::Nil {
                 if !current.is_null() {
                     crate::value::clorus_release(current);
                 }
@@ -334,7 +334,7 @@ pub extern "C" fn clorus_is_string(val: *mut Value) -> bool {
     }
 
     unsafe {
-        (*val).header().tag() == ValueTag::String
+        crate::value::header_of(val).tag() == ValueTag::String
     }
 }
 
@@ -383,7 +383,7 @@ pub extern "C" fn clorus_string_data(val: *mut Value) -> *const c_char {
         }
 
         // Extract string from Value*
-        if (*val).header().tag() != ValueTag::String {
+        if crate::value::header_of(val).tag() != ValueTag::String {
             return std::ptr::null();
         }
 
@@ -465,7 +465,7 @@ pub(crate) unsafe fn print_exception(payload: *mut Value, nested: &mut dyn FnMut
     let mut parts = Vec::new();
     for key in ["kind", "message", "data", "cause"] {
         let value = field(key);
-        if !value.is_null() && (*value).tag() != ValueTag::Nil {
+        if !value.is_null() && crate::value::tag_of(value) != ValueTag::Nil {
             parts.push(format!(":{key} {}", nested(value)));
         }
         crate::value::clorus_release(value);
@@ -620,8 +620,8 @@ unsafe fn char_at(this: *mut Value, index: i64) -> Option<*mut Value> {
 /// A number key as a string index: its integer part, as Java's
 /// `Number.intValue` gives it; None for a key that is not a number.
 unsafe fn number_index(key: *mut Value) -> Option<i64> {
-    match if key.is_null() { ValueTag::Nil } else { (*key).tag() } {
-        ValueTag::Long => Some((*key).as_long()),
+    match if key.is_null() { ValueTag::Nil } else { crate::value::tag_of(key) } {
+        ValueTag::Long => Some(crate::value::long_of(key)),
         ValueTag::Double => Some((*key).as_double() as i64),
         ValueTag::BigInt => Some(crate::bignum::low_bits(crate::bignum::as_bigint(key))),
         ValueTag::Ratio => Some(crate::bignum::low_bits(&crate::bignum::as_ratio(key).trunc().to_integer())),

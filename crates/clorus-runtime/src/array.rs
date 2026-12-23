@@ -328,7 +328,7 @@ unsafe fn kind_of(val: *mut Value) -> Option<Kind> {
     if val.is_null() {
         return None;
     }
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::Long => Some(Kind::Long),
         ValueTag::Double => Some(Kind::Double),
         ValueTag::Char => Some(Kind::Char),
@@ -343,14 +343,14 @@ unsafe fn kind_of(val: *mut Value) -> Option<Kind> {
 unsafe fn converted(kind: Kind, val: *mut Value) -> Raises<Stored> {
     let number = |val: *mut Value| -> Raises<f64> {
         match kind_of(val) {
-            Some(Kind::Long) => Ok((*val).as_long() as f64),
+            Some(Kind::Long) => Ok(crate::value::long_of(val) as f64),
             Some(Kind::Double) => Ok((*val).as_double()),
             _ => Err(crate::protocols::cast_error(val, "java.lang.Number")),
         }
     };
     let integral = |val: *mut Value| -> Raises<i64> {
         match kind_of(val) {
-            Some(Kind::Long) => Ok((*val).as_long()),
+            Some(Kind::Long) => Ok(crate::value::long_of(val)),
             Some(Kind::Double) => Ok((*val).as_double() as i64),
             _ => Err(crate::protocols::cast_error(val, "java.lang.Number")),
         }
@@ -391,11 +391,11 @@ unsafe fn stored(kind: Kind, val: *mut Value) -> Raises<Stored> {
         (Kind::Object, _) => Ok(Stored::Object(val)),
         (Kind::Boolean, Some(Kind::Boolean)) => Ok(Stored::Boolean((*val).as_bool())),
         (Kind::Char, Some(Kind::Char)) => Ok(Stored::Char((*val).as_char())),
-        (Kind::Long, Some(Kind::Long)) => Ok(Stored::Long((*val).as_long())),
-        (Kind::Int, Some(Kind::Long)) => range((*val).as_long(), i32::MIN as i64, i32::MAX as i64, "int"),
-        (Kind::Short, Some(Kind::Long)) => range((*val).as_long(), i16::MIN as i64, i16::MAX as i64, "short"),
-        (Kind::Byte, Some(Kind::Long)) => range((*val).as_long(), i8::MIN as i64, i8::MAX as i64, "byte"),
-        (Kind::Float | Kind::Double, Some(Kind::Long)) => Ok(Stored::Double((*val).as_long() as f64)),
+        (Kind::Long, Some(Kind::Long)) => Ok(Stored::Long(crate::value::long_of(val))),
+        (Kind::Int, Some(Kind::Long)) => range(crate::value::long_of(val), i32::MIN as i64, i32::MAX as i64, "int"),
+        (Kind::Short, Some(Kind::Long)) => range(crate::value::long_of(val), i16::MIN as i64, i16::MAX as i64, "short"),
+        (Kind::Byte, Some(Kind::Long)) => range(crate::value::long_of(val), i8::MIN as i64, i8::MAX as i64, "byte"),
+        (Kind::Float | Kind::Double, Some(Kind::Long)) => Ok(Stored::Double(crate::value::long_of(val) as f64)),
         (Kind::Float | Kind::Double, Some(Kind::Double)) => Ok(Stored::Double((*val).as_double())),
         _ => Err(type_mismatch()),
     }
@@ -413,7 +413,7 @@ unsafe fn cast(kind: Kind, val: *mut Value) -> Raises<Stored> {
         Kind::Char => (0, u16::MAX as i64, "char"),
         Kind::Float => {
             return match kind_of(val) {
-                Some(Kind::Long) => Ok(Stored::Double((*val).as_long() as f64)),
+                Some(Kind::Long) => Ok(Stored::Double(crate::value::long_of(val) as f64)),
                 Some(Kind::Double) => {
                     let d = (*val).as_double();
                     if d.is_finite() && d.abs() > f32::MAX as f64 {
@@ -428,7 +428,7 @@ unsafe fn cast(kind: Kind, val: *mut Value) -> Raises<Stored> {
         _ => return converted(kind, val),
     };
     let n = match kind_of(val) {
-        Some(Kind::Long) => (*val).as_long(),
+        Some(Kind::Long) => crate::value::long_of(val),
         Some(Kind::Double) => {
             let d = (*val).as_double();
             if d.is_nan() || d < min as f64 || d > max as f64 {
@@ -451,7 +451,7 @@ unsafe fn cast(kind: Kind, val: *mut Value) -> Raises<Stored> {
 
 /// The array `val` is, borrowed.
 pub(crate) unsafe fn array_of<'a>(val: *mut Value) -> Option<&'a Array> {
-    (!val.is_null() && (*val).tag() == ValueTag::Array).then(|| &*((*val).as_ptr() as *const Array))
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Array).then(|| &*((*val).as_ptr() as *const Array))
 }
 
 pub(crate) unsafe fn release_array_value(val: *mut Value) {
@@ -485,7 +485,7 @@ unsafe fn array_or_error<'a>(val: *mut Value) -> Raises<&'a Array> {
 /// An array length or index argument: a number, truncated to an int.
 unsafe fn index_arg(val: *mut Value) -> Raises<i64> {
     match kind_of(val) {
-        Some(Kind::Long) => Ok((*val).as_long() as i32 as i64),
+        Some(Kind::Long) => Ok(crate::value::long_of(val) as i32 as i64),
         Some(Kind::Double) => Ok(double_to_int((*val).as_double()) as i64),
         Some(Kind::Char) => Ok((*val).as_char() as i64),
         _ => Err(crate::protocols::cast_error(val, "java.lang.Number")),
@@ -850,7 +850,7 @@ impl Indexed for ArrayType {
 impl ILookup for ArrayType {
     unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
         match kind_of(key) {
-            Some(Kind::Long) if (*key).as_long() >= 0 => Ok(array(this).get((*key).as_long() as usize)),
+            Some(Kind::Long) if crate::value::long_of(key) >= 0 => Ok(array(this).get(crate::value::long_of(key) as usize)),
             _ => Ok(None),
         }
     }
@@ -870,7 +870,7 @@ mod tests {
             assert_eq!(a.kind(), Kind::Int);
             assert!(matches!(a.elements(), Elements::Int(e) if e[..] == [-1_294_967_296, 2]));
             let overflow = clorus_aset(array, Value::long(0), Value::long(3_000_000_000));
-            assert_eq!((*overflow).tag(), ValueTag::Exception);
+            assert_eq!(crate::value::tag_of(overflow), ValueTag::Exception);
             clorus_release(array);
         }
     }

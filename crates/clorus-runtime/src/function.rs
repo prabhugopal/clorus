@@ -28,7 +28,7 @@ fn call_error(kind: crate::error::Kind, message: String) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_arity_error(var: *mut Value, name: *const std::os::raw::c_char, arg_count: i32) -> *mut Value {
     let name = unsafe {
-        if !var.is_null() && (*var).tag() == crate::value::ValueTag::Var {
+        if !var.is_null() && crate::value::tag_of(var) == crate::value::ValueTag::Var {
             (*crate::var::clorus_value_as_var(var)).name.clone()
         } else {
             std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned()
@@ -50,7 +50,7 @@ fn arity_takes(encoded: i32, arg_count: i32) -> bool {
 /// Whether the function `value` has an arity for `arg_count` arguments;
 /// true for anything else called as a function, which checks its own.
 unsafe fn takes(value: *mut Value, arg_count: i32) -> bool {
-    match (*value).tag() {
+    match crate::value::tag_of(value) {
         crate::value::ValueTag::Function => arity_takes((*(*value).as_function()).arity, arg_count),
         crate::value::ValueTag::MultiArityFunction => {
             let data = (*value).as_multi_arity_function();
@@ -74,7 +74,7 @@ pub fn is_ifn(value: *mut Value) -> bool {
     if value.is_null() {
         return false;
     }
-    match unsafe { (*value).tag() } {
+    match unsafe { crate::value::tag_of(value) } {
         ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var => true,
         ValueTag::HashMap => unsafe { crate::protocols::type_info(value) }.is_none_or(|info| !info.invoke.is_null()),
         ValueTag::HashSet | ValueTag::Vector | ValueTag::Keyword | ValueTag::Symbol | ValueTag::Transient => true,
@@ -94,7 +94,7 @@ unsafe fn accepts(f: *mut Value, n: i32) -> bool {
     // A fixed arity takes exactly its count; a variadic one, encoded as
     // -(fixed + 1), takes at least its fixed count.
     let fits = |arity: i32| if arity >= 0 { arity == n } else { n >= -arity - 1 };
-    match (*f).tag() {
+    match crate::value::tag_of(f) {
         ValueTag::Function => fits((*(*f).as_function()).arity),
         ValueTag::MultiArityFunction => {
             let data = (*f).as_multi_arity_function();
@@ -165,10 +165,10 @@ unsafe fn invoke_value(
         ValueTag::Vector => match arg_count {
             1 => {
                 let key = arg(0);
-                if key.is_null() || (*key).tag() != ValueTag::Long {
+                if key.is_null() || crate::value::tag_of(key) != ValueTag::Long {
                     return Some(call_error(crate::error::Kind::IllegalArgument, "Key must be integer".to_string()));
                 }
-                let index = (*key).as_long();
+                let index = crate::value::long_of(key);
                 let count = crate::collections::clorus_count(target);
                 if index < 0 || index >= count {
                     return Some(crate::error::index(index, count));
@@ -483,7 +483,7 @@ unsafe fn arities(f: *mut Value) -> Option<Arities> {
     let variadic = |encoded: i32, func_ptr, call_convention, env_ptr| {
         (encoded < 0).then(|| Variadic { fixed: -encoded - 1, func_ptr, call_convention, env_ptr })
     };
-    match (*f).tag() {
+    match crate::value::tag_of(f) {
         ValueTag::Function => {
             let data = (*f).as_function();
             let env_ptr = if (*data).env_size > 0 { data.offset(1) as *mut i8 } else { std::ptr::null_mut() };
@@ -558,7 +558,7 @@ pub(crate) fn realize_items(args: *mut Value) -> Result<Vec<*mut Value>, *mut Va
 /// exception it raised.
 pub(crate) unsafe fn call(f: *mut Value, args: &[*mut Value]) -> crate::interfaces::Raises<*mut Value> {
     let result = clorus_function_call(f, args.as_ptr(), args.len() as i32);
-    if !result.is_null() && (*result).tag() == crate::value::ValueTag::Exception {
+    if !result.is_null() && crate::value::tag_of(result) == crate::value::ValueTag::Exception {
         Err(result)
     } else {
         Ok(result)
@@ -609,7 +609,7 @@ pub extern "C" fn clorus_function_call(
 
         // Be defensive at the runtime boundary: call sites should pass function values.
         // If a Var is passed, auto-deref it here to avoid UB in mixed call paths.
-        if (*func_val).tag() == crate::value::ValueTag::Var {
+        if crate::value::tag_of(func_val) == crate::value::ValueTag::Var {
             let value = crate::var::clorus_var_get((*func_val).as_var());
             if value.is_null() {
                 let name = &(*(*func_val).as_var()).name;
@@ -627,7 +627,7 @@ pub extern "C" fn clorus_function_call(
         }
         let target = func_val;
 
-        let target_tag = (*target).tag();
+        let target_tag = crate::value::tag_of(target);
         if target_tag != crate::value::ValueTag::Function
             && target_tag != crate::value::ValueTag::MultiArityFunction
         {
@@ -789,7 +789,7 @@ impl crate::interfaces::ValueType for FunctionType {
 /// over the same captured values.
 impl crate::interfaces::IObj for FunctionType {
     unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        if (*this).tag() == crate::value::ValueTag::Function {
+        if crate::value::tag_of(this) == crate::value::ValueTag::Function {
             let data = &*(*this).as_function();
             let env = (data as *const FunctionData).offset(1) as *const *mut Value;
             Ok(function_new_with_convention(data.func_ptr, data.arity, env, data.env_size, data.call_convention))
@@ -938,7 +938,7 @@ mod tests {
             let args = (0..7).map(Value::long).collect::<Vec<_>>();
             let result = clorus_function_call(function, args.as_ptr(), args.len() as i32);
 
-            assert_eq!((*result).as_long(), 7);
+            assert_eq!(crate::value::long_of(result), 7);
 
             crate::value::clorus_release(result);
             crate::value::clorus_release(function);

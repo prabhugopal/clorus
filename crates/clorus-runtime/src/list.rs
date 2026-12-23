@@ -29,7 +29,7 @@ impl ListNode {
     fn new(head: *mut Value, tail: *mut ListNode) -> *mut Self {
         // Retain head value
         if !head.is_null() {
-            unsafe { (*head).header().retain(); }
+            unsafe { crate::value::header_of(head).retain(); }
         }
 
         // Retain tail
@@ -195,7 +195,7 @@ pub extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value) -> *m
 
     unsafe {
         // Check if it's nil
-        if (*list_val).header().tag() == ValueTag::Nil {
+        if crate::value::header_of(list_val).tag() == ValueTag::Nil {
             // Create single-element list
             let empty = PersistentList::empty();
             let new_list = empty.cons(elem);
@@ -203,7 +203,7 @@ pub extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value) -> *m
             return Value::from_ptr(ValueTag::List, new_ptr);
         }
 
-        if (*list_val).header().tag() != ValueTag::List {
+        if crate::value::header_of(list_val).tag() != ValueTag::List {
             // `cons` works on any seq-able collection (vector, set, map,
             // ...), not just lists -- (*list_val).as_ptr() is only a valid
             // PersistentList* when the tag actually is List; blindly
@@ -253,7 +253,7 @@ pub extern "C" fn clorus_list_first(list_val: *mut Value) -> *mut Value {
             Value::nil()
         } else {
             // Retain before returning
-            (*first).header().retain();
+            crate::value::header_of(first).retain();
             first
         }
     }

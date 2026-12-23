@@ -52,7 +52,7 @@ pub extern "C" fn clorus_lazy_seq_new(thunk: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_lazy_seq_force(value: *mut Value) -> *mut Value {
     unsafe {
-        if value.is_null() || (*value).tag() != crate::value::ValueTag::LazySeq {
+        if value.is_null() || crate::value::tag_of(value) != crate::value::ValueTag::LazySeq {
             return Value::nil();
         }
         match (*value).as_lazy_seq().as_ref().expect("lazy sequence cell missing").force() {
@@ -67,7 +67,7 @@ pub extern "C" fn clorus_lazy_seq_force(value: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_is_lazy_seq_i32(value: *mut Value) -> i32 {
     unsafe {
-        (!value.is_null() && (*value).tag() == crate::value::ValueTag::LazySeq) as i32
+        (!value.is_null() && crate::value::tag_of(value) == crate::value::ValueTag::LazySeq) as i32
     }
 }
 

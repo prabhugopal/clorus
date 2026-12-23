@@ -264,7 +264,7 @@ fn tag(value: *mut Value) -> ValueTag {
     if value.is_null() {
         ValueTag::Nil
     } else {
-        unsafe { (*value).tag() }
+        unsafe { crate::value::tag_of(value) }
     }
 }
 

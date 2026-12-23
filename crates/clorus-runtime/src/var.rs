@@ -249,8 +249,8 @@ impl Var {
         unsafe {
             // Metadata contract: only map or nil is valid.
             // Invalid metadata values keep existing metadata unchanged.
-            let is_nil = meta_map.is_null() || (*meta_map).tag() == ValueTag::Nil;
-            let is_map = !meta_map.is_null() && (*meta_map).tag() == ValueTag::HashMap;
+            let is_nil = meta_map.is_null() || crate::value::tag_of(meta_map) == ValueTag::Nil;
+            let is_map = !meta_map.is_null() && crate::value::tag_of(meta_map) == ValueTag::HashMap;
             if !is_nil && !is_map {
                 return;
             }
@@ -273,7 +273,7 @@ impl Var {
                 let key_str = if k.is_null() {
                     None
                 } else {
-                    match (*k).tag() {
+                    match crate::value::tag_of(k) {
                         ValueTag::Keyword => Some((*k).as_keyword().to_string()),
                         ValueTag::String => Some((*k).as_string().to_string()),
                         _ => None,
@@ -322,7 +322,7 @@ pub extern "C" fn clorus_var_new(name_ptr: *mut Value, root_value: *mut Value) -
         }
 
         // Extract name from Value
-        let name = if (*name_ptr).tag() == ValueTag::String {
+        let name = if crate::value::tag_of(name_ptr) == ValueTag::String {
             (*name_ptr).as_string().to_string()
         } else {
             "unnamed".to_string()
@@ -353,7 +353,7 @@ pub extern "C" fn clorus_define_var(
 ) -> *mut Value {
     unsafe {
         let existing = *slot;
-        let var_value = if !existing.is_null() && (*existing).tag() == ValueTag::Var {
+        let var_value = if !existing.is_null() && crate::value::tag_of(existing) == ValueTag::Var {
             existing
         } else {
             let name = std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned();
@@ -534,7 +534,7 @@ pub extern "C" fn clorus_var_set_meta(
         let var = &*var_ptr;
 
         // Extract key from Value
-        let key = if (*key_ptr).tag() == ValueTag::String {
+        let key = if crate::value::tag_of(key_ptr) == ValueTag::String {
             (*key_ptr).as_string().to_string()
         } else {
             return; // Invalid key
@@ -608,7 +608,7 @@ pub extern "C" fn clorus_meta(value_ptr: *mut Value) -> *mut Value {
             return Value::nil();
         }
 
-        if (*value_ptr).tag() == ValueTag::Var {
+        if crate::value::tag_of(value_ptr) == ValueTag::Var {
             let var_ptr = (*value_ptr).as_var();
             return clorus_var_meta(var_ptr);
         }
@@ -622,12 +622,12 @@ pub extern "C" fn clorus_meta(value_ptr: *mut Value) -> *mut Value {
 pub extern "C" fn clorus_reset_meta(reference: *mut Value, meta_map: *mut Value) -> *mut Value {
     unsafe {
         let valid_meta = meta_map.is_null()
-            || (*meta_map).tag() == ValueTag::Nil
-            || (*meta_map).tag() == ValueTag::HashMap;
+            || crate::value::tag_of(meta_map) == ValueTag::Nil
+            || crate::value::tag_of(meta_map) == ValueTag::HashMap;
         if !valid_meta {
             return crate::value::metadata_type_error("reset-meta!", meta_map);
         }
-        match reference.as_ref().map(|r| r.tag()) {
+        match (!reference.is_null()).then(|| crate::value::tag_of(reference)) {
             Some(ValueTag::Var) => {
                 let var_ptr = (*reference).as_var();
                 if !var_ptr.is_null() {
@@ -657,13 +657,13 @@ pub extern "C" fn clorus_with_meta(value_ptr: *mut Value, meta_map: *mut Value) 
         }
 
         let valid_meta = meta_map.is_null()
-            || (*meta_map).tag() == ValueTag::Nil
-            || (*meta_map).tag() == ValueTag::HashMap;
+            || crate::value::tag_of(meta_map) == ValueTag::Nil
+            || crate::value::tag_of(meta_map) == ValueTag::HashMap;
         if !valid_meta {
             return crate::value::metadata_type_error("with-meta", meta_map);
         }
 
-        if (*value_ptr).tag() == ValueTag::Var {
+        if crate::value::tag_of(value_ptr) == ValueTag::Var {
             let var_ptr = (*value_ptr).as_var();
             if !var_ptr.is_null() {
                 (&*var_ptr).replace_meta_from_map(meta_map);
@@ -749,7 +749,7 @@ pub extern "C" fn clorus_deref_var_value(value_ptr: *mut Value) -> *mut Value {
             return std::ptr::null_mut();
         }
 
-        let out = if (*value_ptr).tag() == ValueTag::Var {
+        let out = if crate::value::tag_of(value_ptr) == ValueTag::Var {
             let value = clorus_var_get((*value_ptr).as_var());
             if value.is_null() {
                 unbound(value_ptr)
@@ -802,7 +802,7 @@ unsafe fn unbound(var: *mut Value) -> *mut Value {
 
 /// The Var a var value is, borrowed.
 unsafe fn var_of<'a>(val: *mut Value) -> Option<&'a Var> {
-    if val.is_null() || (*val).tag() != ValueTag::Var {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::Var {
         return None;
     }
     let var = clorus_value_as_var(val);
@@ -853,7 +853,7 @@ pub extern "C" fn clorus_alter_var_root(v: *mut Value, f: *mut Value) -> *mut Va
         let args = [root];
         let new_root = crate::function::clorus_function_call(f, args.as_ptr(), 1);
         crate::value::clorus_release(root);
-        if !new_root.is_null() && (*new_root).tag() == ValueTag::Exception {
+        if !new_root.is_null() && crate::value::tag_of(new_root) == ValueTag::Exception {
             return new_root;
         }
         if let Err(exception) = var.change_root(v, new_root) {
@@ -904,7 +904,7 @@ fn short_name(var: &Var) -> &str {
 pub extern "C" fn clorus_push_thread_bindings(bindings: *mut Value) -> *mut Value {
     unsafe {
         let mut pairs = Vec::new();
-        if !bindings.is_null() && (*bindings).tag() == ValueTag::HashMap {
+        if !bindings.is_null() && crate::value::tag_of(bindings) == ValueTag::HashMap {
             let map = (*bindings).as_ptr() as *mut crate::map::ClorusHashMap;
             for (key, value) in (*map).entries_iter() {
                 let var = match var_arg(key) {
@@ -919,7 +919,7 @@ pub extern "C" fn clorus_push_thread_bindings(bindings: *mut Value) -> *mut Valu
                 }
                 pairs.push((var, value));
             }
-        } else if !bindings.is_null() && (*bindings).tag() != ValueTag::Nil {
+        } else if !bindings.is_null() && crate::value::tag_of(bindings) != ValueTag::Nil {
             return crate::protocols::cast_error(bindings, "java.util.Map");
         }
         let frame = pairs
@@ -1035,7 +1035,7 @@ pub extern "C" fn clorus_intern(ns: *mut Value, name: *mut Value, has_value: *mu
         let Some(namespace) = crate::namespace::namespace_of(ns) else {
             return crate::protocols::cast_error(ns, "clojure.lang.Namespace");
         };
-        if name.is_null() || (*name).tag() != ValueTag::Symbol {
+        if name.is_null() || crate::value::tag_of(name) != ValueTag::Symbol {
             return crate::protocols::cast_error(name, "clojure.lang.Symbol");
         }
         let qualified = format!("{}/{}", namespace.name, (*name).as_symbol());

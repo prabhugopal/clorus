@@ -10,9 +10,9 @@ use crate::value::{Value, ValueTag};
 
 /// A character argument: a character, or a code point.
 unsafe fn char_arg(val: *mut Value) -> Option<char> {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::Char => Some((*val).as_char()),
-        ValueTag::Long => char::from_u32((*val).as_long() as u32),
+        ValueTag::Long => char::from_u32(crate::value::long_of(val) as u32),
         _ => None,
     }
 }
@@ -29,7 +29,7 @@ pub extern "C" fn clorus_character(op: *mut Value, c: *mut Value) -> *mut Value 
             return error::cast(c, "java.lang.Character");
         };
         let same_kind = |out: char| {
-            if (*c).tag() == ValueTag::Char {
+            if crate::value::tag_of(c) == ValueTag::Char {
                 Value::char(out)
             } else {
                 Value::long(out as i64)
@@ -151,7 +151,7 @@ pub extern "C" fn clorus_integer_string(n: *mut Value, radix: *mut Value, bits: 
             return error::cast(n, "java.lang.Number");
         };
         let radix = if (2..=36).contains(&radix) { radix as u32 } else { 10 };
-        let signed = !signed.is_null() && (*signed).tag() == ValueTag::Bool && (*signed).as_bool();
+        let signed = !signed.is_null() && crate::value::tag_of(signed) == ValueTag::Bool && (*signed).as_bool();
         let n = if bits == 32 { n as i32 as i64 } else { n };
         let text = if signed {
             let digits = to_radix(n.unsigned_abs() as u128, radix);

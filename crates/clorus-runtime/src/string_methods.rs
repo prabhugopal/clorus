@@ -94,17 +94,17 @@ pub(crate) unsafe fn call(s: &str, name: &str, args: &[*mut Value]) -> Option<*m
 
 /// A string to look for: a string, a character, or a character's code.
 unsafe fn needle_of(val: *mut Value) -> Option<String> {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::String => Some((*val).as_string().to_string()),
         ValueTag::Char => Some((*val).as_char().to_string()),
-        ValueTag::Long => char::from_u32((*val).as_long() as u32).map(String::from),
+        ValueTag::Long => char::from_u32(crate::value::long_of(val) as u32).map(String::from),
         _ => None,
     }
 }
 
 /// A string or character's text (a CharSequence argument).
 unsafe fn text_of(val: *mut Value) -> Option<String> {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::String => Some((*val).as_string().to_string()),
         ValueTag::Char => Some((*val).as_char().to_string()),
         _ => None,
@@ -198,6 +198,6 @@ unsafe fn split(s: &str, pattern: *mut Value, limit: i64) -> Option<*mut Value> 
 /// Whether `charset`, a string, names UTF-8.
 unsafe fn is_utf8(charset: *mut Value) -> bool {
     !charset.is_null()
-        && (*charset).tag() == ValueTag::String
+        && crate::value::tag_of(charset) == ValueTag::String
         && crate::string::value_to_rust_string(charset).eq_ignore_ascii_case("utf-8")
 }

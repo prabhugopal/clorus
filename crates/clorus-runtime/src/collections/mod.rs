@@ -29,7 +29,7 @@ fn found(result: Raises<Option<*mut Value>>) -> *mut Value {
 /// `key` and `val` take. Borrows `k` and `v`.
 pub(crate) unsafe fn map_entry(k: *mut Value, v: *mut Value) -> *mut Value {
     let entry = clorus_vector_of([k, v].as_ptr(), 2);
-    (*entry).header().flags.fetch_or(crate::value::HEADER_MAP_ENTRY, std::sync::atomic::Ordering::Release);
+    crate::value::header_of(entry).flags.fetch_or(crate::value::HEADER_MAP_ENTRY, std::sync::atomic::Ordering::Release);
     entry
 }
 
@@ -42,7 +42,7 @@ pub extern "C" fn clorus_map_entry(k: *mut Value, v: *mut Value) -> *mut Value {
 /// `(map-entry? x)`.
 #[no_mangle]
 pub extern "C" fn clorus_map_entry_q(x: *mut Value) -> *mut Value {
-    Value::boolean(!x.is_null() && unsafe { (*x).header().is_map_entry() })
+    Value::boolean(!x.is_null() && unsafe { crate::value::header_of(x).is_map_entry() })
 }
 
 /// `(find coll key)`. Borrows both.
@@ -94,8 +94,8 @@ pub extern "C" fn clorus_contains(coll: *mut Value, key: *mut Value) -> *mut Val
 
 /// An index for `nth`: a number's integer part, as Clojure's `intCast`.
 unsafe fn nth_index(index: *mut Value) -> Raises<i64> {
-    match if index.is_null() { ValueTag::Nil } else { (*index).tag() } {
-        ValueTag::Long => Ok((*index).as_long()),
+    match if index.is_null() { ValueTag::Nil } else { crate::value::tag_of(index) } {
+        ValueTag::Long => Ok(crate::value::long_of(index)),
         ValueTag::Double => Ok((*index).as_double() as i64),
         _ => Err(crate::protocols::cast_error(index, "java.lang.Number")),
     }
@@ -362,14 +362,14 @@ mod tests {
             crate::value::clorus_release(three);
 
             let rest1 = clorus_rest(vector3);
-            assert_eq!((*rest1).tag(), ValueTag::VectorSeq);
+            assert_eq!(crate::value::tag_of(rest1), ValueTag::VectorSeq);
             assert_eq!(clorus_count(rest1), 2);
             let first = clorus_first(rest1);
             assert_eq!((*first).as_double(), 2.0);
             crate::value::clorus_release(first);
 
             let rest2 = clorus_rest(rest1);
-            assert_eq!((*rest2).tag(), ValueTag::VectorSeq);
+            assert_eq!(crate::value::tag_of(rest2), ValueTag::VectorSeq);
             let last_item = clorus_nth(rest2, 0);
             assert_eq!((*last_item).as_double(), 3.0);
             crate::value::clorus_release(last_item);
@@ -395,7 +395,7 @@ mod tests {
 
             // A cursor into the vector, not a copy of it.
             let seq = clorus_seq(vec2);
-            assert_eq!((*seq).header().tag(), ValueTag::VectorSeq);
+            assert_eq!(crate::value::header_of(seq).tag(), ValueTag::VectorSeq);
             assert_eq!(clorus_count(seq), 2);
 
             let first = clorus_first(seq);
@@ -404,7 +404,7 @@ mod tests {
             crate::value::clorus_release(seq);
 
             let empty_seq = clorus_seq(vec);
-            assert_eq!((*empty_seq).header().tag(), ValueTag::Nil);
+            assert_eq!(crate::value::header_of(empty_seq).tag(), ValueTag::Nil);
             crate::value::clorus_release(empty_seq);
             crate::value::clorus_release(vec);
             crate::value::clorus_release(vec1);
@@ -419,7 +419,7 @@ mod tests {
             assert_eq!(clorus_count(string), 2);
 
             let first = clorus_first(string);
-            assert_eq!((*first).tag(), ValueTag::Char);
+            assert_eq!(crate::value::tag_of(first), ValueTag::Char);
             assert_eq!((*first).as_char(), 'a');
             crate::value::clorus_release(first);
 
@@ -428,7 +428,7 @@ mod tests {
             crate::value::clorus_release(second);
 
             let seq = clorus_seq(string);
-            assert_eq!((*seq).tag(), ValueTag::List);
+            assert_eq!(crate::value::tag_of(seq), ValueTag::List);
             let seq_second = clorus_nth(seq, 1);
             assert_eq!((*seq_second).as_char(), 'λ');
             crate::value::clorus_release(seq_second);
@@ -442,11 +442,11 @@ mod tests {
         unsafe {
             let string = Value::string("clorus");
             let empty_string = clorus_empty(string);
-            assert_eq!((*empty_string).header().tag(), ValueTag::Nil);
+            assert_eq!(crate::value::header_of(empty_string).tag(), ValueTag::Nil);
 
             let vector = crate::vector::clorus_vector_empty();
             let empty_vector = clorus_empty(vector);
-            assert_eq!((*empty_vector).header().tag(), ValueTag::Vector);
+            assert_eq!(crate::value::header_of(empty_vector).tag(), ValueTag::Vector);
             assert_eq!(clorus_count(empty_vector), 0);
 
             crate::value::clorus_release(string);
@@ -467,7 +467,7 @@ mod tests {
 
             let result = clorus_get(map1, key);
             assert!(!result.is_null());
-            assert_eq!((*result).header().tag(), ValueTag::String);
+            assert_eq!(crate::value::header_of(result).tag(), ValueTag::String);
 
             crate::value::clorus_release(result);
             crate::value::clorus_release(key);
@@ -487,10 +487,10 @@ mod tests {
             let populated = crate::map::clorus_map_assoc(map, present_key, nil_value);
 
             let present = clorus_get_or(populated, present_key, fallback);
-            assert_eq!((*present).header().tag(), ValueTag::Nil);
+            assert_eq!(crate::value::header_of(present).tag(), ValueTag::Nil);
 
             let missing = clorus_get_or(populated, absent_key, fallback);
-            assert_eq!((*missing).as_long(), 99);
+            assert_eq!(crate::value::long_of(missing), 99);
 
             crate::value::clorus_release(present);
             crate::value::clorus_release(missing);

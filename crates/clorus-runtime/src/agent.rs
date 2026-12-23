@@ -108,7 +108,7 @@ impl ClorusAgent {
 
 /// The agent `val` is (borrowed), or the cast error to raise.
 unsafe fn agent_of<'a>(val: *mut Value) -> Result<&'a ClorusAgent, *mut Value> {
-    if val.is_null() || (*val).tag() != ValueTag::Agent {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::Agent {
         return Err(crate::protocols::cast_error(val, "clojure.lang.Agent"));
     }
     Ok(&*((*val).as_ptr() as *const ClorusAgent))
@@ -312,7 +312,7 @@ pub extern "C" fn clorus_release_pending_sends() -> *mut Value {
 
 /// Whether `val` (borrowed) is an agent that failed, as printing tells.
 pub(crate) unsafe fn is_failed(val: *mut Value) -> bool {
-    !val.is_null() && (*val).tag() == ValueTag::Agent && agent_of(val).is_ok_and(|a| a.failed())
+    !val.is_null() && crate::value::tag_of(val) == ValueTag::Agent && agent_of(val).is_ok_and(|a| a.failed())
 }
 
 /// How many actions are queued on the agent, not yet run.
@@ -378,7 +378,7 @@ pub extern "C" fn clorus_set_error_handler(agent_val: *mut Value, f: *mut Value)
     unsafe {
         match agent_of(agent_val) {
             Ok(a) => {
-                let f = (!f.is_null() && (*f).tag() != ValueTag::Nil).then(|| Owned::new(f));
+                let f = (!f.is_null() && crate::value::tag_of(f) != ValueTag::Nil).then(|| Owned::new(f));
                 *locked(&a.error_handler) = f;
                 Value::nil()
             }
@@ -406,7 +406,7 @@ pub extern "C" fn clorus_set_error_mode(agent_val: *mut Value, mode: *mut Value)
             Ok(a) => a,
             Err(e) => return e,
         };
-        let keyword = (!mode.is_null() && (*mode).tag() == ValueTag::Keyword).then(|| (*mode).as_keyword().to_string());
+        let keyword = (!mode.is_null() && crate::value::tag_of(mode) == ValueTag::Keyword).then(|| (*mode).as_keyword().to_string());
         match keyword.as_deref() {
             Some("continue") => a.continue_on_error.store(true, Ordering::Release),
             Some("fail") => a.continue_on_error.store(false, Ordering::Release),
@@ -437,14 +437,14 @@ mod tests {
     use super::*;
 
     extern "C" fn inc(x: *mut Value, _env: *mut i8) -> *mut Value {
-        unsafe { Value::long((*x).as_long() + 1) }
+        unsafe { Value::long(crate::value::long_of(x) + 1) }
     }
 
     /// Waits until `agent`'s state is `n`, as `await` would.
     unsafe fn wait_for(agent: *mut Value, n: i64) -> bool {
         for _ in 0..2000 {
             let v = clorus_agent_deref(agent);
-            let done = (*v).as_long() == n;
+            let done = crate::value::long_of(v) == n;
             clorus_release(v);
             if done {
                 return true;

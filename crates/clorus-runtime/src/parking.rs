@@ -29,10 +29,10 @@ impl ParkedTask {
         result_channel: *mut Value,
     ) -> Self {
         if !captures.is_null() {
-            (*captures).header().retain();
+            crate::value::header_of(captures).retain();
         }
         if !result_channel.is_null() {
-            (*result_channel).header().retain();
+            crate::value::header_of(result_channel).retain();
         }
         Self {
             continuation,

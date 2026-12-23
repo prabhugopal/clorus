@@ -85,7 +85,7 @@ pub unsafe fn release_set(set: *mut ClorusHashSet) {
 
 /// The set `set_val` holds, if it is one.
 unsafe fn set_of(set_val: *mut Value) -> Option<*mut ClorusHashSet> {
-    (!set_val.is_null() && (*set_val).header().tag() == ValueTag::HashSet)
+    (!set_val.is_null() && crate::value::header_of(set_val).tag() == ValueTag::HashSet)
         .then(|| (*set_val).as_ptr() as *mut ClorusHashSet)
 }
 
@@ -119,7 +119,7 @@ pub extern "C" fn clorus_set_disj(set_val: *mut Value, val: *mut Value) -> *mut 
                 Ok(set) => crate::value::keeping_meta(set_val, Value::from_ptr(ValueTag::HashSet, set as *mut u8)),
                 Err(e) => e,
             },
-            None if set_val.is_null() || (*set_val).header().tag() == ValueTag::Nil => Value::nil(),
+            None if set_val.is_null() || crate::value::header_of(set_val).tag() == ValueTag::Nil => Value::nil(),
             None => crate::error::cast(set_val, "clojure.lang.IPersistentSet"),
         }
     }
@@ -151,7 +151,7 @@ mod tests {
     fn test_empty_set() {
         let set = clorus_set_empty();
         unsafe {
-            assert_eq!((*set).header().tag(), ValueTag::HashSet);
+            assert_eq!(crate::value::header_of(set).tag(), ValueTag::HashSet);
             let set_ptr = (*set).as_ptr() as *mut ClorusHashSet;
             assert_eq!((*set_ptr).count(), 0);
         }

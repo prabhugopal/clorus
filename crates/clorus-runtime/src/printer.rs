@@ -83,7 +83,7 @@ impl Printer {
         };
         let count = |name: Setting| {
             let value = setting(name)?;
-            let n = (!value.is_null() && (*value).tag() == ValueTag::Long).then(|| (*value).as_long());
+            let n = (!value.is_null() && crate::value::tag_of(value) == ValueTag::Long).then(|| crate::value::long_of(value));
             clorus_release(value);
             n.map(|n| n.max(0) as usize)
         };
@@ -159,19 +159,19 @@ impl Printer {
 
     /// The runtime's printing of `val`, after its metadata when printed.
     unsafe fn with_meta(&mut self, val: *mut Value) -> String {
-        if !(self.meta && self.readably && !val.is_null() && (*val).header().has_metadata()) {
+        if !(self.meta && self.readably && !val.is_null() && crate::value::header_of(val).has_metadata()) {
             return self.plain(val);
         }
         let mut out = String::new();
         {
             let meta = crate::value::value_meta_get(val);
-            if !meta.is_null() && (*meta).tag() == ValueTag::HashMap && crate::collections::clorus_count(meta) > 0 {
+            if !meta.is_null() && crate::value::tag_of(meta) == ValueTag::HashMap && crate::collections::clorus_count(meta) > 0 {
                 out.push('^');
                 // A metadata map of a :tag alone prints as the tag (^String x).
                 let tag = Value::keyword("tag");
                 let only_tag = crate::collections::clorus_count(meta) == 1 && {
                     let t = crate::map::clorus_map_get(meta, tag);
-                    let has = !t.is_null() && (*t).tag() != ValueTag::Nil;
+                    let has = !t.is_null() && crate::value::tag_of(t) != ValueTag::Nil;
                     clorus_release(t);
                     has
                 };
@@ -198,7 +198,7 @@ impl Printer {
             return None;
         }
         let find = crate::var::core_root("__clorus-print-method-of");
-        if find.is_null() || (*find).tag() == ValueTag::Nil {
+        if find.is_null() || crate::value::tag_of(find) == ValueTag::Nil {
             clorus_release(find);
             return None;
         }
@@ -207,7 +207,7 @@ impl Printer {
         clorus_release(dup);
         clorus_release(find);
         match method {
-            Ok(m) if !m.is_null() && (*m).tag() != ValueTag::Nil => Some(m),
+            Ok(m) if !m.is_null() && crate::value::tag_of(m) != ValueTag::Nil => Some(m),
             Ok(m) => {
                 clorus_release(m);
                 None
@@ -290,7 +290,7 @@ impl Printer {
             return String::new();
         }
         let text = self.items(open, close, " ", &mut |printer| {
-            if current.is_null() || (*current).tag() == ValueTag::Nil {
+            if current.is_null() || crate::value::tag_of(current) == ValueTag::Nil {
                 return None;
             }
             let first = crate::collections::clorus_first(current);
@@ -327,10 +327,10 @@ impl Printer {
         if val.is_null() {
             return "nil".to_string();
         }
-        match (*val).header().tag() {
+        match crate::value::header_of(val).tag() {
             ValueTag::Nil => "nil".to_string(),
             ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
-            ValueTag::Long => (*val).as_long().to_string(),
+            ValueTag::Long => crate::value::long_of(val).to_string(),
             ValueTag::BigInt | ValueTag::Ratio => crate::bignum::printed(val),
             ValueTag::Decimal => crate::decimal::printed(val),
             ValueTag::Double => {
@@ -476,7 +476,7 @@ pub(crate) unsafe fn identity_string(val: *mut Value) -> String {
 unsafe fn shared_namespace(entries: &[(*mut Value, *mut Value)]) -> Option<String> {
     let mut shared: Option<&str> = None;
     for (key, _) in entries {
-        let name = match (**key).tag() {
+        let name = match crate::value::tag_of(*key) {
             ValueTag::Keyword => (**key).as_keyword(),
             ValueTag::Symbol => (**key).as_symbol(),
             _ => return None,
@@ -496,7 +496,7 @@ unsafe fn shared_namespace(entries: &[(*mut Value, *mut Value)]) -> Option<Strin
 #[no_mangle]
 pub extern "C" fn clorus_map_shared_namespace(m: *mut Value) -> *mut Value {
     unsafe {
-        if m.is_null() || (*m).tag() != ValueTag::HashMap {
+        if m.is_null() || crate::value::tag_of(m) != ValueTag::HashMap {
             return Value::nil();
         }
         let map_ptr = (*m).as_ptr() as *const crate::map::ClorusHashMap;
@@ -508,7 +508,7 @@ pub extern "C" fn clorus_map_shared_namespace(m: *mut Value) -> *mut Value {
 /// A keyword or symbol key printed without its namespace, as a lifted
 /// namespace map prints its keys.
 unsafe fn name_of(key: *mut Value) -> String {
-    match (*key).tag() {
+    match crate::value::tag_of(key) {
         ValueTag::Keyword => format!(":{}", (*key).as_keyword().split_once('/').map_or("", |(_, n)| n)),
         _ => (*key).as_symbol().split_once('/').map_or("", |(_, n)| n).to_string(),
     }
@@ -597,7 +597,7 @@ struct DispatchValues {
 
 /// A dispatch value as the printer names it.
 unsafe fn dispatch_name(value: *mut Value) -> Option<String> {
-    match (*value).tag() {
+    match crate::value::tag_of(value) {
         ValueTag::Keyword => Some(format!(":{}", (*value).as_keyword())),
         ValueTag::Symbol => Some((*value).as_symbol().to_string()),
         ValueTag::String => Some((*value).as_string().to_string()),
@@ -616,19 +616,19 @@ unsafe fn has_method_for(dup: bool, val: *mut Value) -> bool {
     // Without the lock: a value with no metadata and no type of its own
     // has a method only when one is for a class of the runtime's values.
     if !BUILTIN_METHODS[dup as usize].load(Ordering::Acquire)
-        && !(*val).header().has_metadata()
+        && !crate::value::header_of(val).has_metadata()
         && crate::protocols::type_info(val).is_none()
     {
         return false;
     }
     let values = dispatch_values().read().unwrap_or_else(|e| e.into_inner());
     let values = &values[dup as usize];
-    if values.names.is_empty() || val.is_null() || (*val).tag() == ValueTag::Nil {
+    if values.names.is_empty() || val.is_null() || crate::value::tag_of(val) == ValueTag::Nil {
         return false;
     }
-    if (*val).header().has_metadata() {
+    if crate::value::header_of(val).has_metadata() {
         let meta = crate::value::value_meta_get(val);
-        if !meta.is_null() && (*meta).tag() == ValueTag::HashMap {
+        if !meta.is_null() && crate::value::tag_of(meta) == ValueTag::HashMap {
             let key = Value::keyword("type");
             let t = crate::map::clorus_map_get(meta, key);
             let typed = dispatch_name(t).is_some_and(|name| values.names.contains(&name));

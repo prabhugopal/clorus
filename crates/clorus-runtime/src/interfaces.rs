@@ -186,7 +186,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
     if val.is_null() {
         return &crate::list::NIL;
     }
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::Nil => &crate::list::NIL,
         ValueTag::List => &crate::list::LIST,
         ValueTag::Vector => &crate::vector::VECTOR,
@@ -214,7 +214,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
 
 /// Whether `val` is nil (or the null that stands for it).
 pub(crate) unsafe fn is_nil(val: *mut Value) -> bool {
-    val.is_null() || (*val).tag() == ValueTag::Nil
+    val.is_null() || crate::value::tag_of(val) == ValueTag::Nil
 }
 
 
@@ -637,7 +637,7 @@ pub(crate) unsafe fn list_seq(items: &[*mut Value]) -> *mut Value {
 /// An item of an `Indexed` that is a Clojure index: a long. Others are
 /// not indexes (as `Util.isInteger` decides for `get` and `contains?`).
 pub(crate) unsafe fn index_of(key: *mut Value) -> Option<i64> {
-    (!key.is_null() && (*key).tag() == ValueTag::Long).then(|| (*key).as_long())
+    (!key.is_null() && crate::value::tag_of(key) == ValueTag::Long).then(|| crate::value::long_of(key))
 }
 
 /// `val` retained, for returning it.

@@ -708,7 +708,7 @@ unsafe fn cast(prim: crate::array::Kind, x: *mut Value) -> Result<*mut Value, *m
 #[no_mangle]
 pub extern "C" fn clorus_typed_vector(t: *mut Value) -> *mut Value {
     unsafe {
-        let kind = (!t.is_null() && (*t).tag() == ValueTag::Keyword)
+        let kind = (!t.is_null() && crate::value::tag_of(t) == ValueTag::Keyword)
             .then(|| crate::array::Kind::named((*t).as_keyword()))
             .filter(|k| *k != crate::array::Kind::Object);
         match kind {
@@ -727,7 +727,7 @@ pub extern "C" fn clorus_typed_vector(t: *mut Value) -> *mut Value {
 /// value shares the vector. Not for a typed vector, whose additions are
 /// cast, nor a map entry.
 pub(crate) unsafe fn owned_only(v: *mut Value) -> Option<*mut PersistentVector> {
-    if v.is_null() || (*v).tag() != ValueTag::Vector || !(*v).header().is_unique() || (*v).header().is_map_entry() {
+    if v.is_null() || crate::value::tag_of(v) != ValueTag::Vector || !crate::value::header_of(v).is_unique() || crate::value::header_of(v).is_map_entry() {
         return None;
     }
     let vec = vector_of(v);
@@ -735,7 +735,7 @@ pub(crate) unsafe fn owned_only(v: *mut Value) -> Option<*mut PersistentVector> 
 }
 
 pub(crate) unsafe fn is_typed(v: *mut Value) -> bool {
-    !v.is_null() && (*v).tag() == ValueTag::Vector && (*vector_of(v)).prim.is_some()
+    !v.is_null() && crate::value::tag_of(v) == ValueTag::Vector && (*vector_of(v)).prim.is_some()
 }
 
 #[no_mangle]
@@ -958,13 +958,13 @@ mod tests {
                     for i in [0, size / 2, size.saturating_sub(1)] {
                         if i < size {
                             let v = PersistentVector::nth(popped, i);
-                            assert_eq!((*v).as_long(), i as i64, "n={n} size={size} i={i}");
+                            assert_eq!(crate::value::long_of(v), i as i64, "n={n} size={size} i={i}");
                             crate::value::clorus_release(v);
                         }
                     }
                     // The original is unchanged.
                     let last = PersistentVector::nth(vec, size);
-                    assert_eq!((*last).as_long(), size as i64);
+                    assert_eq!(crate::value::long_of(last), size as i64);
                     crate::value::clorus_release(last);
                     release_vector(vec);
                     vec = popped;

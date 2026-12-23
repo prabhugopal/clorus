@@ -200,7 +200,7 @@ fn invalid_select(task: ParkedTask, message: &str) {
 /// Validate all choices before registering any of them. Vector indexing
 /// returns owned references; Operations keep them alive until cleanup finishes.
 pub(super) unsafe fn register(ports: *mut Value, task: ParkedTask) {
-    if ports.is_null() || (*ports).tag() != ValueTag::Vector {
+    if ports.is_null() || crate::value::tag_of(ports) != ValueTag::Vector {
         invalid_select(
             task,
             "alts! requires a vector of channels or [channel value] puts",
@@ -219,12 +219,12 @@ pub(super) unsafe fn register(ports: *mut Value, task: ParkedTask) {
             invalid_select(task, "alts! choice must be a channel or [channel value]");
             return;
         }
-        let operation = if (*item).tag() == ValueTag::Channel {
+        let operation = if crate::value::tag_of(item) == ValueTag::Channel {
             Operation {
                 channel: item,
                 put_value: None,
             }
-        } else if (*item).tag() == ValueTag::Vector && crate::vector::clorus_vector_count(item) == 2
+        } else if crate::value::tag_of(item) == ValueTag::Vector && crate::vector::clorus_vector_count(item) == 2
         {
             let channel = crate::vector::clorus_vector_nth(item, 0);
             let value = crate::vector::clorus_vector_nth(item, 1);
@@ -238,13 +238,13 @@ pub(super) unsafe fn register(ports: *mut Value, task: ParkedTask) {
             invalid_select(task, "alts! choice must be a channel or [channel value]");
             return;
         };
-        if operation.channel.is_null() || (*operation.channel).tag() != ValueTag::Channel {
+        if operation.channel.is_null() || crate::value::tag_of(operation.channel) != ValueTag::Channel {
             invalid_select(task, "alts! choice requires a channel");
             return;
         }
         if operation
             .put_value
-            .is_some_and(|v| v.is_null() || (*v).tag() == ValueTag::Nil)
+            .is_some_and(|v| v.is_null() || crate::value::tag_of(v) == ValueTag::Nil)
         {
             invalid_select(task, "alts! cannot put nil on a channel");
             return;
@@ -318,7 +318,7 @@ mod tests {
         }
         fn chan(&self) -> &ClorusChannel {
             unsafe {
-                assert_eq!((*self.0).tag(), ValueTag::Channel);
+                assert_eq!(crate::value::tag_of(self.0), ValueTag::Channel);
                 &*((*self.0).as_ptr() as *mut ClorusChannel)
             }
         }
@@ -326,10 +326,10 @@ mod tests {
             Self(clorus_vector_nth(self.0, index))
         }
         fn tag(&self) -> ValueTag {
-            unsafe { (*self.0).tag() }
+            unsafe { crate::value::tag_of(self.0) }
         }
         fn as_long(&self) -> i64 {
-            unsafe { (*self.0).as_long() }
+            unsafe { crate::value::long_of(self.0) }
         }
         fn as_bool(&self) -> bool {
             unsafe { (*self.0).as_bool() }
@@ -338,7 +338,7 @@ mod tests {
             Self(self.chan().take_timeout(5_000))
         }
         fn refcount(&self) -> u64 {
-            unsafe { (*self.0).header().refcount() }
+            unsafe { crate::value::header_of(self.0).refcount() }
         }
     }
 
@@ -385,7 +385,8 @@ mod tests {
 
     fn wait_until_released(values: &[&Owned]) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while values.iter().any(|v| v.refcount() != 1) {
+        // A long held in its pointer is never counted: nothing to release.
+        while values.iter().any(|v| !crate::value::is_immediate(v.0) && v.refcount() != 1) {
             assert!(
                 Instant::now() < deadline,
                 "selection retained an owned reference after completion: {:?}",

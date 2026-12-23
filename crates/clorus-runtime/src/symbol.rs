@@ -80,7 +80,7 @@ mod tests {
         assert_eq!(a, b);
         // Permanent, as a string literal is: releasing the references
         // handed out leaves it whole, and interning again finds it.
-        assert!(unsafe { (*a).header().is_literal() });
+        assert!(unsafe { crate::value::header_of(a).is_literal() });
         clorus_release(a);
         clorus_release(b);
         assert_eq!(unsafe { (*a).as_symbol() }, "interned-test-symbol");

@@ -860,10 +860,49 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(())
     }
 
+    /// Whether `value` is a long held in its pointer (the runtime's
+    /// `is_immediate`): its lowest bit is set.
+    pub(super) fn is_immediate(&self, value: PointerValue<'ctx>) -> IntValue<'ctx> {
+        let i64_type = self.context.i64_type();
+        let bits = self.builder.build_ptr_to_int(value, i64_type, "bits").unwrap();
+        let bit = i64_type.const_int(clorus_runtime::value::IMMEDIATE_BIT, false);
+        let low = self.builder.build_and(bits, bit, "low_bit").unwrap();
+        self.builder.build_int_compare(IntPredicate::NE, low, i64_type.const_zero(), "is_immediate").unwrap()
+    }
+
+    /// Where a (non-nil) value's fields can be read: the value itself, or,
+    /// for a long held in its pointer, a constant shaped as a boxed long,
+    /// whose tag is Long. Reading through it needs no branch.
+    pub(super) fn readable(&self, value: PointerValue<'ctx>) -> PointerValue<'ctx> {
+        let name = "clorus.long_cell";
+        let cell = self.module.get_global(name).unwrap_or_else(|| {
+            let i8_type = self.context.i8_type();
+            let bytes: Vec<_> = (0..clorus_runtime::value::VALUE_SIZE)
+                .map(|i| {
+                    let byte = if i == clorus_runtime::value::VALUE_TAG_OFFSET { clorus_runtime::value::ValueTag::Long as u64 } else { 0 };
+                    i8_type.const_int(byte, false)
+                })
+                .collect();
+            let ty = i8_type.array_type(clorus_runtime::value::VALUE_SIZE as u32);
+            let global = self.module.add_global(ty, None, name);
+            global.set_initializer(&i8_type.const_array(&bytes));
+            global.set_constant(true);
+            global.set_linkage(inkwell::module::Linkage::Private);
+            global.set_alignment(8);
+            global
+        });
+        let immediate = self.is_immediate(value);
+        self.builder
+            .build_select(immediate, cell.as_pointer_value(), value, "readable")
+            .unwrap()
+            .into_pointer_value()
+    }
+
     /// The type tag of the (non-nil) value `value`.
-    fn value_tag(&self, value: PointerValue<'ctx>) -> IntValue<'ctx> {
+    pub(super) fn value_tag(&self, value: PointerValue<'ctx>) -> IntValue<'ctx> {
         let offset = self.context.i64_type().const_int(clorus_runtime::value::VALUE_TAG_OFFSET as u64, false);
-        let tag = unsafe { self.builder.build_gep(self.context.i8_type(), value, &[offset], "tag_ptr") }.unwrap();
+        let readable = self.readable(value);
+        let tag = unsafe { self.builder.build_gep(self.context.i8_type(), readable, &[offset], "tag_ptr") }.unwrap();
         self.builder.build_load(self.context.i8_type(), tag, "tag").unwrap().into_int_value()
     }
 
@@ -1017,7 +1056,8 @@ impl<'ctx> CodeGen<'ctx> {
         // A value's tag, and an array value's array, never change: like the
         // header's fields, they are read as invariant.
         let tag_offset = i64_type.const_int(clorus_runtime::value::VALUE_TAG_OFFSET as u64, false);
-        let tag_ptr = unsafe { self.builder.build_gep(i8_type, value, &[tag_offset], "tag_ptr") }.unwrap();
+        let readable = self.readable(value);
+        let tag_ptr = unsafe { self.builder.build_gep(i8_type, readable, &[tag_offset], "tag_ptr") }.unwrap();
         let tag = self.invariant_load(i8_type.into(), tag_ptr, "tag").into_int_value();
         let not_array = self.builder.build_int_compare(IntPredicate::NE, tag, array_tag, "not_array").unwrap();
         self.raise_when_with(not_array, "clorus_array_cast_error", &[value.into(), kind.into()])?;
@@ -1196,12 +1236,26 @@ impl<'ctx> CodeGen<'ctx> {
             return self.truthy(value).expect("clorus_is_truthy is declared").into();
         }
         let offset = self.context.i64_type().const_int(clorus_runtime::value::VALUE_DATA_OFFSET as u64, false);
+        if prim == Prim::Long {
+            // Held in the pointer (the number shifted up one), or boxed.
+            let i64_type = self.context.i64_type();
+            let readable = self.readable(value);
+            let payload = unsafe { self.builder.build_gep(self.context.i8_type(), readable, &[offset], "payload") }.unwrap();
+            let boxed = self.builder.build_load(i64_type, payload, "boxed_long").unwrap().into_int_value();
+            let bits = self.builder.build_ptr_to_int(value, i64_type, "bits").unwrap();
+            let held = self.builder.build_right_shift(bits, i64_type.const_int(1, false), true, "held_long").unwrap();
+            let immediate = self.is_immediate(value);
+            return self.builder.build_select(immediate, held, boxed, "unboxed").unwrap();
+        }
         let payload = unsafe { self.builder.build_gep(self.context.i8_type(), value, &[offset], "payload") }.unwrap();
         self.builder.build_load(self.prim_type(prim), payload, "unboxed").unwrap()
     }
 
     /// A new boxed value holding `value`, of type `prim`.
     pub(super) fn box_prim(&self, value: BasicValueEnum<'ctx>, prim: Prim) -> Result<PointerValue<'ctx>, String> {
+        if prim == Prim::Long {
+            return self.box_long(value.into_int_value());
+        }
         let constructor = match prim {
             Prim::Long => "clorus_value_long",
             Prim::Double => "clorus_value_double",
@@ -1216,6 +1270,42 @@ impl<'ctx> CodeGen<'ctx> {
             .left()
             .ok_or_else(|| format!("{constructor} returns no value"))?
             .into_pointer_value())
+    }
+
+    /// A long as a value, inline: held in the pointer when it fits in 63
+    /// bits (shifted up one, lowest bit set), else boxed by the runtime.
+    fn box_long(&self, n: IntValue<'ctx>) -> Result<PointerValue<'ctx>, String> {
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("no function")?;
+        let i64_type = self.context.i64_type();
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let one = i64_type.const_int(1, false);
+        let shifted = self.builder.build_left_shift(n, one, "shifted").unwrap();
+        let back = self.builder.build_right_shift(shifted, one, true, "back").unwrap();
+        let fits = self.builder.build_int_compare(IntPredicate::EQ, back, n, "fits").unwrap();
+        let held_block = self.context.append_basic_block(function, "long_held");
+        let boxed_block = self.context.append_basic_block(function, "long_boxed");
+        let done = self.context.append_basic_block(function, "long_done");
+        self.builder.build_conditional_branch(fits, held_block, boxed_block).unwrap();
+        self.builder.position_at_end(held_block);
+        let tagged = self.builder.build_or(shifted, i64_type.const_int(clorus_runtime::value::IMMEDIATE_BIT, false), "tagged").unwrap();
+        let held = self.builder.build_int_to_ptr(tagged, ptr, "held").unwrap();
+        self.builder.build_unconditional_branch(done).unwrap();
+        self.builder.position_at_end(boxed_block);
+        let constructor = self.module.get_function("clorus_value_long").ok_or("clorus_value_long not declared")?;
+        let boxed = self
+            .builder
+            .build_call(constructor, &[n.into()], "boxed")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or("clorus_value_long returns no value")?
+            .into_pointer_value();
+        let boxed_end = self.builder.get_insert_block().unwrap();
+        self.builder.build_unconditional_branch(done).unwrap();
+        self.builder.position_at_end(done);
+        let phi = self.builder.build_phi(ptr, "long").unwrap();
+        phi.add_incoming(&[(&held, held_block), (&boxed, boxed_end)]);
+        Ok(phi.as_basic_value().into_pointer_value())
     }
 
     /// `expr`, which may be primitive, as a value of type `prim` for a

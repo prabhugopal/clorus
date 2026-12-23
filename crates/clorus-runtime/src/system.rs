@@ -11,7 +11,7 @@ use crate::value::{clorus_release, Value};
 #[no_mangle]
 pub extern "C" fn clorus_getenv(name: *mut Value) -> *mut Value {
     unsafe {
-        if name.is_null() || (*name).tag() == crate::value::ValueTag::Nil {
+        if name.is_null() || crate::value::tag_of(name) == crate::value::ValueTag::Nil {
             let mut map = crate::map::clorus_map_empty();
             for (key, value) in std::env::vars_os() {
                 let (Some(key), Some(value)) = (key.to_str(), value.to_str()) else { continue };
@@ -88,7 +88,7 @@ pub extern "C" fn clorus_exit(status: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_identity_hash_code(x: *mut Value) -> *mut Value {
     unsafe {
-        if x.is_null() || (*x).tag() == crate::value::ValueTag::Nil {
+        if x.is_null() || crate::value::tag_of(x) == crate::value::ValueTag::Nil {
             return Value::long(0);
         }
         Value::long(crate::hash::identity_hash((*x).as_ptr()) as i64)

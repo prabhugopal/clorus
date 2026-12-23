@@ -224,7 +224,7 @@ pub(crate) unsafe fn release_reader_value(val: *mut Value) {
 
 /// The reader a Reader value is, borrowed.
 pub(crate) unsafe fn reader_of<'a>(val: *mut Value) -> Option<&'a Reader> {
-    (!val.is_null() && (*val).tag() == ValueTag::Reader).then(|| &*((*val).as_ptr() as *const Reader))
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Reader).then(|| &*((*val).as_ptr() as *const Reader))
 }
 
 /// A reader of stdin, as `*in*` is.
@@ -237,7 +237,7 @@ pub extern "C" fn clorus_stdin_reader() -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_string_reader(s: *mut Value) -> *mut Value {
     unsafe {
-        if s.is_null() || (*s).tag() != ValueTag::String {
+        if s.is_null() || crate::value::tag_of(s) != ValueTag::String {
             return crate::protocols::cast_error(s, "java.lang.String");
         }
         reader_value(Reader::new(Source::Done, (*s).as_string().to_string(), "LineNumberingPushbackReader"))
@@ -248,7 +248,7 @@ pub extern "C" fn clorus_string_reader(s: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_new_string_reader(s: *mut Value) -> *mut Value {
     unsafe {
-        if s.is_null() || (*s).tag() != ValueTag::String {
+        if s.is_null() || crate::value::tag_of(s) != ValueTag::String {
             return crate::protocols::cast_error(s, "java.lang.String");
         }
         reader_value(Reader::new(Source::Done, (*s).as_string().to_string(), "StringReader"))

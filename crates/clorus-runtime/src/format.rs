@@ -281,17 +281,17 @@ fn exponent_text(exp: i32) -> String {
 
 /// Format a number argument for `d o x e f g`.
 unsafe fn number(spec: &Spec, val: *mut Value) -> Result<String, String> {
-    let tag = if val.is_null() { ValueTag::Nil } else { (*val).tag() };
+    let tag = if val.is_null() { ValueTag::Nil } else { crate::value::tag_of(val) };
     let conversion = spec.conversion.to_ascii_lowercase();
     match (conversion, tag) {
         ('d', ValueTag::Long) => {
-            let n = (*val).as_long();
+            let n = crate::value::long_of(val);
             let digits = n.unsigned_abs().to_string();
             let digits = if spec.group { group(&digits) } else { digits };
             Ok(signed(spec, n < 0, digits))
         }
         ('o' | 'x', ValueTag::Long) => {
-            let n = (*val).as_long() as u64;
+            let n = crate::value::long_of(val) as u64;
             let (body, prefix) = if conversion == 'o' { (format!("{n:o}"), "0") } else { (format!("{n:x}"), "0x") };
             let body = if spec.alternate { format!("{prefix}{body}") } else { body };
             let body = if spec.zero { signed(spec, false, body) } else { pad(spec, body) };
@@ -367,7 +367,7 @@ fn clone_spec(spec: &Spec) -> Spec {
 
 /// Format one argument.
 unsafe fn argument(spec: &Spec, val: *mut Value) -> Result<String, String> {
-    let tag = if val.is_null() { ValueTag::Nil } else { (*val).tag() };
+    let tag = if val.is_null() { ValueTag::Nil } else { crate::value::tag_of(val) };
     match spec.conversion.to_ascii_lowercase() {
         'b' => {
             let truth = match tag {
@@ -384,11 +384,11 @@ unsafe fn argument(spec: &Spec, val: *mut Value) -> Result<String, String> {
         'c' => {
             let c = match tag {
                 ValueTag::Char => Some((*val).as_char()),
-                ValueTag::Long => u32::try_from((*val).as_long()).ok().and_then(char::from_u32),
+                ValueTag::Long => u32::try_from(crate::value::long_of(val)).ok().and_then(char::from_u32),
                 ValueTag::Nil => return Ok(pad(spec, "null".into())),
                 _ => return Err(mismatch(spec.conversion, val)),
             };
-            let c = c.ok_or_else(|| format!("Code point = 0x{:x}", (*val).as_long()))?;
+            let c = c.ok_or_else(|| format!("Code point = 0x{:x}", crate::value::long_of(val)))?;
             Ok(upper_if(spec, pad(spec, c.to_string())))
         }
         'd' | 'o' | 'x' | 'e' | 'f' | 'g' if tag == ValueTag::Nil => Ok(pad(spec, "null".into())),
@@ -441,11 +441,11 @@ pub unsafe fn format(template: &str, args: &[*mut Value]) -> Result<String, Stri
 #[no_mangle]
 pub extern "C" fn clorus_format(template: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
-        if template.is_null() || (*template).tag() != ValueTag::String {
+        if template.is_null() || crate::value::tag_of(template) != ValueTag::String {
             return crate::protocols::cast_error(template, "java.lang.String");
         }
         let mut values = Vec::new();
-        if !args.is_null() && (*args).tag() == ValueTag::Vector {
+        if !args.is_null() && crate::value::tag_of(args) == ValueTag::Vector {
             let vector = (*args).as_ptr() as *mut crate::vector::PersistentVector;
             for i in 0..(*vector).count() {
                 values.push(crate::vector::PersistentVector::nth(vector, i));

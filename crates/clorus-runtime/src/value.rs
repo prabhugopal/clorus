@@ -25,7 +25,7 @@ fn metadata_table() -> std::sync::MutexGuard<'static, HashMap<usize, usize>> {
 }
 
 pub(crate) fn value_meta_get(val: *mut Value) -> *mut Value {
-    if val.is_null() || !unsafe { (*val).header.has_metadata() } {
+    if val.is_null() || !unsafe { header_of(val).has_metadata() } {
         return Value::nil();
     }
     let meta = metadata_table().get(&(val as usize)).copied().unwrap_or(0) as *mut Value;
@@ -107,7 +107,7 @@ pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
     if val.is_null() {
         return;
     }
-    let store = match unsafe { meta.as_ref().map(|m| m.tag()) } {
+    let store = match unsafe { (!meta.is_null()).then(|| tag_of(meta)) } {
         None | Some(ValueTag::Nil) => false,
         Some(ValueTag::HashMap) => true,
         Some(_) => return,
@@ -123,7 +123,9 @@ pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
         } else {
             table.remove(&(val as usize))
         };
-        unsafe { (*val).header.set_has_metadata(store) };
+        if !is_immediate(val) {
+            unsafe { header_of(val).set_has_metadata(store) };
+        }
         old
     };
     // Released after the lock is dropped: freeing the old map may free
@@ -134,11 +136,11 @@ pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
 }
 
 pub(crate) fn value_meta_clear(val: *mut Value) {
-    if val.is_null() || !unsafe { (*val).header.has_metadata() } {
+    if val.is_null() || !unsafe { header_of(val).has_metadata() } {
         return;
     }
     let old = metadata_table().remove(&(val as usize));
-    unsafe { (*val).header.set_has_metadata(false) };
+    unsafe { header_of(val).set_has_metadata(false) };
     if let Some(old) = old {
         clorus_release(old as *mut Value);
     }
@@ -252,9 +254,74 @@ pub struct Header {
     pub(crate) flags: AtomicU8,
 }
 
-/// Values the whole program shares, as the JVM shares Clojure's `nil`,
-/// booleans and small `Long`s: nil, true, false and the longs from
-/// `SMALLEST` to `LARGEST`. Making one allocates nothing; its reference
+/// A long in 63 bits is held in its pointer, not in a box: the number
+/// shifted up one, with the lowest bit set, which no box's address has
+/// (boxes are 8-aligned). It allocates nothing and is never freed: retain
+/// and release leave it alone, as OCaml's and Chez Scheme's integers. A
+/// long that needs all 64 bits, or one narrowed to an int (`(int x)`), is
+/// boxed as before; both forms read the same through `tag_of` and
+/// `long_of`, so nothing else tells them apart.
+const IMMEDIATE: usize = 1;
+
+/// The longs a pointer holds: those that shift up one without overflow.
+const IMMEDIATE_MIN: i64 = i64::MIN >> 1;
+const IMMEDIATE_MAX: i64 = i64::MAX >> 1;
+
+/// Whether `val` is a long held in its pointer.
+#[inline(always)]
+pub fn is_immediate(val: *const Value) -> bool {
+    val as usize & IMMEDIATE != 0
+}
+
+/// The tag of `val`, which must not be null: a held long's is Long.
+#[inline(always)]
+pub unsafe fn tag_of(val: *const Value) -> ValueTag {
+    if is_immediate(val) {
+        ValueTag::Long
+    } else {
+        (*val).header.tag
+    }
+}
+
+/// The long `val` holds, held in its pointer or boxed; `val` is a Long.
+#[inline(always)]
+pub unsafe fn long_of(val: *const Value) -> i64 {
+    if is_immediate(val) {
+        (val as isize >> 1) as i64
+    } else {
+        (*val).data.long
+    }
+}
+
+/// What a held long's header reads as: a long that is never freed and has
+/// no metadata or flags. Nothing writes it: `make_permanent` and metadata
+/// leave held longs alone, and the count of an uncounted header is never
+/// changed.
+static IMMEDIATE_HEADER: Header =
+    Header { refcount: AtomicU64::new(shared::UNCOUNTED), tag: ValueTag::Long, flags: AtomicU8::new(0) };
+
+/// The header of `val`, which must not be null.
+#[inline(always)]
+pub unsafe fn header_of<'a>(val: *const Value) -> &'a Header {
+    if is_immediate(val) {
+        &IMMEDIATE_HEADER
+    } else {
+        &(*val).header
+    }
+}
+
+/// In a `debug-rc` build, a method of `Value` called on a long held in its
+/// pointer fails at once: such a read must go through `tag_of`, `long_of`
+/// or `header_of`.
+#[inline(always)]
+fn check_boxed(val: &Value) {
+    if cfg!(feature = "debug-rc") && is_immediate(val) {
+        panic!("a long held in its pointer was read as a box");
+    }
+}
+
+/// Values the whole program shares, as the JVM shares Clojure's `nil` and
+/// booleans: nil, true and false. Making one allocates nothing; its reference
 /// count is `UNCOUNTED`, which retains and releases leave alone, so it is
 /// never freed. A `debug-rc` build allocates them as any other value, so
 /// its double-free detection covers them too.
@@ -264,9 +331,6 @@ mod shared {
 
     /// The reference count of a shared value; no counted value reaches it.
     pub(super) const UNCOUNTED: u64 = 1 << 62;
-    const SMALLEST: i64 = -128;
-    const LARGEST: i64 = 1024;
-    const LONGS: usize = (LARGEST - SMALLEST + 1) as usize;
 
     const fn value(tag: ValueTag, data: ValueData) -> Value {
         Value { header: Header { refcount: AtomicU64::new(UNCOUNTED), tag, flags: AtomicU8::new(0) }, data }
@@ -276,25 +340,15 @@ mod shared {
         nil: Value,
         yes: Value,
         no: Value,
-        longs: [Value; LONGS],
     }
 
     // Only the atomic header is ever written, and a shared value's never is.
     unsafe impl Sync for Values {}
 
-    static VALUES: Values = {
-        let mut longs = [const { value(ValueTag::Long, ValueData { long: 0 }) }; LONGS];
-        let mut index = 0;
-        while index < LONGS {
-            longs[index] = value(ValueTag::Long, ValueData { long: SMALLEST + index as i64 });
-            index += 1;
-        }
-        Values {
-            nil: value(ValueTag::Nil, ValueData { long: 0 }),
-            yes: value(ValueTag::Bool, ValueData { boolean: 1.0 }),
-            no: value(ValueTag::Bool, ValueData { boolean: 0.0 }),
-            longs,
-        }
+    static VALUES: Values = Values {
+        nil: value(ValueTag::Nil, ValueData { long: 0 }),
+        yes: value(ValueTag::Bool, ValueData { boolean: 1.0 }),
+        no: value(ValueTag::Bool, ValueData { boolean: 0.0 }),
     };
 
     fn of(value: &'static Value) -> Option<*mut Value> {
@@ -311,14 +365,6 @@ mod shared {
 
     pub(super) fn boolean(b: bool) -> Option<*mut Value> {
         of(if b { &VALUES.yes } else { &VALUES.no })
-    }
-
-    pub(super) fn long(n: i64) -> Option<*mut Value> {
-        if (SMALLEST..=LARGEST).contains(&n) {
-            of(&VALUES.longs[(n - SMALLEST) as usize])
-        } else {
-            None
-        }
     }
 }
 
@@ -379,9 +425,12 @@ impl Narrow {
 /// memory-checking build, where what keeps it alive holds a counted
 /// reference so a release too many is still reported.
 pub(crate) unsafe fn make_permanent(val: *mut Value) {
-    (*val).header.set_flag(HEADER_LITERAL);
+    if is_immediate(val) {
+        return;
+    }
+    header_of(val).set_flag(HEADER_LITERAL);
     if !cfg!(feature = "debug-rc") {
-        (*val).header.refcount.store(shared::UNCOUNTED, Ordering::Relaxed);
+        header_of(val).refcount.store(shared::UNCOUNTED, Ordering::Relaxed);
     }
 }
 
@@ -501,6 +550,14 @@ pub const VALUE_TAG_OFFSET: usize =
 /// code reads a number from it without a call.
 pub const VALUE_DATA_OFFSET: usize = std::mem::offset_of!(Value, data);
 
+/// The size of a `Value`, for compiled code that reads a held long's tag
+/// or number from a value-shaped constant (see `is_immediate`).
+pub const VALUE_SIZE: usize = std::mem::size_of::<Value>();
+
+/// The bit set in a pointer that holds a long, and the longs it can hold:
+/// compiled code makes and reads them inline.
+pub const IMMEDIATE_BIT: u64 = IMMEDIATE as u64;
+
 /// Value representation
 ///
 /// Small values (numbers, bools, nil) are stored inline.
@@ -541,13 +598,13 @@ impl Value {
             data: ValueData { long: n },
         });
         crate::rc_debug::on_alloc(val, ValueTag::Long);
-        unsafe { (*val).header.set_flag(narrow as u8) };
+        unsafe { header_of(val).set_flag(narrow as u8) };
         val
     }
 
     pub fn long(n: i64) -> *mut Self {
-        if let Some(shared) = shared::long(n) {
-            return shared;
+        if (IMMEDIATE_MIN..=IMMEDIATE_MAX).contains(&n) {
+            return ((n << 1) as usize | IMMEDIATE) as *mut Self;
         }
         let val = Value::boxed(Value {
             header: Header::new(ValueTag::Long),
@@ -694,11 +751,13 @@ impl Value {
 
     /// Get the Long value (unsafe - caller must ensure tag is Long)
     pub unsafe fn as_long(&self) -> i64 {
+        check_boxed(self);
         self.data.long
     }
 
     /// Get the Double value (unsafe - caller must ensure tag is Double)
     pub unsafe fn as_double(&self) -> f64 {
+        check_boxed(self);
         self.data.double
     }
 
@@ -732,6 +791,7 @@ impl Value {
 
     /// Get the pointer value (unsafe - caller must ensure tag is not Number/Bool/Nil)
     pub unsafe fn as_ptr(&self) -> *mut u8 {
+        check_boxed(self);
         self.data.ptr
     }
 
@@ -744,7 +804,7 @@ impl Value {
     pub fn exception(payload: *mut Value) -> *mut Self {
         unsafe {
             if !payload.is_null() {
-                (*payload).header().retain();
+                header_of(payload).retain();
             }
         }
         Self::from_ptr(ValueTag::Exception, payload as *mut u8)
@@ -822,12 +882,14 @@ impl Value {
     /// Get tag
     #[inline]
     pub fn tag(&self) -> ValueTag {
+        check_boxed(self);
         self.header.tag()
     }
 
     /// Get the header
     #[inline]
     pub fn header(&self) -> &Header {
+        check_boxed(self);
         &self.header
     }
 }
@@ -860,12 +922,12 @@ impl fmt::Debug for Value {
 /// Increment reference count
 #[no_mangle]
 pub extern "C" fn clorus_retain(val: *mut Value) {
-    if val.is_null() {
+    if val.is_null() || is_immediate(val) {
         return;
     }
     crate::rc_debug::on_retain(val);
     unsafe {
-        (*val).header.retain();
+        header_of(val).retain();
     }
 }
 
@@ -887,22 +949,22 @@ thread_local! {
 /// Decrement the reference count, and free the value once it reaches zero.
 #[no_mangle]
 pub extern "C" fn clorus_release(val: *mut Value) {
-    if val.is_null() || !crate::rc_debug::before_release(val) {
+    if val.is_null() || is_immediate(val) || !crate::rc_debug::before_release(val) {
         return;
     }
     unsafe {
-        if (*val).header.tag() == ValueTag::Keyword {
+        if header_of(val).tag() == ValueTag::Keyword {
             // Keywords are interned and live for the whole program.
             return;
         }
-        if !(*val).header.release() {
+        if !header_of(val).release() {
             return;
         }
         // A number, character or boolean holds no other value: with no
         // metadata or trace to drop, its box goes straight back, without
         // the queue that frees chains of values without recursing.
-        if matches!((*val).header.tag(), ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Char)
-            && (*val).header.has_only_number_flags()
+        if matches!(header_of(val).tag(), ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Char)
+            && header_of(val).has_only_number_flags()
         {
             crate::rc_debug::on_deallocate(val);
             free_box(val);
@@ -931,7 +993,7 @@ pub extern "C" fn clorus_refcount(val: *const Value) -> u64 {
     if val.is_null() {
         return 0;
     }
-    unsafe { (*val).header.refcount() }
+    unsafe { header_of(val).refcount() }
 }
 
 /// Create a Value from i64 Long (for LLVM codegen)
@@ -967,7 +1029,7 @@ pub extern "C" fn clorus_value_exception(payload: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_exception_payload(val: *mut Value) -> *mut Value {
     unsafe {
-        if val.is_null() || (*val).header().tag() != ValueTag::Exception {
+        if val.is_null() || header_of(val).tag() != ValueTag::Exception {
             return std::ptr::null_mut();
         }
         (*val).as_exception_payload()
@@ -980,7 +1042,7 @@ pub extern "C" fn clorus_is_exception(val: *mut Value) -> bool {
         if val.is_null() {
             return false;
         }
-        (*val).header().tag() == ValueTag::Exception
+        header_of(val).tag() == ValueTag::Exception
     }
 }
 
@@ -1025,7 +1087,7 @@ pub extern "C" fn clorus_is_truthy(val: *mut Value) -> i32 {
         return 0; // nil is falsy
     }
     unsafe {
-        match (*val).header().tag() {
+        match header_of(val).tag() {
             ValueTag::Nil => 0, // nil is falsy
             ValueTag::Bool => {
                 if (*val).as_bool() { 1 } else { 0 }
@@ -1064,8 +1126,8 @@ pub extern "C" fn clorus_value_as_long(val: *mut Value) -> i64 {
         return 0;
     }
     unsafe {
-        if (*val).header.tag() == ValueTag::Long {
-            (*val).as_long()
+        if header_of(val).tag() == ValueTag::Long {
+            long_of(val)
         } else {
             0
         }
@@ -1080,7 +1142,7 @@ pub extern "C" fn clorus_value_as_double(val: *mut Value) -> f64 {
         return 0.0;
     }
     unsafe {
-        if (*val).header.tag() == ValueTag::Double {
+        if header_of(val).tag() == ValueTag::Double {
             (*val).as_double()
         } else {
             0.0
@@ -1096,8 +1158,8 @@ pub extern "C" fn clorus_value_as_number(val: *mut Value) -> f64 {
         return 0.0;
     }
     unsafe {
-        match (*val).header.tag() {
-            ValueTag::Long => (*val).as_long() as f64,
+        match header_of(val).tag() {
+            ValueTag::Long => long_of(val) as f64,
             ValueTag::Double => (*val).as_double(),
             ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => {
                 let d = crate::arithmetic::clorus_to_double(val);
@@ -1118,7 +1180,7 @@ pub extern "C" fn clorus_value_as_bool(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        if (*val).header.tag() == ValueTag::Bool {
+        if header_of(val).tag() == ValueTag::Bool {
             (*val).as_bool()
         } else {
             false
@@ -1182,7 +1244,7 @@ pub extern "C" fn clorus_value_as_cstring(val: *mut Value) -> *mut c_char {
         return std::ptr::null_mut();
     }
     unsafe {
-        if (*val).header.tag() == ValueTag::String {
+        if header_of(val).tag() == ValueTag::String {
             let s = (*val).as_string();
             match CString::new(s) {
                 Ok(c_str) => c_str.into_raw(),
@@ -1212,7 +1274,7 @@ pub extern "C" fn clorus_value_is_nil(val: *mut Value) -> i32 {
     }
 
     unsafe {
-        if (*val).header.tag() == ValueTag::Nil {
+        if header_of(val).tag() == ValueTag::Nil {
             1
         } else {
             0
@@ -1236,8 +1298,8 @@ pub(crate) fn keeping_meta(from: *mut Value, result: *mut Value) -> *mut Value {
         let carries = !from.is_null()
             && !result.is_null()
             && result != from
-            && (*from).header().has_metadata()
-            && (*result).tag() == (*from).tag();
+            && header_of(from).has_metadata()
+            && tag_of(result) == tag_of(from);
         if !carries {
             return result;
         }
@@ -1485,7 +1547,7 @@ unsafe fn deallocate_value(val: *mut Value) {
     value_meta_clear(val);
     crate::trace::forget(val);
 
-    match (*val).header.tag() {
+    match header_of(val).tag() {
         ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Nil | ValueTag::Char | ValueTag::Inst => {
             // Just free the Value itself
             free_box(val);
@@ -1735,7 +1797,7 @@ pub extern "C" fn clorus_is_long(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Long
+        header_of(val).tag() == ValueTag::Long
     }
 }
 
@@ -1746,7 +1808,7 @@ pub extern "C" fn clorus_is_double(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Double
+        header_of(val).tag() == ValueTag::Double
     }
 }
 
@@ -1757,7 +1819,7 @@ pub extern "C" fn clorus_is_number(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        let tag = (*val).header().tag();
+        let tag = header_of(val).tag();
         matches!(tag, ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal)
     }
 }
@@ -1765,7 +1827,7 @@ pub extern "C" fn clorus_is_number(val: *mut Value) -> bool {
 /// Check if value is a character.
 #[no_mangle]
 pub extern "C" fn clorus_is_char(val: *mut Value) -> bool {
-    !val.is_null() && unsafe { (*val).header().tag() == ValueTag::Char }
+    !val.is_null() && unsafe { header_of(val).tag() == ValueTag::Char }
 }
 
 /// Check if value is a vector
@@ -1775,7 +1837,7 @@ pub extern "C" fn clorus_is_vector(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Vector
+        header_of(val).tag() == ValueTag::Vector
     }
 }
 
@@ -1786,7 +1848,7 @@ pub extern "C" fn clorus_is_list(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::List
+        header_of(val).tag() == ValueTag::List
     }
 }
 
@@ -1797,7 +1859,7 @@ pub extern "C" fn clorus_is_map(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        if (*val).header().tag() != ValueTag::HashMap {
+        if header_of(val).tag() != ValueTag::HashMap {
             return false;
         }
         // A deftype or reify instance keeps its fields in a map, but is not one.
@@ -1813,7 +1875,7 @@ pub extern "C" fn clorus_is_set(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::HashSet
+        header_of(val).tag() == ValueTag::HashSet
     }
 }
 
@@ -1824,7 +1886,7 @@ pub extern "C" fn clorus_is_symbol(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Symbol
+        header_of(val).tag() == ValueTag::Symbol
     }
 }
 
@@ -1835,7 +1897,7 @@ pub extern "C" fn clorus_is_nil(val: *mut Value) -> bool {
         return true;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Nil
+        header_of(val).tag() == ValueTag::Nil
     }
 }
 
@@ -1846,7 +1908,7 @@ pub extern "C" fn clorus_is_bool(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Bool
+        header_of(val).tag() == ValueTag::Bool
     }
 }
 
@@ -1858,7 +1920,7 @@ pub extern "C" fn clorus_is_seq(val: *mut Value) -> bool {
         return false;
     }
     // A built-in seq, or a type implementing ISeq, as Clojure's seq? asks.
-    unsafe { (*val).header().tag().is_seq() || crate::interfaces::type_of(val).iseq().is_some() }
+    unsafe { header_of(val).tag().is_seq() || crate::interfaces::type_of(val).iseq().is_some() }
 }
 
 /// `(coll? x)`: is `x` a persistent collection (Clojure's
@@ -1875,7 +1937,7 @@ pub extern "C" fn clorus_is_atom(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Atom
+        header_of(val).tag() == ValueTag::Atom
     }
 }
 
@@ -1886,7 +1948,7 @@ pub extern "C" fn clorus_is_ref(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Ref
+        header_of(val).tag() == ValueTag::Ref
     }
 }
 
@@ -1897,7 +1959,7 @@ pub extern "C" fn clorus_is_agent(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Agent
+        header_of(val).tag() == ValueTag::Agent
     }
 }
 
@@ -1908,7 +1970,7 @@ pub extern "C" fn clorus_is_channel(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Channel
+        header_of(val).tag() == ValueTag::Channel
     }
 }
 
@@ -1919,7 +1981,7 @@ pub extern "C" fn clorus_is_fn(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        let tag = (*val).header().tag();
+        let tag = header_of(val).tag();
         tag == ValueTag::Function || tag == ValueTag::MultiArityFunction
     }
 }
@@ -1937,7 +1999,7 @@ pub extern "C" fn clorus_is_var(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
-        (*val).header().tag() == ValueTag::Var
+        header_of(val).tag() == ValueTag::Var
     }
 }
 
@@ -2007,8 +2069,8 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
     }
 
     unsafe {
-        let left_tag = (*left).header().tag();
-        let right_tag = (*right).header().tag();
+        let left_tag = header_of(left).tag();
+        let right_tag = header_of(right).tag();
 
         // Different kinds are not equal. As Clojure, that includes a long
         // and a double ((= 1 1.0) is false; `==` compares numerically).
@@ -2035,7 +2097,7 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
 
             ValueTag::Bool => (*left).as_bool() == (*right).as_bool(),
 
-            ValueTag::Long => (*left).as_long() == (*right).as_long(),
+            ValueTag::Long => long_of(left) == long_of(right),
 
             // As Clojure: numerically, so NaN equals nothing (a NaN is equal
             // to itself only as the same value, above) and 0.0 equals -0.0.
@@ -2156,8 +2218,8 @@ unsafe fn sequential_equals(left: *mut Value, right: *mut Value) -> bool {
             return false;
         }
 
-        let left_empty = left_current.is_null() || (*left_current).tag() == ValueTag::Nil;
-        let right_empty = right_current.is_null() || (*right_current).tag() == ValueTag::Nil;
+        let left_empty = left_current.is_null() || tag_of(left_current) == ValueTag::Nil;
+        let right_empty = right_current.is_null() || tag_of(right_current) == ValueTag::Nil;
         if left_empty || right_empty {
             if !left_current.is_null() {
                 clorus_release(left_current);
@@ -2222,20 +2284,41 @@ mod tests {
 
     #[test]
     fn test_long_value() {
-        let val = Value::long(1 << 40);
+        // A long in 63 bits is held in its pointer: never counted or freed.
+        let held = Value::long(1 << 40);
         unsafe {
-            assert_eq!((*val).header.tag(), ValueTag::Long);
-            assert_eq!((*val).as_long(), 1 << 40);
-            assert_eq!((*val).header.refcount(), 1);
+            assert!(is_immediate(held));
+            assert_eq!(tag_of(held), ValueTag::Long);
+            assert_eq!(long_of(held), 1 << 40);
+            assert_eq!(header_of(held).refcount(), shared::UNCOUNTED);
         }
-        clorus_release(val);
+        clorus_release(held);
+        // One that needs all 64 bits is boxed, and counted as any value.
+        for n in [i64::MAX, i64::MIN, IMMEDIATE_MAX + 1, IMMEDIATE_MIN - 1] {
+            let boxed = Value::long(n);
+            unsafe {
+                assert!(!is_immediate(boxed));
+                assert_eq!(tag_of(boxed), ValueTag::Long);
+                assert_eq!(long_of(boxed), n);
+                assert_eq!(header_of(boxed).refcount(), 1);
+            }
+            clorus_release(boxed);
+        }
+        // The edges of what a pointer holds read back exactly.
+        for n in [IMMEDIATE_MAX, IMMEDIATE_MIN, -1, 0, 1] {
+            let held = Value::long(n);
+            unsafe {
+                assert!(is_immediate(held));
+                assert_eq!(long_of(held), n);
+            }
+        }
     }
 
     #[test]
     fn small_longs_nil_and_booleans_are_shared() {
         for (a, b) in [(Value::long(7), Value::long(7)), (Value::nil(), Value::nil()), (Value::boolean(true), Value::boolean(true))] {
             unsafe {
-                assert_eq!((*a).header.tag(), (*b).header.tag());
+                assert_eq!(header_of(a).tag(), header_of(b).tag());
                 assert_eq!(a == b, !cfg!(feature = "debug-rc"));
             }
             clorus_retain(a);
@@ -2243,17 +2326,17 @@ mod tests {
                 clorus_release(value);
             }
         }
-        unsafe { assert_eq!((*Value::long(-128)).as_long(), -128) };
-        unsafe { assert_eq!((*Value::long(1024)).as_long(), 1024) };
+        unsafe { assert_eq!(long_of(Value::long(-128)), -128) };
+        unsafe { assert_eq!(long_of(Value::long(1024)), 1024) };
     }
 
     #[test]
     fn test_double_value() {
         let val = Value::double(3.14);
         unsafe {
-            assert_eq!((*val).header.tag(), ValueTag::Double);
+            assert_eq!(header_of(val).tag(), ValueTag::Double);
             assert_eq!((*val).as_double(), 3.14);
-            assert_eq!((*val).header.refcount(), 1);
+            assert_eq!(header_of(val).refcount(), 1);
         }
         clorus_release(val);
     }
@@ -2262,7 +2345,7 @@ mod tests {
     fn test_character_value() {
         let val = Value::char('λ');
         unsafe {
-            assert_eq!((*val).header.tag(), ValueTag::Char);
+            assert_eq!(header_of(val).tag(), ValueTag::Char);
             assert_eq!((*val).as_char(), 'λ');
             assert!(clorus_is_char(val));
         }
@@ -2274,9 +2357,9 @@ mod tests {
         // Backward compatibility test - still works with Double
         let val = Value::double(42.0);
         unsafe {
-            assert_eq!((*val).header.tag(), ValueTag::Double);
+            assert_eq!(header_of(val).tag(), ValueTag::Double);
             assert_eq!((*val).as_double(), 42.0);
-            assert_eq!((*val).header.refcount(), 1);
+            assert_eq!(header_of(val).refcount(), 1);
         }
         clorus_release(val);
     }
@@ -2286,21 +2369,21 @@ mod tests {
         let val = Value::double(3.14);
 
         // Initial refcount
-        assert_eq!(unsafe { (*val).header.refcount() }, 1);
+        assert_eq!(unsafe { header_of(val).refcount() }, 1);
 
         // Retain
         clorus_retain(val);
-        assert_eq!(unsafe { (*val).header.refcount() }, 2);
+        assert_eq!(unsafe { header_of(val).refcount() }, 2);
 
         clorus_retain(val);
-        assert_eq!(unsafe { (*val).header.refcount() }, 3);
+        assert_eq!(unsafe { header_of(val).refcount() }, 3);
 
         // Release
         clorus_release(val);
-        assert_eq!(unsafe { (*val).header.refcount() }, 2);
+        assert_eq!(unsafe { header_of(val).refcount() }, 2);
 
         clorus_release(val);
-        assert_eq!(unsafe { (*val).header.refcount() }, 1);
+        assert_eq!(unsafe { header_of(val).refcount() }, 1);
 
         // Final release (will deallocate)
         clorus_release(val);
@@ -2313,10 +2396,10 @@ mod tests {
         let val_false = Value::boolean(false);
 
         unsafe {
-            assert_eq!((*val_true).header.tag(), ValueTag::Bool);
+            assert_eq!(header_of(val_true).tag(), ValueTag::Bool);
             assert_eq!((*val_true).as_bool(), true);
 
-            assert_eq!((*val_false).header.tag(), ValueTag::Bool);
+            assert_eq!(header_of(val_false).tag(), ValueTag::Bool);
             assert_eq!((*val_false).as_bool(), false);
 
         }
@@ -2328,9 +2411,9 @@ mod tests {
     fn test_string_value() {
         let val = Value::string("Hello, Clorus!");
         unsafe {
-            assert_eq!((*val).header.tag(), ValueTag::String);
+            assert_eq!(header_of(val).tag(), ValueTag::String);
             assert_eq!((*val).as_string(), "Hello, Clorus!");
-            assert_eq!((*val).header.refcount(), 1);
+            assert_eq!(header_of(val).refcount(), 1);
         }
         // Clean up - will call deallocate_value which handles String
         clorus_release(val);
@@ -2344,7 +2427,7 @@ mod tests {
         let val = clorus_value_string(c_str.as_ptr());
 
         unsafe {
-            assert_eq!((*val).header.tag(), ValueTag::String);
+            assert_eq!(header_of(val).tag(), ValueTag::String);
             assert_eq!((*val).as_string(), "Test string");
         }
 
@@ -2367,15 +2450,15 @@ mod tests {
         let val = Value::string("Refcounted string");
 
         // Initial refcount
-        assert_eq!(unsafe { (*val).header.refcount() }, 1);
+        assert_eq!(unsafe { header_of(val).refcount() }, 1);
 
         // Retain
         clorus_retain(val);
-        assert_eq!(unsafe { (*val).header.refcount() }, 2);
+        assert_eq!(unsafe { header_of(val).refcount() }, 2);
 
         // Release
         clorus_release(val);
-        assert_eq!(unsafe { (*val).header.refcount() }, 1);
+        assert_eq!(unsafe { header_of(val).refcount() }, 1);
 
         // Final release (will deallocate)
         clorus_release(val);
@@ -2501,7 +2584,7 @@ pub(crate) unsafe fn identical(a: *mut Value, b: *mut Value) -> bool {
         return false;
     }
     let scalar = |v: *mut Value| {
-        matches!((*v).tag(), ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword)
+        matches!(tag_of(v), ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword)
     };
     scalar(a) && scalar(b) && clorus_equals(a, b)
 }

@@ -25,7 +25,7 @@ pub extern "C" fn clorus_method_call(target: *mut Value, name: *mut Value, args:
 
 /// `(.name target args…)`, the arguments borrowed; the result owned.
 pub(crate) unsafe fn call(target: *mut Value, name: &str, args: &[*mut Value]) -> *mut Value {
-    if target.is_null() || (*target).tag() == ValueTag::Nil {
+    if target.is_null() || crate::value::tag_of(target) == ValueTag::Nil {
         return error::raise(Kind::Nil, &format!("can't call .{name} on nil"));
     }
     if let Some(method) = crate::protocols::method_named(target, name) {
@@ -56,7 +56,7 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
             return Some(result);
         }
     }
-    if (*target).tag() == ValueTag::Decimal {
+    if crate::value::tag_of(target) == ValueTag::Decimal {
         if let Some(result) = crate::decimal::method(target, name, args) {
             return Some(result);
         }
@@ -110,12 +110,12 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
             _ => {}
         }
     }
-    if (*target).tag() == ValueTag::Symbol {
+    if crate::value::tag_of(target) == ValueTag::Symbol {
         if let Some(result) = crate::classes::method(target, name, args) {
             return Some(result);
         }
     }
-    if (*target).tag() == ValueTag::String {
+    if crate::value::tag_of(target) == ValueTag::String {
         let text = (*target).as_string().to_string();
         if let Some(result) = crate::string_methods::call(&text, name, args) {
             return Some(result);
@@ -142,10 +142,10 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
 /// What `Writer.write` writes for `x`: a string as it is, a character,
 /// or a long as the character with that code; None for anything else.
 unsafe fn text_of(x: *mut Value) -> Option<String> {
-    match (*x).tag() {
+    match crate::value::tag_of(x) {
         ValueTag::String => Some((*x).as_string().to_string()),
         ValueTag::Char => Some((*x).as_char().to_string()),
-        ValueTag::Long => char::from_u32((*x).as_long() as u32).map(String::from),
+        ValueTag::Long => char::from_u32(crate::value::long_of(x) as u32).map(String::from),
         _ => None,
     }
 }

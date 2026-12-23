@@ -130,7 +130,7 @@ pub fn hasheq(val: *mut Value) -> i32 {
         return 0;
     }
     unsafe {
-        match (*val).header().tag() {
+        match crate::value::header_of(val).tag() {
             ValueTag::Nil => 0,
             // `Boolean.hashCode`.
             ValueTag::Bool => {
@@ -140,7 +140,7 @@ pub fn hasheq(val: *mut Value) -> i32 {
                     1237
                 }
             }
-            ValueTag::Long => hash_long((*val).as_long()),
+            ValueTag::Long => hash_long(crate::value::long_of(val)),
             ValueTag::BigInt | ValueTag::Ratio => crate::bignum::hasheq(val),
             ValueTag::Decimal => crate::decimal::as_decimal(val).hasheq(),
             // `Double.hashCode`; -0.0 hashes as 0.0, to which it is equal.
@@ -225,7 +225,7 @@ pub(crate) unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32
         };
         hash_combine(java_string_hash(name), ns.map_or(0, java_string_hash))
     };
-    Ok(match (*val).header().tag() {
+    Ok(match crate::value::header_of(val).tag() {
         ValueTag::Nil => 0,
         ValueTag::Bool => {
             if (*val).as_bool() {
@@ -234,7 +234,7 @@ pub(crate) unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32
                 1237
             }
         }
-        ValueTag::Long => folded((*val).as_long() as u64),
+        ValueTag::Long => folded(crate::value::long_of(val) as u64),
         ValueTag::BigInt | ValueTag::Ratio => crate::bignum::java_hash(val),
         ValueTag::Decimal => crate::decimal::as_decimal(val).java_hash(),
         ValueTag::Double => {
@@ -286,8 +286,8 @@ pub(crate) unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32
 
 /// A long argument as Java's `int`: its low 32 bits.
 unsafe fn int_of(val: *mut Value) -> crate::interfaces::Raises<i32> {
-    if !val.is_null() && (*val).tag() == ValueTag::Long {
-        Ok((*val).as_long() as i32)
+    if !val.is_null() && crate::value::tag_of(val) == ValueTag::Long {
+        Ok(crate::value::long_of(val) as i32)
     } else {
         Err(crate::protocols::cast_error(val, "java.lang.Number"))
     }
@@ -364,7 +364,7 @@ unsafe fn hash_sequential(value: *mut Value) -> i32 {
             crate::value::clorus_release(current);
             return result;
         }
-        if current.is_null() || (*current).tag() == ValueTag::Nil {
+        if current.is_null() || crate::value::tag_of(current) == ValueTag::Nil {
             if !current.is_null() {
                 crate::value::clorus_release(current);
             }

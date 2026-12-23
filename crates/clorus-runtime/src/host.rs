@@ -57,7 +57,7 @@ pub fn host_value(object: impl HostObject) -> *mut Value {
 
 /// The host object `val` holds, borrowed.
 pub unsafe fn host_of<'a>(val: *mut Value) -> Option<&'a dyn HostObject> {
-    (!val.is_null() && (*val).tag() == ValueTag::Host).then(|| &**((*val).as_ptr() as *const Box<dyn HostObject>))
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Host).then(|| &**((*val).as_ptr() as *const Box<dyn HostObject>))
 }
 
 /// The host object `val` holds, when it is a `T`.
@@ -97,10 +97,10 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Option<Ordering> {
 
 /// The string `val` is, borrowed: a method's string argument.
 pub(crate) unsafe fn string_arg<'a>(val: *mut Value) -> Option<&'a str> {
-    (!val.is_null() && (*val).tag() == ValueTag::String).then(|| (*val).as_string())
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::String).then(|| (*val).as_string())
 }
 
 /// The integer `val` is: a method's int argument.
 pub(crate) unsafe fn int_arg(val: *mut Value) -> Option<i64> {
-    (!val.is_null() && (*val).tag() == ValueTag::Long).then(|| (*val).as_long())
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Long).then(|| crate::value::long_of(val))
 }

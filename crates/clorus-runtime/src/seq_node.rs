@@ -107,7 +107,7 @@ mod tests {
             let head = Value::long(7);
             let lazy_tail = clorus_lazy_seq_new(std::ptr::null_mut());
             let step = clorus_seq_cons(head, lazy_tail);
-            assert_eq!((*step).tag(), ValueTag::SeqNode);
+            assert_eq!(crate::value::tag_of(step), ValueTag::SeqNode);
 
             // The step's retained references must remain valid after callers
             // release their original head and tail references.
@@ -115,11 +115,11 @@ mod tests {
             clorus_release(lazy_tail);
 
             let observed_head = seq_node_head(step);
-            assert_eq!((*observed_head).as_long(), 7);
+            assert_eq!(crate::value::long_of(observed_head), 7);
             clorus_release(observed_head);
 
             let observed_tail = seq_node_tail(step);
-            assert_eq!((*observed_tail).tag(), ValueTag::LazySeq);
+            assert_eq!(crate::value::tag_of(observed_tail), ValueTag::LazySeq);
             clorus_release(observed_tail);
             clorus_release(step);
         }

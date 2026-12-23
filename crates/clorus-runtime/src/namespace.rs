@@ -206,7 +206,7 @@ pub(crate) unsafe fn release_namespace_value(val: *mut Value) {
 
 /// The namespace a Namespace value is, borrowed.
 pub(crate) unsafe fn namespace_of<'a>(val: *mut Value) -> Option<&'a Namespace> {
-    (!val.is_null() && (*val).tag() == ValueTag::Namespace).then(|| &*((*val).as_ptr() as *const Namespace))
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Namespace).then(|| &*((*val).as_ptr() as *const Namespace))
 }
 
 /// The text of a symbol or string value.
@@ -214,7 +214,7 @@ unsafe fn name_of<'a>(val: *mut Value) -> Option<&'a str> {
     if val.is_null() {
         return None;
     }
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::Symbol => Some((*val).as_symbol()),
         ValueTag::String => Some((*val).as_string()),
         _ => None,
@@ -305,7 +305,7 @@ pub extern "C" fn clorus_ns_map(ns: *mut Value, which: *mut Value) -> *mut Value
         let Some(namespace) = namespace_of(ns) else {
             return Value::nil();
         };
-        let which = if !which.is_null() && (*which).tag() == ValueTag::Long { (*which).as_long() } else { -1 };
+        let which = if !which.is_null() && crate::value::tag_of(which) == ValueTag::Long { crate::value::long_of(which) } else { -1 };
         let mappings = namespace.mappings();
         let entries: Vec<(String, *mut Value)> = if which == Listing::Interns as i64 || which == Listing::Publics as i64 {
             mappings
@@ -453,7 +453,7 @@ pub extern "C" fn clorus_set_ns(name: *mut Value) -> *mut Value {
 #[no_mangle]
 pub extern "C" fn clorus_set_file(file: *mut Value) -> *mut Value {
     unsafe {
-        if !file.is_null() && (*file).tag() == ValueTag::String {
+        if !file.is_null() && crate::value::tag_of(file) == ValueTag::String {
             if let Some(var) = find_var("clojure.core/*file*") {
                 (*(*var).as_var()).set_root(file);
             }
@@ -513,7 +513,7 @@ pub extern "C" fn clorus_ns_refer_all(ns: *mut Value, from: *mut Value) -> *mut 
 
 /// The symbol `sym` (borrowed) names, or the cast error to raise.
 unsafe fn symbol_arg<'a>(sym: *mut Value) -> Result<&'a str, *mut Value> {
-    if sym.is_null() || (*sym).tag() != ValueTag::Symbol {
+    if sym.is_null() || crate::value::tag_of(sym) != ValueTag::Symbol {
         return Err(crate::protocols::cast_error(sym, "clojure.lang.Symbol"));
     }
     Ok((*sym).as_symbol())

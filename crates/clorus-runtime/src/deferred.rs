@@ -132,7 +132,7 @@ fn deferred_value(d: Deferred) -> *mut Value {
 
 /// The deferred value `val` holds, if it is one.
 pub(crate) unsafe fn deferred_of(val: *mut Value) -> Option<&'static Deferred> {
-    if val.is_null() || (*val).tag() != ValueTag::Deferred {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::Deferred {
         return None;
     }
     Some(&*((*val).as_ptr() as *const Deferred))
@@ -293,10 +293,10 @@ pub extern "C" fn clorus_deref_timeout(r: *mut Value, ms: *mut Value, timeout_va
         let Some(d) = deferred_of(r).filter(|d| matches!(d, Deferred::Promise(_) | Deferred::Future(..))) else {
             return raise(Kind::IllegalArgument, "deref with a timeout expects a promise or a future");
         };
-        if ms.is_null() || (*ms).tag() != ValueTag::Long {
+        if ms.is_null() || crate::value::tag_of(ms) != ValueTag::Long {
             return raise(Kind::IllegalArgument, "deref timeout must be a number of milliseconds");
         }
-        let limit = Duration::from_millis((*ms).as_long().max(0) as u64);
+        let limit = Duration::from_millis(crate::value::long_of(ms).max(0) as u64);
         match deref(d, Some(limit)) {
             Ok(Some(v)) => v,
             Ok(None) => {
@@ -317,7 +317,7 @@ pub extern "C" fn clorus_realized(x: *mut Value) -> *mut Value {
         if let Some(d) = deferred_of(x) {
             return Value::boolean(d.is_realized());
         }
-        if !x.is_null() && (*x).tag() == ValueTag::LazySeq {
+        if !x.is_null() && crate::value::tag_of(x) == ValueTag::LazySeq {
             let cell = (*x).as_lazy_seq();
             return Value::boolean((*cell).is_realized());
         }

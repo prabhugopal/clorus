@@ -86,9 +86,9 @@ pub(crate) unsafe fn permanent_text(val: *mut Value) -> Option<&'static str> {
     if val.is_null() {
         return None;
     }
-    match (*val).tag() {
-        ValueTag::String if (*val).header().is_literal() => Some(&*((*val).as_string() as *const str)),
-        ValueTag::Symbol if (*val).header().is_literal() => Some(&*((*val).as_symbol() as *const str)),
+    match crate::value::tag_of(val) {
+        ValueTag::String if crate::value::header_of(val).is_literal() => Some(&*((*val).as_string() as *const str)),
+        ValueTag::Symbol if crate::value::header_of(val).is_literal() => Some(&*((*val).as_symbol() as *const str)),
         ValueTag::Keyword => Some(&*((*val).as_keyword() as *const str)),
         _ => None,
     }

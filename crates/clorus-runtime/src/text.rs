@@ -6,14 +6,14 @@ use crate::regex::{match_value, pattern_of};
 use crate::value::{clorus_release, Value, ValueTag};
 
 unsafe fn text(val: *mut Value) -> Option<&'static str> {
-    if val.is_null() || (*val).tag() != ValueTag::String {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::String {
         return None;
     }
     Some(std::mem::transmute::<&str, &'static str>((*val).as_string()))
 }
 
 unsafe fn expected(fn_name: &str, what: &str, val: *mut Value) -> *mut Value {
-    let kind = if val.is_null() || (*val).tag() == ValueTag::Nil { crate::error::Kind::Nil } else { crate::error::Kind::Cast };
+    let kind = if val.is_null() || crate::value::tag_of(val) == ValueTag::Nil { crate::error::Kind::Nil } else { crate::error::Kind::Cast };
     crate::error::raise(kind, &format!("{fn_name}: expected {what}, got {}", crate::error::described(val)))
 }
 
@@ -24,7 +24,7 @@ unsafe fn string_arg(fn_name: &str, val: *mut Value) -> Result<&'static str, *mu
 
 /// A string or character argument as text.
 unsafe fn string_or_char(fn_name: &str, val: *mut Value) -> Result<String, *mut Value> {
-    if !val.is_null() && (*val).tag() == ValueTag::Char {
+    if !val.is_null() && crate::value::tag_of(val) == ValueTag::Char {
         return Ok((*val).as_char().to_string());
     }
     string_arg(fn_name, val).map(str::to_string)
@@ -64,7 +64,7 @@ pub extern "C" fn clorus_text_lower_case(s: *mut Value) -> *mut Value {
 pub extern "C" fn clorus_text_trim(s: *mut Value, side: *mut Value) -> *mut Value {
     unsafe {
         let s = try_arg!(string_arg("trim", s));
-        let side = if side.is_null() || (*side).tag() != ValueTag::Long { 0 } else { (*side).as_long() };
+        let side = if side.is_null() || crate::value::tag_of(side) != ValueTag::Long { 0 } else { crate::value::long_of(side) };
         Value::string(match side {
             1 => s.trim_start(),
             2 => s.trim_end(),
@@ -80,7 +80,7 @@ pub extern "C" fn clorus_text_contains(s: *mut Value, part: *mut Value, which: *
     unsafe {
         let s = try_arg!(string_arg("string search", s));
         let part = try_arg!(string_or_char("string search", part));
-        let which = if which.is_null() || (*which).tag() != ValueTag::Long { 2 } else { (*which).as_long() };
+        let which = if which.is_null() || crate::value::tag_of(which) != ValueTag::Long { 2 } else { crate::value::long_of(which) };
         Value::boolean(match which {
             0 => s.starts_with(&part),
             1 => s.ends_with(&part),
@@ -96,7 +96,7 @@ pub extern "C" fn clorus_text_index_of(s: *mut Value, value: *mut Value, from: *
     unsafe {
         let s = try_arg!(string_arg("index-of", s));
         let needle = try_arg!(string_or_char("index-of", value));
-        let from = if from.is_null() || (*from).tag() != ValueTag::Long { 0 } else { (*from).as_long().max(0) as usize };
+        let from = if from.is_null() || crate::value::tag_of(from) != ValueTag::Long { 0 } else { crate::value::long_of(from).max(0) as usize };
         let start = byte_index(s, from);
         s[start..].find(&needle).map_or_else(Value::nil, |b| Value::long(char_index(s, start + b)))
     }
@@ -109,10 +109,10 @@ pub extern "C" fn clorus_text_last_index_of(s: *mut Value, value: *mut Value, fr
     unsafe {
         let s = try_arg!(string_arg("last-index-of", s));
         let needle = try_arg!(string_or_char("last-index-of", value));
-        let end = if from.is_null() || (*from).tag() != ValueTag::Long {
+        let end = if from.is_null() || crate::value::tag_of(from) != ValueTag::Long {
             s.len()
         } else {
-            let from = (*from).as_long();
+            let from = crate::value::long_of(from);
             if from < 0 {
                 return Value::nil();
             }
@@ -133,7 +133,7 @@ pub extern "C" fn clorus_text_split(s: *mut Value, re: *mut Value, limit: *mut V
         let Some(pattern) = pattern_of(re) else {
             return expected("split", "a regex pattern", re);
         };
-        let limit = if limit.is_null() || (*limit).tag() != ValueTag::Long { 0 } else { (*limit).as_long() };
+        let limit = if limit.is_null() || crate::value::tag_of(limit) != ValueTag::Long { 0 } else { crate::value::long_of(limit) };
         let parts = match pattern.split(s, limit) {
             Ok(parts) => parts,
             Err(e) => return crate::regex::match_failed(e),
@@ -163,7 +163,7 @@ pub extern "C" fn clorus_text_replace(
 ) -> *mut Value {
     unsafe {
         let s = try_arg!(string_arg("replace", s));
-        let all = all.is_null() || !((*all).tag() == ValueTag::Bool && !(*all).as_bool());
+        let all = all.is_null() || !(crate::value::tag_of(all) == ValueTag::Bool && !(*all).as_bool());
         if let Some(pattern) = pattern_of(target) {
             // A string is a template; anything else is called with the match.
             let template = text(replacement);
@@ -176,7 +176,7 @@ pub extern "C" fn clorus_text_replace(
                     let matched = match_value(s, groups);
                     let result = crate::function::clorus_function_call(replacement, &matched, 1);
                     clorus_release(matched);
-                    if !result.is_null() && (*result).tag() == ValueTag::Exception {
+                    if !result.is_null() && crate::value::tag_of(result) == ValueTag::Exception {
                         return Err(result);
                     }
                     let text = crate::string::value_to_rust_string(result);
@@ -235,7 +235,7 @@ mod tests {
             assert_eq!((*clorus_text_trim(s, Value::long(1))).as_string(), "aBc ");
             assert_eq!((*clorus_text_trim(s, Value::long(2))).as_string(), "  aBc");
             let error = clorus_text_upper_case(Value::long(1));
-            assert_eq!((*error).tag(), ValueTag::Exception);
+            assert_eq!(crate::value::tag_of(error), ValueTag::Exception);
         }
     }
 }

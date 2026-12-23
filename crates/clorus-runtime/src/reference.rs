@@ -132,7 +132,7 @@ impl Reference {
     }
 
     unsafe fn set_validator(&self, f: *mut Value) {
-        let f = (!f.is_null() && (*f).tag() != ValueTag::Nil).then(|| Owned::new(f));
+        let f = (!f.is_null() && crate::value::tag_of(f) != ValueTag::Nil).then(|| Owned::new(f));
         *self.validator.lock().unwrap_or_else(|e| e.into_inner()) = f;
         self.used.store(true, Ordering::Release);
     }
@@ -167,7 +167,7 @@ pub(crate) unsafe fn reference_of<'a>(val: *mut Value) -> Option<&'a Reference> 
     if val.is_null() {
         return None;
     }
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::Atom => Some(&(*((*val).as_ptr() as *const crate::atom::ClorusAtom)).reference),
         ValueTag::Ref => Some(&(*((*val).as_ptr() as *const crate::ref_type::ClorusRef)).reference),
         ValueTag::Agent => Some(&(*((*val).as_ptr() as *const crate::agent::ClorusAgent)).reference),
@@ -179,7 +179,7 @@ pub(crate) unsafe fn reference_of<'a>(val: *mut Value) -> Option<&'a Reference> 
 /// The current value of a reference (owned): what a validator set on it
 /// first checks.
 unsafe fn current_value(val: *mut Value) -> *mut Value {
-    match (*val).tag() {
+    match crate::value::tag_of(val) {
         ValueTag::Atom => (*((*val).as_ptr() as *const crate::atom::ClorusAtom)).deref(),
         ValueTag::Ref => (*((*val).as_ptr() as *const crate::ref_type::ClorusRef)).deref(),
         ValueTag::Agent => (*((*val).as_ptr() as *const crate::agent::ClorusAgent)).deref(),
@@ -233,7 +233,7 @@ pub extern "C" fn clorus_set_validator(reference: *mut Value, f: *mut Value) -> 
         let Some(r) = reference_of(reference) else {
             return not_a_reference(reference);
         };
-        if !f.is_null() && (*f).tag() != ValueTag::Nil {
+        if !f.is_null() && crate::value::tag_of(f) != ValueTag::Nil {
             let current = current_value(reference);
             let checked = check(f, current);
             clorus_release(current);
