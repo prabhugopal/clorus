@@ -262,6 +262,43 @@ const BY_COPY_OF: &str = "<copy>:";
 /// How an adapter makes an argument: `ARG_NEW` followed by its number.
 const ARG_NEW: &str = "clorus_interop::Arg::new(a";
 
+/// The kind of value passed to a generic parameter taking a closure (`F:
+/// Fn(i64) -> i64`): a function, or what Clojure calls as one. Its "types"
+/// are closures of each number of parameters, `CLOSURE` and the number;
+/// `rustc` keeps the one the function's bound takes.
+const CALLABLE: (&str, &str) = ("Callable", "a function");
+
+/// The "type" a function is passed as: a closure calling it, of the
+/// number of parameters that follows.
+const CLOSURE: &str = "<closure>:";
+
+/// The most parameters a closure is tried with.
+const MOST_CLOSURE_PARAMETERS: usize = 3;
+
+/// What follows a closure's number of parameters when it returns the
+/// Clorus function's value itself: for a function whose bound leaves the
+/// closure's return type open (`impl FnOnce() -> T`).
+const RETURNING_VALUE: &str = ":value";
+
+/// A closure calling the Clorus function `function` (an expression giving
+/// a `clorus_interop::Function`), as `ty` (`CLOSURE` and the rest) says:
+/// its number of parameters, whose types are what the function it is
+/// passed to says, and its return type, that function's too, unless it
+/// returns the Clorus value.
+fn closure(function: &str, ty: &str) -> String {
+    let shape = &ty[CLOSURE.len()..];
+    let (n, returns) = match shape.strip_suffix(RETURNING_VALUE) {
+        Some(n) => (n, " -> clorus_interop::Owned"),
+        None => (shape, ""),
+    };
+    let params: Vec<String> = (1..=n.parse().unwrap_or(0)).map(|i| format!("x{i}")).collect();
+    let passed: String = params.iter().map(|p| format!(", {p}")).collect();
+    format!(
+        "{{ let function: clorus_interop::Function = {function}; move |{}|{returns} {{ clorus_interop::called!(function{passed}) }} }}",
+        params.join(", ")
+    )
+}
+
 /// The kind a value has when it is passed as a type `rustc` named (see
 /// `named_types`): any kind, its conversion saying whether it fits.
 const ANY_KIND: &str = "_";
@@ -294,7 +331,7 @@ fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
     let mut named: Vec<String> = Vec::new();
     for ty in accepted.iter().flatten() {
         let ty = ty.strip_prefix(BY_COPY_OF).unwrap_or(ty);
-        let known = ty == BY_COPY || PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
+        let known = ty == BY_COPY || ty.starts_with(CLOSURE) || PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
         if !known && !named.iter().any(|n| n == ty) {
             named.push(ty.to_string());
         }
@@ -321,6 +358,9 @@ fn combinations(open: &[usize], copied: &BTreeSet<usize>, named: &[String]) -> V
             // copy of a handle's value of it.
             ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
             ways.extend(named.iter().map(|ty| (COPIED.0, format!("{BY_COPY_OF}{ty}"))));
+            // A function, as a closure: of each number of parameters.
+            ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
+            ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
         }
         let mut next = Vec::new();
         for (kinds, types) in &combinations {
@@ -362,6 +402,7 @@ fn arguments<S: AsRef<str>>(callee: &str, arity: usize, open: &[usize], types: &
             match open.iter().position(|o| *o == i).map(|at| types[at].as_ref()) {
                 Some(BY_COPY) => format!("clorus_interop::cloned({arg})?"),
                 Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::cloned::<{}>({arg})?", &ty[BY_COPY_OF.len()..]),
+                Some(ty) if ty.starts_with(CLOSURE) => closure(&format!("clorus_interop::arg_at({arg})?"), ty),
                 Some(ty) => format!("clorus_interop::arg_at::<{ty}>({arg})?"),
                 None => format!("clorus_interop::arg_at({arg})?"),
             }
@@ -375,6 +416,7 @@ fn typed_arguments<S: AsRef<str>>(arity: usize, open: &[usize], types: &[S]) -> 
     (1..=arity)
         .map(|i| match open.iter().position(|o| *o == i).map(|at| types[at].as_ref()) {
             Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::never::<{}>()", &ty[BY_COPY_OF.len()..]),
+            Some(ty) if ty.starts_with(CLOSURE) => closure("clorus_interop::never()", ty),
             Some(ty) if ty != BY_COPY => format!("clorus_interop::never::<{ty}>()"),
             _ => "clorus_interop::never()".to_string(),
         })
@@ -442,7 +484,7 @@ fn dispatching_body(callee: &str, open: &[usize], arms: &[(Vec<&str>, String)]) 
     let mut body = String::new();
     for (kinds, expression) in arms {
         let pattern: Vec<String> =
-            kinds.iter().map(|k| if *k == ANY_KIND { "_".to_string() } else { format!("clorus_interop::Kind::{k}") }).collect();
+            kinds.iter().map(|k| if *k == ANY_KIND || *k == CALLABLE.0 { "_".to_string() } else { format!("clorus_interop::Kind::{k}") }).collect();
         body.push_str(&format!("            ({},) => {expression},\n", pattern.join(", ")));
     }
     // What each open argument may be, for the error a value of another
@@ -453,8 +495,8 @@ fn dispatching_body(callee: &str, open: &[usize], arms: &[(Vec<&str>, String)]) 
         .map(|(at, i)| {
             let mut names: Vec<&str> = Vec::new();
             for (kinds, _) in arms {
-                let Some(described) = PASSED_AS.iter().chain([&COPIED]).find(|(k, _, _)| *k == kinds[at]).map(|(_, d, _)| *d)
-                else {
+                let described = PASSED_AS.iter().chain([&COPIED]).find(|(k, _, _)| *k == kinds[at]).map(|(_, d, _)| *d);
+                let Some(described) = described.or((kinds[at] == CALLABLE.0).then_some(CALLABLE.1)) else {
                     continue;
                 };
                 if !names.contains(&described) {
@@ -547,11 +589,15 @@ fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, Stri
                 }
             }
         }
-        let primary = diagnostic["spans"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|span| span["is_primary"] == true && span["file_name"] == "src/lib.rs");
+        // The primary span in the bridge's code: in a macro's expansion
+        // (`returned!`), where the macro is called.
+        let primary = diagnostic["spans"].as_array().into_iter().flatten().filter(|span| span["is_primary"] == true).find_map(|span| {
+            let mut span = span;
+            while span["file_name"] != "src/lib.rs" {
+                span = span.get("expansion").and_then(|e| e.get("span")).filter(|s| !s.is_null())?;
+            }
+            Some(span)
+        });
         let line_of = primary.and_then(|span| span["line_start"].as_u64()).map(|l| l as usize);
         let code = diagnostic["code"]["code"].as_str().map(str::to_string);
         // "expected `()`, found `Handle<Point>`": what a witness says.
@@ -1082,7 +1128,16 @@ impl BridgeHost {
             }
             let mut ours = Vec::new();
             let mut to_probe = Vec::new();
+            let generic = self.generic_parameters(&error.adapters);
             for (symbol, rejected) in &error.adapters {
+                // A call whose types `rustc` cannot tell, without saying of
+                // which argument (a closure's return type, say): its
+                // generic parameters are.
+                let mut rejected = rejected.clone();
+                if rejected.passed().is_empty() {
+                    rejected.open.extend(generic.get(symbol).into_iter().flatten());
+                }
+                let rejected = &rejected;
                 let Some(call) = self.calls.get(symbol).cloned() else { continue };
                 let mine = self.called.contains(symbol);
                 // Generic arguments `rustc` rejects on a type go on its
@@ -1123,6 +1178,42 @@ impl BridgeHost {
                 self.probe(&spec, &to_probe)?;
             }
         }
+    }
+
+    /// The generic parameters of each function call `rejected` for types
+    /// `rustc` could not tell, without naming an argument: from what
+    /// `rustc` says each function is, all in one check.
+    fn generic_parameters(&self, rejected: &BTreeMap<String, Rejected>) -> BTreeMap<String, Vec<usize>> {
+        let uninferred: Vec<&clorus::RustCall> = rejected
+            .iter()
+            .filter(|(symbol, r)| {
+                r.passed().is_empty()
+                    && r.codes.iter().any(|c| c == "E0282" || c == "E0283")
+                    && self.called.contains(*symbol)
+                    && !self.resolved.contains_key(*symbol)
+            })
+            .filter_map(|(symbol, _)| self.calls.get(symbol))
+            .filter(|call| call.arity > 0 && call.source.is_none() && !call.is_method())
+            .collect();
+        if uninferred.is_empty() {
+            return BTreeMap::new();
+        }
+        let spec = BridgeSpec { dependencies: self.dependencies.clone(), adapters: BTreeMap::new(), registrations: Vec::new() };
+        let probes: BTreeMap<String, String> = uninferred
+            .iter()
+            .map(|call| {
+                let name = format!("{}_generic", call.symbol);
+                (name.clone(), format!("#[allow(dead_code)]\nmod {name} {{\n    fn signature() {{ let _: () = ::{}; }}\n}}\n", call.target()))
+            })
+            .collect();
+        let Ok(said) = check(&spec, &probes, &self.target) else { return BTreeMap::new() };
+        uninferred
+            .iter()
+            .map(|call| {
+                let open = said.get(&format!("{}_generic", call.symbol)).map(|r| interface::generic_parameters(&r.said)).unwrap_or_default();
+                (call.symbol.clone(), open.into_iter().filter(|p| *p <= call.arity).collect())
+            })
+            .collect()
     }
 
     fn spec(&self) -> BridgeSpec {
@@ -1253,6 +1344,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_function_is_passed_as_a_closure_of_the_shape_rust_takes() {
+        // Its parameters' and return types are the bound's; or it returns
+        // the Clorus value, where the bound leaves that open.
+        assert_eq!(
+            closure("f", &format!("{CLOSURE}2")),
+            "{ let function: clorus_interop::Function = f; move |x1, x2| { clorus_interop::called!(function, x1, x2) } }"
+        );
+        assert_eq!(
+            closure("f", &format!("{CLOSURE}0{RETURNING_VALUE}")),
+            "{ let function: clorus_interop::Function = f; move || -> clorus_interop::Owned { clorus_interop::called!(function) } }"
+        );
+        // An open argument is tried as each shape, beside the values it can be.
+        let ways: Vec<String> = combinations(&[1], &BTreeSet::new(), &[]).into_iter().map(|(_, t)| t[0].clone()).collect();
+        assert!(ways.contains(&"i64".to_string()) && ways.contains(&format!("{CLOSURE}3")) && ways.contains(&format!("{CLOSURE}1{RETURNING_VALUE}")));
+        // As an argument: the function the value is, then the closure.
+        let args = arguments("geo::twice", 2, &[1], &[format!("{CLOSURE}1")]);
+        assert!(args[0].starts_with("{ let function: clorus_interop::Function = clorus_interop::arg_at(&clorus_interop::Arg::new(a1, 1, \"geo::twice\"))?;"), "{}", args[0]);
+        assert_eq!(args[1], "clorus_interop::arg_at(&clorus_interop::Arg::new(a2, 2, \"geo::twice\"))?");
+    }
+
+    #[test]
     fn a_generic_argument_is_tried_as_the_types_rustc_names() {
         let said = "the trait bound `Point: From<!>` is not satisfied\n\
                     help: for that trait implementation, expected `(f64, f64)`, found `!`\n\
@@ -1262,7 +1374,7 @@ mod tests {
         let open = [1];
         let ways = combinations(&open, &BTreeSet::new(), &named_types(said));
         let named: Vec<(&str, &str)> =
-            ways.iter().filter(|(k, _)| k[0] != "String" && k[0] != "Long" && k[0] != "Double" && k[0] != "Bool").map(|(k, t)| (k[0], t[0].as_str())).collect();
+            ways.iter().filter(|(k, _)| !["String", "Long", "Double", "Bool", CALLABLE.0].contains(&k[0])).map(|(k, t)| (k[0], t[0].as_str())).collect();
         assert_eq!(named, vec![(ANY_KIND, "(f64, f64)"), ("Handle", "<copy>:(f64, f64)")]);
         // A named type takes any kind of value; a copy, a handle's value.
         let args = arguments("geo::Point::from", 1, &open, &["<copy>:Point"]);

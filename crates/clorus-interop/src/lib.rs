@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -188,6 +188,12 @@ pub struct Api {
     /// What a step of a Rust iterator returns when it has no more items
     /// (see [`clojure::Step`]): a value of its own, never an item.
     pub end: unsafe extern "C" fn() -> RawValue,
+    /// Whether a value can be called as a function: a function, or what
+    /// Clojure calls as one (a keyword, a map, a set...).
+    pub callable: unsafe extern "C" fn(RawValue) -> bool,
+    /// Call `f` with `n` arguments, borrowed: its result, or the exception
+    /// it raised.
+    pub call: unsafe extern "C" fn(f: RawValue, args: *const RawValue, n: usize) -> RawValue,
 }
 
 /// A Rust type whose values Clorus holds as handles: how the runtime
@@ -1272,6 +1278,10 @@ pub fn call(body: impl FnOnce() -> Result<Owned, Error>) -> RawValue {
         Ok(Ok(value)) => value.into_raw(),
         Ok(Err(error)) => error.into_exception(),
         Err(payload) => {
+            let payload = match payload.downcast::<Thrown>() {
+                Ok(thrown) => return thrown.0.into_raw(),
+                Err(payload) => payload,
+            };
             let message = PANIC_MESSAGE
                 .with(|m| m.borrow_mut().take())
                 .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
@@ -1280,6 +1290,140 @@ pub fn call(body: impl FnOnce() -> Result<Owned, Error>) -> RawValue {
             Error::new(ErrorKind::Runtime, message).into_exception()
         }
     }
+}
+
+/// A Clorus exception unwinding through Rust: what a [`Function`] raised,
+/// carried to the [`call`] that called the Rust code calling it, which
+/// raises it again, unchanged.
+struct Thrown(Owned);
+
+// SAFETY: a Clorus value may be used from any thread.
+unsafe impl Send for Thrown {}
+
+/// Unwind with `exception`, to the [`call`] below.
+fn throw(exception: Owned) -> ! {
+    // `resume_unwind`, not `panic!`: no panic hook runs, nothing is printed.
+    std::panic::resume_unwind(Box::new(Thrown(exception)))
+}
+
+/// A Clorus function passed to Rust: what a closure calls. Clojure's
+/// functions, and what it calls as one (a keyword, a map...).
+#[derive(Clone)]
+pub struct Function {
+    value: Owned,
+    /// The call it was passed to, and as which argument: what its errors
+    /// name.
+    callee: &'static str,
+    position: usize,
+}
+
+// SAFETY: a Clorus function may be called from any thread, as a future's is.
+unsafe impl Send for Function {}
+unsafe impl Sync for Function {}
+
+impl Function {
+    /// Call it with `args`, as a closure does: its value as `R`. What it
+    /// raises, or a value that is not an `R`, unwinds to the Clorus code
+    /// that called into Rust, which gets the exception.
+    pub fn call_back<R: FromCallback>(&self, args: &[Owned]) -> R {
+        let raw: Vec<RawValue> = args.iter().map(|a| a.borrow().raw()).collect();
+        let result = unsafe { Owned::from_raw((api().call)(self.value.borrow().raw(), raw.as_ptr(), raw.len())) };
+        if result.borrow().kind() == Kind::Exception {
+            throw(result);
+        }
+        match R::from_callback(result) {
+            Ok(value) => value,
+            Err(Error::New { kind, message }) => {
+                let message = format!("{}: argument {}, a function, returned a value Rust cannot take: {message}", self.callee, self.position);
+                throw(unsafe { Owned::from_raw(Error::new(kind, message).into_exception()) })
+            }
+            Err(error) => throw(unsafe { Owned::from_raw(error.into_exception()) }),
+        }
+    }
+}
+
+impl<'b> FromArg<'b> for Function {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        let value = arg.value();
+        if unsafe { (api().callable)(value.raw()) } {
+            Ok(Function { value: value.to_owned(), callee: arg.callee, position: arg.position })
+        } else {
+            Err(Error::expected("a function", value))
+        }
+    }
+}
+
+/// An argument of a closure, as the Clorus function it calls gets it: what
+/// [`called!`] passes.
+pub fn callback_arg(value: Result<Owned, Error>) -> Owned {
+    value.unwrap_or_else(|error| throw(unsafe { Owned::from_raw(error.into_exception()) }))
+}
+
+/// What a closure returns, from the value of the Clorus function it calls.
+/// As Clojure reads a function's value: a predicate's by truthiness, a
+/// comparator's by its sign.
+pub trait FromCallback: Sized {
+    fn from_callback(value: Owned) -> Result<Self, Error>;
+}
+
+impl FromCallback for () {
+    fn from_callback(_value: Owned) -> Result<Self, Error> {
+        Ok(())
+    }
+}
+
+impl FromCallback for bool {
+    fn from_callback(value: Owned) -> Result<Self, Error> {
+        Ok(unsafe { (api().truthy)(value.borrow().raw()) })
+    }
+}
+
+impl FromCallback for std::cmp::Ordering {
+    fn from_callback(value: Owned) -> Result<Self, Error> {
+        match i64::from_clorus(value.borrow()) {
+            Ok(n) => Ok(n.cmp(&0)),
+            Err(_) => Err(Error::new(
+                ErrorKind::Cast,
+                format!("a comparator returns a negative, zero or positive integer, not {}", value.borrow().describe()),
+            )),
+        }
+    }
+}
+
+macro_rules! from_callback_by_conversion {
+    ($($t:ty),* $(,)?) => {$(
+        impl FromCallback for $t {
+            fn from_callback(value: Owned) -> Result<Self, Error> {
+                <$t as FromClorus<'_>>::from_clorus(value.borrow())
+            }
+        }
+    )*};
+}
+
+from_callback_by_conversion!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, char, String, Keyword, Owned,
+);
+
+impl<T: for<'a> FromClorus<'a>> FromCallback for Option<T> {
+    fn from_callback(value: Owned) -> Result<Self, Error> {
+        <Option<T> as FromClorus<'_>>::from_clorus(value.borrow())
+    }
+}
+
+impl<T: for<'a> FromClorus<'a>> FromCallback for Vec<T> {
+    fn from_callback(value: Owned) -> Result<Self, Error> {
+        <Vec<T> as FromClorus<'_>>::from_clorus(value.borrow())
+    }
+}
+
+/// A closure's body: call the Clorus function `f` with the closure's
+/// arguments, each as a Clorus value (converted, or a handle), and give
+/// back its value as the closure returns it.
+#[macro_export]
+macro_rules! called {
+    ($f:expr $(, $arg:expr)* $(,)?) => {
+        $f.call_back(&[$($crate::callback_arg($crate::value_of!($arg))),*])
+    };
 }
 
 /// Keep a panic's message for [`call`] to raise, instead of printing it:

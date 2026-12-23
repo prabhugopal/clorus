@@ -358,7 +358,17 @@ static API: Api = Api {
     handle_of,
     add_method,
     end,
+    callable,
+    call,
 };
+
+unsafe extern "C" fn callable(f: RawValue) -> bool {
+    crate::function::is_ifn(val(f))
+}
+
+unsafe extern "C" fn call(f: RawValue, args: *const RawValue, n: usize) -> RawValue {
+    raw(crate::function::clorus_function_call(val(f), args as *const *mut Value, n as i32))
+}
 
 /// The methods bridge libraries registered: by the type's key, the name the
 /// program writes, and how many arguments.
@@ -658,6 +668,46 @@ mod tests {
     /// `(str x)`.
     fn str_of(x: *mut Value) -> String {
         unsafe { crate::string::str_of(x).expect("str") }
+    }
+
+    #[test]
+    fn a_function_passed_to_rust_is_called_back_as_clojure_calls_it() {
+        use clorus_interop::{arg_at, Arg, Function, Keyword};
+        installed();
+        let function = |value: &Owned| -> Function {
+            let arg = unsafe { Arg::new(value.borrow().raw(), 1, "test") };
+            arg_at::<Function>(&arg).expect("callable")
+        };
+        // A keyword is called as Clojure calls it: looking itself up.
+        let a = function(&Keyword("a".into()).into_clorus().unwrap());
+        let map: HashMap<Keyword, i64> = [(Keyword("a".into()), -3)].into_iter().collect();
+        let map = map.into_clorus().unwrap();
+        let empty: HashMap<Keyword, i64> = HashMap::new();
+        let empty = empty.into_clorus().unwrap();
+        assert_eq!(a.call_back::<i64>(&[map.clone()]), -3);
+        // A predicate's value by truthiness, a comparator's by sign.
+        assert!(a.call_back::<bool>(&[map.clone()]));
+        assert!(!a.call_back::<bool>(&[empty.clone()]));
+        assert_eq!(a.call_back::<std::cmp::Ordering>(&[map.clone()]), std::cmp::Ordering::Less);
+        assert_eq!(a.call_back::<Option<i64>>(&[empty.clone()]), None);
+        // What it raises unwinds to the call that called into Rust, which
+        // raises it, unchanged.
+        let raised = clorus_interop::call(|| {
+            let three: Vec<Owned> = vec![map.clone(), map.clone(), map.clone()];
+            let _: i64 = a.call_back(&three);
+            unreachable!("raised")
+        });
+        assert!(crate::value::clorus_is_exception(val(raised)));
+        crate::value::clorus_release(val(raised));
+        // A value it cannot be, named as the argument it was passed as.
+        let raised = clorus_interop::call(|| Ok(a.call_back::<String>(&[map.clone()]).into_clorus()?));
+        let message = str_of(val(raised));
+        assert!(message.contains("test: argument 1, a function, returned a value Rust cannot take"), "{message}");
+        crate::value::clorus_release(val(raised));
+        // Not a function.
+        let five = 5i64.into_clorus().unwrap();
+        let arg = unsafe { Arg::new(five.borrow().raw(), 2, "test") };
+        assert!(arg_at::<Function>(&arg).is_err());
     }
 
     #[test]

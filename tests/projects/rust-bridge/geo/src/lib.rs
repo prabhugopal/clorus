@@ -186,3 +186,40 @@ pub fn find(xs: Vec<i64>, x: i64) -> Option<usize> {
 pub fn shout<S: AsRef<str>>(s: S) -> String {
     s.as_ref().to_uppercase()
 }
+
+// Closures: a Clorus function passed where Rust takes one.
+
+pub fn twice<F: Fn(i64) -> i64>(f: F, x: i64) -> i64 {
+    f(f(x))
+}
+
+pub fn keep_if(xs: Vec<i64>, keep: impl Fn(&i64) -> bool) -> Vec<i64> {
+    xs.into_iter().filter(|x| keep(x)).collect()
+}
+
+pub fn sorted_by(mut words: Vec<String>, compare: impl Fn(&String, &String) -> std::cmp::Ordering) -> Vec<String> {
+    words.sort_by(|a, b| compare(a, b));
+    words
+}
+
+pub fn each_below(n: i64, mut each: impl FnMut(i64)) {
+    for i in 0..n {
+        each(i)
+    }
+}
+
+pub fn once<T>(make: impl FnOnce() -> T) -> T {
+    make()
+}
+
+pub fn on_thread(f: impl Fn(i64) -> i64 + Send + 'static) -> i64 {
+    std::thread::spawn(move || f(20)).join().unwrap()
+}
+
+impl Point {
+    /// Each coordinate, as `f` changes it.
+    pub fn map_coords(&mut self, f: impl Fn(f64) -> f64) {
+        self.x = f(self.x);
+        self.y = f(self.y);
+    }
+}

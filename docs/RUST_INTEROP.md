@@ -399,6 +399,38 @@ Each `(type, function)` pair costs `rustc` one line to rule out, and only
 the pairs a type has are probed further, so a program's first run settles
 dozens of types in a few checks.
 
+### Closures
+
+A Clorus function is passed where Rust takes a closure (`F: Fn(i64) ->
+i64`, `impl FnMut(&T)`, `impl FnOnce() -> T`), and so is what Clojure calls
+as a function: a keyword, a map, a set.
+
+```clojure
+(g/twice inc 5)                                        ; F: Fn(i64) -> i64
+(g/keep-if [1 2 3 4] even?)                            ; impl Fn(&i64) -> bool
+(g/sorted-by words #(compare (count %1) (count %2)))   ; -> Ordering
+(.map-coords p #(* % 10.0))                            ; a method's, too
+```
+
+- **Its shape is Rust's.** `rustc` settles how many parameters the closure
+  takes and their types from the function's bound, as it settles any
+  generic argument; each argument reaches the Clorus function as a Clorus
+  value (converted, or a handle).
+- **Its value is read as Clojure reads one.** A predicate's (`-> bool`) by
+  truthiness, so `nil` is false; a comparator's (`-> Ordering`) by its
+  sign, as `compare` returns it; `()` ignores it; other types convert, and
+  a value that does not is an error naming the call and the argument.
+  Where the bound leaves the return type open (`impl FnOnce() -> T`), the
+  closure returns the Clorus value itself.
+- **What it throws reaches the caller unchanged.** An exception the Clorus
+  function raises unwinds through the Rust code that called it to the
+  Clorus code that called into Rust, data and all.
+- **It may be kept and run on any thread** (`Send + Sync + 'static`), as a
+  Clorus function may.
+
+A parameter of a boxed closure type (`Box<dyn Fn(i64) -> i64>`) or a plain
+function pointer (`fn(i64) -> i64`) does not take a Clorus function yet.
+
 ### Borrowing
 
 A handle's value follows Rust's borrowing rules, checked as it is used:
@@ -426,7 +458,8 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
 | **M2** Handles and methods | `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. The older wrapper path removed: `(use rust.x)` is an error saying to import in `ns` | Done |
 | **M3** Results and contracts | `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports; inline Rust (`rust/defn`), whose body is where Rust's macros are used; a crate's typed contract (`.clri`), and `clorus interface` writing one | Done |
-| After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
+| After M3 | Closures: a Clorus function where Rust takes one, its shape settled by `rustc` | Done |
+| Next | Clorus types implementing Rust traits; async | |
 
 ## Candidate sugar
 

@@ -160,12 +160,10 @@ impl Contracts {
 /// return type (None: it returns nothing). None for a generic function,
 /// whose types the program states.
 pub fn signature(said: &str) -> Option<(Vec<String>, Option<String>)> {
-    let found = said.split("found fn item `").nth(1)?.lines().next()?.strip_suffix('`')?;
-    let (signature, name) = found.rsplit_once(" {")?;
-    if name.contains("::<") {
+    let (signature, generic) = witnessed(said)?;
+    if generic {
         return None;
     }
-    let signature = without_lifetimes(signature.strip_prefix("for<").map_or(signature, |s| s.split_once("> ").map_or(s, |(_, rest)| rest)));
     let signature = by_prelude_names(&signature);
     let inner = signature.strip_prefix("fn(")?;
     let (params, returns) = match inner.rsplit_once(") -> ") {
@@ -173,6 +171,25 @@ pub fn signature(said: &str) -> Option<(Vec<String>, Option<String>)> {
         None => (inner.strip_suffix(')')?, None),
     };
     Some((split_top_level(params), returns))
+}
+
+/// The parameters (from 1) of a generic function whose types it leaves to
+/// its caller, from what `rustc` said of it (`fn(_, i64) -> i64
+/// {twice::<_>}`): those a call's argument settles.
+pub fn generic_parameters(said: &str) -> Vec<usize> {
+    let Some((signature, _)) = witnessed(said) else { return Vec::new() };
+    let Some(inner) = signature.strip_prefix("fn(") else { return Vec::new() };
+    let params = inner.rsplit_once(") -> ").map_or(inner.strip_suffix(')').unwrap_or(inner), |(params, _)| params);
+    split_top_level(params).iter().enumerate().filter(|(_, p)| *p == "_").map(|(i, _)| i + 1).collect()
+}
+
+/// The function type `rustc` found for a `()` (lifetimes left out), and
+/// whether its function is generic.
+fn witnessed(said: &str) -> Option<(String, bool)> {
+    let found = said.split("found fn item `").nth(1)?.lines().next()?.strip_suffix('`')?;
+    let (signature, name) = found.rsplit_once(" {")?;
+    let signature = without_lifetimes(signature.strip_prefix("for<").map_or(signature, |s| s.split_once("> ").map_or(s, |(_, rest)| rest)));
+    Some((signature, name.contains("::<")))
 }
 
 /// Rust's prelude types by the names its code calls them (`String`), where
@@ -488,6 +505,10 @@ mod tests {
         // A generic function's types are the program's to state.
         assert_eq!(signature(&said("fn(_) -> String {shout::<_>}")), None);
         assert_eq!(by_prelude_names("my::std::vec::Vec<u8>"), "my::std::vec::Vec<u8>");
+        // A generic one's parameters its caller settles.
+        assert_eq!(generic_parameters(&said("fn(_, i64) -> i64 {twice::<_>}")), vec![1]);
+        assert_eq!(generic_parameters(&said("fn(_) -> _ {once::<_, _>}")), vec![1]);
+        assert_eq!(generic_parameters(&said("fn(Vec<_>, _) {f::<_, _>}")), vec![2]);
     }
 
     #[test]

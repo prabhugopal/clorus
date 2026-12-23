@@ -23,11 +23,24 @@
     (println "std" (rust/std::cmp::max 3 9) (rust/std::cmp::max "a" "b")
              (try (rust/std::env::var "CLORUS_NOT_SET_ANYWHERE") (catch Exception e (ex-message e))))
     (println "bad arg" (try (g/sum "x") (catch Exception e (ex-message e))))
+    ;; Closures: a Clorus function where Rust takes one, its parameters and
+    ;; return as the Rust bound says; a predicate by truthiness, a
+    ;; comparator by sign; what it throws reaches the caller unchanged.
+    (println "closures" (g/twice inc 5) (g/keep-if [1 2 3 4] even?) (g/keep-if [1 2 3] #(when (> % 1) :yes))
+             (g/sorted-by ["pear" "fig" "banana"] #(compare (count %1) (count %2)))
+             (let [seen (atom [])] (g/each-below 3 #(swap! seen conj %)) @seen)
+             (g/once (fn [] {:made 1})) (g/on-thread #(* % 2)))
+    (println "closure errors"
+             (try (g/twice (fn [x] (throw (ex-info "inside" {:x x}))) 1) (catch Exception e [(ex-message e) (ex-data e)]))
+             (try (g/twice (fn [_] "no") 1) (catch Exception e (ex-message e)))
+             (try (g/twice 5 1) (catch Exception e (ex-message e))))
     ;; Methods, as Clojure calls Java's.
     (let [p (Point/new 1.0 2.0)
           q (.scaled p 3.0)]
       (println "method" (str q) (.dist p o) (.x-ref p) (.into-pair p) (str p))
       (.translate p 1.0 1.0)
+      (.map-coords p #(* % 10.0))
+      (.map-coords p #(/ % 10.0))
       (println "mutated" (str p) (.label p "at ")
                (try (.label q 'p) (catch Exception e (ex-message e))))
       (println "borrowing" (try (.coords p) (catch Exception e (ex-message e))))
