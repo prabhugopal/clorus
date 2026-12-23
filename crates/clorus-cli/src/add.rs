@@ -64,7 +64,7 @@ fn add_in(project: &Path, target: &Path, args: &[String]) -> Result<(), String> 
         // where it runs.
         .current_dir(project)
         .output()
-        .map_err(|e| format!("cannot run cargo: {e}"))?;
+        .map_err(|e| crate::bridge::cannot_run("cargo", &e))?;
     let report = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
         return Err(cargo_failure("add", &report));

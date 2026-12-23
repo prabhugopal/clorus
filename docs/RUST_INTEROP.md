@@ -85,6 +85,13 @@ Clorus.toml [rust-dependencies]          program: (Uuid/new_v4), (.to_string id)
    JIT: loaded, handed the runtime's table    AOT: linked into the executable
 ```
 
+### What it needs
+
+Calling Rust needs Cargo and rustc, as rustup installs them; Clorus uses
+the toolchain rustup picks for the project. Nothing else in Clorus needs
+them, and an executable built with `clorus build` has its bridge linked in,
+so it runs on a machine without Rust.
+
 ### Dependencies are Cargo's
 
 `[rust-dependencies]` in `Clorus.toml` holds Cargo dependency specs exactly

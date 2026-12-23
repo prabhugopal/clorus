@@ -70,26 +70,30 @@ at the form that failed, with the source line underlined.
 
 ## Rust interop
 
-A Rust crate is a dependency in `Clorus.toml`, imported in `ns`:
+A Rust crate is added as with Cargo, and imported in `ns`:
 
-```toml
-[rust-dependencies]
-libm = { version = "0.2", interface = "interfaces/libm.clri" }
+```bash
+clorus add uuid --features v4
 ```
 
 ```clojure
 (ns my-app.core
-  (:rust [libm :as m]))
+  (:rust [uuid::Uuid]))
 
-(m/sin 0.0)   ; => 0.0
+(def id (Uuid/new-v4))
+(str id)                          ; "67e55044-10b1-426f-9247-bb680e5fe0c8"
+(Uuid/parse-str "nope")           ; raises, with uuid's own message
+(rust/std::cmp::max 3 9)          ; any path, no import needed
 ```
 
-Free functions and methods over numbers, strings and handles to Rust
-values are bridged, `Option` and `Result` included: a Rust `Err` is a
-`RuntimeException` with its message. A `.clri` file is the crate's
-interface, as an `.mli` is an OCaml module's. Making this as direct as
-using a Java library from Clojure (`clorus add`, generics, no interface
-needed for the common case) is the next milestone; see
+Arguments and results convert to and from Clojure data (numbers, strings,
+vectors, maps, sets, `Option`, `Result`); any other Rust value is a handle
+that `str`, `=` and `hash` understand. Clorus generates the glue and `rustc`
+checks it, caching the result, so a run that makes no new kind of call
+never waits for `rustc`. Calling Rust needs Cargo and rustc
+([rustup](https://rustup.rs)); nothing else in Clorus does, and an
+executable built with `clorus build` runs without them. Method calls,
+borrowing and explicit generics come next; see
 [`docs/RUST_INTEROP.md`](docs/RUST_INTEROP.md).
 
 ## The repository
@@ -102,7 +106,8 @@ crates/
   clorus/           loading programs: the JIT session, the compiled-code caches
   clorus-cli/       the `clorus` command
   clorus-repl/      the REPL
-  clorus-ffi-gen/   the Rust bridge generator
+  clorus-interop/   the boundary Rust adapters convert values through
+  clorus-ffi-gen/   the older wrapper generator, replaced by the bridge
   clorus-types/     the types the bridge maps between
 stdlib/clojure/     clojure.core and Clojure's other namespaces, written in Clorus
 stdlib/clorus/      Clorus's own namespaces: clorus.http, clorus.net, clorus.error

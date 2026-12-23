@@ -121,7 +121,7 @@ pub fn build(spec: &BridgeSpec, target: &Path, verbose: bool) -> Result<Bridge, 
         // Nothing to fetch: never touch the network.
         cargo.arg("--offline");
     }
-    let output = cargo.output().map_err(|e| format!("cannot run cargo: {e}"))?;
+    let output = cargo.output().map_err(|e| cannot_run("cargo", &e))?;
     if !output.status.success() {
         return Err(rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines));
     }
@@ -160,7 +160,7 @@ pub fn accepted(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &P
     if spec.dependencies.values().all(|d| d.get_path().is_some()) {
         cargo.arg("--offline");
     }
-    let output = cargo.output().map_err(|e| format!("cannot run cargo: {e}"))?;
+    let output = cargo.output().map_err(|e| cannot_run("cargo", &e))?;
     let mut ok: std::collections::BTreeSet<String> = probes.keys().cloned().collect();
     if !output.status.success() {
         let error = rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines);
@@ -415,12 +415,26 @@ fn cache_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str, lib_rs: &str) -> R
     Ok(hasher.finalize().to_hex()[..16].to_string())
 }
 
+/// Why `tool` (`cargo`, `rustc`) did not run: when it is not installed,
+/// what to install. Rust interop needs the Rust toolchain; nothing else in
+/// Clorus does.
+pub fn cannot_run(tool: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "calling Rust needs Cargo and rustc, and `{tool}` is not installed (or not on PATH): \
+             install them with rustup, from https://rustup.rs"
+        )
+    } else {
+        format!("cannot run {tool}: {error}")
+    }
+}
+
 /// The Rust compiler's version, as `rustc -vV` reports it: a bridge built
 /// by another compiler is rebuilt. It runs in `dir`, where the build runs,
 /// so rustup picks the toolchain the build uses (and the process's own
 /// directory may be gone).
 fn rust_compiler_version(dir: &Path) -> Result<String, String> {
-    let output = Command::new("rustc").arg("-vV").current_dir(dir).output().map_err(|e| format!("cannot run rustc: {e}"))?;
+    let output = Command::new("rustc").arg("-vV").current_dir(dir).output().map_err(|e| cannot_run("rustc", &e))?;
     if !output.status.success() {
         return Err(format!("rustc -vV failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
@@ -903,6 +917,15 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         assert!(error.contains("takes 1 argument"), "{error}");
         // A rejected call is forgotten: the rest still build.
         host.add(&[clorus::RustCall::function("geometry::square", 1)]).expect("builds");
+    }
+
+    #[test]
+    fn a_missing_toolchain_says_what_to_install() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let said = cannot_run("cargo", &missing);
+        assert!(said.contains("calling Rust needs Cargo and rustc") && said.contains("https://rustup.rs"), "{said}");
+        let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(cannot_run("rustc", &other).starts_with("cannot run rustc: "));
     }
 
     #[test]
