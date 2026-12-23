@@ -1,0 +1,25 @@
+;; Calling plain Rust from Clorus: rust-lib/ is an ordinary crate, called
+;; through the bridge with no wrappers (see docs/RUST_INTEROP.md).
+(ns main
+  (:rust [counters :as c]
+         [counters::Counter]))
+
+(defn -main [& _]
+  ;; Functions, with Clorus's numbers, strings and booleans.
+  (println (c/add 10 20) (c/factorial 5) (c/negate true))
+  (println (c/greet "Clorus") (c/shout "seamless rust interop"))
+
+  ;; A Rust value: made by an associated function, changed and read by its
+  ;; methods, printed through its Display.
+  (let [counter (Counter/new 0)]
+    (.bump counter)
+    (.bump counter)
+    (println (.peek counter) (str counter))
+    (.reset counter 10)
+    (println (.peek counter)))
+
+  ;; Option is a value or nil; Result a value or an exception.
+  (println (str (c/counter-from 5)) (c/counter-from -1))
+  (println (try
+             (c/checked-counter 0)
+             (catch Exception e (ex-message e)))))

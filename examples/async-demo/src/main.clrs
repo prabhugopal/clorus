@@ -1,7 +1,7 @@
-;; An async Rust function, run to completion on the smol runtime by its
-;; blocking wrapper (rust-lib/src/lib.rs).
-(ns main)
-(use rust.async-demo)
+;; An async Rust function, run to completion on the smol runtime by the
+;; crate's blocking function (rust-lib/src/lib.rs).
+(ns main
+  (:rust [async-demo :as demo]))
 
 (defn -main [& _]
-  (println (async-demo/hello-blocking)))
+  (println (demo/hello-blocking)))

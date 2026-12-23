@@ -49,7 +49,7 @@ in Clojure. Requiring a namespace whose file declares another is an error
 that names both. Clorus source files end in `.clrs`; `.clr` is read too.
 
 `clorus new --template rust-interop NAME` (or `--rust-interop`) adds a Rust
-crate dependency and its interface file; see `docs/RUST_INTEROP.md`.
+crate dependency, `libm`, and calls it; see `docs/RUST_INTEROP.md`.
 
 ## `Clorus.toml`
 

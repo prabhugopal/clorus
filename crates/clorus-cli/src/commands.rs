@@ -46,7 +46,7 @@ pub fn new_with_template(path: &str, template: NewTemplate) -> Result<(), String
     let entry = format!("src/{dir}/core.{}", clorus_syntax::source::EXTENSION);
     let rust_dependencies = match template {
         NewTemplate::Basic => String::new(),
-        NewTemplate::RustInterop => "\n[rust-dependencies]\nlibm = { version = \"0.2\", interface = \"interfaces/libm.clri\" }\n".to_string(),
+        NewTemplate::RustInterop => "\n[rust-dependencies]\nlibm = \"0.2\"\n".to_string(),
     };
     write(
         "Clorus.toml",
@@ -95,9 +95,6 @@ pub fn new_with_template(path: &str, template: NewTemplate) -> Result<(), String
 "#
         ),
     )?;
-    if template == NewTemplate::RustInterop {
-        write("interfaces/libm.clri", "(interface libm\n  (fn sin [x :f64] :f64)\n  (fn cos [x :f64] :f64))\n")?;
-    }
     write(".gitignore", "target/\n")?;
 
     status("Created", format!("application `{name}`"));
@@ -184,9 +181,8 @@ pub fn check() -> Result<(), String> {
     // form is analyzed and compiled.
     let mut manifest = manifest;
     let dependency_dirs = crate::deps::resolve(&mut manifest)?;
-    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, false)?;
     let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), false)?;
+    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, false)?;
     session.program.load_file(entry_path)?;
     session.program.flush()?;
 
@@ -227,9 +223,8 @@ pub fn test(namespaces: Vec<String>) -> Result<(), String> {
     let mut source_dirs: Vec<String> =
         test_dirs.iter().filter(|dir| dir.is_dir()).map(|dir| dir.to_string_lossy().into_owned()).collect();
     source_dirs.extend(crate::deps::resolve(&mut manifest)?);
-    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, false)?;
     let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &source_dirs, Some(&rust_ffi), false)?;
+    let session = crate::session::Session::start(&context, Some(&manifest), &source_dirs, false)?;
 
     let quoted: Vec<String> = namespaces.iter().map(|ns| format!("'{ns}")).collect();
     let quoted = quoted.join(" ");
@@ -362,17 +357,17 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
         return Err(format!("Entry file '{}' not found", entry));
     }
 
-    // Clorus dependencies, then Rust ones (theirs included).
+    // Clorus dependencies; Rust ones are built into the bridge as the
+    // program calls them.
     let mut manifest = manifest;
     let dependency_dirs = crate::deps::resolve(&mut manifest)?;
-    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, verbose)?;
 
     status("Compiling", format!("{} v{}", manifest.package.name, manifest.package.version));
 
     // Load the program as Clojure compiles a namespace: in a JIT session, so
     // its macros run and its top-level forms take effect.
     let session_context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&session_context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), verbose)?;
+    let session = crate::session::Session::start(&session_context, Some(&manifest), &dependency_dirs, verbose)?;
     let entry_namespace = session.program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
     session.program.flush()?;
@@ -393,7 +388,6 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
 
     let context = Context::create();
     let mut codegen = CodeGen::new(&context, &manifest.package.name);
-    crate::session::register_rust_libraries(&mut codegen, &rust_ffi, verbose);
 
     // Each source file's forms are a module of their own, whose object a
     // later build reuses while the module is unchanged (clorus::aot): the
@@ -657,10 +651,6 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     let mut link_cmd = std::process::Command::new("cc");
     link_cmd.args(&objects).arg(runtime_lib);
 
-    // Add Rust FFI libraries
-    for lib_path in rust_ffi.get_static_lib_paths() {
-        link_cmd.arg(lib_path);
-    }
     // And the bridge the program calls Rust through, as loading it built it.
     if let Some(bridge) = session.bridge.borrow().built() {
         link_cmd.arg(&bridge.static_lib);
@@ -822,19 +812,10 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
         return Err(format!("Entry file '{}' not found", entry));
     }
 
-    // Clorus dependencies, then Rust ones (theirs included).
+    // Clorus dependencies; Rust ones are built into the bridge as the
+    // program calls them.
     let mut manifest = manifest;
     let dependency_dirs = crate::deps::resolve(&mut manifest)?;
-    // Process Rust dependencies (auto-generate FFI and compile)
-    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, verbose)?;
-
-    if verbose {
-        eprintln!("   [DEBUG] Processed {} Rust libraries", rust_ffi.libraries.len());
-        for lib in &rust_ffi.libraries {
-            eprintln!("   [DEBUG]   - {} with {} functions", lib.name, lib.functions.len());
-        }
-    }
-
 
     status("Compiling", format!("{} v{}", manifest.package.name, manifest.package.version));
 
@@ -842,7 +823,7 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
     status("Running", format!("`{}`", entry));
 
     let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, Some(&rust_ffi), verbose)?;
+    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, verbose)?;
     let program = &session.program;
     let entry_namespace = program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
@@ -904,16 +885,13 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
 /// thread, so code it runs can open GUI windows on macOS.
 fn with_repl_session(run: impl FnOnce(&clorus::program::Program) -> Result<(), String>) -> Result<(), String> {
     let mut manifest = Manifest::find_in_current_dir().ok();
-    let (dependency_dirs, rust_ffi) = match &mut manifest {
-        Some(manifest) => {
-            let dirs = crate::deps::resolve(manifest)?;
-            (dirs, Some(crate::rust_ffi::RustFfiProcessor::process_dependencies(manifest, false)?))
-        }
-        None => (Vec::new(), None),
+    let dependency_dirs = match &mut manifest {
+        Some(manifest) => crate::deps::resolve(manifest)?,
+        None => Vec::new(),
     };
     let context = inkwell::context::Context::create();
     let session =
-        crate::session::Session::start(&context, manifest.as_ref(), &dependency_dirs, rust_ffi.as_ref(), false)?;
+        crate::session::Session::start(&context, manifest.as_ref(), &dependency_dirs, false)?;
     let auto_load = std::env::var("CLORUS_REPL_NO_AUTO_LOAD").map_or(true, |v| matches!(v.as_str(), "" | "0" | "false"));
     if let Some(entry) = manifest.as_ref().and_then(|m| m.build.entry.clone()).filter(|_| auto_load) {
         let program = &session.program;
@@ -1188,8 +1166,8 @@ mod tests {
                 "rust interop template should include rust-dependencies section"
             );
             assert!(
-                manifest.contains("libm = { version = \"0.2\", interface = \"interfaces/libm.clri\" }"),
-                "rust interop template should include libm version+interface dependency"
+                manifest.contains("libm = \"0.2\""),
+                "rust interop template should depend on libm as Cargo would"
             );
 
             let main_path = tmp.path().join(project_name).join("src/interop_app/core.clrs");
@@ -1209,14 +1187,7 @@ mod tests {
             );
 
             parse_and_expand(&main_content).expect("generated rust interop template should parse");
-
-            let interface_path = tmp.path().join(project_name).join("interfaces/libm.clri");
-            let interface_content =
-                fs::read_to_string(&interface_path).expect("failed to read generated libm.clri");
-            assert!(
-                interface_content.contains("(interface libm"),
-                "rust interop template should generate libm.clri interface file"
-            );
+            assert!(!tmp.path().join(project_name).join("interfaces").exists(), "a .clri contract is optional");
         });
     }
 }

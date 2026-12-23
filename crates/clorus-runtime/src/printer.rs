@@ -424,7 +424,6 @@ impl Printer {
                     format!("#'{}", (*var_ptr).name)
                 }
             }
-            ValueTag::OpaquePointer => "#<opaque-pointer>".to_string(),
             // As Java prints an object: its class and identity.
             ValueTag::Transient | ValueTag::Array | ValueTag::Reader | ValueTag::Chunk | ValueTag::ChunkBuffer => object(val),
             // As Clojure prints an object: its class, identity and toString.

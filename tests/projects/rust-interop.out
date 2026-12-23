@@ -1,0 +1,26 @@
+   Compiling rust-interop v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (8 adapters)
+    Checking Rust methods (13 on 8 types)
+    Checking Rust methods (13 on 11 types)
+   Compiling Rust bridge (11 adapters)
+30.0 120 false
+Hello, Clorus! SEAMLESS RUST INTEROP
+2 #counter 2
+10
+#counter 5 nil
+refused a counter starting at 0
+exit 0
+30.0 120 false
+Hello, Clorus! SEAMLESS RUST INTEROP
+2 #counter 2
+10
+#counter 5 nil
+refused a counter starting at 0
+exit 0
+   Compiling rust-interop v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+error: src/main.clrs:9:26: serde_json::to_string cannot be called: `serde_json` is not a Rust dependency of this project; add it with `clorus add serde_json`
+exit 1

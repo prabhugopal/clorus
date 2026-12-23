@@ -383,6 +383,9 @@ impl BridgeHost {
         // ways of passing the value are probed next: most types have few of
         // the calls, so few are.
         let mut present: BTreeSet<(String, usize)> = BTreeSet::new();
+        // Said once for each set of types: a set takes two rounds, whether
+        // a type has a call and then how it is passed.
+        let mut announced = None;
         for _ in 0..MOST_ROUNDS * 2 {
             self.methods.add_candidates(&functions, &methods);
             let unnamed: Vec<usize> = (0..self.methods.candidates.len()).filter(|k| self.methods.candidates[*k].name.is_none()).collect();
@@ -399,10 +402,11 @@ impl BridgeHost {
             if unnamed.is_empty() && unknown.is_empty() && pending.is_empty() {
                 break;
             }
-            crate::status::status(
-                "Checking",
-                format!("Rust methods ({} on {} types)", methods.len(), self.methods.candidates.len()),
-            );
+            let checking = format!("Rust methods ({} on {} types)", methods.len(), self.methods.candidates.len());
+            if announced.as_ref() != Some(&checking) {
+                crate::status::status("Checking", &checking);
+                announced = Some(checking);
+            }
             let mut probes = BTreeMap::new();
             for k in &unnamed {
                 probes.insert(format!("clorus_witness_t{k}"), witness_source(&format!("clorus_witness_t{k}"), &self.methods.candidates[*k].expr));

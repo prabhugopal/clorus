@@ -21,7 +21,5 @@ var, measured from the code by `scripts/core-coverage.sh`.
   [reference counting](design/RC_VS_GC_DECISION.md), [compute and graphics](design/COMPUTE.md)
 - [Vision](vision/VISION.md)
 
-The Rust interop documents under `design/`, `features/` and `guides/`
-describe today's bridge generator; they are being replaced by the interop
-milestones in [RUST_INTEROP.md](RUST_INTEROP.md). The `gui/` documents
-belong to Coral, the GUI toolkit built on Clorus.
+Rust interop is all in [RUST_INTEROP.md](RUST_INTEROP.md). The `gui/`
+documents belong to Coral, the GUI toolkit built on Clorus.

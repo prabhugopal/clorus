@@ -103,10 +103,7 @@ impl<'ctx> CodeGen<'ctx> {
         }
 
         // Opaque pointer boxing/unboxing (for FFI pointers like window handles)
-        self.declare_ptr_to_value_fn("clorus_value_opaque_pointer");
-        self.declare_value_to_ptr_fn("clorus_extract_opaque_pointer");
         self.declare_value_fn("clorus_value_exception", 1);
-        self.declare_value_fn("clorus_rust_error", 1);
         self.declare_value_fn("clorus_stack_check", 0);
         self.declare_value_fn("clorus_exception_payload", 1);
         self.declare_value_to_i32_fn("clorus_is_exception_i32");
@@ -177,7 +174,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_i64_fn("clorus_count");
         self.declare_value_fn("clorus_count_value", 1);
         self.declare_value_fn("clorus_seq_cons", 2);
-        self.declare_value_to_i32_fn("clorus_value_is_nil");
 
         // ===== Function-Related (Complex signatures - declared manually) =====
         let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
@@ -425,43 +421,11 @@ impl<'ctx> CodeGen<'ctx> {
         self.create_value_from_float(float_val)
     }
 
-    /// Helper: Unbox a Bool-tagged Value* to an i1. Must NOT go through
-    /// unbox_number/clorus_value_as_number: that function returns 0.0 for
-    /// any non-Long/Double tag (including Bool), which silently collapses
-    /// both true and false to "false" -- exactly the bug this avoids.
-    pub(super) fn extract_bool_from_value(
-        &self,
-        value_ptr: PointerValue<'ctx>,
-    ) -> inkwell::values::IntValue<'ctx> {
-        let as_bool_fn = self
-            .module
-            .get_function("clorus_value_as_bool")
-            .expect("clorus_value_as_bool not declared - runtime functions not initialized");
-        let call_result = self
-            .builder
-            .build_call(as_bool_fn, &[value_ptr.into()], "bool_from_value")
-            .expect("Failed to build call to clorus_value_as_bool");
-        let i8_val = call_result
-            .try_as_basic_value()
-            .left()
-            .expect("clorus_value_as_bool should return i8, got void")
-            .into_int_value();
-        self.builder
-            .build_int_compare(
-                inkwell::IntPredicate::NE,
-                i8_val,
-                self.context.i8_type().const_zero(),
-                "bool_from_value_i1",
-            )
-            .expect("Failed to build bool truncation compare")
-    }
-
     /// Helper: Unbox a Value* to f64 (alias for consistency)
     pub(super) fn unbox_number(&self, value_ptr: PointerValue<'ctx>) -> FloatValue<'ctx> {
         self.extract_float_from_value(value_ptr)
     }
 
-    /// Helper: Box a C string pointer into Value*
     /// The value of the string literal `text`: a constant, kept in a slot
     /// of this module's own (see `clorus_string_literal`).
     pub(super) fn string_literal(&self, text: &str) -> PointerValue<'ctx> {
@@ -498,22 +462,6 @@ impl<'ctx> CodeGen<'ctx> {
             .into_pointer_value()
     }
 
-    pub(super) fn box_string(&self, str_ptr: PointerValue<'ctx>) -> PointerValue<'ctx> {
-        let value_string_fn = self
-            .module
-            .get_function("clorus_value_string")
-            .expect("clorus_value_string not declared - runtime functions not initialized");
-        let call_result = self
-            .builder
-            .build_call(value_string_fn, &[str_ptr.into()], "box_string")
-            .expect("Failed to build call to clorus_value_string");
-        call_result
-            .try_as_basic_value()
-            .left()
-            .expect("clorus_value_string should return pointer, got void")
-            .into_pointer_value()
-    }
-
     /// Helper: box a Unicode scalar character into Value*.
     pub(super) fn box_char(&self, ch: char) -> Result<PointerValue<'ctx>, String> {
         let char_fn = self
@@ -546,28 +494,6 @@ impl<'ctx> CodeGen<'ctx> {
             .left()
             .expect("clorus_value_as_cstring should return pointer, got void")
             .into_pointer_value()
-    }
-
-    /// Helper: Free a heap C string previously produced by `extract_cstring_from_value`
-    /// or returned by a Rust FFI wrapper via `CString::into_raw()`. Must never be called
-    /// on a static/global string pointer (e.g. `build_global_string_ptr` output).
-    pub(super) fn free_c_string(&self, str_ptr: PointerValue<'ctx>) {
-        let free_fn = self
-            .module
-            .get_function("clorus_free_cstring")
-            .expect("clorus_free_cstring not declared - runtime functions not initialized");
-        self.builder
-            .build_call(free_fn, &[str_ptr.into()], "free_c_string")
-            .expect("Failed to build call to clorus_free_cstring");
-    }
-
-    /// Helper: Box a heap-allocated C string (owned via `CString::into_raw()`) into a
-    /// Value*, then free the original C string. `clorus_value_string` copies the bytes
-    /// into a Clorus-managed string, so the source buffer would otherwise leak.
-    pub(super) fn box_owned_c_string(&self, str_ptr: PointerValue<'ctx>) -> PointerValue<'ctx> {
-        let boxed = self.box_string(str_ptr);
-        self.free_c_string(str_ptr);
-        boxed
     }
 
     /// Helper: Call a runtime function and return pointer result
@@ -665,13 +591,6 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn declare_bool_to_value_fn(&mut self, name: &str) {
         let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[self.context.bool_type().into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes i8* pointer and returns Value*
-    pub(super) fn declare_ptr_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
-        let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
         self.module.add_function(name, fn_type, None);
     }
 

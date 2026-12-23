@@ -60,7 +60,6 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Ref => "ref",
         ValueTag::Agent => "agent",
         ValueTag::Channel => "channel",
-        ValueTag::OpaquePointer => "opaque-pointer",
         ValueTag::Var => "var",
         ValueTag::Exception => "exception",
         ValueTag::Regex => "regex",
@@ -171,7 +170,6 @@ pub enum ValueTag {
     Function = 15,
     Var = 16,  // Var for dynamic bindings (shifted by 1)
     MultiArityFunction = 17,  // Multi-arity function with runtime dispatch
-    OpaquePointer = 18,  // FFI opaque pointer (window, etc.)
     Exception = 19,      // Language-level exception payload wrapper
     LazySeq = 21,        // Cached zero-arity thunk (see crate::lazy_seq)
     SeqNode = 22,        // Immutable head plus a list/lazy/general sequence tail
@@ -802,11 +800,6 @@ impl Value {
         self.data.ptr
     }
 
-    /// Create an opaque pointer value (for FFI opaque pointers like window handles)
-    pub fn opaque_pointer(ptr: *mut u8) -> *mut Self {
-        Self::from_ptr(ValueTag::OpaquePointer, ptr)
-    }
-
     /// Create an exception value wrapping a payload.
     pub fn exception(payload: *mut Value) -> *mut Self {
         unsafe {
@@ -815,11 +808,6 @@ impl Value {
             }
         }
         Self::from_ptr(ValueTag::Exception, payload as *mut u8)
-    }
-
-    /// Get the opaque pointer value (unsafe - caller must ensure tag is OpaquePointer)
-    pub unsafe fn as_opaque_pointer(&self) -> *mut u8 {
-        self.data.ptr
     }
 
     /// Get the exception payload (unsafe - caller must ensure tag is Exception).
@@ -1021,12 +1009,6 @@ pub extern "C" fn clorus_value_boolean(b: bool) -> *mut Value {
     Value::boolean(b)
 }
 
-/// Create an opaque pointer Value (for LLVM codegen FFI pointers)
-#[no_mangle]
-pub extern "C" fn clorus_value_opaque_pointer(ptr: *mut u8) -> *mut Value {
-    Value::opaque_pointer(ptr)
-}
-
 /// Create an exception Value (for language-level throw/catch).
 #[no_mangle]
 pub extern "C" fn clorus_value_exception(payload: *mut Value) -> *mut Value {
@@ -1071,17 +1053,6 @@ pub extern "C" fn clorus_report_uncaught_exception(val: *mut Value) -> i32 {
     }
     eprintln!("{}", crate::trace::report(val));
     1
-}
-
-/// Extract opaque pointer from Value (for LLVM codegen FFI calls)
-#[no_mangle]
-pub extern "C" fn clorus_extract_opaque_pointer(val: *mut Value) -> *mut u8 {
-    if val.is_null() {
-        return std::ptr::null_mut();
-    }
-    unsafe {
-        (*val).as_opaque_pointer()
-    }
 }
 
 /// Check if a Value is truthy (for if/when/etc.)
@@ -1269,22 +1240,6 @@ pub extern "C" fn clorus_free_cstring(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             let _ = CString::from_raw(ptr);
-        }
-    }
-}
-
-/// Check if a value is nil
-#[no_mangle]
-pub extern "C" fn clorus_value_is_nil(val: *mut Value) -> i32 {
-    if val.is_null() {
-        return 1; // null pointer is considered nil
-    }
-
-    unsafe {
-        if header_of(val).tag() == ValueTag::Nil {
-            1
-        } else {
-            0
         }
     }
 }
@@ -1721,11 +1676,6 @@ unsafe fn deallocate_value(val: *mut Value) {
         }
         ValueTag::Array => {
             crate::array::release_array_value(val);
-            free_box(val);
-        }
-        ValueTag::OpaquePointer => {
-            // Opaque pointers are managed by FFI layer
-            // Just free the Value wrapper, not the pointer itself
             free_box(val);
         }
         ValueTag::Regex => {
@@ -2200,7 +2150,7 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
 
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
-            ValueTag::OpaquePointer | ValueTag::Exception | ValueTag::Regex
+            ValueTag::Exception | ValueTag::Regex
             | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
             | ValueTag::Array | ValueTag::Reader | ValueTag::Chunk | ValueTag::ChunkBuffer => {
                 (*left).as_ptr() == (*right).as_ptr()

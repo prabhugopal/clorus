@@ -20,14 +20,13 @@ pub async fn async_countdown(n: f64) -> f64 {
     0.0
 }
 
-/// Blocking wrapper for async_hello (for FFI)
+/// async_hello, run to completion: what Clorus calls
 pub fn hello_blocking() -> String {
     smol::block_on(async_hello())
 }
 
-/// Blocking wrapper for countdown (for FFI)
+/// async_countdown, run to completion
 pub fn countdown_blocking(n: f64) -> f64 {
     smol::block_on(async_countdown(n))
 }
 
-pub mod ffi;

@@ -15,8 +15,6 @@ clorus-codegen = { path = "../clorus-codegen" }
 clorus-runtime = { path = "../clorus-runtime" }
 clorus-interop = { path = "../clorus-interop" }
 clorus-repl = { path = "../clorus-repl" }
-clorus-ffi-gen = { path = "../clorus-ffi-gen" }
-clorus-types = { path = "../clorus-types" }
 inkwell = { workspace = true }
 blake3 = "1.8"
 toml = "0.8"

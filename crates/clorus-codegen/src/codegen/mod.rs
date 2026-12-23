@@ -8,7 +8,6 @@ pub use checkpoint::Checkpoint;
 mod closures;
 mod core_calls;
 mod declarations;
-mod ffi_calls;
 mod functions;
 mod go_plan;
 mod last_use;
@@ -18,8 +17,6 @@ mod primitives;
 mod quotes;
 mod rust_bridge;
 pub use rust_bridge::{RustBridgeHook, RustCall, RustCallError};
-mod rust_library;
-mod rust_methods;
 mod symbols;
 #[cfg(test)]
 mod tests;
@@ -41,26 +38,6 @@ use std::collections::{HashMap, HashSet};
 // Import namespace context
 use crate::namespace_context::NamespaceContext;
 use symbols::Symbols;
-
-/// Rust FFI library metadata
-#[derive(Debug, Clone)]
-pub struct RustLibrary {
-    pub name: String,
-    pub functions: Vec<RustFunction>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RustFunction {
-    pub name: String,
-    pub params: Vec<RustParam>,
-    pub return_type: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct RustParam {
-    pub name: String,
-    pub type_name: String,
-}
 
 /// A recur target: the innermost `loop`, or the function body (see
 /// `bodies.rs`).
@@ -125,7 +102,6 @@ pub struct CodeGen<'ctx> {
     /// higher-order APIs use these adapters instead.
     function_call_frames: Symbols<FunctionValue<'ctx>>,
     /// Rust FFI libraries available for use
-    rust_libraries: HashMap<String, RustLibrary>,
     /// Every adapter into Rust the program calls, by symbol (see rust_bridge).
     rust_calls: std::collections::BTreeMap<String, RustCall>,
     /// The adapters called since the bridge hook last ran.
@@ -247,7 +223,6 @@ impl<'ctx> CodeGen<'ctx> {
             function_signatures: HashMap::new(),
             raw_signatures: HashMap::new(),
             function_call_frames: Symbols::default(),
-            rust_libraries: HashMap::new(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
             rust_call_sites: HashMap::new(),
@@ -2832,29 +2807,6 @@ impl<'ctx> CodeGen<'ctx> {
                             return self.compile_rust_bridge_call(&path, args);
                         }
 
-                        // Not a Clorus function - try Rust FFI libraries
-                        let rust_lib =
-                            self.resolve_rust_library(namespace_or_alias).or_else(|| {
-                                // Check if this is an alias for a rust.* module.
-                                self.namespace
-                                    .aliases
-                                    .get(namespace_or_alias)
-                                    .and_then(|resolved| self.resolve_rust_library(resolved))
-                            });
-
-                        if let Some(lib) = rust_lib {
-                            return self.compile_rust_library_call(&lib, func_name, args);
-                        }
-
-                        // Not a plain Rust library call either -- try `lib.TypeName/method`,
-                        // a Rust-interop instance method or associated function.
-                        if let Some(result) = self.try_compile_rust_type_method_call(
-                            namespace_or_alias,
-                            func_name,
-                            args,
-                        ) {
-                            return result;
-                        }
                     }
 
                     // A qualified var holding a value rather than a defn -- a
@@ -3101,12 +3053,10 @@ impl<'ctx> CodeGen<'ctx> {
                     self.release_value(value)?;
                 }
 
-                // Process rust imports - register aliases AND declare FFI functions
-                // A Rust path an `ns` imports is called through the bridge
-                // (`(use rust.x)` is the older wrapper path's).
+                // A Rust path an `ns` imports is called through the bridge.
                 for rust_import in rust_imports {
                     let path = rust_import.library.split("::").map(rust_bridge::rust_name).collect::<Vec<_>>().join("::");
-                    let alias = rust_bridge::rust_import_alias(&path, rust_import.alias.as_deref());
+                    let alias = rust_bridge::rust_import_alias(&rust_import.library, rust_import.alias.as_deref());
                     self.namespace.aliases.insert(alias, format!("{}{path}", rust_bridge::RUST_PATH_PREFIX));
                 }
 
@@ -3142,25 +3092,15 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             Expr::Use { module, imports: _ } => {
-                // Check if this is a registered Rust FFI library
-                if module.starts_with("rust.") {
-                    let lib_name = module.strip_prefix("rust.").unwrap();
-
-                    if let Some(lib) = self.resolve_rust_library(lib_name) {
-                        // Auto-declare all functions from this library
-                        self.declare_rust_library_functions(&lib)?;
-                    } else {
-                        return Err(format!(
-                            "Unknown rust module: {}. Add it to rust-dependencies in Clorus.toml.",
-                            module
-                        ));
-                    }
-                } else if module == Self::CORE_NAMESPACE {
-                    self.declare_core_functions();
-                } else {
-                    return Err(format!("Unknown module: {}", module));
+                if let Some(library) = module.strip_prefix("rust.") {
+                    return Err(format!(
+                        "(use {module}) is not how Rust is imported: import it in the ns form, (ns ... (:rust [{library}]))"
+                    ));
                 }
-
+                if module != Self::CORE_NAMESPACE {
+                    return Err(format!("Unknown module: {module}"));
+                }
+                self.declare_core_functions();
                 self.nil_value()
             }
 

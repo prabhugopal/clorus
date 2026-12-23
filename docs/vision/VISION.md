@@ -51,9 +51,10 @@ Clorus achieves the impossible combination through:
 ### 1. High-Performance Web Services
 
 ```clojure
-(use rust.axum)
-(use rust.sqlx)
-(use rust.serde_json)
+(ns app
+  (:rust [axum]
+         [sqlx]
+         [serde_json]))
 
 (defn get-users [db]
   (sqlx/query db "SELECT * FROM users"))
@@ -80,8 +81,9 @@ Clorus achieves the impossible combination through:
 ### 2. Data Processing Pipelines
 
 ```clojure
-(use rust.polars)
-(use rust.rayon)
+(ns app
+  (:rust [polars]
+         [rayon]))
 (use clorus.core)
 
 (defn process-csv [input output]
@@ -105,9 +107,10 @@ Clorus achieves the impossible combination through:
 ### 3. CLI Developer Tools
 
 ```clojure
-(use rust.clap)
-(use rust.colored)
-(use rust.indicatif)
+(ns app
+  (:rust [clap]
+         [colored]
+         [indicatif]))
 (use clorus.core)
 
 (defn process-files [files options]
@@ -134,9 +137,10 @@ Clorus achieves the impossible combination through:
 ### 4. Real-Time Systems
 
 ```clojure
-(use rust.tokio)
-(use rust.tonic)  ; gRPC
-(use rust.rdkafka)  ; Kafka client
+(ns app
+  (:rust [tokio]
+         [tonic]  ; gRPC
+         [rdkafka]))  ; Kafka client
 
 (defn handle-message [msg]
   (let [processed (process msg)]
@@ -156,8 +160,9 @@ Clorus achieves the impossible combination through:
 ### 5. Machine Learning Inference
 
 ```clojure
-(use rust.candle)  ; Rust ML framework
-(use rust.tokenizers)
+(ns app
+  (:rust [candle]  ; Rust ML framework
+         [tokenizers]))
 (use clorus.core)
 
 (defn load-model []
@@ -182,8 +187,9 @@ Clorus achieves the impossible combination through:
 ### 6. Desktop Applications
 
 ```clojure
-(use rust.tauri)
-(use rust.serde)
+(ns app
+  (:rust [tauri]
+         [serde]))
 
 (defn greet [name]
   (str "Hello, " name "!"))
@@ -205,8 +211,9 @@ Clorus achieves the impossible combination through:
 ### 7. Blockchain & Crypto
 
 ```clojure
-(use rust.ethers)
-(use rust.secp256k1)
+(ns app
+  (:rust [ethers]
+         [secp256k1]))
 
 (defn sign-transaction [tx private-key]
   (let [hash (tx/hash tx)
@@ -345,26 +352,16 @@ Hello World!
 
 **Goal**: Cargo-like experience
 
-```toml
-# Clorus.toml
-[dependencies]
-axum = "0.7"
-sqlx = "0.7"
-tokio = "1.0"
-serde_json = "1.0"
-```
-
 ```bash
+$ clorus add axum sqlx tokio serde_json
 $ clorus build
-   Fetching axum v0.7.0
-   Fetching sqlx v0.7.0
-   Generating wrappers...
-   Compiled successfully
+   Compiling Rust bridge (12 adapters)
 ```
 
 ```clojure
-(use rust.axum)
-(use rust.sqlx)
+(ns app
+  (:rust [axum]
+         [sqlx]))
 ; Just works! ✨
 ```
 

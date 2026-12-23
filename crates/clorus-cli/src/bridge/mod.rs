@@ -850,6 +850,22 @@ impl BridgeHost {
     /// call and saying what `rustc` said. A method alone builds nothing: it
     /// is only ever called on a value a function returned.
     pub fn add(&mut self, new: &[clorus::RustCall]) -> Result<(), Vec<clorus::RustCallError>> {
+        let strangers: Vec<clorus::RustCallError> = new
+            .iter()
+            .filter_map(|call| {
+                let root = crate_of(call)?;
+                (!self.dependencies.keys().any(|name| name.replace('-', "_") == root)).then(|| clorus::RustCallError {
+                    symbol: Some(call.symbol.clone()),
+                    message: format!(
+                        "{} cannot be called: `{root}` is not a Rust dependency of this project; add it with `clorus add {root}`",
+                        call.path
+                    ),
+                })
+            })
+            .collect();
+        if !strangers.is_empty() {
+            return Err(strangers);
+        }
         for call in new {
             self.called.insert(call.symbol.clone());
             // Kept as settled: where its generic arguments go.
@@ -1015,6 +1031,16 @@ fn write_json<T: serde::Serialize>(path: &Path, value: &T) {
     if let Ok(text) = serde_json::to_string_pretty(value) {
         let _ = fs::write(path, text);
     }
+}
+
+/// The crate a function call's path names, unless it is one every Rust
+/// program has (`std`, `core`, `alloc`) or the call is a method.
+fn crate_of(call: &clorus::RustCall) -> Option<&str> {
+    if call.is_method() || call.is_clojure_function() {
+        return None;
+    }
+    let root = call.path.split("::").next()?;
+    (!matches!(root, "std" | "core" | "alloc")).then_some(root)
 }
 
 fn cannot_call(call: &clorus::RustCall, said: &str) -> String {
@@ -1246,6 +1272,20 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         assert!(error.contains("takes 1 argument"), "{error}");
         // A rejected call is forgotten: the rest still build.
         host.add(&[clorus::RustCall::function("geometry::square", 1)]).expect("builds");
+    }
+
+    #[test]
+    fn a_call_into_a_crate_the_project_does_not_depend_on_says_to_add_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = BridgeHost::new(BTreeMap::new(), dir.path().join("target"), false);
+        let errors = host.add(&[clorus::RustCall::function("serde_json::to_string", 1)]).unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "serde_json::to_string cannot be called: `serde_json` is not a Rust dependency of this project; add it with `clorus add serde_json`"
+        );
+        // Nothing was built for it, and the standard library needs no dependency.
+        assert!(!bridge_dir(&dir.path().join("target")).exists());
+        assert!(crate_of(&clorus::RustCall::function("std::env::var", 1)).is_none());
     }
 
     #[test]

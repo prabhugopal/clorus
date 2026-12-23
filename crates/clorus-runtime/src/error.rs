@@ -321,23 +321,6 @@ pub extern "C" fn clorus_error(kind: *mut Value, message: *mut Value) -> *mut Va
     }
 }
 
-/// A Rust function's `Err`, as the exception its call throws: a
-/// RuntimeException whose message is the error's text (its Display), so
-/// `ex-message` and `(catch RuntimeException e ...)` take it as they take
-/// any. Takes `message`, a string.
-#[no_mangle]
-pub extern "C" fn clorus_rust_error(message: *mut Value) -> *mut Value {
-    unsafe {
-        let text = if !message.is_null() && crate::value::tag_of(message) == ValueTag::String {
-            (*message).as_string().to_string()
-        } else {
-            "a Rust function returned an error".to_string()
-        };
-        clorus_release(message);
-        raise(Kind::Runtime, &text)
-    }
-}
-
 /// The error for `val` used as `expected`, a type Clojure names by its
 /// class or interface (`java.lang.Number`, `clojure.lang.IFn`): "expected
 /// a number, got the string "a"". nil is a `:nil` error, as Clojure's is a

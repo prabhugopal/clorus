@@ -10,21 +10,18 @@ use clorus_codegen::CodeGen;
 use inkwell::context::Context;
 
 use crate::manifest::Manifest;
-use crate::rust_ffi::RustFfiProcessor;
 
-/// A project's program in a JIT session, with the native libraries its code
-/// calls kept loaded for as long as the session lives.
+/// A project's program in a JIT session.
 pub struct Session<'ctx> {
     pub program: Program<'ctx>,
     /// What the program calls Rust through (see `bridge`), shared with the
     /// compiler's hook; a build ahead of time links the bridge it built.
     pub bridge: std::rc::Rc<std::cell::RefCell<crate::bridge::BridgeHost>>,
-    _libraries: Vec<libloading::Library>,
 }
 
 impl<'ctx> Session<'ctx> {
-    /// A session with the project's dependencies loaded: its Rust
-    /// libraries, and its Clorus dependencies' sources on the source path
+    /// A session with the project's dependencies loaded: its Clorus
+    /// dependencies' sources on the source path
     /// (`dependency_dirs`, absolute; see `deps`), after its own source
     /// directories. The stdlib is loaded, as `clojure.core` always is in
     /// Clojure. Without a manifest (outside a project): the stdlib, and
@@ -33,7 +30,6 @@ impl<'ctx> Session<'ctx> {
         context: &'ctx Context,
         manifest: Option<&Manifest>,
         dependency_dirs: &[String],
-        rust_ffi: Option<&RustFfiProcessor>,
         verbose: bool,
     ) -> Result<Self, String> {
         // Make every runtime function reachable from this process, so the JIT
@@ -41,19 +37,8 @@ impl<'ctx> Session<'ctx> {
         // binary's own code also uses.
         std::hint::black_box(clorus_runtime::keep_alive::retain_all_runtime_symbols());
 
-        let mut libraries = Vec::new();
-        for path in rust_ffi.map(|ffi| ffi.get_dynamic_lib_paths()).unwrap_or_default() {
-            libraries.push(load_dynamic_library(&path)?);
-            if verbose {
-                eprintln!("   [DEBUG] Loaded Rust library: {}", path.display());
-            }
-        }
-
         let name = manifest.map(|m| m.package.name.as_str()).unwrap_or("user");
-        let mut codegen = CodeGen::new(context, name);
-        if let Some(rust_ffi) = rust_ffi {
-            register_rust_libraries(&mut codegen, rust_ffi, verbose);
-        }
+        let codegen = CodeGen::new(context, name);
 
         let project_root = std::env::current_dir()
             .map_err(|e| format!("Failed to get current directory: {e}"))?;
@@ -82,34 +67,7 @@ impl<'ctx> Session<'ctx> {
         // bridge registers are those the program's own code calls.
         let hook = bridge.clone();
         program.codegen.borrow_mut().set_rust_bridge(Box::new(move |calls| hook.borrow_mut().add(calls)));
-        Ok(Self { program, bridge, _libraries: libraries })
-    }
-}
-
-/// Tell the compiler the functions each Rust library exports.
-pub fn register_rust_libraries(codegen: &mut CodeGen, rust_ffi: &RustFfiProcessor, verbose: bool) {
-    use clorus::codegen::{RustFunction, RustLibrary, RustParam};
-    for library in &rust_ffi.libraries {
-        let name = library.name.replace("_ffi", "").replace('_', "-");
-        if verbose {
-            eprintln!("   [DEBUG] Registering Rust library: {name} ({} functions)", library.functions.len());
-        }
-        codegen.register_rust_library(RustLibrary {
-            name,
-            functions: library
-                .functions
-                .iter()
-                .map(|f| RustFunction {
-                    name: f.name.clone(),
-                    params: f
-                        .params
-                        .iter()
-                        .map(|p| RustParam { name: p.name.clone(), type_name: p.type_name.clone() })
-                        .collect(),
-                    return_type: f.return_type.clone(),
-                })
-                .collect(),
-        });
+        Ok(Self { program, bridge })
     }
 }
 

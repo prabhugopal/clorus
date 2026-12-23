@@ -320,7 +320,7 @@ and dropping it from another leaks it rather than drop it unsoundly.
 |---|---|---|
 | **M0** Cargo-native dependencies | `[rust-dependencies]` as Cargo specs; `clorus add`/`remove`; the bridge crate, its cache and loader; `clorus-interop` and the runtime's table; handles as host objects | Done |
 | **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
-| **M2** Handles and methods | Done: `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. Next: the older wrapper path removed | In progress |
+| **M2** Handles and methods | `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. The older wrapper path removed: `(use rust.x)` is an error saying to import in `ns` | Done |
 | **M3** Results and contracts | `rust/try`, `.clri` as the optional contract, macros inside adapters, inline Rust | |
 | After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
 
@@ -332,12 +332,9 @@ toolchain. A source reading rustdoc's JSON (nightly today) can be added
 beside it, for REPL completion and "did you mean" errors, without changing
 adapters or the compiler.
 
-## The older wrapper path
+## Async Rust
 
-Until M2 replaces it, `(use rust.<crate>)` calls a crate's free functions
-with C-compatible signatures, and `crate.Type/method` its methods taking
-`&mut self` or raw pointers, through a wrapper crate per dependency in
-`target/rust-ffi/`. Its guides:
-`docs/guide/RUST_FFI_GUIDE.md`, `docs/guides/RUST_FFI_QUICKREF.md`,
-`docs/guides/FFI_TROUBLESHOOTING.md`, `docs/guides/FFI_MIGRATION_GUIDE.md`
-and `docs/features/ffi.md`. They go when the path does.
+An `async fn` is called through a function of the crate's that runs it to
+completion on the crate's runtime (`smol::block_on`, `tokio`'s
+`Runtime::block_on`), as `examples/async-demo` does. Calling futures
+directly, with Clorus's own scheduling, comes after M3.

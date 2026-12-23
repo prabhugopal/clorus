@@ -107,8 +107,6 @@ crates/
   clorus-cli/       the `clorus` command
   clorus-repl/      the REPL
   clorus-interop/   the boundary Rust adapters convert values through
-  clorus-ffi-gen/   the older wrapper generator, replaced by the bridge
-  clorus-types/     the types the bridge maps between
 stdlib/clojure/     clojure.core and Clojure's other namespaces, written in Clorus
 stdlib/clorus/      Clorus's own namespaces: clorus.http, clorus.net, clorus.error
 tests/              both engines, error snapshots, REPL transcripts, parity with Clojure

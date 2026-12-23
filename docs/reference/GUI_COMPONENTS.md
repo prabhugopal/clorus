@@ -66,7 +66,8 @@ pub fn show_gui_json(config_json: String) -> f64 {
 
 ### Clorus Side
 ```clojure
-(use rust.egui-hello)
+(ns app
+  (:rust [egui-hello]))
 
 ; Define UI components as JSON
 (def my-window "{
@@ -125,7 +126,8 @@ pub fn show_window(window_id: f64) -> f64 {
 
 ### Clorus Side
 ```clojure
-(use rust.egui-hello)
+(ns app
+  (:rust [egui-hello]))
 
 ; Build UI imperatively
 (def win (egui-hello/create-window "My App" 600.0 400.0))
@@ -153,7 +155,8 @@ pub fn show_window(window_id: f64) -> f64 {
 **What we WANT eventually:**
 
 ```clojure
-(use rust.egui-hello)
+(ns app
+  (:rust [egui-hello]))
 
 ; Pass native Clorus map
 (egui-hello/show-gui {

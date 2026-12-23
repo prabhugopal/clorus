@@ -158,8 +158,9 @@ pub(super) fn rust_name(name: &str) -> String {
     name.replace('-', "_")
 }
 
-/// The path an import names, and the alias it goes by: `uuid::Uuid` is
-/// `Uuid` unless `:as` says otherwise, as Rust's `use uuid::Uuid` binds it.
+/// The alias an import, as written, goes by: `uuid::Uuid` is `Uuid` unless
+/// `:as` says otherwise, as Rust's `use uuid::Uuid` binds it; a crate is
+/// called by its name as the import writes it (`serde-json/to-string`).
 pub(super) fn rust_import_alias(path: &str, alias: Option<&str>) -> String {
     alias.map(str::to_string).unwrap_or_else(|| path.rsplit("::").next().unwrap_or(path).to_string())
 }
@@ -427,6 +428,7 @@ mod tests {
         assert_eq!(rust_import_alias("uuid::Uuid", None), "Uuid");
         assert_eq!(rust_import_alias("serde_json", Some("json")), "json");
         assert_eq!(rust_import_alias("std::collections::HashMap", None), "HashMap");
+        assert_eq!(rust_import_alias("serde-json", None), "serde-json");
         assert_eq!(rust_name("new-v4"), "new_v4");
     }
 }
