@@ -1110,15 +1110,12 @@
   "Whether x is a fixed-precision integer: a long, or one narrowed to an
   int, short or byte, as Clojure's."
   [x]
-  (or (__clorus_instance_of "Long" x)
-      (__clorus_instance_of "Integer" x)
-      (__clorus_instance_of "Short" x)
-      (__clorus_instance_of "Byte" x)))
+  (__clorus_is_fixed_integer x))
 
 (defn integer?
   "Whether x is an integer: a fixed-precision one or a BigInt."
   [x]
-  (or (int? x) (__clorus_instance_of "BigInt" x)))
+  (__clorus_is_integer x))
 
 ;; even? and odd? - As Clojure: only of an integer.
 (defn even?

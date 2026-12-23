@@ -300,6 +300,13 @@ pub unsafe fn long_of(val: *const Value) -> i64 {
 static IMMEDIATE_HEADER: Header =
     Header { refcount: AtomicU64::new(shared::UNCOUNTED), tag: ValueTag::Long, flags: AtomicU8::new(0) };
 
+/// Whether `val` is never freed: nil, a long held in its pointer, or a
+/// value made permanent (a literal, an interned symbol, a top-level
+/// function). Only for a value its caller knows to be alive.
+pub(crate) fn never_freed(val: *mut Value) -> bool {
+    val.is_null() || is_immediate(val) || unsafe { header_of(val).refcount() } == shared::UNCOUNTED
+}
+
 /// The header of `val`, which must not be null.
 #[inline(always)]
 pub unsafe fn header_of<'a>(val: *const Value) -> &'a Header {
@@ -1822,6 +1829,20 @@ pub extern "C" fn clorus_is_number(val: *mut Value) -> bool {
         let tag = header_of(val).tag();
         matches!(tag, ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal)
     }
+}
+
+/// `(int? x)`: a fixed-precision integer, Clojure's Long, Integer, Short
+/// or Byte. All are longs here (a narrowed one is a long marked with its
+/// box), so the tag says it.
+#[no_mangle]
+pub extern "C" fn clorus_is_fixed_integer(val: *mut Value) -> *mut Value {
+    Value::boolean(!val.is_null() && unsafe { tag_of(val) } == ValueTag::Long)
+}
+
+/// `(integer? x)`: a fixed-precision integer or a BigInt.
+#[no_mangle]
+pub extern "C" fn clorus_is_integer(val: *mut Value) -> *mut Value {
+    Value::boolean(!val.is_null() && matches!(unsafe { tag_of(val) }, ValueTag::Long | ValueTag::BigInt))
 }
 
 /// Check if value is a character.

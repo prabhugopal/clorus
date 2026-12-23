@@ -186,6 +186,19 @@ unsafe fn invoke_value(
     })
 }
 
+/// Whether `val` is a function that captures no values: a top-level `fn`
+/// or `defn`, whose whole state is its code. Borrows `val`.
+pub(crate) unsafe fn captures_nothing(val: *mut Value) -> bool {
+    if val.is_null() {
+        return false;
+    }
+    match crate::value::tag_of(val) {
+        crate::value::ValueTag::Function => (*(*val).as_function()).env_size == 0,
+        crate::value::ValueTag::MultiArityFunction => (*(*val).as_multi_arity_function()).env_size == 0,
+        _ => false,
+    }
+}
+
 /// Function data structure
 /// Contains function pointer and captured environment
 #[repr(C)]

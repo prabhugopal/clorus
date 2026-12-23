@@ -575,6 +575,8 @@ impl<'ctx> CodeGen<'ctx> {
         // Types: class, instance?
         ("__clorus_type_name", "clorus_type_name", 1),
         ("__clorus_instance_of", "clorus_instance_of", 2),
+        ("__clorus_is_fixed_integer", "clorus_is_fixed_integer", 1),
+        ("__clorus_is_integer", "clorus_is_integer", 1),
         ("__clorus_define_type", "clorus_define_type", 7),
         ("__clorus_new_instance", "clorus_new_instance", 2),
         ("__clorus_field", "clorus_field", 2),

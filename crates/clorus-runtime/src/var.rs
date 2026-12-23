@@ -76,7 +76,7 @@ pub struct Var {
     pub name: String,
 
     /// Root value (default binding)
-    pub(crate) root: crate::lock::SpinLock<*mut Value>,
+    pub(crate) root: crate::lock::ValueSlot,
 
     /// Metadata map (e.g., {:dynamic true, :doc "..."})
     pub metadata: Arc<Mutex<HashMap<String, *mut Value>>>,
@@ -137,7 +137,7 @@ impl Var {
         }
         Var {
             name,
-            root: crate::lock::SpinLock::new(root),
+            root: crate::lock::ValueSlot::new(root),
             metadata: Arc::new(Mutex::new(HashMap::new())),
             bindings: AtomicUsize::new(0),
             altering: Mutex::new(()),
@@ -155,7 +155,7 @@ impl Var {
             crate::value::clorus_retain(new_value);
         }
         // Swap under the lock; free the old root after, outside it.
-        let old = std::mem::replace(&mut *self.root.lock(), new_value);
+        let old = self.root.replace(new_value);
         if !old.is_null() {
             self.call_through_var();
             crate::value::clorus_release(old);
@@ -190,13 +190,9 @@ impl Var {
         }
     }
 
-    /// The root value, retained under the lock that replacing it takes,
-    /// so it cannot be freed between reading and retaining it; null when
-    /// unbound.
+    /// The root value, retained (see `ValueSlot`); null when unbound.
     pub fn root_owned(&self) -> *mut Value {
-        let root = self.root.lock();
-        crate::value::clorus_retain(*root);
-        *root
+        self.root.get_owned()
     }
 
     /// Check if this var is dynamic (has :dynamic metadata)
@@ -294,7 +290,7 @@ impl Var {
 impl Drop for Var {
     fn drop(&mut self) {
 
-        let root = *self.root.get_mut();
+        let root = self.root.get_mut();
         if !root.is_null() {
             crate::value::clorus_release(root);
         }
@@ -365,6 +361,12 @@ pub extern "C" fn clorus_define_var(
             var_value
         };
         let var = &*(*var_value).as_var();
+        // A top-level function that captures nothing lives as long as its
+        // code, which is never freed: so is it, and reading the var that
+        // holds it takes no lock.
+        if crate::function::captures_nothing(value) {
+            crate::value::make_permanent(value);
+        }
         // `(def name)` (no value) leaves the root as it is.
         if !value.is_null() {
             if let Err(exception) = var.change_root(var_value, value) {
@@ -975,7 +977,7 @@ pub extern "C" fn clorus_var_bound(v: *mut Value) -> *mut Value {
     unsafe {
         match var_arg(v) {
             Ok(var) => {
-                let has_root = !(*(*var).root.lock()).is_null();
+                let has_root = !(*var).root.peek().is_null();
                 Value::boolean(has_root || Var::thread_bound(var))
             }
             Err(error) => error,

@@ -72,7 +72,7 @@ pub(crate) enum Deferred {
     Promise(Slot),
     /// The result, and whether the future was cancelled before it finished.
     Future(Slot, Mutex<bool>),
-    Volatile(Mutex<*mut Value>),
+    Volatile(crate::lock::ValueSlot),
 }
 
 // The payloads are reference-counted values guarded by their locks.
@@ -112,7 +112,7 @@ impl Deferred {
 impl Drop for Deferred {
     fn drop(&mut self) {
         if let Deferred::Volatile(v) = self {
-            let v = *v.get_mut().unwrap_or_else(|e| e.into_inner());
+            let v = v.get_mut();
             if !v.is_null() {
                 clorus_release(v);
             }
@@ -234,7 +234,7 @@ pub extern "C" fn clorus_volatile_new(v: *mut Value) -> *mut Value {
     if !v.is_null() {
         clorus_retain(v);
     }
-    deferred_value(Deferred::Volatile(Mutex::new(v)))
+    deferred_value(Deferred::Volatile(crate::lock::ValueSlot::new(v)))
 }
 
 /// `(vreset! vol v)`: sets and returns `v`.
@@ -248,7 +248,7 @@ pub extern "C" fn clorus_vreset(volatile: *mut Value, v: *mut Value) -> *mut Val
             clorus_retain(v); // the volatile's reference
             clorus_retain(v); // the caller's
         }
-        let old = std::mem::replace(&mut *slot.lock().unwrap_or_else(|e| e.into_inner()), v);
+        let old = slot.replace(v);
         if !old.is_null() {
             clorus_release(old);
         }
@@ -276,13 +276,7 @@ pub(crate) unsafe fn deref(d: &Deferred, timeout: Option<Duration>) -> Result<Op
                 result => Ok(result),
             }
         }
-        Deferred::Volatile(slot) => {
-            let v = *slot.lock().unwrap_or_else(|e| e.into_inner());
-            if !v.is_null() {
-                clorus_retain(v);
-            }
-            Ok(Some(v))
-        }
+        Deferred::Volatile(slot) => Ok(Some(slot.get_owned())),
     }
 }
 
