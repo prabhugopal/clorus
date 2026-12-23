@@ -19,8 +19,10 @@
 //! has one loaded can load the next beside it: a library is never
 //! unloaded while values it made may still be alive.
 
+mod methods;
+
 use crate::manifest::RustDependency;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,6 +39,9 @@ pub struct BridgeSpec {
     /// Adapters, by their exported symbol: each one Rust item (a function
     /// with `#[no_mangle]`, and any statics it uses).
     pub adapters: BTreeMap<String, String>,
+    /// Statements the library's initializer runs once the runtime's table
+    /// is installed: registering methods (see `methods`).
+    pub registrations: Vec<String>,
 }
 
 /// A built bridge library.
@@ -62,7 +67,15 @@ pub struct Rejected {
     pub said: String,
     /// The arguments (from 1) whose type `rustc` could not tell: a generic
     /// parameter's, which probing settles (see `BridgeHost`).
-    pub open: std::collections::BTreeSet<usize>,
+    pub open: BTreeSet<usize>,
+    /// The arguments (from 1) whose parameter is a type Clorus does not
+    /// convert to (a `Point` by value): a handle's value is passed, copied.
+    pub copied: BTreeSet<usize>,
+    /// Its errors' codes (`E0599`).
+    pub codes: BTreeSet<String>,
+    /// The type `rustc` found where it expected another, when it said so:
+    /// how a witness names a type (see `methods`).
+    pub found: Option<String>,
 }
 
 /// Why a bridge did not build.
@@ -82,6 +95,51 @@ impl std::fmt::Display for BuildError {
             let messages: Vec<&str> = self.adapters.values().map(|r| r.said.as_str()).collect();
             write!(f, "{}", messages.join("\n"))
         }
+    }
+}
+
+/// The type an "the trait bound `T: Trait` is not satisfied" error names.
+fn unsatisfied_type(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("the trait bound `")?;
+    // The type ends at the `: ` before the trait, outside any brackets.
+    let mut depth = 0i32;
+    for (at, c) in rest.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ':' if depth == 0 && rest[at..].starts_with(": ") => return Some(&rest[..at]),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a type as `rustc` prints it is one it could not infer: one
+/// holding a `_` that is not part of a name (`Result<_, _>`), or the type
+/// inference falls back to (`!`, or `()` in older editions), which no
+/// parameter a value is passed to has.
+fn uninferred(ty: &str) -> bool {
+    if ty == "!" || ty == "()" {
+        return true;
+    }
+    let bytes = ty.as_bytes();
+    let part_of_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    bytes.iter().enumerate().any(|(at, b)| {
+        *b == b'_' && (at == 0 || !part_of_name(bytes[at - 1])) && bytes.get(at + 1).is_none_or(|n| !part_of_name(*n))
+    })
+}
+
+impl Rejected {
+    /// The arguments a probe settles: those whose type `rustc` could not
+    /// tell, and those passed as copies.
+    pub fn passed(&self) -> Vec<usize> {
+        self.open.union(&self.copied).copied().collect()
+    }
+
+    /// The arguments passed as copies: those `rustc` named a type for and
+    /// could tell.
+    pub fn copies(&self) -> BTreeSet<usize> {
+        self.copied.difference(&self.open).copied().collect()
     }
 }
 
@@ -141,12 +199,15 @@ pub fn build(spec: &BridgeSpec, target: &Path, verbose: bool) -> Result<Bridge, 
     Ok(Bridge { dynamic_lib: kept.0, static_lib: kept.1, built: true })
 }
 
-/// Which of `probes` (Rust items, by name) `rustc` accepts, built with
-/// `spec`'s dependencies: `cargo check`, once, over all of them.
-pub fn accepted(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+/// What `rustc` says of `probes` (Rust items, by name), built with
+/// `spec`'s dependencies and adapters: `cargo check`, once, over all of
+/// them. A probe it rejected is in the result, with what it said.
+pub fn check(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path) -> Result<BTreeMap<String, Rejected>, String> {
     let dir = bridge_dir(target);
     fs::create_dir_all(dir.join("src")).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters: probes.clone() };
+    let mut adapters = spec.adapters.clone();
+    adapters.extend(probes.iter().map(|(name, source)| (name.clone(), source.clone())));
+    let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters, registrations: Vec::new() };
     let cargo_toml = cargo_toml(&probing)?;
     let (lib_rs, lines) = lib_rs(&probing);
     write_if_changed(&dir.join("Cargo.toml"), &cargo_toml)?;
@@ -161,17 +222,14 @@ pub fn accepted(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &P
         cargo.arg("--offline");
     }
     let output = cargo.output().map_err(|e| cannot_run("cargo", &e))?;
-    let mut ok: std::collections::BTreeSet<String> = probes.keys().cloned().collect();
-    if !output.status.success() {
-        let error = rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines);
-        if error.adapters.is_empty() {
-            return Err(error.to_string());
-        }
-        for name in error.adapters.keys() {
-            ok.remove(name);
-        }
+    if output.status.success() {
+        return Ok(BTreeMap::new());
     }
-    Ok(ok)
+    let error = rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines);
+    if error.adapters.is_empty() {
+        return Err(error.to_string());
+    }
+    Ok(error.adapters.into_iter().filter(|(name, _)| probes.contains_key(name)).collect())
 }
 
 /// The Rust types a Clorus value of each kind can be passed as, to a
@@ -184,16 +242,28 @@ const PASSED_AS: &[(&str, &str, &[&str])] = &[
     ("Bool", "a boolean", &["bool"]),
 ];
 
-/// An adapter calling `call` whose `open` arguments' types are generic:
-/// probes, each the call with those arguments as one combination of
-/// `PASSED_AS` types, by name.
-fn probes_for(call: &clorus::RustCall, open: &[usize]) -> Vec<(String, Vec<&'static str>, Vec<&'static str>)> {
+/// The kind of value passed to a parameter taking a Rust type by value:
+/// a handle, whose value is copied.
+const COPIED: (&str, &str, &[&str]) = ("Handle", "a Rust value", &[BY_COPY]);
+
+/// The "type" a handle is passed as to a parameter taking a value: a copy
+/// of the value it holds (see `clorus_interop::cloned`).
+const BY_COPY: &str = "<copy>";
+
+/// How an adapter makes an argument: `ARG_NEW` followed by its number.
+const ARG_NEW: &str = "clorus_interop::Arg::new(a";
+
+/// Each combination of types the `open` arguments of a call can be passed
+/// as, those in `copied` as copies and the rest as `PASSED_AS` says: the
+/// kinds of value, and the types they are passed as.
+fn combinations(open: &[usize], copied: &BTreeSet<usize>) -> Vec<(Vec<&'static str>, Vec<&'static str>)> {
     // Each combination: the kinds, and the types the open arguments get.
     let mut combinations: Vec<(Vec<&str>, Vec<&str>)> = vec![(Vec::new(), Vec::new())];
-    for _ in open {
+    for i in open {
+        let ways: &[(&str, &str, &[&str])] = if copied.contains(i) { std::slice::from_ref(&COPIED) } else { PASSED_AS };
         let mut next = Vec::new();
         for (kinds, types) in &combinations {
-            for (kind, _, candidates) in PASSED_AS {
+            for (kind, _, candidates) in ways {
                 for ty in *candidates {
                     let (mut k, mut t) = (kinds.clone(), types.clone());
                     k.push(*kind);
@@ -205,20 +275,49 @@ fn probes_for(call: &clorus::RustCall, open: &[usize]) -> Vec<(String, Vec<&'sta
         combinations = next;
     }
     combinations
+}
+
+/// The probes of an adapter calling `call` whose `open` arguments' types
+/// are generic: each the call with those arguments as one combination of
+/// `PASSED_AS` types, by name.
+fn probes_for(call: &clorus::RustCall, open: &[usize], copied: &BTreeSet<usize>) -> Vec<(String, Vec<&'static str>, Vec<&'static str>)> {
+    combinations(open, copied)
         .into_iter()
         .enumerate()
         .map(|(i, (kinds, types))| (format!("{}_probe_{i}", call.symbol), kinds, types))
         .collect()
 }
 
+/// An adapter's arguments, from its parameters `a1`..: each converted for
+/// the parameter it is passed to, those in `open` as `types` say. `callee`
+/// is what a conversion's error names.
+fn arguments(callee: &str, arity: usize, open: &[usize], types: &[&str]) -> Vec<String> {
+    (1..=arity)
+        .map(|i| {
+            let arg = format!("&{ARG_NEW}{i}, {i}, {callee:?})");
+            match open.iter().position(|o| *o == i).map(|at| types[at]) {
+                Some(BY_COPY) => format!("clorus_interop::cloned({arg})?"),
+                Some(ty) => format!("clorus_interop::arg_at::<{ty}>({arg})?"),
+                None => format!("clorus_interop::arg_at({arg})?"),
+            }
+        })
+        .collect()
+}
+
+/// The same arguments for code that is type-checked and never run, which
+/// names the type a call returns (see `methods`).
+fn typed_arguments(arity: usize, open: &[usize], types: &[&str]) -> Vec<String> {
+    (1..=arity)
+        .map(|i| match open.iter().position(|o| *o == i).map(|at| types[at]) {
+            Some(ty) if ty != BY_COPY => format!("clorus_interop::never::<{ty}>()"),
+            _ => "clorus_interop::never()".to_string(),
+        })
+        .collect()
+}
+
 /// The call expression an adapter makes, arguments in `open` given `types`.
 fn call_expression(call: &clorus::RustCall, open: &[usize], types: &[&str]) -> String {
-    let args: Vec<String> = (1..=call.arity)
-        .map(|i| match open.iter().position(|o| *o == i) {
-            Some(at) => format!("clorus_interop::arg_at::<{}>(a{i}, {i}, {:?})?", types[at], call.path),
-            None => format!("clorus_interop::arg_at(a{i}, {i}, {:?})?", call.path),
-        })
-        .collect();
+    let args = arguments(&call.path, call.arity, open, types);
     format!("clorus_interop::returned!({}({}))", call.path, args.join(", "))
 }
 
@@ -230,20 +329,51 @@ fn parameters(call: &clorus::RustCall) -> String {
 /// probes `accepted` kept: it passes each such argument as the first type
 /// its kind of value can be that the function accepts, and refuses any
 /// other kind of value. None when no kind of value is accepted.
-fn dispatching_adapter(call: &clorus::RustCall, open: &[usize], accepted: &std::collections::BTreeSet<String>) -> Option<String> {
+fn dispatching_adapter(
+    call: &clorus::RustCall,
+    open: &[usize],
+    copied: &BTreeSet<usize>,
+    accepted: &BTreeSet<String>,
+) -> Option<(String, Vec<Vec<String>>)> {
     let mut arms: Vec<(Vec<&str>, String)> = Vec::new();
-    for (name, kinds, types) in probes_for(call, open) {
+    let mut accepted_types = Vec::new();
+    for (name, kinds, types) in probes_for(call, open, copied) {
         if accepted.contains(&name) && !arms.iter().any(|(k, _)| *k == kinds) {
             arms.push((kinds, call_expression(call, open, &types)));
+            accepted_types.push(types.iter().map(|t| t.to_string()).collect());
         }
     }
     if arms.is_empty() {
         return None;
     }
+    let body = dispatching_body(&call.path, open, &arms);
+    Some((
+        format!(
+            "/// `{path}`, called with {arity} argument{s}, generic in argument{os} {opens}.\n\
+             #[no_mangle]\n\
+             pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
+             clorus_interop::call(|| {body})\n}}\n",
+            path = call.path,
+            arity = call.arity,
+            s = if call.arity == 1 { "" } else { "s" },
+            os = if open.len() == 1 { "" } else { "s" },
+            opens = open.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+            symbol = call.symbol,
+            params = parameters(call),
+        ),
+        accepted_types,
+    ))
+}
+
+/// A call's body that passes each `open` argument as the first type its
+/// kind of value can be that the callee accepts (`arms`: the kinds, and
+/// the call passing them), and refuses any other kind of value, naming
+/// `callee`.
+fn dispatching_body(callee: &str, open: &[usize], arms: &[(Vec<&str>, String)]) -> String {
     let scrutinee: Vec<String> =
         open.iter().map(|i| format!("clorus_interop::Value::from_raw(a{i}).kind()")).collect();
     let mut body = String::new();
-    for (kinds, expression) in &arms {
+    for (kinds, expression) in arms {
         let pattern: Vec<String> = kinds.iter().map(|k| format!("clorus_interop::Kind::{k}")).collect();
         body.push_str(&format!("            ({},) => {expression},\n", pattern.join(", ")));
     }
@@ -254,8 +384,9 @@ fn dispatching_adapter(call: &clorus::RustCall, open: &[usize], accepted: &std::
         .enumerate()
         .map(|(at, i)| {
             let mut names: Vec<&str> = Vec::new();
-            for (kinds, _) in &arms {
-                let described = PASSED_AS.iter().find(|(k, _, _)| *k == kinds[at]).map(|(_, d, _)| *d).unwrap_or("");
+            for (kinds, _) in arms {
+                let described =
+                    PASSED_AS.iter().chain([&COPIED]).find(|(k, _, _)| *k == kinds[at]).map(|(_, d, _)| *d).unwrap_or("");
                 if !names.contains(&described) {
                     names.push(described);
                 }
@@ -265,23 +396,9 @@ fn dispatching_adapter(call: &clorus::RustCall, open: &[usize], accepted: &std::
         .collect();
     body.push_str(&format!(
         "            _ => Err(clorus_interop::Error::new(clorus_interop::ErrorKind::Cast, {:?})),\n",
-        format!("{}: {}", call.path, wanted.join("; "))
+        format!("{callee}: {}", wanted.join("; "))
     ));
-    Some(format!(
-        "/// `{path}`, called with {arity} argument{s}, generic in argument{os} {opens}.\n\
-         #[no_mangle]\n\
-         pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
-         clorus_interop::call(|| {{\n        match ({scrutinee},) {{\n{body}        }}\n    }})\n}}\n",
-        path = call.path,
-        arity = call.arity,
-        s = if call.arity == 1 { "" } else { "s" },
-        os = if open.len() == 1 { "" } else { "s" },
-        opens = open.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
-        symbol = call.symbol,
-        params = parameters(call),
-        scrutinee = scrutinee.join(", "),
-        body = body,
-    ))
+    format!("{{\n        match ({},) {{\n{body}        }}\n    }}", scrutinee.join(", "))
 }
 
 /// `Cargo.toml` of the bridge crate.
@@ -321,8 +438,12 @@ fn lib_rs(spec: &BridgeSpec) -> (String, Vec<(usize, usize, String)>) {
          /// another bridge ABI.\n\
          #[no_mangle]\n\
          pub unsafe extern \"C\" fn clorus_bridge_init(api: *const clorus_interop::Api) -> bool {\n    \
-         clorus_interop::install(api)\n}\n",
+         if !clorus_interop::install(api) {\n        return false;\n    }\n",
     );
+    for registration in &spec.registrations {
+        out.push_str(&format!("    {registration}\n"));
+    }
+    out.push_str("    true\n}\n");
     let mut lines = Vec::new();
     for (symbol, adapter) in &spec.adapters {
         out.push('\n');
@@ -360,13 +481,22 @@ fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, Stri
             .flatten()
             .find(|span| span["is_primary"] == true && span["file_name"] == "src/lib.rs");
         let line_of = primary.and_then(|span| span["line_start"].as_u64()).map(|l| l as usize);
+        let code = diagnostic["code"]["code"].as_str().map(str::to_string);
+        // "expected `()`, found `Handle<Point>`": what a witness says.
+        let found = primary.and_then(|span| span["label"].as_str()).and_then(|label| {
+            let (_, found) = label.split_once("found `")?;
+            Some(found.strip_suffix('`').unwrap_or(found).to_string())
+        });
         // The argument the error is about, when it points at one: its
-        // `arg_at(aN, ...)`.
-        // (The span may cover the call, or only its path.)
+        // `arg_at(&Arg::new(aN, ...))`. (The span may cover the call, or
+        // only its path.)
         let argument = primary.and_then(|span| {
             let start = span["byte_start"].as_u64()? as usize;
             let text = lib_rs.get(start..)?;
-            let digits: String = text.strip_prefix("clorus_interop::arg_at(a")?.chars().take_while(char::is_ascii_digit).collect();
+            let rest = text.strip_prefix("clorus_interop::arg_at")?;
+            let line = rest.lines().next()?;
+            let at = line.find(ARG_NEW)? + ARG_NEW.len();
+            let digits: String = line[at..].chars().take_while(char::is_ascii_digit).collect();
             digits.parse::<usize>().ok()
         });
         match line_of.and_then(|l| lines.iter().find(|(first, last, _)| (*first..=*last).contains(&l))) {
@@ -376,7 +506,25 @@ fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, Stri
                     entry.said.push('\n');
                 }
                 entry.said.push_str(&text);
-                entry.open.extend(argument);
+                // A parameter of a type Clorus does not convert to (`rustc`
+                // names it, unsatisfied by `FromArg`) takes a copy of a
+                // handle's value; one of a type it cannot tell is probed for.
+                let unconvertible = code.as_deref() == Some("E0277")
+                    && diagnostic["message"].as_str().is_some_and(|m| m.contains("FromArg<"))
+                    && unsatisfied_type(&text).is_some_and(|ty| !uninferred(ty));
+                match (argument, unconvertible) {
+                    (Some(argument), true) => {
+                        entry.copied.insert(argument);
+                    }
+                    (Some(argument), _) => {
+                        entry.open.insert(argument);
+                    }
+                    _ => {}
+                }
+                entry.codes.extend(code);
+                if entry.found.is_none() {
+                    entry.found = found;
+                }
             }
             None => other.push(diagnostic["rendered"].as_str().unwrap_or(&text).to_string()),
         }
@@ -395,10 +543,20 @@ fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
 /// The cache key of a build: what its library depends on.
 fn cache_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str, lib_rs: &str) -> Result<String, String> {
     let mut hasher = blake3::Hasher::new();
+    hasher.update(dependencies_key(spec, dir, cargo_toml)?.as_bytes());
+    hasher.update(lib_rs.as_bytes());
+    Ok(hasher.finalize().to_hex()[..16].to_string())
+}
+
+/// What a build depends on besides its adapters: the dependencies (their
+/// specs, the lock file, path dependencies' sources), the boundary crate,
+/// the Rust compiler and the bridge ABI. What `rustc` settled holds while
+/// this does.
+fn dependencies_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str) -> Result<String, String> {
+    let mut hasher = blake3::Hasher::new();
     hasher.update(format!("bridge-abi {}\n", clorus_interop::ABI_VERSION).as_bytes());
     hasher.update(rust_compiler_version(dir)?.as_bytes());
     hasher.update(cargo_toml.as_bytes());
-    hasher.update(lib_rs.as_bytes());
     if let Ok(lock) = fs::read(dir.join("Cargo.lock")) {
         hasher.update(&lock);
     }
@@ -542,13 +700,23 @@ pub fn adapter_source(call: &clorus::RustCall) -> String {
 
 /// A probe: the call as `probes_for` names it, as a function `rustc`
 /// checks and no one calls.
+/// Wrapped as the adapter is, so `rustc` infers what it does there.
 fn probe_source(name: &str, call: &clorus::RustCall, open: &[usize], types: &[&str]) -> String {
     format!(
-        "#[allow(dead_code, unused)]\nunsafe fn {name}({params}) -> Result<clorus_interop::Owned, clorus_interop::Error> {{\n    \
-         {expression}\n}}\n",
+        "#[allow(dead_code, unused)]\nunsafe fn {name}({params}) -> clorus_interop::RawValue {{\n    \
+         clorus_interop::call(|| {expression})\n}}\n",
         params = parameters(call),
         expression = call_expression(call, open, types),
     )
+}
+
+/// A generic call `rustc` settled: its adapter, and which arguments were
+/// open and the types each accepted combination passes them as.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Resolved {
+    source: String,
+    open: Vec<usize>,
+    types: Vec<Vec<String>>,
 }
 
 /// What a program calls Rust through, for the length of a session: the
@@ -556,18 +724,22 @@ fn probe_source(name: &str, call: &clorus::RustCall, open: &[usize], types: &[&s
 /// bridge library loaded so far (kept loaded: values they made may live).
 ///
 /// The adapters a project has called are kept in the bridge directory
-/// (`calls.json`), so the next run starts with them: its first build is
-/// the last run's, found in the cache, and Cargo does not run.
+/// (`calls.json`, `adapters.json`, `methods.json`), so the next run starts
+/// with them: its first build is the last run's, found in the cache, and
+/// Cargo does not run.
 pub struct BridgeHost {
     dependencies: BTreeMap<String, RustDependency>,
     target: PathBuf,
     verbose: bool,
-    /// Every adapter known: the project's earlier ones and this session's.
+    /// Every call known, functions and methods: the project's earlier ones
+    /// and this session's.
     calls: BTreeMap<String, clorus::RustCall>,
     /// The ones this session called: a failure in another is no error.
-    called: std::collections::BTreeSet<String>,
-    /// Adapters probing settled (generic calls), by symbol: their source.
-    resolved: BTreeMap<String, String>,
+    called: BTreeSet<String>,
+    /// Adapters probing settled (generic calls), by symbol.
+    resolved: BTreeMap<String, Resolved>,
+    /// What `rustc` settled of the program's methods (see `methods`).
+    methods: methods::Methods,
     built: Option<Bridge>,
     loaded: Vec<LoadedBridge>,
 }
@@ -576,18 +748,24 @@ impl BridgeHost {
     /// A host for a project whose Rust dependencies are `dependencies`
     /// (paths absolute), building in `target`.
     pub fn new(dependencies: BTreeMap<String, RustDependency>, target: PathBuf, verbose: bool) -> Self {
-        let calls = fs::read_to_string(calls_file(&target))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Vec<clorus::RustCall>>(&text).ok())
+        let calls = read_json::<Vec<clorus::RustCall>>(&calls_file(&target))
             .unwrap_or_default()
             .into_iter()
             .map(|call| (call.symbol.clone(), call))
             .collect();
-        let resolved = fs::read_to_string(resolved_file(&target))
-            .ok()
-            .and_then(|text| serde_json::from_str::<BTreeMap<String, String>>(&text).ok())
-            .unwrap_or_default();
-        BridgeHost { dependencies, target, verbose, calls, called: Default::default(), resolved, built: None, loaded: Vec::new() }
+        let resolved = read_json(&resolved_file(&target)).unwrap_or_default();
+        let methods = read_json(&methods::file(&target)).unwrap_or_default();
+        BridgeHost {
+            dependencies,
+            target,
+            verbose,
+            calls,
+            called: Default::default(),
+            resolved,
+            methods,
+            built: None,
+            loaded: Vec::new(),
+        }
     }
 
     /// The bridge last built, for an executable to link.
@@ -595,44 +773,31 @@ impl BridgeHost {
         self.built.as_ref()
     }
 
-    /// Build `new` adapters, with every one known, into a bridge, and load
-    /// it. An earlier run's adapter that no longer compiles (its crate
-    /// changed or went) is dropped; one this session calls is an error,
-    /// naming the call and saying what `rustc` said.
+    fn functions(&self) -> impl Iterator<Item = &clorus::RustCall> {
+        self.calls.values().filter(|call| !call.is_method())
+    }
+
+    /// Build `new` calls, with every one known, into a bridge, and load it.
+    /// An earlier run's adapter that no longer compiles (its crate changed
+    /// or went) is dropped; one this session calls is an error, naming the
+    /// call and saying what `rustc` said. A method alone builds nothing: it
+    /// is only ever called on a value a function returned.
     pub fn add(&mut self, new: &[clorus::RustCall]) -> Result<(), Vec<clorus::RustCallError>> {
         for call in new {
             self.called.insert(call.symbol.clone());
             self.calls.insert(call.symbol.clone(), call.clone());
         }
+        if self.functions().next().is_none() {
+            // Nothing to build, and nothing written: a program that calls
+            // no Rust function leaves no bridge behind.
+            return Ok(());
+        }
         let bridge = loop {
-            let spec = self.spec();
-            match build(&spec, &self.target, self.verbose) {
-                Ok(bridge) => break bridge,
-                Err(error) if error.adapters.is_empty() => return Err(vec![error.to_string().into()]),
-                Err(error) => {
-                    let mut ours = Vec::new();
-                    let mut to_probe = Vec::new();
-                    for (symbol, rejected) in &error.adapters {
-                        let Some(call) = self.calls.get(symbol).cloned() else { continue };
-                        let mine = self.called.contains(symbol);
-                        if mine && !rejected.open.is_empty() && !self.resolved.contains_key(symbol) {
-                            to_probe.push((call, rejected.clone()));
-                            continue;
-                        }
-                        self.calls.remove(symbol);
-                        self.resolved.remove(symbol);
-                        if mine {
-                            ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(&call, &rejected.said) });
-                        }
-                    }
-                    if !ours.is_empty() {
-                        self.remember();
-                        return Err(ours);
-                    }
-                    if !to_probe.is_empty() {
-                        self.probe(&spec, &to_probe)?;
-                    }
-                }
+            let bridge = self.build_functions()?;
+            let before = lib_rs(&self.spec()).0;
+            self.settle_methods().map_err(|e| vec![e.into()])?;
+            if lib_rs(&self.spec()).0 == before {
+                break bridge;
             }
         };
         self.remember();
@@ -643,15 +808,75 @@ impl BridgeHost {
         Ok(())
     }
 
-    fn spec(&self) -> BridgeSpec {
-        BridgeSpec {
-            dependencies: self.dependencies.clone(),
-            adapters: self
-                .calls
-                .values()
-                .map(|c| (c.symbol.clone(), self.resolved.get(&c.symbol).cloned().unwrap_or_else(|| adapter_source(c))))
-                .collect(),
+    /// Build the bridge, settling generic calls and dropping what no
+    /// longer compiles, until it builds.
+    fn build_functions(&mut self) -> Result<Bridge, Vec<clorus::RustCallError>> {
+        loop {
+            let spec = self.spec();
+            let error = match build(&spec, &self.target, self.verbose) {
+                Ok(bridge) => return Ok(bridge),
+                Err(error) if error.adapters.is_empty() => return Err(vec![error.to_string().into()]),
+                Err(error) => error,
+            };
+            // A method's entry the build rejects is one Clorus cannot call,
+            // saying why: never settled again, so this ends.
+            for (symbol, rejected) in &error.adapters {
+                if !self.calls.contains_key(symbol) {
+                    self.methods.refuse(symbol, &self.calls, &rejected.said);
+                }
+            }
+            let mut ours = Vec::new();
+            let mut to_probe = Vec::new();
+            for (symbol, rejected) in &error.adapters {
+                let Some(call) = self.calls.get(symbol).cloned() else { continue };
+                let mine = self.called.contains(symbol);
+                if mine && !rejected.passed().is_empty() && !self.resolved.contains_key(symbol) {
+                    to_probe.push((call, rejected.clone()));
+                    continue;
+                }
+                self.calls.remove(symbol);
+                self.resolved.remove(symbol);
+                if mine {
+                    ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(&call, &rejected.said) });
+                }
+            }
+            if !ours.is_empty() {
+                self.remember();
+                return Err(ours);
+            }
+            if !to_probe.is_empty() {
+                self.probe(&spec, &to_probe)?;
+            }
         }
+    }
+
+    fn spec(&self) -> BridgeSpec {
+        let mut adapters: BTreeMap<String, String> = self
+            .functions()
+            .map(|c| (c.symbol.clone(), self.resolved.get(&c.symbol).map(|r| r.source.clone()).unwrap_or_else(|| adapter_source(c))))
+            .collect();
+        let (entries, registrations) = self.methods.entries(&self.calls);
+        adapters.extend(entries);
+        BridgeSpec { dependencies: self.dependencies.clone(), adapters, registrations }
+    }
+
+    /// The function adapters alone, for checks of what is not built yet.
+    fn function_spec(&self) -> BridgeSpec {
+        let mut spec = self.spec();
+        spec.adapters.retain(|symbol, _| self.calls.contains_key(symbol));
+        spec.registrations.clear();
+        spec
+    }
+
+    /// Each function call, with the types its open arguments are passed as
+    /// in each way it is called: what names the types it returns.
+    fn function_calls(&self) -> Vec<(clorus::RustCall, Vec<usize>, Vec<Vec<String>>)> {
+        self.functions()
+            .map(|call| match self.resolved.get(&call.symbol) {
+                Some(resolved) => (call.clone(), resolved.open.clone(), resolved.types.clone()),
+                None => (call.clone(), Vec::new(), vec![Vec::new()]),
+            })
+            .collect()
     }
 
     /// Settle generic calls by asking `rustc`, once for all of them, which
@@ -662,28 +887,26 @@ impl BridgeHost {
         const MOST_OPEN: usize = 2;
         let mut probes = BTreeMap::new();
         for (call, rejected) in calls {
-            let open: Vec<usize> = rejected.open.iter().copied().collect();
-            if open.len() > MOST_OPEN {
+            let open = rejected.passed();
+            if rejected.open.len() > MOST_OPEN {
                 return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said) }]);
             }
-            for (name, _, types) in probes_for(call, &open) {
+            for (name, _, types) in probes_for(call, &open, &rejected.copies()) {
                 probes.insert(name.clone(), probe_source(&name, call, &open, &types));
             }
         }
         // The adapters that build, beside the probes, so the check sees
         // the same crate.
-        for (symbol, source) in &spec.adapters {
-            if !calls.iter().any(|(c, _)| &c.symbol == symbol) {
-                probes.insert(symbol.clone(), source.clone());
-            }
-        }
+        let mut beside = spec.clone();
+        beside.adapters.retain(|symbol, _| !calls.iter().any(|(c, _)| &c.symbol == symbol));
         crate::status::status("Checking", format!("Rust calls generic in their arguments ({})", calls.len()));
-        let accepted = accepted(spec, &probes, &self.target).map_err(|e| vec![e.into()])?;
+        let rejected = check(&beside, &probes, &self.target).map_err(|e| vec![e.into()])?;
+        let accepted: BTreeSet<String> = probes.keys().filter(|name| !rejected.contains_key(*name)).cloned().collect();
         for (call, rejected) in calls {
-            let open: Vec<usize> = rejected.open.iter().copied().collect();
-            match dispatching_adapter(call, &open, &accepted) {
-                Some(source) => {
-                    self.resolved.insert(call.symbol.clone(), source);
+            let open = rejected.passed();
+            match dispatching_adapter(call, &open, &rejected.copies(), &accepted) {
+                Some((source, types)) => {
+                    self.resolved.insert(call.symbol.clone(), Resolved { source, open, types });
                 }
                 None => {
                     self.calls.remove(&call.symbol);
@@ -699,12 +922,19 @@ impl BridgeHost {
     fn remember(&self) {
         let calls: Vec<&clorus::RustCall> = self.calls.values().collect();
         let _ = fs::create_dir_all(bridge_dir(&self.target));
-        if let Ok(text) = serde_json::to_string_pretty(&calls) {
-            let _ = fs::write(calls_file(&self.target), text);
-        }
-        if let Ok(text) = serde_json::to_string_pretty(&self.resolved) {
-            let _ = fs::write(resolved_file(&self.target), text);
-        }
+        write_json(&calls_file(&self.target), &calls);
+        write_json(&resolved_file(&self.target), &self.resolved);
+        write_json(&methods::file(&self.target), &self.methods);
+    }
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+fn write_json<T: serde::Serialize>(path: &Path, value: &T) {
+    if let Ok(text) = serde_json::to_string_pretty(value) {
+        let _ = fs::write(path, text);
     }
 }
 
@@ -917,6 +1147,15 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         assert!(error.contains("takes 1 argument"), "{error}");
         // A rejected call is forgotten: the rest still build.
         host.add(&[clorus::RustCall::function("geometry::square", 1)]).expect("builds");
+    }
+
+    #[test]
+    fn a_type_rustc_could_not_infer_is_told_from_one_it_named() {
+        assert_eq!(unsatisfied_type("the trait bound `Point: FromArg<'_>` is not satisfied"), Some("Point"));
+        assert_eq!(unsatisfied_type("the trait bound `Result<_, _>: FromArg<'_>` is not satisfied"), Some("Result<_, _>"));
+        assert_eq!(unsatisfied_type("the trait bound `HashMap<K, V>: Foo` is not satisfied"), Some("HashMap<K, V>"));
+        assert!(uninferred("Result<_, _>") && uninferred("_") && uninferred("!"));
+        assert!(!uninferred("my_crate::Point_3d") && !uninferred("Point"));
     }
 
     #[test]

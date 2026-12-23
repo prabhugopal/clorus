@@ -36,6 +36,9 @@ impl<'ctx> CodeGen<'ctx> {
         func: &str,
         args: &[Expr],
     ) -> Result<PointerValue<'ctx>, String> {
+        if func == "__clorus_method_call" {
+            self.record_rust_method(args);
+        }
         if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
             return self.compile_runtime_primitive(func, runtime_name, arity, args);
         }

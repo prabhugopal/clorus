@@ -28,6 +28,65 @@ impl Point {
     pub fn scaled(&self, k: f64) -> Point {
         Point::new(self.x * k, self.y * k)
     }
+
+    /// `&mut self`: the handle's value changes.
+    pub fn translate(&mut self, dx: f64, dy: f64) {
+        self.x += dx;
+        self.y += dy;
+    }
+
+    /// `self` of a `Clone` type: called on a copy.
+    pub fn into_pair(self) -> (f64, f64) {
+        (self.x, self.y)
+    }
+
+    /// A reference into the value, copied out.
+    pub fn x_ref(&self) -> &f64 {
+        &self.x
+    }
+
+    /// A value that borrows the point: Clorus cannot hold it.
+    pub fn coords(&self) -> std::slice::Iter<'_, f64> {
+        std::slice::from_ref(&self.x).iter()
+    }
+
+    /// Generic in its argument.
+    pub fn label<S: AsRef<str>>(&self, name: S) -> String {
+        format!("{}{}", name.as_ref(), self)
+    }
+}
+
+/// Built step by step; `build` takes it, as it cannot be copied.
+pub struct PathBuilder {
+    points: Vec<Point>,
+}
+
+pub struct Path {
+    pub points: Vec<Point>,
+}
+
+impl PathBuilder {
+    pub fn new() -> PathBuilder {
+        PathBuilder { points: Vec::new() }
+    }
+
+    pub fn push(&mut self, p: &Point) {
+        self.points.push(p.clone());
+    }
+
+    pub fn build(self) -> Path {
+        Path { points: self.points }
+    }
+}
+
+impl Path {
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    pub fn length(&self) -> f64 {
+        self.points.windows(2).map(|w| w[0].dist(&w[1])).sum()
+    }
 }
 
 pub fn sum(xs: Vec<i64>) -> i64 {

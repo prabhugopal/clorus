@@ -9,6 +9,11 @@
 //! An adapter takes the call's arguments as Clorus values, borrowed, and
 //! returns a Clorus value it owns, or an exception, as a runtime function
 //! does: the call compiles as one.
+//!
+//! A method call, `(.to-string id)`, compiles as any is (the runtime finds
+//! the method on the value it is called on, as Clojure's reflection does);
+//! the compiler records it too, so the bridge registers the method for each
+//! Rust type the program's values can have that has it.
 
 use super::*;
 
@@ -23,14 +28,31 @@ pub struct RustCall {
     pub symbol: String,
     /// The Rust function called, as a path (`uuid::Uuid::new_v4`).
     pub path: String,
-    /// How many arguments it is called with.
+    /// How many arguments it is called with (for a method, besides the
+    /// value it is called on).
     pub arity: usize,
+    /// For a method call, the name the program calls it by (`to-string`),
+    /// which the runtime finds it by; `path` is then its Rust name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
 }
 
 impl RustCall {
     /// A call of the function at `path` with `arity` arguments.
     pub fn function(path: &str, arity: usize) -> Self {
-        RustCall { symbol: format!("clorus_rs_{:016x}", fnv1a(&format!("fn {path}/{arity}"))), path: path.to_string(), arity }
+        let symbol = format!("clorus_rs_{:016x}", fnv1a(&format!("fn {path}/{arity}")));
+        RustCall { symbol, path: path.to_string(), arity, method: None }
+    }
+
+    /// A call of the method the program calls `name`, with `arity`
+    /// arguments besides the value it is called on.
+    pub fn method(name: &str, arity: usize) -> Self {
+        let symbol = format!("clorus_rm_{:016x}", fnv1a(&format!("method {name}/{arity}")));
+        RustCall { symbol, path: rust_name(name), arity, method: Some(name.to_string()) }
+    }
+
+    pub fn is_method(&self) -> bool {
+        self.method.is_some()
     }
 }
 
@@ -108,6 +130,35 @@ impl<'ctx> CodeGen<'ctx> {
         self.rust_calls.values().cloned().collect()
     }
 
+    /// Whether the program calls a Rust function: then it links a bridge
+    /// (a method is only ever called on a value one returned).
+    pub fn calls_rust(&self) -> bool {
+        self.rust_calls.values().any(|call| !call.is_method())
+    }
+
+    /// Record `(.name target args…)`, a call of `__clorus_method_call` with
+    /// its name and arguments as written, for the bridge to register on the
+    /// Rust types that have the method. Only with a bridge to build it.
+    pub(super) fn record_rust_method(&mut self, args: &[Expr]) {
+        if self.rust_bridge.is_none() {
+            return;
+        }
+        let [_, Expr::String(name), Expr::Vector(arguments)] = args else { return };
+        let call = RustCall::method(name, arguments.len());
+        self.record_rust_call(&call);
+    }
+
+    fn record_rust_call(&mut self, call: &RustCall) {
+        if !self.rust_calls.contains_key(&call.symbol) {
+            self.rust_calls.insert(call.symbol.clone(), call.clone());
+            self.rust_calls_new.push(call.clone());
+        }
+        if self.position.is_known() && !self.source_file.is_empty() && !self.rust_call_sites.contains_key(&call.symbol) {
+            let site = format!("{}:{}:{}", self.source_file, self.position.line, self.position.column);
+            self.rust_call_sites.insert(call.symbol.clone(), site);
+        }
+    }
+
     /// The Rust path `namespace/name` calls, when `namespace` is an alias
     /// of a Rust path or `rust` itself (`rust/std::env::var`).
     pub(super) fn rust_call_path(&self, namespace: &str, name: &str) -> Option<String> {
@@ -131,14 +182,7 @@ impl<'ctx> CodeGen<'ctx> {
                 self.module.add_function(&call.symbol, ptr.fn_type(&params, false), None)
             }
         };
-        if !self.rust_calls.contains_key(&call.symbol) {
-            self.rust_calls.insert(call.symbol.clone(), call.clone());
-            self.rust_calls_new.push(call.clone());
-        }
-        if self.position.is_known() && !self.source_file.is_empty() && !self.rust_call_sites.contains_key(&call.symbol) {
-            let site = format!("{}:{}:{}", self.source_file, self.position.line, self.position.column);
-            self.rust_call_sites.insert(call.symbol.clone(), site);
-        }
+        self.record_rust_call(&call);
         let mark = self.temporaries.len();
         let values = self.compile_arguments(args)?;
         let call_args: Vec<BasicMetadataValueEnum> = values.iter().map(|v| (*v).into()).collect();
@@ -173,6 +217,31 @@ mod tests {
             codegen.wrap_in_function(expr, &format!("form_{i}"))?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_method_call_is_recorded_only_with_a_bridge_to_build_it() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        // `(.to-string x)`, as the reader's expansion leaves it.
+        compile(&mut codegen, "(defn f [x] (__clorus_method_call x \"to-string\" []))").unwrap();
+        assert!(codegen.rust_calls().is_empty(), "no bridge: nothing recorded");
+
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(
+            &mut codegen,
+            "(defn f [x y] [(__clorus_method_call x \"to-string\" []) (__clorus_method_call x \"dist\" [y])
+                            (__clorus_method_call y \"to-string\" [])])",
+        )
+        .unwrap();
+        let calls = codegen.rust_calls();
+        let methods: Vec<(&str, &str, usize)> =
+            calls.iter().map(|c| (c.method.as_deref().unwrap(), c.path.as_str(), c.arity)).collect();
+        assert_eq!(methods.len(), 2, "one per name and arity: {methods:?}");
+        assert!(methods.contains(&("to-string", "to_string", 0)));
+        assert!(methods.contains(&("dist", "dist", 1)));
+        assert!(!codegen.calls_rust(), "methods alone link no bridge");
     }
 
     #[test]

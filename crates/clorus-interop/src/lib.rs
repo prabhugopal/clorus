@@ -29,10 +29,13 @@ use std::hash::{BuildHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::cell::UnsafeCell;
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -112,6 +115,10 @@ pub type ItemFn = unsafe extern "C" fn(context: *mut c_void, item: RawValue) -> 
 pub type EntryFn = unsafe extern "C" fn(context: *mut c_void, key: RawValue, value: RawValue) -> bool;
 /// Receives text a handle's class writes.
 pub type WriteFn = unsafe extern "C" fn(context: *mut c_void, text: *const u8, len: usize);
+/// A method of a Rust type, as `(.name handle args…)` calls it: the handle
+/// and the arguments (as many as the method was registered taking)
+/// borrowed, the result owned.
+pub type MethodFn = unsafe extern "C" fn(receiver: RawValue, args: *const RawValue) -> RawValue;
 
 /// The runtime's functions, as a bridge library calls them. Values passed
 /// in are borrowed unless a function says it takes them; values returned
@@ -174,6 +181,10 @@ pub struct Api {
     /// The object a handle holds when its class has the type key given;
     /// null for any other value.
     pub handle_of: unsafe extern "C" fn(RawValue, u64) -> *mut c_void,
+    /// Make `(.name handle args…)` on a handle of the type with the key
+    /// given, taking `arity` arguments, call the function given. `name` is
+    /// as the program writes it, and static.
+    pub add_method: unsafe extern "C" fn(type_key: u64, name: *const u8, name_len: usize, arity: usize, f: MethodFn),
 }
 
 /// A Rust type whose values Clorus holds as handles: how the runtime
@@ -789,27 +800,244 @@ pub fn type_key<T: 'static>() -> u64 {
     hasher.finish()
 }
 
-/// A Clorus value holding `object`, of `class` (`class` describes `T`).
+/// What a handle holds: a Rust value, and who has it borrowed. Borrows
+/// follow Rust's rules, checked as the value is used: any number of `&`,
+/// or one `&mut`. A borrow another thread holds is waited for; one this
+/// thread holds that conflicts is an error (Rust would not compile it), so
+/// a call passing one handle as both `&mut` and `&` never deadlocks.
+///
+/// A value whose type is not `Send` stays on the thread that made it: used
+/// from another, it is an `:illegal-state` error; dropped from another, it
+/// is leaked, as dropping it there would be unsound.
+pub struct Slot<T> {
+    borrows: Mutex<Borrows>,
+    released: Condvar,
+    /// The thread a value that is not `Send` stays on.
+    owner: Option<ThreadId>,
+    /// Whether threads may hold `&` borrows at once (the type is `Sync`).
+    sync: bool,
+    /// None once a method taking `self` has taken it.
+    value: UnsafeCell<Option<T>>,
+}
+
+#[derive(Default)]
+struct Borrows {
+    /// One entry per `&` borrow, by the thread holding it.
+    shared: Vec<ThreadId>,
+    exclusive: Option<ThreadId>,
+}
+
+// SAFETY: the value is reached only through `read` and `write`, which give
+// a thread `&T` only when `T` is `Sync` or no other thread has it borrowed,
+// and `&mut T` only to one thread at a time; a value that is not `Send` is
+// reached only from its owner thread.
+unsafe impl<T> Send for Slot<T> {}
+unsafe impl<T> Sync for Slot<T> {}
+
+impl<T> Slot<T> {
+    /// A value any thread may use.
+    pub fn shared(value: T, sync: bool) -> Self
+    where
+        T: Send,
+    {
+        Slot { borrows: Mutex::default(), released: Condvar::new(), owner: None, sync, value: UnsafeCell::new(Some(value)) }
+    }
+
+    /// A value that stays on this thread.
+    pub fn bound(value: T) -> Self {
+        let owner = Some(std::thread::current().id());
+        Slot { borrows: Mutex::default(), released: Condvar::new(), owner, sync: false, value: UnsafeCell::new(Some(value)) }
+    }
+
+    fn on_its_thread(&self) -> Result<ThreadId, Error> {
+        let me = std::thread::current().id();
+        match self.owner {
+            Some(owner) if owner != me => Err(Error::new(
+                ErrorKind::IllegalState,
+                format!("a {} stays on the thread that made it, as it is not Send", std::any::type_name::<T>()),
+            )),
+            _ => Ok(me),
+        }
+    }
+
+    fn taken(&self) -> Error {
+        Error::new(
+            ErrorKind::IllegalState,
+            format!("the {} was taken by a method that takes it by value", std::any::type_name::<T>()),
+        )
+    }
+
+    fn is_taken(&self) -> bool {
+        // SAFETY: read with `borrows` locked, which `take` holds to change it.
+        unsafe { (*self.value.get()).is_none() }
+    }
+
+    fn already_borrowed(&self, how: &str) -> Error {
+        Error::new(ErrorKind::IllegalState, format!("the {} is already borrowed{how}", std::any::type_name::<T>()))
+    }
+
+    fn borrows(&self) -> MutexGuard<'_, Borrows> {
+        self.borrows.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The value, borrowed `&`.
+    pub fn read(&self) -> Result<SlotRef<'_, T>, Error> {
+        let me = self.on_its_thread()?;
+        let mut borrows = self.borrows();
+        loop {
+            if borrows.exclusive == Some(me) {
+                return Err(self.already_borrowed(" mutably"));
+            }
+            let alongside = self.sync || borrows.shared.iter().all(|t| *t == me);
+            if borrows.exclusive.is_none() && alongside {
+                if self.is_taken() {
+                    return Err(self.taken());
+                }
+                borrows.shared.push(me);
+                return Ok(SlotRef { slot: self });
+            }
+            borrows = self.released.wait(borrows).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The value, borrowed `&mut`.
+    pub fn write(&self) -> Result<SlotMut<'_, T>, Error> {
+        let me = self.on_its_thread()?;
+        let mut borrows = self.borrows();
+        loop {
+            if borrows.exclusive == Some(me) || borrows.shared.contains(&me) {
+                return Err(self.already_borrowed(""));
+            }
+            if borrows.exclusive.is_none() && borrows.shared.is_empty() {
+                if self.is_taken() {
+                    return Err(self.taken());
+                }
+                borrows.exclusive = Some(me);
+                return Ok(SlotMut { slot: self });
+            }
+            borrows = self.released.wait(borrows).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The value itself, for a method taking `self`: the handle holds
+    /// nothing after.
+    pub fn take(&self) -> Result<T, Error> {
+        let borrowed = self.write()?;
+        // SAFETY: the one borrow there is, which `borrowed` holds.
+        let value = unsafe { (*self.value.get()).take() };
+        drop(borrowed);
+        Ok(value.expect("write checked it is there"))
+    }
+}
+
+/// A `&` borrow of a handle's value.
+pub struct SlotRef<'a, T> {
+    slot: &'a Slot<T>,
+}
+
+impl<T> std::ops::Deref for SlotRef<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: a `&` borrow is registered (see `Slot`).
+        unsafe { (*self.slot.value.get()).as_ref().expect("a borrow is only of a value there") }
+    }
+}
+
+impl<T> Drop for SlotRef<'_, T> {
+    fn drop(&mut self) {
+        let me = std::thread::current().id();
+        let mut borrows = self.slot.borrows();
+        if let Some(at) = borrows.shared.iter().position(|t| *t == me) {
+            borrows.shared.swap_remove(at);
+        }
+        drop(borrows);
+        self.slot.released.notify_all();
+    }
+}
+
+/// A `&mut` borrow of a handle's value.
+pub struct SlotMut<'a, T> {
+    slot: &'a Slot<T>,
+}
+
+impl<T> std::ops::Deref for SlotMut<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the one borrow there is (see `Slot`).
+        unsafe { (*self.slot.value.get()).as_ref().expect("a borrow is only of a value there") }
+    }
+}
+
+impl<T> std::ops::DerefMut for SlotMut<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the one borrow there is (see `Slot`).
+        unsafe { (*self.slot.value.get()).as_mut().expect("a borrow is only of a value there") }
+    }
+}
+
+impl<T> Drop for SlotMut<'_, T> {
+    fn drop(&mut self) {
+        self.slot.borrows().exclusive = None;
+        self.slot.released.notify_all();
+    }
+}
+
+/// A Clorus value holding `slot`, of `class` (`class` describes `T`).
 ///
 /// # Safety
-/// `class` describes `T`: its `drop` drops a `Box<T>`.
-pub unsafe fn handle<T: Send + Sync + 'static>(object: T, class: &'static HandleClass) -> Owned {
-    let object = Box::into_raw(Box::new(object)) as *mut c_void;
+/// `class` describes `T`: its `drop` is [`drop_slot::<T>`].
+pub unsafe fn handle<T: 'static>(slot: Slot<T>, class: &'static HandleClass) -> Owned {
+    let object = Box::into_raw(Box::new(slot)) as *mut c_void;
     Owned::from_raw((api().handle)(object, class))
 }
 
-/// The `T` a handle holds, borrowed from it, when it holds one.
-pub fn handle_ref<'a, T: 'static>(value: Value<'a>) -> Option<&'a T> {
+/// The slot of a `T` a handle holds, when it holds one.
+pub fn slot_of<'a, T: 'static>(value: Value<'a>) -> Option<&'a Slot<T>> {
     let object = unsafe { (api().handle_of)(value.raw, type_key::<T>()) };
-    (!object.is_null()).then(|| unsafe { &*(object as *const T) })
+    // SAFETY: a handle of `T`'s type key holds a `Slot<T>` (see `handle`).
+    (!object.is_null()).then(|| unsafe { &*(object as *const Slot<T>) })
 }
 
 /// The `drop` of a [`HandleClass`] for `T`.
 ///
 /// # Safety
-/// `object` is a `Box<T>` made by [`handle`].
-pub unsafe extern "C" fn drop_box<T>(object: *mut c_void) {
-    drop(Box::from_raw(object as *mut T));
+/// `object` is a `Box<Slot<T>>` made by [`handle`].
+pub unsafe extern "C" fn drop_slot<T>(object: *mut c_void) {
+    let slot = Box::from_raw(object as *mut Slot<T>);
+    if slot.owner.is_some_and(|owner| owner != std::thread::current().id()) {
+        // Not Send: dropping it here would be unsound.
+        std::mem::forget(slot);
+    }
+}
+
+/// Make `(.name handle args…)` on a handle of `T` call `f`, `T` being the
+/// type `ty` returns (`ty` is never called: it names the type).
+///
+/// # Safety
+/// `f` treats its receiver as a handle of `T`.
+pub unsafe fn add_method<T: 'static>(_ty: impl FnOnce() -> T, name: &'static str, arity: usize, f: MethodFn) {
+    (api().add_method)(type_key::<T>(), name.as_ptr(), name.len(), arity, f)
+}
+
+/// The slot of the handle a method is called on, `T` being the type `ty`
+/// returns (`ty` is never called: it names the type).
+///
+/// # Safety
+/// `receiver` is live for the call.
+pub unsafe fn receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() -> T) -> Result<&'a Slot<T>, Error> {
+    let value = Value::from_raw(receiver);
+    slot_of::<T>(value).ok_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))
+}
+
+/// A value of any type, for code that is type-checked and never run: it
+/// names what a call returns without making the call.
+pub fn never<T>() -> T {
+    unreachable!("names a type; never called")
+}
+
+/// The value `f` returns, for code that is type-checked and never run.
+pub fn type_of<T>(_f: impl FnOnce() -> T) -> T {
+    unreachable!("names a type; never called")
 }
 
 /// Write `text` to `write`: what a class's `display` and `debug` do.
@@ -820,46 +1048,70 @@ pub unsafe fn write_text(context: *mut c_void, write: WriteFn, text: &str) {
     write(context, text.as_ptr(), text.len());
 }
 
+/// The value a class function is given, borrowed `&`, or why it cannot be.
+///
+/// # Safety
+/// `object` is a `Slot<T>` held by a handle.
+unsafe fn read_object<'a, T>(object: *mut c_void) -> Result<SlotRef<'a, T>, Error> {
+    (*(object as *const Slot<T>)).read()
+}
+
+fn unreadable(error: Error) -> String {
+    match error {
+        Error::New { message, .. } => format!("<{message}>"),
+        Error::Raised(_) => "<unreadable>".to_string(),
+    }
+}
+
 /// The `display` of a [`HandleClass`] for a `T: Display`.
 ///
 /// # Safety
-/// `object` is a `T` held by a handle.
+/// `object` is a `Slot<T>` held by a handle.
 pub unsafe extern "C" fn display_of<T: std::fmt::Display>(object: *mut c_void, context: *mut c_void, write: WriteFn) {
-    write_text(context, write, &(*(object as *const T)).to_string());
+    let text = read_object::<T>(object).map(|v| v.to_string()).unwrap_or_else(unreadable);
+    write_text(context, write, &text);
 }
 
 /// The `debug` of a [`HandleClass`] for a `T: Debug`.
 ///
 /// # Safety
-/// `object` is a `T` held by a handle.
+/// `object` is a `Slot<T>` held by a handle.
 pub unsafe extern "C" fn debug_of<T: std::fmt::Debug>(object: *mut c_void, context: *mut c_void, write: WriteFn) {
-    write_text(context, write, &format!("{:?}", &*(object as *const T)));
+    let text = read_object::<T>(object).map(|v| format!("{:?}", &*v)).unwrap_or_else(unreadable);
+    write_text(context, write, &text);
 }
 
-/// The `eq` of a [`HandleClass`] for a `T: PartialEq`.
+/// The `eq` of a [`HandleClass`] for a `T: PartialEq`: false when either
+/// cannot be read now.
 ///
 /// # Safety
-/// Both are `T`s held by handles.
+/// Both are `Slot<T>`s held by handles.
 pub unsafe extern "C" fn eq_of<T: PartialEq>(a: *mut c_void, b: *mut c_void) -> bool {
-    *(a as *const T) == *(b as *const T)
+    match (read_object::<T>(a), read_object::<T>(b)) {
+        (Ok(a), Ok(b)) => *a == *b,
+        _ => false,
+    }
 }
 
 /// The `hash` of a [`HandleClass`] for a `T: Hash`.
 ///
 /// # Safety
-/// `object` is a `T` held by a handle.
+/// `object` is a `Slot<T>` held by a handle.
 pub unsafe extern "C" fn hash_of<T: Hash>(object: *mut c_void) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (*(object as *const T)).hash(&mut hasher);
+    if let Ok(value) = read_object::<T>(object) {
+        value.hash(&mut hasher);
+    }
     hasher.finish()
 }
 
 /// The `compare` of a [`HandleClass`] for a `T: PartialOrd`.
 ///
 /// # Safety
-/// Both are `T`s held by handles.
+/// Both are `Slot<T>`s held by handles.
 pub unsafe extern "C" fn compare_of<T: PartialOrd>(a: *mut c_void, b: *mut c_void) -> i32 {
-    match (*(a as *const T)).partial_cmp(&*(b as *const T)) {
+    let (Ok(a), Ok(b)) = (read_object::<T>(a), read_object::<T>(b)) else { return 2 };
+    match (*a).partial_cmp(&*b) {
         Some(std::cmp::Ordering::Less) => -1,
         Some(std::cmp::Ordering::Equal) => 0,
         Some(std::cmp::Ordering::Greater) => 1,
@@ -917,32 +1169,216 @@ fn quiet_panics() {
     });
 }
 
+/// An argument of a call, as an adapter converts it for its parameter.
+/// Made in the call's expression, it lives until the call has returned and
+/// its result has been converted, and holds what its conversion borrowed:
+/// a handle's value locked for a `&T` or `&mut T` parameter, or a `Vec` a
+/// `&[T]` parameter points into.
+pub struct Arg {
+    raw: RawValue,
+    position: usize,
+    callee: &'static str,
+    /// What conversions keep alive, their lifetimes erased: each borrows
+    /// the argument's value, which the caller keeps alive for the call.
+    held: RefCell<Vec<Box<dyn Held>>>,
+}
+
+/// Anything an [`Arg`] holds.
+pub trait Held {}
+impl<T: ?Sized> Held for T {}
+
+impl Arg {
+    /// The `position`th argument (from 1) of a call of `callee`.
+    ///
+    /// # Safety
+    /// `raw` is a live value for the call.
+    pub unsafe fn new(raw: RawValue, position: usize, callee: &'static str) -> Self {
+        Arg { raw, position, callee, held: RefCell::new(Vec::new()) }
+    }
+
+    /// The argument's value.
+    pub fn value<'b>(&'b self) -> Value<'b> {
+        // SAFETY: live for the call (see `new`), which outlives `self`.
+        unsafe { Value::from_raw(self.raw) }
+    }
+
+    /// Keep `held` until the call is over; `extended` is what it lends.
+    fn hold<'b, H: 'b, R: ?Sized>(&'b self, held: H, lent: impl FnOnce(&H) -> &R) -> &'b R {
+        let boxed = Box::new(held);
+        let lent: *const R = lent(&boxed);
+        let boxed: Box<dyn Held + 'b> = boxed;
+        // SAFETY: what is held borrows only the argument's value, live for
+        // the call; it is dropped with `self`, after every use of `lent`,
+        // which `'b` (a borrow of `self`) bounds. Boxed, it does not move.
+        let boxed: Box<dyn Held + 'static> = unsafe { std::mem::transmute(boxed) };
+        self.held.borrow_mut().push(boxed);
+        unsafe { &*lent }
+    }
+
+    /// Like [`Arg::hold`], lending mutably.
+    fn hold_mut<'b, H: 'b, R: ?Sized>(&'b self, held: H, lent: impl FnOnce(&mut H) -> &mut R) -> &'b mut R {
+        let mut boxed = Box::new(held);
+        let lent: *mut R = lent(&mut boxed);
+        let boxed: Box<dyn Held + 'b> = boxed;
+        // SAFETY: as in `hold`; nothing else lends from this box.
+        let boxed: Box<dyn Held + 'static> = unsafe { std::mem::transmute(boxed) };
+        self.held.borrow_mut().push(boxed);
+        unsafe { &mut *lent }
+    }
+
+    fn named(&self, error: Error) -> Error {
+        match error {
+            Error::New { kind, message } => {
+                Error::New { kind, message: format!("{}: argument {}: {message}", self.callee, self.position) }
+            }
+            raised => raised,
+        }
+    }
+}
+
+impl Drop for Arg {
+    fn drop(&mut self) {
+        // Most recent first: a lock is released before what it locked.
+        while let Some(held) = self.held.get_mut().pop() {
+            drop(held);
+        }
+    }
+}
+
+/// A parameter's Rust type from an [`Arg`]: every [`FromClorus`] type, and
+/// `&T`, `&mut T` and `&[T]`, which borrow through the argument.
+pub trait FromArg<'b>: Sized {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error>;
+}
+
+macro_rules! from_arg_by_value {
+    ($($t:ty),* $(,)?) => {$(
+        impl<'b> FromArg<'b> for $t {
+            fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+                <$t as FromClorus<'b>>::from_clorus(arg.value())
+            }
+        }
+    )*};
+}
+
+from_arg_by_value!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, bool, char,
+    &'b str, String, Keyword, Owned,
+);
+
+/// A parameter taking the Clorus value itself.
+impl<'b> FromArg<'b> for Value<'b> {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        Ok(arg.value())
+    }
+}
+
+/// A `Cow<str>` parameter: the string's text, borrowed.
+impl<'b> FromArg<'b> for std::borrow::Cow<'b, str> {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        <&'b str as FromClorus<'b>>::from_clorus(arg.value()).map(std::borrow::Cow::Borrowed)
+    }
+}
+
+macro_rules! from_arg_generic {
+    ($([$($p:tt)*] $t:ty),* $(,)?) => {$(
+        impl<'b, $($p)*> FromArg<'b> for $t where $t: FromClorus<'b> {
+            fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+                <$t as FromClorus<'b>>::from_clorus(arg.value())
+            }
+        }
+    )*};
+}
+
+from_arg_generic!(
+    [T] Option<T>,
+    [T] Vec<T>,
+    [T, S] HashSet<T, S>,
+    [T] BTreeSet<T>,
+    [K, V, S] HashMap<K, V, S>,
+    [K, V] BTreeMap<K, V>,
+    [A] (A,),
+    [A, B] (A, B),
+    [A, B, C] (A, B, C),
+    [A, B, C, D] (A, B, C, D),
+    [A, B, C, D, E] (A, B, C, D, E),
+    [A, B, C, D, E, F] (A, B, C, D, E, F),
+);
+
+/// A `&[T]` parameter: the items, collected for the call.
+impl<'b, T: FromClorus<'b> + 'b> FromArg<'b> for &'b [T] {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        let items = <Vec<T> as FromClorus<'b>>::from_clorus(arg.value())?;
+        Ok(arg.hold(items, |items| items.as_slice()))
+    }
+}
+
+/// A Rust value an owned conversion makes for a `&T` parameter given a
+/// Clorus value rather than a handle: `&String` given a string, `&Vec<i64>`
+/// given a vector.
+fn owned_for_reference<T: 'static>(value: Value<'_>) -> Option<Result<Box<T>, Error>> {
+    fn as_t<T: 'static, U: 'static>(made: Result<U, Error>) -> Option<Result<Box<T>, Error>> {
+        let made: Result<Box<dyn std::any::Any>, Error> = made.map(|u| Box::new(u) as Box<dyn std::any::Any>);
+        Some(made.map(|any| any.downcast::<T>().expect("the type was checked")))
+    }
+    macro_rules! owned {
+        ($($u:ty),*) => {$(
+            if TypeId::of::<T>() == TypeId::of::<$u>() {
+                return as_t::<T, $u>(<$u as FromClorus>::from_clorus(value));
+            }
+        )*};
+    }
+    owned!(String, Vec<String>, Vec<i64>, Vec<f64>, Vec<bool>, i64, f64, bool, char);
+    None
+}
+
+/// A `&T` parameter: a handle of a `T`, its value borrowed `&` for the call;
+/// or, for a type with a Clojure meaning, a value converted for it.
+impl<'b, T: 'static> FromArg<'b> for &'b T {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        let value = arg.value();
+        if let Some(slot) = slot_of::<T>(value) {
+            let borrow = slot.read()?;
+            return Ok(arg.hold(borrow, |borrow| &**borrow));
+        }
+        match owned_for_reference::<T>(value) {
+            Some(made) => Ok(arg.hold(made?, |made| &**made)),
+            None => Err(Error::expected(&format!("a {}", std::any::type_name::<T>()), value)),
+        }
+    }
+}
+
+/// A `&mut T` parameter: a handle of a `T`, its value borrowed `&mut` for
+/// the call.
+impl<'b, T: 'static> FromArg<'b> for &'b mut T {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        let value = arg.value();
+        let Some(slot) = slot_of::<T>(value) else {
+            return Err(Error::expected(&format!("a {}", std::any::type_name::<T>()), value));
+        };
+        let borrow = slot.write()?;
+        Ok(arg.hold_mut(borrow, |borrow| &mut **borrow))
+    }
+}
+
+/// An argument converted for its parameter; an error names the call and
+/// the argument.
+pub fn arg_at<'b, T: FromArg<'b>>(arg: &'b Arg) -> Result<T, Error> {
+    T::from_arg(arg).map_err(|error| arg.named(error))
+}
+
+/// An argument for a parameter taking a `T` by value, given a handle of a
+/// `T`: a copy of its value, as a Clojure value is never consumed.
+pub fn cloned<'b, T: Clone + 'static>(arg: &'b Arg) -> Result<T, Error> {
+    arg_at::<&T>(arg).map(T::clone)
+}
+
 /// An argument, converted for the parameter it is passed to.
 ///
 /// # Safety
 /// `raw` is a live value for the call.
 pub unsafe fn arg<'a, T: FromClorus<'a>>(raw: RawValue) -> Result<T, Error> {
     T::from_clorus(Value::from_raw(raw))
-}
-
-/// The `position`th argument (from 1) of a call to `callee`, converted for
-/// the parameter it is passed to; an error names both.
-///
-/// # Safety
-/// `raw` is a live value for the call.
-pub unsafe fn arg_at<'a, T: FromClorus<'a>>(raw: RawValue, position: usize, callee: &str) -> Result<T, Error> {
-    T::from_clorus(Value::from_raw(raw)).map_err(|error| match error {
-        Error::New { kind, message } => Error::New { kind, message: format!("{callee}: argument {position}: {message}") },
-        raised => raised,
-    })
-}
-
-/// A handle's object, borrowed, for a parameter of type `&T`: what a Rust
-/// function taking `&Uuid` is passed when called with a handle of a Uuid.
-impl<'a, T: std::any::Any + Send + Sync> FromClorus<'a> for &'a T {
-    fn from_clorus(value: Value<'a>) -> Result<Self, Error> {
-        handle_ref::<T>(value).ok_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))
-    }
 }
 
 // --- Returning any value -------------------------------------------------------
@@ -953,32 +1389,78 @@ impl<'a, T: std::any::Any + Send + Sync> FromClorus<'a> for &'a T {
 /// implements them. The choice is made by `rustc` for the call's concrete
 /// type (autoref dispatch: the more specific impl is found first), so it
 /// needs no specialization.
+///
+/// It is a `match`, so the call's temporaries (its [`Arg`]s, holding what
+/// they borrowed) live until what it returned is converted: a `&str` or
+/// `&T` borrowed from an argument is copied while still borrowed.
 #[macro_export]
 macro_rules! returned {
+    ($value:expr) => {
+        match $value {
+            value => {
+                #[allow(unused_imports)]
+                use $crate::dispatch::{
+                    CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _,
+                    DisplayYes as _, EqNo as _, EqYes as _, HashNo as _, HashYes as _, OptionNo as _,
+                    OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _, SyncNo as _,
+                    SyncYes as _, ViaBound as _, ViaInto as _, ViaShared as _,
+                };
+                // An `Err` is raised, as an exception saying its `Display`;
+                // `None` is nil; a reference is to a copy of what it refers
+                // to; what is left is returned as any value is.
+                let value = (&$crate::dispatch::Stage::new(value)).stage_result()?;
+                let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
+                    Some(value) => value,
+                    None => return $crate::IntoClorus::into_clorus(()),
+                };
+                let value = (&$crate::dispatch::Stage::new(value)).stage_owned();
+                let probe = $crate::dispatch::Probe::of(&value);
+                let parts = $crate::dispatch::ClassParts {
+                    display: (&probe).display_fn(),
+                    debug: (&probe).debug_fn(),
+                    eq: (&probe).eq_fn(),
+                    hash: (&probe).hash_fn(),
+                    compare: (&probe).compare_fn(),
+                    sync: (&probe).is_sync(),
+                };
+                (&&$crate::dispatch::Ret::new(value)).into_clorus_value(parts)
+            }
+        }
+    };
+}
+
+/// The value [`returned!`] makes a Clorus value of, for code that is
+/// type-checked and never run: what is left once an `Err` is raised, `None`
+/// is nil and a reference is copied.
+#[macro_export]
+macro_rules! returned_type {
+    ($value:expr) => {
+        match $value {
+            value => {
+                #[allow(unused_imports)]
+                use $crate::dispatch::{OptionNo as _, OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _};
+                let value = match (&$crate::dispatch::Stage::new(value)).stage_result() {
+                    Ok(value) => value,
+                    Err(_) => unreachable!(),
+                };
+                let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
+                    Some(value) => value,
+                    None => unreachable!(),
+                };
+                (&$crate::dispatch::Stage::new(value)).stage_owned()
+            }
+        }
+    };
+}
+
+/// What [`returned!`] makes of a value, as a type `rustc` names in an
+/// error: `Handle<T>` for a handle of `T`, `Converted` for Clorus data.
+#[macro_export]
+macro_rules! returned_witness {
     ($value:expr) => {{
         #[allow(unused_imports)]
-        use $crate::dispatch::{
-            CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _, DisplayYes as _,
-            EqNo as _, EqYes as _, HashNo as _, HashYes as _, OptionNo as _, OptionYes as _, ResultNo as _,
-            ResultYes as _, ViaHandle as _, ViaInto as _,
-        };
-        let value = $value;
-        // An `Err` is raised, as an exception saying its `Display`; `None`
-        // is nil; what they hold is returned as any value is.
-        let value = (&$crate::dispatch::Stage::new(value)).stage_result()?;
-        let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
-            Some(value) => value,
-            None => return $crate::IntoClorus::into_clorus(()),
-        };
-        let probe = $crate::dispatch::Probe::of(&value);
-        let parts = $crate::dispatch::ClassParts {
-            display: (&probe).display_fn(),
-            debug: (&probe).debug_fn(),
-            eq: (&probe).eq_fn(),
-            hash: (&probe).hash_fn(),
-            compare: (&probe).compare_fn(),
-        };
-        (&$crate::dispatch::Ret::new(value)).into_clorus_value(parts)
+        use $crate::dispatch::{ViaBound as _, ViaInto as _, ViaShared as _};
+        (&&$crate::dispatch::Ret::new($crate::returned_type!($value))).witness()
     }};
 }
 
@@ -1027,6 +1509,23 @@ pub mod dispatch {
     capability!(EqYes, EqNo, eq_fn, unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool, PartialEq, eq_of);
     capability!(HashYes, HashNo, hash_fn, unsafe extern "C" fn(*mut c_void) -> u64, Hash, hash_of);
     capability!(CompareYes, CompareNo, compare_fn, unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32, PartialOrd, compare_of);
+
+    pub trait SyncYes {
+        fn is_sync(&self) -> bool;
+    }
+    impl<T: Sync> SyncYes for Probe<T> {
+        fn is_sync(&self) -> bool {
+            true
+        }
+    }
+    pub trait SyncNo {
+        fn is_sync(&self) -> bool;
+    }
+    impl<T> SyncNo for &Probe<T> {
+        fn is_sync(&self) -> bool {
+            false
+        }
+    }
 
     /// A value being unwrapped, by stages, before it is returned.
     pub struct Stage<T>(Cell<Option<T>>);
@@ -1089,6 +1588,37 @@ pub mod dispatch {
         }
     }
 
+    pub trait OwnedYes {
+        type Out;
+        fn stage_owned(&self) -> Self::Out;
+    }
+
+    impl<T: Clone> OwnedYes for Stage<&T> {
+        type Out = T;
+        fn stage_owned(&self) -> T {
+            self.take().clone()
+        }
+    }
+
+    impl<T: Clone> OwnedYes for Stage<&mut T> {
+        type Out = T;
+        fn stage_owned(&self) -> T {
+            self.take().clone()
+        }
+    }
+
+    pub trait OwnedNo {
+        type Out;
+        fn stage_owned(&self) -> Self::Out;
+    }
+
+    impl<T> OwnedNo for &Stage<T> {
+        type Out = T;
+        fn stage_owned(&self) -> T {
+            self.take()
+        }
+    }
+
     /// What a handle's class says of its type beyond how to drop it.
     pub struct ClassParts {
         pub display: Option<TextFn>,
@@ -1096,6 +1626,8 @@ pub mod dispatch {
         pub eq: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool>,
         pub hash: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
         pub compare: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>,
+        /// Whether threads may share `&` borrows of it at once.
+        pub sync: bool,
     }
 
     /// The value a call returned, to convert once.
@@ -1111,23 +1643,60 @@ pub mod dispatch {
         }
     }
 
+    // Called on `&&Ret<T>`: `ViaInto` (on `&Ret`) applies first, then
+    // `ViaShared` (on `&&Ret`), then `ViaBound` (on `Ret`).
+
+    /// A value [`returned!`] converts to Clorus data.
+    pub struct Converted;
+    /// A value [`returned!`] holds as a handle of `T`.
+    pub struct Handle<T>(PhantomData<T>);
+
     pub trait ViaInto {
         fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
+        fn witness(&self) -> Converted;
     }
 
-    impl<T: IntoClorus> ViaInto for Ret<T> {
+    impl<T: IntoClorus> ViaInto for &Ret<T> {
         fn into_clorus_value(&self, _parts: ClassParts) -> Result<Owned, Error> {
             self.take().into_clorus()
         }
+        fn witness(&self) -> Converted {
+            Converted
+        }
     }
 
-    pub trait ViaHandle {
+    /// A handle any thread may use: the type is `Send`.
+    pub trait ViaShared {
         fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
+        fn witness(&self) -> Handle<Self::Of>;
+        type Of;
     }
 
-    impl<T: Send + Sync + 'static> ViaHandle for &Ret<T> {
+    impl<T: Send + 'static> ViaShared for &&Ret<T> {
+        type Of = T;
+        fn witness(&self) -> Handle<T> {
+            Handle(PhantomData)
+        }
         fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error> {
-            Ok(unsafe { handle(self.take(), class_of::<T>(parts)) })
+            let sync = parts.sync;
+            Ok(unsafe { handle(Slot::shared(self.take(), sync), class_of::<T>(parts)) })
+        }
+    }
+
+    /// A handle that stays on this thread: the type is not `Send`.
+    pub trait ViaBound {
+        fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
+        fn witness(&self) -> Handle<Self::Of>;
+        type Of;
+    }
+
+    impl<T: 'static> ViaBound for Ret<T> {
+        type Of = T;
+        fn witness(&self) -> Handle<T> {
+            Handle(PhantomData)
+        }
+        fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error> {
+            Ok(unsafe { handle(Slot::bound(self.take()), class_of::<T>(parts)) })
         }
     }
 
@@ -1145,7 +1714,7 @@ pub mod dispatch {
             type_key: key,
             name: name.as_ptr(),
             name_len: name.len(),
-            drop: drop_box::<T>,
+            drop: drop_slot::<T>,
             display: parts.display,
             debug: parts.debug,
             eq: parts.eq,

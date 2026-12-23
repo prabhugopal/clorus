@@ -12,7 +12,8 @@
 
 use crate::host::HostObject;
 use crate::value::{clorus_release, clorus_retain, tag_of, Value, ValueTag};
-use clorus_interop::{Api, HandleClass, ItemFn, EntryFn, Kind, RawValue, WriteFn, ABI_VERSION};
+use clorus_interop::{Api, EntryFn, HandleClass, ItemFn, Kind, MethodFn, RawValue, WriteFn, ABI_VERSION};
+use std::collections::HashMap;
 use std::any::Any;
 use std::cmp::Ordering;
 use std::ffi::c_void;
@@ -327,7 +328,22 @@ static API: Api = Api {
     describe,
     handle,
     handle_of,
+    add_method,
 };
+
+/// The methods bridge libraries registered: by the type's key, the name the
+/// program writes, and how many arguments.
+type MethodKey = (u64, &'static str, usize);
+
+fn methods() -> &'static std::sync::RwLock<HashMap<MethodKey, MethodFn>> {
+    static METHODS: std::sync::OnceLock<std::sync::RwLock<HashMap<MethodKey, MethodFn>>> = std::sync::OnceLock::new();
+    METHODS.get_or_init(Default::default)
+}
+
+unsafe extern "C" fn add_method(type_key: u64, name: *const u8, len: usize, arity: usize, f: MethodFn) {
+    let name = text(name, len);
+    methods().write().unwrap_or_else(|e| e.into_inner()).insert((type_key, name, arity), f);
+}
 
 /// The table, for the loader to hand a bridge library (its
 /// `clorus_bridge_init`).
@@ -343,7 +359,8 @@ struct Foreign {
     class: &'static HandleClass,
 }
 
-// A bridge library makes a handle only of a type that is Send and Sync.
+// What a handle holds is a `clorus_interop::Slot`, which guards its value
+// across threads itself.
 unsafe impl Send for Foreign {}
 unsafe impl Sync for Foreign {}
 
@@ -380,10 +397,10 @@ impl HostObject for Foreign {
         self.name()
     }
 
-    unsafe fn method(&self, _this: *mut Value, _name: &str, _args: &[*mut Value]) -> Option<*mut Value> {
-        // A Rust method is called through its own adapter, which the
-        // compiler generates for the call.
-        None
+    unsafe fn method(&self, this: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
+        let f = *methods().read().unwrap_or_else(|e| e.into_inner()).get(&(self.class.type_key, name, args.len()))?;
+        let args: Vec<RawValue> = args.iter().map(|a| raw(*a)).collect();
+        Some(val(f(raw(this), args.as_ptr())))
     }
 
     fn equals(&self, other: &dyn HostObject) -> bool {
@@ -428,7 +445,7 @@ unsafe fn foreign_of<'a>(v: *mut Value) -> Option<&'a Foreign> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clorus_interop::{handle, handle_ref, FromClorus, HandleClass, IntoClorus, Owned};
+    use clorus_interop::{handle, slot_of, FromClorus, HandleClass, IntoClorus, Owned, Slot};
     use std::collections::HashMap;
 
     fn installed() {
@@ -505,7 +522,7 @@ mod tests {
 
     unsafe extern "C" fn counted_drop(object: *mut c_void) {
         DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        clorus_interop::drop_box::<Point>(object);
+        clorus_interop::drop_slot::<Point>(object);
     }
 
     static POINT: HandleClass = HandleClass {
@@ -531,11 +548,11 @@ mod tests {
     fn a_handle_is_its_rust_value_printed_compared_hashed_and_dropped() {
         installed();
         let before = DROPS.load(std::sync::atomic::Ordering::SeqCst);
-        let a = unsafe { handle(Point(1, 2), point_class()) };
-        let b = unsafe { handle(Point(1, 2), point_class()) };
-        let c = unsafe { handle(Point(3, 4), point_class()) };
-        assert_eq!(handle_ref::<Point>(a.borrow()), Some(&Point(1, 2)));
-        assert_eq!(handle_ref::<String>(a.borrow()), None, "a handle is only its own type");
+        let a = unsafe { handle(Slot::shared(Point(1, 2), true), point_class()) };
+        let b = unsafe { handle(Slot::shared(Point(1, 2), true), point_class()) };
+        let c = unsafe { handle(Slot::shared(Point(3, 4), true), point_class()) };
+        assert_eq!(*slot_of::<Point>(a.borrow()).unwrap().read().unwrap(), Point(1, 2));
+        assert!(slot_of::<String>(a.borrow()).is_none(), "a handle is only its own type");
         let (av, bv, cv) = (val(a.borrow().raw()), val(b.borrow().raw()), val(c.borrow().raw()));
         unsafe {
             assert_eq!(str_of(av), "(1, 2)");
@@ -549,5 +566,65 @@ mod tests {
         }
         drop((a, b, c));
         assert_eq!(DROPS.load(std::sync::atomic::Ordering::SeqCst) - before, 3);
+    }
+
+    fn message(error: clorus_interop::Error) -> String {
+        match error {
+            clorus_interop::Error::New { message, .. } => message,
+            clorus_interop::Error::Raised(_) => "raised".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_handles_value_is_borrowed_as_rust_borrows_it() {
+        installed();
+        let a = unsafe { handle(Slot::shared(Point(1, 2), true), point_class()) };
+        let slot = slot_of::<Point>(a.borrow()).unwrap();
+        {
+            // Any number of `&` borrows; printing and comparing read too.
+            let (r1, r2) = (slot.read().unwrap(), slot.read().unwrap());
+            assert_eq!((*r1).0 + r2.0, 2);
+            assert_eq!(str_of(val(a.borrow().raw())), "(1, 2)");
+            // `&mut` while borrowed `&` on this thread: Rust's error, not a deadlock.
+            assert!(message(slot.write().err().unwrap()).contains("already borrowed"));
+        }
+        {
+            let mut w = slot.write().unwrap();
+            w.0 = 10;
+            assert!(message(slot.read().err().unwrap()).contains("already borrowed mutably"));
+            assert!(message(slot.write().err().unwrap()).contains("already borrowed"));
+        }
+        assert_eq!(slot.read().unwrap().0, 10);
+
+        // Another thread's borrow is waited for.
+        let shared = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let w = slot.write().unwrap();
+        let raw = a.borrow().raw().0 as usize;
+        let done = shared.clone();
+        let reader = std::thread::spawn(move || {
+            let value = unsafe { clorus_interop::Value::from_raw(clorus_interop::RawValue(raw as *mut c_void)) };
+            let x = slot_of::<Point>(value).unwrap().read().unwrap().0;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            x
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!shared.load(std::sync::atomic::Ordering::SeqCst), "the reader waits for the writer");
+        drop(w);
+        assert_eq!(reader.join().unwrap(), 10);
+    }
+
+    #[test]
+    fn a_value_that_is_not_send_stays_on_its_thread() {
+        installed();
+        let a = unsafe { handle(Slot::bound(Point(5, 6)), point_class()) };
+        assert_eq!(slot_of::<Point>(a.borrow()).unwrap().read().unwrap().0, 5);
+        let raw = a.borrow().raw().0 as usize;
+        let elsewhere = std::thread::spawn(move || {
+            let value = unsafe { clorus_interop::Value::from_raw(clorus_interop::RawValue(raw as *mut c_void)) };
+            message(slot_of::<Point>(value).unwrap().read().err().unwrap())
+        })
+        .join()
+        .unwrap();
+        assert!(elsewhere.contains("stays on the thread that made it"), "{elsewhere}");
     }
 }

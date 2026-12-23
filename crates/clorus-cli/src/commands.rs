@@ -469,7 +469,7 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
 
     // A program calling Rust first connects the bridge it links to the
     // runtime, as `run` does when it loads the bridge.
-    if !codegen.rust_calls().is_empty() {
+    if codegen.calls_rust() {
         let ptr = context.ptr_type(inkwell::AddressSpace::default());
         let api_fn = codegen.get_module().add_function("clorus_bridge_api", ptr.fn_type(&[], false), None);
         let init_fn = codegen.get_module().add_function("clorus_bridge_init", context.bool_type().fn_type(&[ptr.into()], false), None);

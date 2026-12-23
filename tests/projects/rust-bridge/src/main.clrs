@@ -1,6 +1,7 @@
 (ns main
   (:rust [geo :as g]
-         [geo::Point]))
+         [geo::Point]
+         [geo::PathBuilder]))
 
 (defn -main [& _]
   (let [a (Point/new 3.0 4.0)
@@ -19,4 +20,18 @@
              (try (g/shout 1) (catch Exception e (ex-message e))))
     (println "std" (rust/std::cmp::max 3 9) (rust/std::cmp::max "a" "b")
              (try (rust/std::env::var "CLORUS_NOT_SET_ANYWHERE") (catch Exception e (ex-message e))))
-    (println "bad arg" (try (g/sum "x") (catch Exception e (ex-message e))))))
+    (println "bad arg" (try (g/sum "x") (catch Exception e (ex-message e))))
+    ;; Methods, as Clojure calls Java's.
+    (let [p (Point/new 1.0 2.0)
+          q (.scaled p 3.0)]
+      (println "method" (str q) (.dist p o) (.x-ref p) (.into-pair p) (str p))
+      (.translate p 1.0 1.0)
+      (println "mutated" (str p) (.label p "at ")
+               (try (.label q 'p) (catch Exception e (ex-message e))))
+      (println "borrowing" (try (.coords p) (catch Exception e (ex-message e))))
+      (println "no method" (try (.fly p) (catch Exception e (ex-message e))))
+      (let [b (PathBuilder/new)]
+        (doseq [x (range 4)] (.push b (Point/new x 0.0)))
+        (let [path (.build b)]
+          (println "path" (.len path) (.length path))
+          (println "taken" (try (.push b p) (catch Exception e (ex-message e)))))))))

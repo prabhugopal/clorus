@@ -1,51 +1,73 @@
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (12 adapters)
-    Checking Rust calls generic in their arguments (3)
-   Compiling Rust bridge (12 adapters)
-point (3, 4) (6, 8)
-distance 5.0
-equal true false
-sum 10 11 10
-words [a bb ccc]
-div 3 divide by zero
-parse (1, 2) not a point: x
-find 2 nil
-shout HI geo::shout: argument 1 must be a string
-std 9 b environment variable not found
-bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
-exit 0
-   Compiling rust-bridge v0.1.0
-    Finished parsing in Ns
-     Running `src/main.clrs`
-point (3, 4) (6, 8)
-distance 5.0
-equal true false
-sum 10 11 10
-words [a bb ccc]
-div 3 divide by zero
-parse (1, 2) not a point: x
-find 2 nil
-shout HI geo::shout: argument 1 must be a string
-std 9 b environment variable not found
-bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
-exit 0
-point (3, 4) (6, 8)
-distance 5.0
-equal true false
-sum 10 11 10
-words [a bb ccc]
-div 3 divide by zero
-parse (1, 2) not a point: x
-find 2 nil
-shout HI geo::shout: argument 1 must be a string
-std 9 b environment variable not found
-bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
-exit 0
-   Compiling rust-bridge v0.1.0
-    Finished parsing in Ns
-     Running `src/main.clrs`
    Compiling Rust bridge (13 adapters)
-error: src/main.clrs:11:20: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
+    Checking Rust calls generic in their arguments (3)
+   Compiling Rust bridge (13 adapters)
+    Checking Rust methods (12 on 15 types)
+    Checking Rust methods (12 on 24 types)
+    Checking Rust methods (12 on 26 types)
+   Compiling Rust bridge (24 adapters)
+point (3, 4) (6, 8)
+distance 5.0
+equal true false
+sum 10 11 10
+words [a bb ccc]
+div 3 divide by zero
+parse (1, 2) not a point: x
+find 2 nil
+shout HI geo::shout: argument 1 must be a string
+std 9 b environment variable not found
+bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
+method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
+mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
+borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
+no method no method fly taking 0 arguments for a geo::Point
+path 4 3.0
+taken the geo::PathBuilder was taken by a method that takes it by value
+exit 0
+   Compiling rust-bridge v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+point (3, 4) (6, 8)
+distance 5.0
+equal true false
+sum 10 11 10
+words [a bb ccc]
+div 3 divide by zero
+parse (1, 2) not a point: x
+find 2 nil
+shout HI geo::shout: argument 1 must be a string
+std 9 b environment variable not found
+bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
+method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
+mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
+borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
+no method no method fly taking 0 arguments for a geo::Point
+path 4 3.0
+taken the geo::PathBuilder was taken by a method that takes it by value
+exit 0
+point (3, 4) (6, 8)
+distance 5.0
+equal true false
+sum 10 11 10
+words [a bb ccc]
+div 3 divide by zero
+parse (1, 2) not a point: x
+find 2 nil
+shout HI geo::shout: argument 1 must be a string
+std 9 b environment variable not found
+bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
+method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
+mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
+borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
+no method no method fly taking 0 arguments for a geo::Point
+path 4 3.0
+taken the geo::PathBuilder was taken by a method that takes it by value
+exit 0
+   Compiling rust-bridge v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (25 adapters)
+error: src/main.clrs:12:20: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
 exit 1

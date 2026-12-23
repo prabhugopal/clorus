@@ -68,8 +68,6 @@ impl<'ctx> Session<'ctx> {
             project_root.join(clorus::toolchain::project_target_dir()),
             verbose,
         )));
-        let hook = bridge.clone();
-        codegen.set_rust_bridge(Box::new(move |calls| hook.borrow_mut().add(calls)));
         let mut source_dirs = match manifest {
             Some(manifest) => {
                 crate::deps::warn_if_no_stdlib(manifest, Path::new("Clorus.toml"));
@@ -80,6 +78,10 @@ impl<'ctx> Session<'ctx> {
         source_dirs.extend(dependency_dirs.iter().cloned());
         let program = Program::new(codegen, project_root, source_dirs)?;
         program.load_stdlib()?;
+        // Installed once the standard library is loaded: the methods a
+        // bridge registers are those the program's own code calls.
+        let hook = bridge.clone();
+        program.codegen.borrow_mut().set_rust_bridge(Box::new(move |calls| hook.borrow_mut().add(calls)));
         Ok(Self { program, bridge, _libraries: libraries })
     }
 }

@@ -486,6 +486,11 @@ pub fn value_noun(val: *mut Value) -> String {
                 array_noun(&class).map_or("array".to_string(), |n| n.split_once(' ').map_or(n.clone(), |(_, rest)| rest.to_string()))
             }
             ValueTag::Deferred => crate::protocols::simple_class_name(val).to_lowercase(),
+            // A host object by its class: a Rust value by its type's path.
+            ValueTag::Host => match crate::host::host_of(val) {
+                Some(object) => object.class().to_string(),
+                None => crate::value::tag_name(ValueTag::Host).to_string(),
+            },
             tag => crate::value::tag_name(tag).to_string(),
         }
     }

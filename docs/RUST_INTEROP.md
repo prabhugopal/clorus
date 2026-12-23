@@ -32,15 +32,16 @@ parentheses. So:
   | `get`          | `Index`             |
 
   A handle is dropped, running its `Drop`, when Clorus releases it.
-- **Rust syntax only at the edges:** a crate path in `(:rust [...])`,
-  generic arguments in `:types`, and borrowing in `rust/with`. Calls are
-  Clojure calls: `(Uuid/new_v4)`, `(.to_string id)`.
+- **Rust syntax only at the edges:** a crate path in `(:rust [...])` and
+  generic arguments in `:types`. Calls are Clojure calls: `(Uuid/new-v4)`,
+  `(.to-string id)`. Borrowing needs no syntax: it is checked as values are
+  used, by Rust's rules (see Borrowing).
 - **Inline Rust is an escape hatch,** for what has no Clojure spelling, not
   the way crates are used.
 
 ## What it looks like
 
-This works today (M0 and M1):
+This works today (M0, M1 and M2's methods):
 
 ```bash
 clorus add uuid --features v4
@@ -58,14 +59,16 @@ clorus add uuid --features v4
 (m/sum [1 2 3])                       ; a vector passed as a Vec<i64>
 (rust/std::env::var "HOME")           ; any path, without an import
 (rust/std::cmp::max 3 9)              ; generic: settled by asking rustc
+(.to-string id)                       ; a method, found on the value's type
+(.as-hyphenated id)                   ; returns another Rust type: a handle
 ```
 
-M2 and M3 add method calls, borrowing and explicit generics:
+What remains of M2 and M3 adds explicit generics, conversions and errors as
+values:
 
 ```clojure
-(.to-string id)
-(rust/with [m (HashMap/new :types [String i64])]
-  (rust/with-mut [b m] (.insert b "apple" 100)))
+(HashMap/new :types [String i64])
+(rust/as 300 :u8)
 (rust/try (json/from-str "{\"a\": 1}"))
 ```
 
@@ -207,6 +210,48 @@ error: src/main.clrs:11:20: geo::volume cannot be called with 1 argument: cannot
 A program built ahead of time links the bridge's static library and hands
 it the runtime's table before its first form runs.
 
+### Methods
+
+`(.dist p q)` calls `dist` on whatever `p` is, as Clojure's reflection
+calls a Java method: the runtime finds the method by the value's Rust type,
+the name the program calls it by and how many arguments it is given. When
+`p` is no Rust value, the call goes where any `.method` call goes. The
+table of methods is filled by the bridge when it loads, from what `rustc`
+settled:
+
+- **The types.** Each Rust function the program calls returns a type, and
+  each method settled on that type returns another. The bridge names each
+  in Rust by an expression that is type-checked and never run, and has
+  `rustc` say which type each one is, so a type reached twice is settled
+  once, and a type Clorus converts (a `String`, an `f64`) has no methods to
+  settle.
+- **How the value is passed.** For each type and each method the program
+  calls, the bridge tries passing the value as `&self`, `&mut self`, a copy
+  (`self`, when the type is `Clone`) and the value itself (`self`
+  otherwise), and keeps the first `rustc` accepts. So `&mut self` methods
+  change the handle's value, and a `Clone` value is never used up by a
+  method taking `self`, as a Clojure value is never consumed; a builder
+  that cannot be copied is taken by `.build`, and using it again says so.
+- **What cannot be called** is said when it is called: a type without the
+  method (or not taking that many arguments) is the runtime's "no method"
+  error naming the type, and a method that is there but returns a value
+  borrowing what it was called on (`.iter`) raises why.
+
+Generic method arguments are settled as a function's are. Settling is
+cached with the bridge (`methods.json`) until a dependency changes. The
+methods a bridge registers are those the program's own code calls,
+macros expanded in it included (`with-open`'s `.close`).
+
+### Borrowing
+
+A handle's value follows Rust's borrowing rules, checked as it is used:
+any number of `&` borrows at once, or one `&mut`. A borrow another thread
+holds is waited for; one the same call holds that conflicts (passing a
+handle both as `&mut self` and as an argument) is an `:illegal-state`
+error, never a deadlock. A parameter `&T` borrows a handle's value for the
+call; a parameter `T` of a type Clorus does not convert to gets a copy of
+it.
+
 ### `.clri` interface files (M3)
 
 A `.clri` file is a crate's interface as Clorus sees it, as OCaml's `.mli`
@@ -219,11 +264,11 @@ from the crate's source.
 
 ### Threads
 
-Clorus values cross threads, so a handle's Rust type must be `Send` and
-`Sync`; today an adapter returning any other type does not compile. In M2 a
-type that is only `Send` is held behind a lock, and a type that is neither
-stays on the thread that made it, using it from another being an
-`:illegal-state` error.
+Clorus values cross threads. A handle of a `Send` type can be used from any
+thread, its borrows guarding its value; when the type is also `Sync`,
+threads share `&` borrows at once. A type that is not `Send` stays on the
+thread that made it: using it from another is an `:illegal-state` error,
+and dropping it from another leaks it rather than drop it unsoundly.
 
 ## Milestones
 
@@ -231,7 +276,7 @@ stays on the thread that made it, using it from another being an
 |---|---|---|
 | **M0** Cargo-native dependencies | `[rust-dependencies]` as Cargo specs; `clorus add`/`remove`; the bridge crate, its cache and loader; `clorus-interop` and the runtime's table; handles as host objects | Done |
 | **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
-| **M2** Handles and methods | `.method` calls, rustc probes for untyped receivers, `:types` generics, `rust/with`/`rust/with-mut` borrowing (`&mut self`), `rust/as` and `rust/into`, operators through traits, the trait table above; then the older wrapper path removed | Next |
+| **M2** Handles and methods | Done: `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread. Next: `:types` generics, `rust/as` and `rust/into`, operators and the trait table above; then the older wrapper path removed | In progress |
 | **M3** Results and contracts | `rust/try`, `.clri` as the optional contract, macros inside adapters, inline Rust | |
 | After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
 
