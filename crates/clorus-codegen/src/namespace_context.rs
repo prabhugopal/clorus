@@ -28,6 +28,45 @@ pub struct NamespaceContext {
     /// it for the rest of its file (each file starts with it off).
     #[serde(default)]
     pub unchecked_math: bool,
+
+    /// What each alias of a Rust import may call (`:only`, `:rename`).
+    #[serde(default)]
+    pub rust_selections: HashMap<String, RustSelection>,
+}
+
+/// The names a Rust import's `:only` and `:rename` let a program call
+/// through its alias, in Rust's spelling.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RustSelection {
+    /// The only names callable; None, any.
+    pub only: Option<Vec<String>>,
+    /// Each renamed name, and the name it is called by.
+    pub rename: Vec<(String, String)>,
+}
+
+impl RustSelection {
+    /// The Rust name `called` names, or why it cannot be called through
+    /// `alias` (names as the program writes them, for the errors).
+    pub fn select(&self, alias: &str, called: &str) -> Result<String, String> {
+        let spelled = |name: &str| name.replace('-', "_");
+        let wanted = spelled(called);
+        let name = match self.rename.iter().find(|(_, new)| spelled(new) == wanted) {
+            Some((original, _)) => spelled(original),
+            None => {
+                if let Some((original, new)) = self.rename.iter().find(|(original, _)| spelled(original) == wanted) {
+                    return Err(format!("{alias}/{original} is called {alias}/{new}, as its import renames it"));
+                }
+                wanted
+            }
+        };
+        match &self.only {
+            Some(only) if !only.iter().any(|o| spelled(o) == name) => Err(format!(
+                "{alias}/{called} is not among the names its import's :only lists: [{}]",
+                only.join(" ")
+            )),
+            _ => Ok(name),
+        }
+    }
 }
 
 impl NamespaceContext {
@@ -38,6 +77,7 @@ impl NamespaceContext {
             aliases: HashMap::new(),
             imports: HashMap::new(),
             unchecked_math: false,
+            rust_selections: HashMap::new(),
         }
     }
 
@@ -227,5 +267,27 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.contains("Namespace import conflict"));
+    }
+
+    #[test]
+    fn a_rust_import_selects_names_as_clojures_require_does() {
+        let selection = super::RustSelection {
+            only: Some(vec!["add".into(), "checked-counter".into()]),
+            rename: vec![("checked-counter".into(), "make-counter".into())],
+        };
+        assert_eq!(selection.select("c", "add"), Ok("add".into()));
+        assert_eq!(selection.select("c", "make-counter"), Ok("checked_counter".into()));
+        assert_eq!(
+            selection.select("c", "checked-counter"),
+            Err("c/checked-counter is called c/make-counter, as its import renames it".into())
+        );
+        assert_eq!(
+            selection.select("c", "factorial"),
+            Err("c/factorial is not among the names its import's :only lists: [add checked-counter]".into())
+        );
+        // :rename alone leaves every other name callable.
+        let renamed = super::RustSelection { only: None, rename: vec![("shout".into(), "yell".into())] };
+        assert_eq!(renamed.select("c", "greet"), Ok("greet".into()));
+        assert_eq!(renamed.select("c", "yell"), Ok("shout".into()));
     }
 }

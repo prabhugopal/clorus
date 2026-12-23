@@ -253,14 +253,22 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// The Rust path `namespace/name` calls, when `namespace` is an alias
-    /// of a Rust path or `rust` itself (`rust/std::env::var`).
-    pub(super) fn rust_call_path(&self, namespace: &str, name: &str) -> Option<String> {
+    /// of a Rust path or `rust` itself (`rust/std::env::var`); an error
+    /// when the import's `:only` or `:rename` does not let it be called.
+    pub(super) fn rust_call_path(&self, namespace: &str, name: &str) -> Option<Result<String, String>> {
         if namespace == "rust" && name.contains("::") {
-            return Some(name.split("::").map(rust_name).collect::<Vec<_>>().join("::"));
+            return Some(Ok(name.split("::").map(rust_name).collect::<Vec<_>>().join("::")));
         }
         let target = self.namespace.aliases.get(namespace)?;
         let path = target.strip_prefix(RUST_PATH_PREFIX)?;
-        Some(format!("{path}::{}", rust_name(name)))
+        let name = match self.namespace.rust_selections.get(namespace) {
+            Some(selection) => match selection.select(namespace, name) {
+                Ok(name) => name,
+                Err(e) => return Some(Err(e)),
+            },
+            None => rust_name(name),
+        };
+        Some(Ok(format!("{path}::{name}")))
     }
 
     /// `(path args...)`: a call of the Rust function at `path`, through its

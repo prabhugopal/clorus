@@ -30,3 +30,26 @@ exit 0
      Running `src/main.clrs`
 error: src/main.clrs:9:26: serde_json::to_string cannot be called: `serde_json` is not a Rust dependency of this project; add it with `clorus add serde_json`
 exit 1
+   Compiling rust-interop v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+30.0 120 false
+Hello, Clorus! SEAMLESS RUST INTEROP
+2 #counter 2
+10
+#counter 5 nil
+[refused a counter starting at 0 refused a counter starting at 0]
+{:err refused a counter starting at 0} #counter 3
+nil No such file or directory (os error 2)
+exit 0
+   Compiling rust-interop v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+error: c/factorial is not among the names its import's :only lists: [add negate greet shout counter-from checked-counter]
+ --> src/main.clrs:9:26
+  |
+7 | (defn -main [& _]
+8 |   ;; Functions, with Clorus's numbers, strings and booleans.
+9 |   (println (c/add 10 20) (c/factorial 5) (c/negate true))
+  |                          ^^^^^^^^^^^^^^^
+exit 1

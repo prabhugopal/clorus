@@ -190,6 +190,35 @@ stages: an `Err` is raised as an exception saying its `Display`, `None` is
 nil, and what they hold is converted (`IntoClorus`) when it has a Clojure
 meaning, or else returned as a handle.
 
+### What an import calls: `:only` and `:rename`
+
+A Rust import takes Clojure's `require` options for choosing names:
+
+```clojure
+(ns app
+  (:rust [counters :as c
+          :only [add greet checked-counter]
+          :rename {checked-counter make-counter}]))
+
+(c/make-counter 3)   ; counters::checked_counter(3)
+(c/factorial 5)      ; error: c/factorial is not among the names its import's :only lists
+```
+
+`:only` lists the names callable through the alias, as the crate names
+them; `:rename` gives a name the one the program calls it by, and the old
+name is then no longer callable, as with Clojure's `:rename`. Both are
+checked where the call is compiled. They choose what is called through
+the import; methods, which belong to a value's type, are not restricted by
+them.
+
+### Advanced: a crate's contract (`.clri`), planned
+
+For a crate a project wants to pin down beyond `:only` and `:rename`, a
+`.clri` file will be its contract, as OCaml's `.mli` is a module's: the
+items a program may call, methods included, with types `rustc` checks
+against the crate (and that settle generic arguments without probing).
+It is optional; nothing needs one.
+
 ### Errors as values: `rust/try`
 
 The exception an `Err` raises holds the error itself in its data, under
@@ -315,16 +344,6 @@ error, never a deadlock. A parameter `&T` borrows a handle's value for the
 call; a parameter `T` of a type Clorus does not convert to gets a copy of
 it.
 
-### `.clri` interface files (M3)
-
-A `.clri` file is a crate's interface as Clorus sees it, as OCaml's `.mli`
-is a module's: the functions, types and methods a program may use, with
-the Clorus names they go by. It is optional. Without one, every public item
-`rustc` accepts is usable; with one (`interface = "interfaces/x.clri"`),
-only what it lists is, which makes it a contract a crate's users can review
-and a place to rename items. `interface = true` asks Clorus to write one
-from the crate's source.
-
 ### Threads
 
 Clorus values cross threads. A handle of a `Send` type can be used from any
@@ -341,7 +360,7 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M0** Cargo-native dependencies | `[rust-dependencies]` as Cargo specs; `clorus add`/`remove`; the bridge crate, its cache and loader; `clorus-interop` and the runtime's table; handles as host objects | Done |
 | **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
 | **M2** Handles and methods | `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. The older wrapper path removed: `(use rust.x)` is an error saying to import in `ns` | Done |
-| **M3** Results and contracts | Done: `rust/try`, and an `Err`'s value in its exception's data. Next: `.clri` as the optional contract, macros inside adapters, inline Rust | In progress |
+| **M3** Results and contracts | Done: `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports. Next: macros inside adapters, inline Rust, then the typed `.clri` contract | In progress |
 | After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
 
 ## Building against the API source

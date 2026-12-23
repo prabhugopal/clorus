@@ -338,6 +338,14 @@ pub struct RequireSpec {
 pub struct RustImport {
     pub library: String,           // e.g., "egui-hello"
     pub alias: Option<String>,     // :as gui
+    /// `:only [a b]`: the only names callable through the import, as Rust
+    /// names them; None, any.
+    #[serde(default)]
+    pub only: Option<Vec<String>>,
+    /// `:rename {a b}`: names (as Rust names them) the program calls by
+    /// another, as Clojure's `:rename` of a require.
+    #[serde(default)]
+    pub rename: Vec<(String, String)>,
 }
 
 /// Single arity of a multi-arity function

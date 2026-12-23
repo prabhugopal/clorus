@@ -2804,7 +2804,7 @@ impl<'ctx> CodeGen<'ctx> {
 
                         // A Rust path's function, through the bridge.
                         if let Some(path) = self.rust_call_path(namespace_or_alias, func_name) {
-                            return self.compile_rust_bridge_call(&path, args);
+                            return self.compile_rust_bridge_call(&path?, args);
                         }
 
                     }
@@ -3057,7 +3057,16 @@ impl<'ctx> CodeGen<'ctx> {
                 for rust_import in rust_imports {
                     let path = rust_import.library.split("::").map(rust_bridge::rust_name).collect::<Vec<_>>().join("::");
                     let alias = rust_bridge::rust_import_alias(&rust_import.library, rust_import.alias.as_deref());
-                    self.namespace.aliases.insert(alias, format!("{}{path}", rust_bridge::RUST_PATH_PREFIX));
+                    self.namespace.aliases.insert(alias.clone(), format!("{}{path}", rust_bridge::RUST_PATH_PREFIX));
+                    if rust_import.only.is_some() || !rust_import.rename.is_empty() {
+                        let selection = crate::namespace_context::RustSelection {
+                            only: rust_import.only.clone(),
+                            rename: rust_import.rename.clone(),
+                        };
+                        self.namespace.rust_selections.insert(alias, selection);
+                    } else {
+                        self.namespace.rust_selections.remove(&alias);
+                    }
                 }
 
                 self.nil_value()

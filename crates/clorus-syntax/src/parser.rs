@@ -2146,8 +2146,11 @@ impl Parser {
         };
 
         let mut alias = None;
+        let mut only = None;
+        let mut rename = Vec::new();
 
-        // Parse :as option
+        // :as alias, :only [names], :rename {name new-name}, as Clojure's
+        // require takes them.
         while !matches!(self.current_token(), Token::RBracket(_)) {
             match self.current_token() {
                 Token::Keyword(kw, _) if kw == "as" => {
@@ -2160,18 +2163,44 @@ impl Parser {
                         _ => return Err(":as requires an alias name".to_string()),
                     }
                 }
-                _ => {
-                    return Err(format!(
-                        "Unknown option in rust import: {:?}",
-                        self.current_token()
-                    ))
+                Token::Keyword(kw, _) if kw == "only" => {
+                    self.advance();
+                    self.expect(Token::LBracket(Span::dummy())).map_err(|_| format!("{library}: :only takes a vector of names"))?;
+                    let mut names = Vec::new();
+                    while let Token::Symbol(name, _) = self.current_token() {
+                        names.push(name.clone());
+                        self.advance();
+                    }
+                    self.expect(Token::RBracket(Span::dummy())).map_err(|_| format!("{library}: :only takes a vector of names"))?;
+                    only = Some(names);
+                }
+                Token::Keyword(kw, _) if kw == "rename" => {
+                    self.advance();
+                    let malformed = || format!("{library}: :rename takes a map of names to the names they are called by");
+                    self.expect(Token::LBrace(Span::dummy())).map_err(|_| malformed())?;
+                    while let Token::Symbol(name, _) = self.current_token() {
+                        let name = name.clone();
+                        self.advance();
+                        let Token::Symbol(new_name, _) = self.current_token() else { return Err(malformed()) };
+                        rename.push((name, new_name.clone()));
+                        self.advance();
+                    }
+                    self.expect(Token::RBrace(Span::dummy())).map_err(|_| malformed())?;
+                }
+                other => {
+                    let said = match other {
+                        Token::Keyword(k, _) => format!(":{k}"),
+                        Token::Symbol(s, _) => s.clone(),
+                        other => format!("{other:?}"),
+                    };
+                    return Err(format!("{library}: a Rust import takes :as, :only and :rename, not {said}"));
                 }
             }
         }
 
         self.expect(Token::RBracket(Span::dummy()))?;
 
-        Ok(crate::ast::RustImport { library, alias })
+        Ok(crate::ast::RustImport { library, alias, only, rename })
     }
 
     fn parse_vector(&mut self) -> Result<Expr, String> {
@@ -2487,6 +2516,18 @@ mod tests {
         } else {
             panic!("Expected Ns expression");
         }
+    }
+
+    #[test]
+    fn a_rust_import_takes_only_and_rename_as_a_require_does() {
+        let exprs = parse_str("(ns app (:rust [counters :as c :only [add checked-counter] :rename {checked-counter make-counter}]))").unwrap();
+        let Expr::Ns { rust_imports, .. } = &exprs[0] else { panic!("Expected Ns expression") };
+        assert_eq!(rust_imports[0].only, Some(vec!["add".to_string(), "checked-counter".to_string()]));
+        assert_eq!(rust_imports[0].rename, vec![("checked-counter".to_string(), "make-counter".to_string())]);
+        let error = parse_str("(ns app (:rust [counters :refer [add]]))").unwrap_err();
+        assert!(error.contains("counters: a Rust import takes :as, :only and :rename, not :refer"), "{error}");
+        let error = parse_str("(ns app (:rust [counters :rename [a b]]))").unwrap_err();
+        assert!(error.contains("counters: :rename takes a map"), "{error}");
     }
 
     #[test]
