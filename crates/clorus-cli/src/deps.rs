@@ -7,7 +7,7 @@
 //! resolved in turn. `clojure.core` is the program's: a library compiles
 //! against it and carries no copy.
 
-use crate::manifest::{ClorusDependency, InterfaceSpec, Manifest, RustDependency};
+use crate::manifest::{ClorusDependency, Manifest, RustDependency};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,32 +82,9 @@ impl Resolution {
         let mut rust: Vec<_> = manifest.rust_dependencies.into_iter().collect();
         rust.sort_by(|a, b| a.0.cmp(&b.0));
         for (rust_name, dependency) in rust {
-            self.rust.push((rust_name, rebased(dependency, &directory)));
+            self.rust.push((rust_name, dependency.rebased(&directory)));
         }
         Ok(())
-    }
-}
-
-/// `dependency` with its paths taken from `base`.
-fn rebased(dependency: RustDependency, base: &Path) -> RustDependency {
-    let absolute = |path: String| base.join(path).to_string_lossy().into_owned();
-    match dependency {
-        RustDependency::Path { path } => RustDependency::Path { path: absolute(path) },
-        RustDependency::WithInterface { path, interface } => RustDependency::WithInterface {
-            path: absolute(path),
-            interface: match interface {
-                InterfaceSpec::Path(interface) => InterfaceSpec::Path(absolute(interface)),
-                other => other,
-            },
-        },
-        RustDependency::WithVersionInterface { version, interface } => RustDependency::WithVersionInterface {
-            version,
-            interface: match interface {
-                InterfaceSpec::Path(interface) => InterfaceSpec::Path(absolute(interface)),
-                other => other,
-            },
-        },
-        other => other,
     }
 }
 

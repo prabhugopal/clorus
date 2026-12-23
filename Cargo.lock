@@ -431,6 +431,7 @@ dependencies = [
  "clorus",
  "clorus-codegen",
  "clorus-ffi-gen",
+ "clorus-interop",
  "clorus-repl",
  "clorus-runtime",
  "clorus-syntax",
@@ -442,6 +443,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "toml_edit",
  "zip",
 ]
 
@@ -469,6 +471,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "clorus-interop"
+version = "0.1.0"
+
+[[package]]
 name = "clorus-repl"
 version = "0.1.0"
 dependencies = [
@@ -481,6 +487,7 @@ dependencies = [
 name = "clorus-runtime"
 version = "0.1.0"
 dependencies = [
+ "clorus-interop",
  "clorus-syntax",
  "fancy-regex",
  "num-bigint",

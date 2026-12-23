@@ -122,6 +122,22 @@ enum Command {
         #[arg(long)]
         local: bool,
     },
+    /// Add a Rust crate to [rust-dependencies], as `cargo add` adds one
+    #[command(
+        after_help = "Takes what `cargo add` takes; Cargo picks the version and checks the features.\n\nEXAMPLES:\n    clorus add uuid --features v4\n    clorus add serde_json\n    clorus add tokio --features full\n    clorus add mylib --path native/mylib\n    clorus add web --git https://github.com/me/web --branch main",
+        disable_help_flag = false
+    )]
+    Add {
+        /// The crate and `cargo add`'s options
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Remove Rust crates from [rust-dependencies]
+    Remove {
+        /// The crates to remove
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
     /// Print version information
     Version,
 }
@@ -179,6 +195,8 @@ fn main() -> ExitCode {
             }
         }
         Command::Install { path, local } => pack::install(&path, local),
+        Command::Add { args } => clorus_cli::add::add(&args),
+        Command::Remove { names } => clorus_cli::add::remove(&names),
         Command::Version => {
             println!("clorus {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

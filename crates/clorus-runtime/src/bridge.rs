@@ -1,0 +1,553 @@
+//! The runtime's side of the Rust bridge (see `clorus-interop`): the table
+//! of functions a bridge library converts values through, and the host
+//! object a Rust handle is.
+//!
+//! The table is the only way a bridge library reaches the runtime. It is
+//! versioned ([`clorus_interop::ABI_VERSION`]), so a library built for
+//! another runtime is refused when it loads rather than misreading values.
+//! A handle is a host object ([`crate::host`]), so printing, `=`, `hash`,
+//! `compare` and `class` treat it as they treat any object with a class:
+//! its Rust type's `Display`, `PartialEq`, `Hash` and `PartialOrd`, where
+//! the type has them.
+
+use crate::host::HostObject;
+use crate::value::{clorus_release, clorus_retain, tag_of, Value, ValueTag};
+use clorus_interop::{Api, HandleClass, ItemFn, EntryFn, Kind, RawValue, WriteFn, ABI_VERSION};
+use std::any::Any;
+use std::cmp::Ordering;
+use std::ffi::c_void;
+
+fn raw(val: *mut Value) -> RawValue {
+    RawValue(val as *mut c_void)
+}
+
+fn val(raw: RawValue) -> *mut Value {
+    raw.0 as *mut Value
+}
+
+unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
+    std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len))
+}
+
+unsafe fn taken(items: *const RawValue, len: usize) -> Vec<*mut Value> {
+    if len == 0 {
+        return Vec::new();
+    }
+    std::slice::from_raw_parts(items, len).iter().map(|r| val(*r)).collect()
+}
+
+unsafe extern "C" fn nil() -> RawValue {
+    raw(Value::nil())
+}
+
+unsafe extern "C" fn retain(v: RawValue) {
+    clorus_retain(val(v))
+}
+
+unsafe extern "C" fn release(v: RawValue) {
+    clorus_release(val(v))
+}
+
+unsafe extern "C" fn kind(v: RawValue) -> u32 {
+    let v = val(v);
+    if v.is_null() {
+        return Kind::Nil as u32;
+    }
+    let kind = match tag_of(v) {
+        ValueTag::Nil => Kind::Nil,
+        ValueTag::Bool => Kind::Bool,
+        ValueTag::Long => Kind::Long,
+        ValueTag::Double => Kind::Double,
+        ValueTag::String => Kind::String,
+        ValueTag::Char => Kind::Char,
+        ValueTag::Keyword => Kind::Keyword,
+        ValueTag::Symbol => Kind::Symbol,
+        ValueTag::Vector => Kind::Vector,
+        ValueTag::HashMap => Kind::Map,
+        ValueTag::HashSet => Kind::Set,
+        ValueTag::Exception => Kind::Exception,
+        ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => Kind::OtherNumber,
+        ValueTag::Host if foreign_of(v).is_some() => Kind::Handle,
+        tag if tag.is_seq() => Kind::Seq,
+        _ => Kind::Other,
+    };
+    kind as u32
+}
+
+unsafe extern "C" fn truthy(v: RawValue) -> bool {
+    crate::value::clorus_is_truthy(val(v)) != 0
+}
+
+unsafe extern "C" fn boolean(b: bool) -> RawValue {
+    raw(Value::boolean(b))
+}
+
+unsafe extern "C" fn long(n: i64) -> RawValue {
+    raw(Value::long(n))
+}
+
+unsafe extern "C" fn long_of(v: RawValue, out: *mut i64) -> bool {
+    let v = val(v);
+    if v.is_null() || tag_of(v) != ValueTag::Long {
+        return false;
+    }
+    *out = crate::value::long_of(v);
+    true
+}
+
+unsafe extern "C" fn integer(digits: *const u8, len: usize) -> RawValue {
+    let digits = text(digits, len);
+    match digits.parse::<num_bigint::BigInt>() {
+        Ok(n) => raw(crate::bignum::reduced(n)),
+        Err(_) => raw(crate::error::raise(crate::error::Kind::IllegalArgument, &format!("not an integer: {digits}"))),
+    }
+}
+
+unsafe extern "C" fn integer_text_of(v: RawValue) -> RawValue {
+    let v = val(v);
+    if v.is_null() {
+        return raw(Value::nil());
+    }
+    match tag_of(v) {
+        ValueTag::Long => raw(Value::string(&crate::value::long_of(v).to_string())),
+        ValueTag::BigInt => raw(Value::string(&crate::bignum::as_bigint(v).to_string())),
+        _ => raw(Value::nil()),
+    }
+}
+
+unsafe extern "C" fn double(d: f64) -> RawValue {
+    raw(Value::double(d))
+}
+
+unsafe extern "C" fn double_of(v: RawValue, out: *mut f64) -> bool {
+    use num_traits::ToPrimitive;
+    let v = val(v);
+    if v.is_null() {
+        return false;
+    }
+    let d = match tag_of(v) {
+        ValueTag::Long => crate::value::long_of(v) as f64,
+        ValueTag::Double => (*v).as_double(),
+        ValueTag::BigInt => crate::bignum::as_bigint(v).to_f64().unwrap_or(f64::NAN),
+        ValueTag::Ratio => crate::bignum::as_ratio(v).to_f64().unwrap_or(f64::NAN),
+        ValueTag::Decimal => crate::decimal::as_decimal(v).to_f64(),
+        _ => return false,
+    };
+    *out = d;
+    true
+}
+
+unsafe extern "C" fn character(c: u32) -> RawValue {
+    raw(Value::char(char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)))
+}
+
+unsafe extern "C" fn char_of(v: RawValue, out: *mut u32) -> bool {
+    let v = val(v);
+    if v.is_null() || tag_of(v) != ValueTag::Char {
+        return false;
+    }
+    *out = (*v).as_char() as u32;
+    true
+}
+
+unsafe extern "C" fn string(ptr: *const u8, len: usize) -> RawValue {
+    raw(Value::string(text(ptr, len)))
+}
+
+unsafe extern "C" fn string_of(v: RawValue, len: *mut usize) -> *const u8 {
+    let v = val(v);
+    if v.is_null() || tag_of(v) != ValueTag::String {
+        return std::ptr::null();
+    }
+    let s = (*v).as_string();
+    *len = s.len();
+    s.as_ptr()
+}
+
+unsafe extern "C" fn keyword(ptr: *const u8, len: usize) -> RawValue {
+    raw(Value::keyword(text(ptr, len)))
+}
+
+unsafe extern "C" fn symbol(ptr: *const u8, len: usize) -> RawValue {
+    raw(Value::symbol(text(ptr, len)))
+}
+
+unsafe extern "C" fn name_of(v: RawValue, len: *mut usize) -> *const u8 {
+    let v = val(v);
+    if v.is_null() || !matches!(tag_of(v), ValueTag::Keyword | ValueTag::Symbol) {
+        return std::ptr::null();
+    }
+    let s = (*v).as_string();
+    *len = s.len();
+    s.as_ptr()
+}
+
+unsafe extern "C" fn vector(items: *const RawValue, len: usize) -> RawValue {
+    let mut vector = crate::vector::clorus_vector_empty();
+    for item in taken(items, len) {
+        let next = crate::vector::clorus_vector_conj(vector, item);
+        clorus_release(vector);
+        clorus_release(item);
+        vector = next;
+    }
+    raw(vector)
+}
+
+unsafe extern "C" fn list(items: *const RawValue, len: usize) -> RawValue {
+    let items = taken(items, len);
+    let mut list = crate::list::clorus_list_empty();
+    for &item in items.iter().rev() {
+        let next = crate::list::clorus_list_cons(list, item);
+        clorus_release(list);
+        list = next;
+    }
+    items.into_iter().for_each(|item| clorus_release(item));
+    raw(list)
+}
+
+unsafe extern "C" fn set(items: *const RawValue, len: usize) -> RawValue {
+    let mut set = crate::set::clorus_set_empty();
+    for item in taken(items, len) {
+        let next = crate::set::clorus_set_conj(set, item);
+        clorus_release(set);
+        clorus_release(item);
+        if crate::value::tag_of(next) == ValueTag::Exception {
+            return raw(next);
+        }
+        set = next;
+    }
+    raw(set)
+}
+
+unsafe extern "C" fn map(keys: *const RawValue, vals: *const RawValue, len: usize) -> RawValue {
+    let mut map = crate::map::clorus_map_empty();
+    for (key, value) in taken(keys, len).into_iter().zip(taken(vals, len)) {
+        let next = crate::map::clorus_map_assoc(map, key, value);
+        clorus_release(map);
+        clorus_release(key);
+        clorus_release(value);
+        if crate::value::tag_of(next) == ValueTag::Exception {
+            return raw(next);
+        }
+        map = next;
+    }
+    raw(map)
+}
+
+unsafe extern "C" fn each_item(coll: RawValue, context: *mut c_void, f: ItemFn) -> RawValue {
+    let items = match crate::interfaces::items(val(coll)) {
+        Ok(items) => items,
+        Err(e) => return raw(e),
+    };
+    let mut going = true;
+    for item in &items {
+        if going {
+            going = f(context, raw(*item));
+        }
+    }
+    items.into_iter().for_each(|item| clorus_release(item));
+    RawValue(std::ptr::null_mut())
+}
+
+unsafe extern "C" fn each_entry(m: RawValue, context: *mut c_void, f: EntryFn) -> RawValue {
+    let m = val(m);
+    if m.is_null() || tag_of(m) != ValueTag::HashMap {
+        return raw(crate::error::raise(crate::error::Kind::Cast, &format!("expected a map, got {}", crate::error::described(m))));
+    }
+    let map = &*((*m).as_ptr() as *const crate::map::ClorusHashMap);
+    for (key, value) in map.entries_iter() {
+        if !f(context, raw(key), raw(value)) {
+            break;
+        }
+    }
+    RawValue(std::ptr::null_mut())
+}
+
+unsafe extern "C" fn exception(kind: u32, message: *const u8, len: usize, data: RawValue) -> RawValue {
+    use crate::error::Kind as E;
+    use clorus_interop::ErrorKind;
+    let kind = match kind {
+        k if k == ErrorKind::Cast as u32 => E::Cast,
+        k if k == ErrorKind::IllegalArgument as u32 => E::IllegalArgument,
+        k if k == ErrorKind::Nil as u32 => E::Nil,
+        k if k == ErrorKind::IllegalState as u32 => E::IllegalState,
+        _ => E::Runtime,
+    };
+    raw(crate::error::raise_with(kind, text(message, len), val(data)))
+}
+
+unsafe extern "C" fn describe(v: RawValue) -> RawValue {
+    raw(Value::string(&crate::error::described(val(v))))
+}
+
+unsafe extern "C" fn handle(object: *mut c_void, class: *const HandleClass) -> RawValue {
+    if class.is_null() || (*class).abi_version != ABI_VERSION {
+        return raw(crate::error::raise(crate::error::Kind::IllegalState, "a Rust handle of another bridge version"));
+    }
+    raw(crate::host::host_value(Foreign { object, class: &*class }))
+}
+
+unsafe extern "C" fn handle_of(v: RawValue, type_key: u64) -> *mut c_void {
+    match foreign_of(val(v)) {
+        Some(foreign) if foreign.class.type_key == type_key => foreign.object,
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// The table every bridge library is given.
+static API: Api = Api {
+    abi_version: ABI_VERSION,
+    size: std::mem::size_of::<Api>() as u32,
+    nil,
+    retain,
+    release,
+    kind,
+    truthy,
+    boolean,
+    long,
+    long_of,
+    integer,
+    integer_text_of,
+    double,
+    double_of,
+    character,
+    char_of,
+    string,
+    string_of,
+    keyword,
+    symbol,
+    name_of,
+    vector,
+    list,
+    set,
+    map,
+    each_item,
+    each_entry,
+    exception,
+    describe,
+    handle,
+    handle_of,
+};
+
+/// The table, for the loader to hand a bridge library (its
+/// `clorus_bridge_init`).
+#[no_mangle]
+pub extern "C" fn clorus_bridge_api() -> *const Api {
+    &API
+}
+
+/// A Rust value a bridge library made, and the class saying how to drop,
+/// print, compare and hash it.
+struct Foreign {
+    object: *mut c_void,
+    class: &'static HandleClass,
+}
+
+// A bridge library makes a handle only of a type that is Send and Sync.
+unsafe impl Send for Foreign {}
+unsafe impl Sync for Foreign {}
+
+impl Drop for Foreign {
+    fn drop(&mut self) {
+        unsafe { (self.class.drop)(self.object) }
+    }
+}
+
+unsafe extern "C" fn collect_text(context: *mut c_void, text: *const u8, len: usize) {
+    let out = &mut *(context as *mut String);
+    out.push_str(std::str::from_utf8_unchecked(std::slice::from_raw_parts(text, len)));
+}
+
+impl Foreign {
+    fn name(&self) -> &'static str {
+        unsafe { text(self.class.name, self.class.name_len) }
+    }
+
+    fn written(&self, write: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, WriteFn)>) -> Option<String> {
+        let write = write?;
+        let mut out = String::new();
+        unsafe { write(self.object, &mut out as *mut String as *mut c_void, collect_text) };
+        Some(out)
+    }
+
+    fn other<'a>(&self, other: &'a dyn HostObject) -> Option<&'a Foreign> {
+        other.as_any().downcast_ref::<Foreign>().filter(|o| o.class.type_key == self.class.type_key)
+    }
+}
+
+impl HostObject for Foreign {
+    fn class(&self) -> &'static str {
+        self.name()
+    }
+
+    unsafe fn method(&self, _this: *mut Value, _name: &str, _args: &[*mut Value]) -> Option<*mut Value> {
+        // A Rust method is called through its own adapter, which the
+        // compiler generates for the call.
+        None
+    }
+
+    fn equals(&self, other: &dyn HostObject) -> bool {
+        match (self.class.eq, self.other(other)) {
+            (Some(eq), Some(other)) => unsafe { eq(self.object, other.object) },
+            _ => false,
+        }
+    }
+
+    fn hash(&self) -> Option<i32> {
+        let hash = self.class.hash?;
+        let h = unsafe { hash(self.object) };
+        Some((h ^ (h >> 32)) as i32)
+    }
+
+    /// Its `Display`, as `str` gives it; else its `Debug`; else the
+    /// object's own (`uuid::Uuid@1f`).
+    fn text(&self) -> Option<String> {
+        self.written(self.class.display).or_else(|| self.written(self.class.debug))
+    }
+
+    fn compare(&self, other: &dyn HostObject) -> Option<Ordering> {
+        let compare = self.class.compare?;
+        let other = self.other(other)?;
+        match unsafe { compare(self.object, other.object) } {
+            -1 => Some(Ordering::Less),
+            0 => Some(Ordering::Equal),
+            1 => Some(Ordering::Greater),
+            _ => None,
+        }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+unsafe fn foreign_of<'a>(v: *mut Value) -> Option<&'a Foreign> {
+    crate::host::host_of(v).and_then(|object| object.as_any().downcast_ref::<Foreign>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clorus_interop::{handle, handle_ref, FromClorus, HandleClass, IntoClorus, Owned};
+    use std::collections::HashMap;
+
+    fn installed() {
+        assert!(unsafe { clorus_interop::install(clorus_bridge_api()) });
+    }
+
+    fn back<T: for<'a> FromClorus<'a>>(value: &Owned) -> T {
+        T::from_clorus(value.borrow()).expect("converts back")
+    }
+
+    fn printed(value: &Owned) -> String {
+        unsafe { crate::printer::print_plain(val(value.borrow().raw()), crate::printer::PrintMode::Readable) }
+    }
+
+    /// `(str x)`.
+    fn str_of(x: *mut Value) -> String {
+        unsafe { crate::string::str_of(x).expect("str") }
+    }
+
+    #[test]
+    fn numbers_text_and_collections_round_trip() {
+        installed();
+        assert_eq!(back::<i64>(&42i64.into_clorus().unwrap()), 42);
+        assert_eq!(back::<u8>(&200u8.into_clorus().unwrap()), 200);
+        assert_eq!(back::<f64>(&7i64.into_clorus().unwrap()), 7.0, "a long is a number a double parameter takes");
+        let big = u64::MAX.into_clorus().unwrap();
+        assert_eq!(printed(&big), "18446744073709551615N");
+        assert_eq!(back::<u64>(&big), u64::MAX);
+        assert_eq!(back::<String>(&"héllo".into_clorus().unwrap()), "héllo");
+        let v = vec![1i64, 2, 3].into_clorus().unwrap();
+        assert_eq!(printed(&v), "[1 2 3]");
+        assert_eq!(back::<Vec<i64>>(&v), vec![1, 2, 3]);
+        let m: HashMap<String, i64> = [("a".to_string(), 1)].into_iter().collect();
+        let m = m.into_clorus().unwrap();
+        assert_eq!(printed(&m), "{\"a\" 1}");
+        assert_eq!(back::<HashMap<String, i64>>(&m)["a"], 1);
+        assert_eq!(printed(&(1i64, "x").into_clorus().unwrap()), "[1 \"x\"]");
+        assert_eq!(printed(&None::<i64>.into_clorus().unwrap()), "nil");
+        assert_eq!(back::<Option<i64>>(&().into_clorus().unwrap()), None);
+    }
+
+    #[test]
+    fn a_wrong_value_is_a_clorus_error_naming_what_was_wanted() {
+        installed();
+        let s = "x".into_clorus().unwrap();
+        let error = i64::from_clorus(s.borrow()).unwrap_err();
+        let exception = unsafe { Owned::from_raw(error.into_exception()) };
+        assert_eq!(unsafe { tag_of(val(exception.borrow().raw())) }, ValueTag::Exception);
+        let big = 300i64.into_clorus().unwrap();
+        assert!(matches!(u8::from_clorus(big.borrow()), Err(clorus_interop::Error::New { kind: clorus_interop::ErrorKind::IllegalArgument, .. })));
+    }
+
+    #[test]
+    fn an_err_and_a_panic_are_exceptions_not_unwinding() {
+        installed();
+        let err = clorus_interop::call(|| Err::<i64, String>("no such file".into()).into_clorus());
+        assert_eq!(unsafe { tag_of(val(err)) }, ValueTag::Exception);
+        clorus_release(val(err));
+        let panic = clorus_interop::call(|| -> Result<Owned, clorus_interop::Error> { panic!("boom") });
+        assert_eq!(unsafe { tag_of(val(panic)) }, ValueTag::Exception);
+        clorus_release(val(panic));
+    }
+
+    #[derive(PartialEq, Hash, PartialOrd, Debug)]
+    struct Point(i64, i64);
+
+    impl std::fmt::Display for Point {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "({}, {})", self.0, self.1)
+        }
+    }
+
+    static DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    unsafe extern "C" fn counted_drop(object: *mut c_void) {
+        DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        clorus_interop::drop_box::<Point>(object);
+    }
+
+    static POINT: HandleClass = HandleClass {
+        abi_version: ABI_VERSION,
+        type_key: 0,
+        name: b"geo::Point".as_ptr(),
+        name_len: 10,
+        drop: counted_drop,
+        display: Some(clorus_interop::display_of::<Point>),
+        debug: Some(clorus_interop::debug_of::<Point>),
+        eq: Some(clorus_interop::eq_of::<Point>),
+        hash: Some(clorus_interop::hash_of::<Point>),
+        compare: Some(clorus_interop::compare_of::<Point>),
+    };
+
+    fn point_class() -> &'static HandleClass {
+        // The key is computed at run time; the test's class is otherwise static.
+        static CLASS: std::sync::OnceLock<HandleClass> = std::sync::OnceLock::new();
+        CLASS.get_or_init(|| HandleClass { type_key: clorus_interop::type_key::<Point>(), ..unsafe { std::ptr::read(&POINT) } })
+    }
+
+    #[test]
+    fn a_handle_is_its_rust_value_printed_compared_hashed_and_dropped() {
+        installed();
+        let before = DROPS.load(std::sync::atomic::Ordering::SeqCst);
+        let a = unsafe { handle(Point(1, 2), point_class()) };
+        let b = unsafe { handle(Point(1, 2), point_class()) };
+        let c = unsafe { handle(Point(3, 4), point_class()) };
+        assert_eq!(handle_ref::<Point>(a.borrow()), Some(&Point(1, 2)));
+        assert_eq!(handle_ref::<String>(a.borrow()), None, "a handle is only its own type");
+        let (av, bv, cv) = (val(a.borrow().raw()), val(b.borrow().raw()), val(c.borrow().raw()));
+        unsafe {
+            assert_eq!(str_of(av), "(1, 2)");
+            let shown = crate::printer::print_plain(av, crate::printer::PrintMode::Readable);
+            assert!(shown.starts_with("#object[geo::Point ") && shown.ends_with(" \"(1, 2)\"]"), "{shown}");
+            assert!(crate::value::clorus_equals(av, bv));
+            assert!(!crate::value::clorus_equals(av, cv));
+            assert_eq!(crate::hash::clorus_hash(av), crate::hash::clorus_hash(bv));
+            assert_eq!(crate::host::compare(av, cv), Some(Ordering::Less));
+            assert_eq!(crate::protocols::class_name(av), "geo::Point");
+        }
+        drop((a, b, c));
+        assert_eq!(DROPS.load(std::sync::atomic::Ordering::SeqCst) - before, 3);
+    }
+}

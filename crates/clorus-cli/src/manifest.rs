@@ -259,26 +259,15 @@ pub enum GitRef {
     Rev(String),
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
-#[serde(untagged)]
-pub enum RustDependency {
-    WithInterface {
-        path: String,
-        #[serde(deserialize_with = "deserialize_interface")]
-        interface: InterfaceSpec,
-    },
-    WithVersionInterface {
-        version: String,
-        #[serde(deserialize_with = "deserialize_interface")]
-        interface: InterfaceSpec,
-    },
-    Path {
-        path: String,
-    },
-    Version {
-        version: String,
-    },
-    Simple(String),
+/// A Rust dependency: a Cargo dependency spec, as `Cargo.toml` writes one
+/// (`"1.0"`, or a table with `version`, `path`, `git`, `branch`, `tag`,
+/// `rev`, `features`, `default-features`, `package`...), passed to Cargo as
+/// it is. Clorus adds one key of its own, `interface`: the `.clri` file
+/// describing the crate's API (a path), `true` for one generated from its
+/// source, or `false` for none; Cargo never sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RustDependency {
+    spec: toml::Value,
 }
 
 #[derive(Debug, Clone)]
@@ -288,71 +277,100 @@ pub enum InterfaceSpec {
     Disabled,
 }
 
-impl serde::Serialize for InterfaceSpec {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            InterfaceSpec::Path(s) => serializer.serialize_str(s),
-            InterfaceSpec::Auto => serializer.serialize_bool(true),
-            InterfaceSpec::Disabled => serializer.serialize_bool(false),
-        }
+impl<'de> Deserialize<'de> for RustDependency {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let spec = toml::Value::deserialize(deserializer)?;
+        Self::from_spec(spec).map_err(serde::de::Error::custom)
     }
 }
 
-fn deserialize_interface<'de, D>(deserializer: D) -> Result<InterfaceSpec, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::Deserialize;
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum InterfaceValue {
-        Bool(bool),
-        String(String),
-    }
-
-    match InterfaceValue::deserialize(deserializer)? {
-        InterfaceValue::Bool(true) => Ok(InterfaceSpec::Auto),
-        InterfaceValue::Bool(false) => Ok(InterfaceSpec::Disabled),
-        InterfaceValue::String(s) => Ok(InterfaceSpec::Path(s)),
+impl Serialize for RustDependency {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.spec.serialize(serializer)
     }
 }
 
 impl RustDependency {
-    pub fn get_path(&self) -> Option<&str> {
-        match self {
-            RustDependency::WithInterface { path, .. } => Some(path),
-            RustDependency::Path { path } => Some(path),
-            RustDependency::WithVersionInterface { .. } => None,
-            RustDependency::Version { .. } => None,
-            RustDependency::Simple(_) => None,
+    /// The dependency `spec` declares: a version string, or a table.
+    pub fn from_spec(spec: toml::Value) -> Result<Self, String> {
+        match &spec {
+            toml::Value::String(_) => {}
+            toml::Value::Table(table) => match table.get("interface") {
+                None | Some(toml::Value::Boolean(_)) | Some(toml::Value::String(_)) => {}
+                Some(other) => {
+                    return Err(format!(
+                        "`interface` is a .clri path, true or false, not {}",
+                        other.type_str()
+                    ))
+                }
+            },
+            other => {
+                return Err(format!(
+                    "a Rust dependency is a version string or a table, as in Cargo.toml, not {}",
+                    other.type_str()
+                ))
+            }
         }
+        Ok(Self { spec })
+    }
+
+    fn table(&self) -> Option<&toml::Table> {
+        self.spec.as_table()
+    }
+
+    fn string_key(&self, key: &str) -> Option<&str> {
+        self.table()?.get(key)?.as_str()
+    }
+
+    pub fn get_path(&self) -> Option<&str> {
+        self.string_key("path")
     }
 
     pub fn get_version(&self) -> Option<&str> {
-        match self {
-            RustDependency::Simple(version) => Some(version),
-            RustDependency::Version { version } => Some(version),
-            RustDependency::WithVersionInterface { version, .. } => Some(version),
+        match &self.spec {
+            toml::Value::String(version) => Some(version),
+            _ => self.string_key("version"),
+        }
+    }
+
+    pub fn get_git(&self) -> Option<&str> {
+        self.string_key("git")
+    }
+
+    /// The `.clri` interface it names, or `true` asks for; `false` or no
+    /// `interface` key means none.
+    pub fn get_interface(&self) -> Option<InterfaceSpec> {
+        match self.table()?.get("interface")? {
+            toml::Value::Boolean(true) => Some(InterfaceSpec::Auto),
+            toml::Value::String(path) => Some(InterfaceSpec::Path(path.clone())),
             _ => None,
         }
     }
 
-    pub fn get_interface(&self) -> Option<InterfaceSpec> {
-        match self {
-            RustDependency::WithInterface { interface, .. } => match interface {
-                InterfaceSpec::Disabled => None,
-                _ => Some(interface.clone()),
-            },
-            RustDependency::WithVersionInterface { interface, .. } => match interface {
-                InterfaceSpec::Disabled => None,
-                _ => Some(interface.clone()),
-            },
-            _ => None,
+    /// The spec as Cargo takes it: without Clorus's own `interface` key.
+    pub fn cargo_spec(&self) -> toml::Value {
+        match &self.spec {
+            toml::Value::Table(table) => {
+                let mut table = table.clone();
+                table.remove("interface");
+                toml::Value::Table(table)
+            }
+            other => other.clone(),
         }
+    }
+
+    /// The spec with its `path` and `interface` path read from `base`, for
+    /// a dependency declared by a project in another directory.
+    pub fn rebased(&self, base: &Path) -> Self {
+        let mut spec = self.spec.clone();
+        if let toml::Value::Table(table) = &mut spec {
+            for key in ["path", "interface"] {
+                if let Some(toml::Value::String(path)) = table.get_mut(key) {
+                    *path = base.join(&*path).to_string_lossy().into_owned();
+                }
+            }
+        }
+        Self { spec }
     }
 }
 
@@ -665,24 +683,54 @@ demo-lib = { path = "../demo-lib", interface = false }
     }
 
     #[test]
-    fn rust_dependency_with_interface_disabled_returns_none_for_get_interface() {
-        let dep = RustDependency::WithInterface {
-            path: "../demo-lib".to_string(),
-            interface: InterfaceSpec::Disabled,
-        };
+    fn rust_dependency_keeps_cargo_keys_and_drops_interface_for_cargo() {
+        let toml = r#"
+[package]
+name = "demo"
+version = "0.1.0"
 
-        assert_eq!(dep.get_path(), Some("../demo-lib"));
-        assert!(dep.get_interface().is_none());
+[rust-dependencies]
+uuid = { version = "1", features = ["v4", "serde"], default-features = false, interface = true }
+web = { git = "https://example.com/web.git", branch = "main", package = "web-core" }
+"#;
+        let manifest: Manifest = toml::from_str(toml).expect("manifest should parse");
+        let uuid = &manifest.rust_dependencies["uuid"];
+        assert_eq!(uuid.get_version(), Some("1"));
+        assert!(matches!(uuid.get_interface(), Some(InterfaceSpec::Auto)));
+        let cargo = uuid.cargo_spec();
+        let cargo = cargo.as_table().expect("a table");
+        assert!(cargo.get("interface").is_none());
+        assert_eq!(cargo["features"].as_array().map(|a| a.len()), Some(2));
+        assert_eq!(cargo["default-features"].as_bool(), Some(false));
+        let web = &manifest.rust_dependencies["web"];
+        assert_eq!(web.get_git(), Some("https://example.com/web.git"));
+        assert_eq!(web.get_version(), None);
+        assert_eq!(web.cargo_spec().as_table().unwrap()["package"].as_str(), Some("web-core"));
     }
 
     #[test]
-    fn rust_dependency_with_version_interface_disabled_returns_none_for_get_interface() {
-        let dep = RustDependency::WithVersionInterface {
-            version: "0.2".to_string(),
-            interface: InterfaceSpec::Disabled,
-        };
+    fn rust_dependency_rejects_a_spec_cargo_would_not_take() {
+        let toml = r#"
+[package]
+name = "demo"
+version = "0.1.0"
 
-        assert_eq!(dep.get_version(), Some("0.2"));
-        assert!(dep.get_interface().is_none());
+[rust-dependencies]
+uuid = 1
+"#;
+        let error = toml::from_str::<Manifest>(toml).expect_err("a number is no dependency spec");
+        assert!(error.to_string().contains("version string or a table"), "{error}");
+    }
+
+    #[test]
+    fn rust_dependency_rebased_reads_its_paths_from_the_declaring_project() {
+        let dep = RustDependency::from_spec(toml::Value::Table(toml::toml! {
+            path = "rust-lib"
+            interface = "lib.clri"
+        }))
+        .unwrap();
+        let rebased = dep.rebased(Path::new("/work/lib"));
+        assert_eq!(rebased.get_path(), Some("/work/lib/rust-lib"));
+        assert!(matches!(rebased.get_interface(), Some(InterfaceSpec::Path(ref p)) if p == "/work/lib/lib.clri"));
     }
 }

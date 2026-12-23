@@ -4,10 +4,11 @@
 #   bin/clorus                 the compiler, build tool and REPL
 #   lib/libclorus_runtime.a    the runtime programs built ahead of time link
 #   stdlib/                    the standard library's sources
+#   interop/clorus-interop/    the crate Rust dependencies' bridge builds against
 #
-# The installed binary finds lib/ and stdlib/ beside itself, so all three
-# must come from one build: this script always builds first (a no-op when
-# the build is current), replaces all three together, and keeps the
+# The installed binary finds lib/, stdlib/ and interop/ beside itself, so
+# all of them must come from one build: this script always builds first (a
+# no-op when the build is current), replaces them together, and keeps the
 # previous ones in .previous/ until the next install. It replaces only
 # these: other files in bin/, lib/ and the install directory are left
 # alone. It then builds and runs a small
@@ -32,11 +33,13 @@ mkdir -p "$staging/bin" "$staging/lib"
 cp "$repo/target/release/clorus" "$staging/bin/clorus"
 cp "$repo/target/release/libclorus_runtime.a" "$staging/lib/libclorus_runtime.a"
 cp -R "$repo/stdlib" "$staging/stdlib"
+mkdir -p "$staging/interop/clorus-interop"
+cp -R "$repo/crates/clorus-interop/Cargo.toml" "$repo/crates/clorus-interop/src" "$staging/interop/clorus-interop/"
 
 previous="$install_dir/.previous"
 rm -rf "$previous"
-mkdir -p "$previous/bin" "$previous/lib" "$install_dir/bin" "$install_dir/lib"
-for part in bin/clorus lib/libclorus_runtime.a stdlib; do
+mkdir -p "$previous/bin" "$previous/lib" "$previous/interop" "$install_dir/bin" "$install_dir/lib" "$install_dir/interop"
+for part in bin/clorus lib/libclorus_runtime.a stdlib interop/clorus-interop; do
   if [[ -e "$install_dir/$part" ]]; then
     mv "$install_dir/$part" "$previous/$part"
   fi

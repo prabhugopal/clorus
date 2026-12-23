@@ -111,7 +111,7 @@ self.module.add_function("clorus_add", add_type, None);
 - `/examples/rust-ffi-demo/rust-lib/src/ffi.rs` - Auto-generated wrappers
 - `/examples/rust-ffi-demo/rust-lib/Cargo.toml`
 - `/examples/rust-ffi-demo/` - Demo Clorus project
-- `/docs/design/RUST_INTEROP_ROADMAP.md` - 5-phase roadmap
+- `/docs/RUST_INTEROP.md` - the interop design and its milestones
 
 ### Modified Files
 - `/Cargo.toml` - Added new crates to workspace

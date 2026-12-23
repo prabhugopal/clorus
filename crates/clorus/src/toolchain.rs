@@ -189,6 +189,35 @@ pub fn stdlib_dirs_for(
     dirs
 }
 
+/// The `clorus-interop` crate's source, which every bridge library is built
+/// against (see `clorus-interop`): the installation's `interop/` beside
+/// the executable, this build's source tree, then `$CLORUS_HOME`'s.
+pub fn interop_crate_dirs_for(exe: Option<&Path>, clorus_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(prefix) = exe.and_then(Path::parent).and_then(Path::parent) {
+        dirs.push(prefix.join("interop/clorus-interop"));
+    }
+    dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../clorus-interop"));
+    if let Some(home) = clorus_home {
+        dirs.push(home.join("interop/clorus-interop"));
+        dirs.push(home.join("crates/clorus-interop"));
+    }
+    dirs
+}
+
+/// The `clorus-interop` crate for this compiler.
+pub fn interop_crate_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("CLORUS_HOME").map(PathBuf::from);
+    let dirs = interop_crate_dirs_for(current_exe().as_deref(), home.as_deref());
+    dirs.iter()
+        .find(|dir| dir.join("Cargo.toml").is_file())
+        .map(|dir| dir.canonicalize().unwrap_or_else(|_| dir.clone()))
+        .ok_or_else(|| {
+            let searched: Vec<String> = dirs.iter().map(|d| format!("  {}", d.display())).collect();
+            format!("the clorus-interop crate, which Rust dependencies build against, is not installed. Searched:\n{}", searched.join("\n"))
+        })
+}
+
 /// Stdlib roots for this process.
 pub fn stdlib_dirs() -> Vec<PathBuf> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);

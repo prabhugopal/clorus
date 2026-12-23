@@ -1,0 +1,10 @@
+[package]
+name = "clorus-interop"
+version = "0.1.0"
+edition = "2021"
+description = "The boundary between Clorus values and Rust: what generated Rust adapters convert values through"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]

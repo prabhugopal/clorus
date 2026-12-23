@@ -1,6 +1,8 @@
 // Library interface for clorus-cli
 // This allows other crates to use CLI components
 
+pub mod add;
+pub mod bridge;
 pub mod manifest;
 pub mod rust_ffi;
 pub mod modern_ffi;

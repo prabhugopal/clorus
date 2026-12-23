@@ -15,6 +15,8 @@ works in the directory of a project's `Clorus.toml`.
 | `clorus clean` | Remove `target/` |
 | `clorus pack` | Package a library as a `.clip` (its sources) |
 | `clorus install PATH` | Install a `.clip` package |
+| `clorus add CRATE [OPTIONS]` | Add a Rust crate to `[rust-dependencies]`, as `cargo add` does |
+| `clorus remove CRATE...` | Remove Rust crates from `[rust-dependencies]` |
 | `clorus version` | Print the version |
 
 What a command is doing (`Compiling`, `Finished`, `Running`, ...) goes to
@@ -66,9 +68,10 @@ test = ["test"]                  # test directories (default: test)
 [dependencies]                   # Clorus libraries
 shapes = { path = "../shapes" }
 
-[rust-dependencies]              # Rust crates
-uuid = "1.8"
+[rust-dependencies]              # Rust crates, as Cargo.toml writes them
+uuid = { version = "1.8", features = ["v4"] }
 mylib = { path = "rust/mylib" }
+web = { git = "https://github.com/me/web", branch = "main" }
 
 [link]
 libraries = ["m"]                # system libraries, -l
@@ -79,6 +82,9 @@ frameworks = ["Metal"]           # macOS frameworks
   resolved transitively;
   a library's own Rust dependencies come with it. Git and registry
   dependencies are not supported yet: one gives an error that says so.
+- **Rust dependencies** are Cargo dependency specs, passed to Cargo as they
+  are (`version`, `path`, `git`, `features`, `default-features`, `package`,
+  ...), plus Clorus's own `interface` key. See `docs/RUST_INTEROP.md`.
 - **A library** has no `entry`; its namespaces are what other projects
   require. A project whose `entry` is `src/lib.clrs` (or `lib.clrs`) is a
   library too.
@@ -170,6 +176,23 @@ code: the program that uses it compiles it, with that program's compiler.
 into the project's `libs/` with `--local`. A project depends on a `.clip` as
 on a directory, `{ path = ".../NAME-VERSION.clip" }`; it is unpacked under
 `target/`. See `docs/guides/PACKAGES.md`.
+
+## `clorus add`, `clorus remove`
+
+`clorus add` takes what `cargo add` takes, for one crate, and Cargo does
+the work: it picks the version, checks the features and writes the spec,
+which Clorus copies into `[rust-dependencies]`, keeping the file's comments
+and formatting. Adding a crate the project has merges into its spec, as
+`cargo add` does, and keeps its `interface` key.
+
+```bash
+clorus add uuid --features v4
+clorus add tokio --features full
+clorus add mylib --path native/mylib
+clorus add web --git https://github.com/me/web --branch main
+clorus add uuid@1.10 --no-default-features
+clorus remove serde_json
+```
 
 ## Environment
 
