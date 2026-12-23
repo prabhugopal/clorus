@@ -283,3 +283,16 @@ impl Scene {
         self.total
     }
 }
+
+/// Collections of trait objects, and of one generic type.
+pub fn total_area(shapes: &[&dyn Shape]) -> f64 {
+    shapes.iter().map(|s| s.area()).sum()
+}
+
+pub fn names(shapes: Vec<Box<dyn Shape + Send>>) -> Vec<String> {
+    shapes.iter().map(|s| s.name()).collect()
+}
+
+pub fn largest<T: Shape>(shapes: &[T]) -> f64 {
+    shapes.iter().map(|s| s.area()).fold(0.0, f64::max)
+}

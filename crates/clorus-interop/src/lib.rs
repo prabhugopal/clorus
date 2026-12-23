@@ -1401,18 +1401,60 @@ pub fn reifies(value: Value<'_>, protocol: &str, methods: &[&str]) -> bool {
     read.is_ok() && defined.iter().map(String::as_str).eq(wanted)
 }
 
-/// An argument that is a reify of `protocol` defining `methods`, for the
-/// struct implementing the trait for it.
-pub fn reified(arg: &Arg, protocol: &'static str, methods: &[&str]) -> Result<Reified, Error> {
+/// Each item of a seqable argument as `each` makes it: an error naming the
+/// first item it makes nothing of, as `what` describes what it takes.
+pub fn items_as<T>(arg: &Arg, what: &str, mut each: impl FnMut(Value<'_>) -> Option<T>) -> Result<Vec<T>, Error> {
     let value = arg.value();
-    if reifies(value, protocol, methods) {
-        Ok(Reified { value: value.to_owned(), protocol })
-    } else {
-        Err(arg.named(Error::expected(&format!("a reify of {protocol}"), value)))
+    if !seqable(value) {
+        return Err(arg.named(Error::expected(&format!("a collection of {what}"), value)));
+    }
+    let mut items = Vec::new();
+    let mut failed = None;
+    let read = value.each_item(|item| {
+        match each(item) {
+            Some(made) => items.push(made),
+            None if failed.is_none() => failed = Some((items.len(), item.describe())),
+            None => {}
+        }
+        Ok(())
+    });
+    read.map_err(|error| arg.named(error))?;
+    match failed {
+        Some((at, described)) => Err(arg.named(Error::new(
+            ErrorKind::Cast,
+            format!("item {at} must be {what}, not {described}"),
+        ))),
+        None => Ok(items),
     }
 }
 
+/// Whether every item of a seqable `value` is one `each` accepts: false for
+/// a value that is no collection.
+pub fn all_items(value: Value<'_>, mut each: impl FnMut(Value<'_>) -> bool) -> bool {
+    if !seqable(value) {
+        return false;
+    }
+    let mut all = true;
+    let read = value.each_item(|item| {
+        all = all && each(item);
+        Ok(())
+    });
+    read.is_ok() && all
+}
+
+/// Whether a value is a collection whose items a parameter taking many
+/// values reads: a vector, set, list or other seq; not a string or map.
+fn seqable(value: Value<'_>) -> bool {
+    matches!(value.kind(), Kind::Vector | Kind::Set | Kind::Seq)
+}
+
 impl Reified {
+    /// A reify of `protocol`, which the caller has checked it is (see
+    /// [`reifies`]).
+    pub fn new(value: Value<'_>, protocol: &'static str) -> Reified {
+        Reified { value: value.to_owned(), protocol }
+    }
+
     /// Call its method `name`, as the trait's method does: with the value
     /// itself first, then `args`. What the method raises, or a value that is
     /// not an `R`, unwinds to the Clorus code that called into Rust.

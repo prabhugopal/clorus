@@ -29,7 +29,12 @@
              (try (g/area-of 5) (catch Exception e (ex-message e)))
              (try (g/area-of (reify Shape (area [this] (throw (ex-info "boom" {:at :area})))))
                   (catch Exception e [(ex-message e) (ex-data e)]))
-             (try (g/area-of (reify Shape (area [this] "big"))) (catch Exception e (ex-message e))))))
+             (try (g/area-of (reify Shape (area [this] "big"))) (catch Exception e (ex-message e)))))
+  ;; A collection of reifies, different ones, as a slice or Vec of them.
+  (let [shapes [square circle (reify Shape (area [this] 1.0) (label [this p] (str p "dot")))]]
+    (println "trait collections" (g/total-area shapes) (g/names shapes) (g/largest shapes)
+             (g/total-area '()) (g/describe (last shapes))
+             (try (g/total-area [square 5]) (catch Exception e (ex-message e))))))
 
 (defn -main [& _]
   (traits)

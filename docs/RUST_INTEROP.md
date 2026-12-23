@@ -448,6 +448,10 @@ interface: with `reify`, naming the trait an `ns` imports.
 (g/boxed-name square)   ; fn boxed_name(s: Box<dyn Shape + Send>)
 (.add scene square)     ; fn add(&mut self, s: &dyn Shape): a method's, too
 
+(g/total-area [square circle])  ; fn total_area(s: &[&dyn Shape])
+(g/names [square circle])       ; fn names(s: Vec<Box<dyn Shape + Send>>)
+(g/largest [square circle])     ; fn largest<T: Shape>(s: &[T])
+
 (let [left (atom 3)]    ; type Item, and next on &mut self
   (g/count-all (reify Source (pull [this] (when (pos? @left) (swap! left dec))))))
 ```
@@ -460,6 +464,10 @@ interface: with `reify`, naming the trait an `ns` imports.
   boxed, to a generic parameter (`impl Shape`, `T: Shape`) or a trait
   object (`&dyn Shape`, `Box<dyn Shape>`); `rustc` settles which, as it
   settles any generic argument.
+- **A collection of reifies is passed as a slice or `Vec`** of them:
+  `&[&dyn Shape]`, `Vec<Box<dyn Shape>>`, `&[T]`, `Vec<T>`. Its reifies
+  may differ, each defining its own methods; every item must be a reify
+  of the trait.
 - **Its methods are called as closures are.** Arguments reach them as
   Clorus values, their values convert as a closure's do, and what they
   throw reaches the Clorus caller unchanged.
@@ -467,12 +475,13 @@ interface: with `reify`, naming the trait an `ns` imports.
   methods take and return Clorus values for it.
 - **How it is built:** for each reify, by the methods it defines, the
   bridge holds a struct wrapping the value and an impl of the trait whose
-  methods call the reify's back; `rustc` says each method's signature, and
+  methods call the reify's back; and for each trait, an enum of its
+  reifies implementing it by calling the variant's methods, which is the
+  type a reify is passed as. `rustc` says each method's signature, and
   what the trait requires, in one check.
 
-Not yet: a reify in a collection of trait objects (`&[&dyn Shape]`,
-`Vec<Box<dyn Shape>>`); a trait whose methods are generic, or that has
-constants; `deftype` and `extend-type` implementing a Rust trait.
+Not yet: a trait whose methods are generic, or that has constants;
+`deftype` and `extend-type` implementing a Rust trait.
 
 ### Borrowing
 
@@ -502,7 +511,7 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M2** Handles and methods | `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. The older wrapper path removed: `(use rust.x)` is an error saying to import in `ns` | Done |
 | **M3** Results and contracts | `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports; inline Rust (`rust/defn`), whose body is where Rust's macros are used; a crate's typed contract (`.clri`), and `clorus interface` writing one | Done |
 | After M3 | Closures: a Clorus function where Rust takes one, its shape settled by `rustc` | Done |
-| After M3 | Rust traits implemented with `reify`: passed by value, `&`, `&mut` or boxed, to generic parameters and trait objects; default methods kept; associated types as Clorus values | Done |
+| After M3 | Rust traits implemented with `reify`: passed by value, `&`, `&mut` or boxed, to generic parameters and trait objects, and in collections of them; default methods kept; associated types as Clorus values | Done |
 | Next | Async: Rust futures awaited from Clorus | |
 
 ## Candidate sugar

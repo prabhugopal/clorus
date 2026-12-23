@@ -1088,13 +1088,16 @@ impl BridgeHost {
     /// The ways an argument can be a reify of the program's (see
     /// `traits::ways`): those settled.
     fn reified_ways(&self) -> Vec<String> {
-        let reified: Vec<(String, String)> = self
-            .calls
+        traits::ways(&self.settled_reifies().into_iter().map(|(call, _)| call.path.clone()).collect::<Vec<_>>())
+    }
+
+    /// The reifies settled, with what is settled of each.
+    fn settled_reifies(&self) -> Vec<(&clorus::RustCall, &traits::Settled)> {
+        self.calls
             .values()
-            .filter(|call| call.is_reified() && self.traits.settled.contains_key(&call.symbol))
-            .map(|call| (call.symbol.clone(), call.path.clone()))
-            .collect();
-        traits::ways(&reified)
+            .filter(|call| call.is_reified())
+            .filter_map(|call| Some((call, self.traits.settled.get(&call.symbol)?)))
+            .collect()
     }
 
     /// Settle the reifies this session made that are not settled, in one
@@ -1227,6 +1230,24 @@ impl BridgeHost {
                 Err(error) if error.adapters.is_empty() => return Err(vec![error.to_string().into()]),
                 Err(error) => error,
             };
+            // A trait's enum that does not build is its reifies' error: as
+            // if each of their impls did not.
+            let mut adapters = error.adapters.clone();
+            for (symbol, rejected) in &error.adapters {
+                let reifies: Vec<String> = self
+                    .settled_reifies()
+                    .iter()
+                    .filter(|(call, _)| traits::trait_symbol(&call.path) == *symbol)
+                    .map(|(call, _)| call.symbol.clone())
+                    .collect();
+                if !reifies.is_empty() {
+                    adapters.remove(symbol);
+                    for reify in reifies {
+                        adapters.entry(reify).or_insert_with(|| rejected.clone());
+                    }
+                }
+            }
+            let error = BuildError { adapters, report: error.report };
             // A method's entry the build rejects is one Clorus cannot call,
             // saying why: never settled again, so this ends.
             for (symbol, rejected) in &error.adapters {
@@ -1353,11 +1374,15 @@ impl BridgeHost {
                 (c.symbol.clone(), source)
             })
             .collect();
-        // The impls of the program's reifies, beside the adapters passing them.
-        for call in self.calls.values().filter(|call| call.is_reified()) {
-            if let Some(settled) = self.traits.settled.get(&call.symbol) {
-                adapters.insert(call.symbol.clone(), traits::impl_source(call, settled));
-            }
+        // The impls of the program's reifies, and the enum of each trait's,
+        // beside the adapters passing them.
+        let mut by_trait: BTreeMap<&str, Vec<(&clorus::RustCall, &traits::Settled)>> = BTreeMap::new();
+        for (call, settled) in self.settled_reifies() {
+            adapters.insert(call.symbol.clone(), traits::impl_source(call, settled));
+            by_trait.entry(&call.path).or_default().push((call, settled));
+        }
+        for (path, reifies) in by_trait {
+            adapters.insert(traits::trait_symbol(path), traits::trait_source(path, &reifies));
         }
         let (entries, registrations) = self.methods.entries(&self.calls, &self.contracts);
         if let Some(guard) = self.contracts.guard_source() {
@@ -1367,10 +1392,12 @@ impl BridgeHost {
         BridgeSpec { dependencies: self.dependencies.clone(), adapters, registrations }
     }
 
-    /// The function adapters alone, for checks of what is not built yet.
+    /// The function adapters alone (with the reifies' impls and their
+    /// traits' enums, which they pass), for checks of what is not built yet.
     fn function_spec(&self) -> BridgeSpec {
         let mut spec = self.spec();
-        spec.adapters.retain(|symbol, _| self.calls.contains_key(symbol));
+        let enums: BTreeSet<String> = self.settled_reifies().iter().map(|(call, _)| traits::trait_symbol(&call.path)).collect();
+        spec.adapters.retain(|symbol, _| self.calls.contains_key(symbol) || enums.contains(symbol));
         spec.registrations.clear();
         spec
     }

@@ -19,10 +19,19 @@
 //! methods without defaults, and its associated types, which the reify's
 //! values give as Clorus values).
 //!
-//! A reify is then one more way of passing an argument (see `ways`): by
-//! value, `&`, `&mut` or boxed, for a parameter that is generic
-//! (`impl Shape`, `T: Shape`) or a trait object (`&dyn Shape`, `Box<dyn
-//! Shape>`), whichever the function takes.
+//! Each trait the program reifies also has an enum of its reifies (`Any`,
+//! one variant each), implementing the trait by calling the variant's
+//! methods: a value of any reify of the trait is one. Each method of the
+//! trait that some reify defines is the enum's, calling the variant's (its
+//! own, or the trait's default); one that none defines is the trait's
+//! default, which calls the enum's others.
+//!
+//! A reify is then one more way of passing an argument (see `ways`), as
+//! its trait's enum: by value, `&`, `&mut` or boxed, for a parameter that
+//! is generic (`impl Shape`, `T: Shape`) or a trait object (`&dyn Shape`,
+//! `Box<dyn Shape>`); and a collection of reifies as a slice or `Vec` of
+//! them (`&[&dyn Shape]`, `Vec<Box<dyn Shape>>`, `&[T]`), whichever the
+//! function takes.
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -31,12 +40,23 @@ use serde::{Deserialize, Serialize};
 pub(super) const REIFIED: (&str, &str) = ("Reified", "a reify of a Rust trait");
 
 /// The "type" a reify is passed as: `<reified>`, how it is passed (`FORMS`),
-/// then its struct's symbol and its trait's path, each after a `|`.
+/// then its trait's module (see `trait_symbol`) and path, each after a `|`.
 const WAY: &str = "<reified>";
 
-/// How a reify can be passed: as its struct, borrowed, mutably borrowed,
-/// or boxed.
-const FORMS: [&str; 4] = ["", "&", "&mut", "Box"];
+/// How a reify can be passed, as its trait's enum: by value, borrowed,
+/// mutably borrowed or boxed; and a collection of reifies, as a slice of
+/// references, a `Vec` of boxes, a slice of boxes, a slice, or a `Vec`.
+const FORMS: [&str; 9] = ["", "&", "&mut", "Box", "[&]", "[Box]", "&[Box]", "&[]", "[]"];
+
+/// Whether a form passes a collection of reifies.
+fn many(form: &str) -> bool {
+    form.contains('[')
+}
+
+/// The module of the enum of a trait's reifies.
+pub(super) fn trait_symbol(path: &str) -> String {
+    format!("clorus_tr_{}", &blake3::hash(path.as_bytes()).to_hex()[..16])
+}
 
 /// A method of a reify, as the trait's impl writes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,12 +91,15 @@ pub(super) fn file(target: &Path) -> PathBuf {
     bridge_dir(target).join("traits.json")
 }
 
-/// The ways a value can be passed as one of `reified` (each a reify's
-/// symbol and its trait's path).
-pub(super) fn ways(reified: &[(String, String)]) -> Vec<String> {
-    reified
+/// The ways a value can be passed as a reify of one of `traits` (their
+/// paths), each trait once.
+pub(super) fn ways(traits: &[String]) -> Vec<String> {
+    let mut traits = traits.to_vec();
+    traits.sort();
+    traits.dedup();
+    traits
         .iter()
-        .flat_map(|(symbol, path)| FORMS.iter().map(move |form| format!("{WAY}{form}|{symbol}|{path}")))
+        .flat_map(|path| FORMS.iter().map(move |form| format!("{WAY}{form}|{}|{path}", trait_symbol(path))))
         .collect()
 }
 
@@ -94,35 +117,51 @@ pub(super) fn is_way(ty: &str) -> bool {
 /// giving a `&clorus_interop::Arg`).
 pub(super) fn argument(ty: &str, arg: &str) -> Option<String> {
     let (form, symbol, _) = parse(ty)?;
-    let made = format!("crate::{symbol}::of({arg})?");
+    let made = if many(form) { format!("crate::{symbol}::all({arg})?") } else { format!("crate::{symbol}::any({arg})?") };
     Some(wrapped(form, &made))
 }
 
 /// The same for code that is type-checked and never run.
 pub(super) fn never(ty: &str) -> Option<String> {
     let (form, symbol, _) = parse(ty)?;
-    Some(wrapped(form, &format!("clorus_interop::never::<crate::{symbol}::Reified>()")))
+    let made = if many(form) {
+        format!("clorus_interop::never::<Vec<crate::{symbol}::Any>>()")
+    } else {
+        format!("clorus_interop::never::<crate::{symbol}::Any>()")
+    };
+    Some(wrapped(form, &made))
 }
 
+/// `value` (an `Any`, or a `Vec` of them for a collection) as `form`
+/// passes it. A collection's references and boxes coerce to the trait
+/// object the parameter names, `+ Send` or not (`as _`).
 fn wrapped(form: &str, value: &str) -> String {
     match form {
         "&" => format!("&{value}"),
         "&mut" => format!("&mut {value}"),
         "Box" => format!("Box::new({value})"),
+        "[&]" => format!("&{value}.iter().map(|x| x as _).collect::<Vec<_>>()"),
+        "[Box]" => format!("{value}.into_iter().map(|x| Box::new(x) as _).collect::<Vec<_>>()"),
+        "&[Box]" => format!("&{value}.into_iter().map(|x| Box::new(x) as _).collect::<Vec<_>>()"),
+        // A slice of a generic `T` is inferred only from a slice, not
+        // through a `&Vec`'s coercion.
+        "&[]" => format!("{value}.as_slice()"),
         _ => value.to_string(),
     }
 }
 
-/// Whether the argument `a{i}` is a value of the reify the way `ty` passes:
-/// the guard of a dispatching adapter's arm.
+/// Whether the argument `a{i}` is what the way `ty` passes (a reify of
+/// its trait, or a collection of them): the guard of a dispatching
+/// adapter's arm.
 pub(super) fn guard(ty: &str, i: usize) -> Option<String> {
-    let (_, symbol, _) = parse(ty)?;
-    Some(format!("crate::{symbol}::reifies(a{i})"))
+    let (form, symbol, _) = parse(ty)?;
+    let check = if many(form) { "reifies_all" } else { "reifies" };
+    Some(format!("crate::{symbol}::{check}(a{i})"))
 }
 
 /// How an error names what a way passes: `a reify of geo::Shape`.
 pub(super) fn described(ty: &str) -> Option<String> {
-    parse(ty).map(|(_, _, path)| format!("a reify of {path}"))
+    parse(ty).map(|(form, _, path)| if many(form) { format!("a collection of reifies of {path}") } else { format!("a reify of {path}") })
 }
 
 /// The module of a reify's probe.
@@ -279,14 +318,75 @@ pub(super) fn impl_source(call: &clorus::RustCall, settled: &Settled) -> String 
          {uses}    #[derive(Clone, Debug)]\n    \
          pub struct Reified(pub clorus_interop::Reified);\n    \
          const METHODS: &[&str] = &[{names}];\n    \
-         pub fn reifies(raw: clorus_interop::RawValue) -> bool {{\n        \
-         clorus_interop::reifies(unsafe {{ clorus_interop::Value::from_raw(raw) }}, {path:?}, METHODS)\n    }}\n    \
-         pub fn of(arg: &clorus_interop::Arg) -> Result<Reified, clorus_interop::Error> {{\n        \
-         clorus_interop::reified(arg, {path:?}, METHODS).map(Reified)\n    }}\n    \
+         pub fn reifies(value: clorus_interop::Value<'_>) -> bool {{\n        \
+         clorus_interop::reifies(value, {path:?}, METHODS)\n    }}\n    \
          impl ::{path} for Reified {{\n{items}    }}\n}}\n",
         defined = call.reified.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "),
         symbol = call.symbol,
         names = names.join(", "),
+    )
+}
+
+/// The module of the enum of the reifies of the trait at `path` (each a
+/// reify and what is settled of it): the enum, the guards and constructors
+/// of an argument of it (one reify, or a collection), and the trait's impl.
+pub(super) fn trait_source(path: &str, reifies: &[(&clorus::RustCall, &Settled)]) -> String {
+    let symbol = trait_symbol(path);
+    let root = path.split("::").next().unwrap_or(path);
+    let uses = if matches!(root, "std" | "core" | "alloc") { String::new() } else { format!("    use ::{root}::*;\n") };
+    let variants: String = reifies.iter().map(|(call, _)| format!("        {0}(crate::{0}::Reified),\n", call.symbol)).collect();
+    let is_one: Vec<String> = reifies.iter().map(|(call, _)| format!("crate::{}::reifies(value)", call.symbol)).collect();
+    let made: String = reifies
+        .iter()
+        .map(|(call, _)| format!("        if crate::{0}::reifies(value) {{\n            return Some(Any::{0}(crate::{0}::Reified(clorus_interop::Reified::new(value, {path:?}))));\n        }}\n", call.symbol))
+        .collect();
+    // Each method some reify defines, as the first defining it settled it.
+    let mut methods: Vec<&Method> = Vec::new();
+    for (_, settled) in reifies {
+        for method in &settled.methods {
+            if !methods.iter().any(|m| m.name == method.name) {
+                methods.push(method);
+            }
+        }
+    }
+    let mut types: Vec<&String> = reifies.iter().flat_map(|(_, settled)| &settled.types).collect();
+    types.sort();
+    types.dedup();
+    let mut items = String::new();
+    for ty in types {
+        items.push_str(&format!("        type {ty} = clorus_interop::Owned;\n"));
+    }
+    for method in methods {
+        let rust = rust_name(&method.name);
+        let params: Vec<String> = method.params.iter().enumerate().map(|(i, ty)| format!("x{}: {ty}", i + 1)).collect();
+        let receiver = std::iter::once(method.receiver.clone()).chain(params).collect::<Vec<_>>().join(", ");
+        let returns = method.returns.as_ref().map(|r| format!(" -> {r}")).unwrap_or_default();
+        let args: String = (1..=method.params.len()).map(|i| format!(", x{i}")).collect();
+        let arms: String = reifies
+            .iter()
+            .map(|(call, _)| format!("                Any::{0}(r) => <crate::{0}::Reified as ::{path}>::{rust}(r{args}),\n", call.symbol))
+            .collect();
+        items.push_str(&format!("        fn {rust}({receiver}){returns} {{\n            match self {{\n{arms}            }}\n        }}\n"));
+    }
+    format!(
+        "/// The reifies of `{path}`, any of them.\n\
+         pub mod {symbol} {{\n\
+         {uses}    #[derive(Clone, Debug)]\n    \
+         pub enum Any {{\n{variants}    }}\n    \
+         fn one(value: clorus_interop::Value<'_>) -> Option<Any> {{\n{made}        None\n    }}\n    \
+         fn is_one(value: clorus_interop::Value<'_>) -> bool {{\n        {is_one}\n    }}\n    \
+         pub fn reifies(raw: clorus_interop::RawValue) -> bool {{\n        \
+         is_one(unsafe {{ clorus_interop::Value::from_raw(raw) }})\n    }}\n    \
+         pub fn reifies_all(raw: clorus_interop::RawValue) -> bool {{\n        \
+         clorus_interop::all_items(unsafe {{ clorus_interop::Value::from_raw(raw) }}, is_one)\n    }}\n    \
+         pub fn any(arg: &clorus_interop::Arg) -> Result<Any, clorus_interop::Error> {{\n        \
+         one(arg.value()).ok_or_else(|| clorus_interop::Error::expected({what:?}, arg.value()))\n    }}\n    \
+         pub fn all(arg: &clorus_interop::Arg) -> Result<Vec<Any>, clorus_interop::Error> {{\n        \
+         clorus_interop::items_as(arg, {whats:?}, one)\n    }}\n    \
+         impl ::{path} for Any {{\n{items}    }}\n}}\n",
+        is_one = is_one.join(" || "),
+        what = format!("a reify of {path}"),
+        whats = format!("reifies of {path}"),
     )
 }
 
@@ -345,6 +445,25 @@ mod tests {
         assert!(source.contains("fn area(&self) -> f64 {\n            clorus_interop::invoked!(self.0, \"area\")"), "{source}");
         assert!(source.contains("fn label(&self, x1: &str) -> String {\n            clorus_interop::invoked!(self.0, \"label\", x1)"), "{source}");
         assert!(source.contains("const METHODS: &[&str] = &[\"area\", \"label\"];"), "{source}");
+        // The trait's enum calls each variant's methods: those any reify
+        // of it defines.
+        let named = clorus::RustCall::reified("geo::Shape", &[("area".to_string(), 0), ("name".to_string(), 0)]);
+        let name = Settled {
+            methods: vec![
+                settled.methods[0].clone(),
+                Method { name: "name".into(), receiver: "&self".into(), params: vec![], returns: Some("String".into()) },
+            ],
+            types: vec![],
+        };
+        let source = trait_source("geo::Shape", &[(&shape(), &settled), (&named, &name)]);
+        let any = trait_symbol("geo::Shape");
+        assert!(source.contains(&format!("pub mod {any} {{")), "{source}");
+        assert!(source.contains(&format!("        {0}(crate::{0}::Reified),", shape().symbol)), "{source}");
+        assert!(source.contains("impl ::geo::Shape for Any {"), "{source}");
+        for method in ["fn area(&self) -> f64", "fn label(&self, x1: &str) -> String", "fn name(&self) -> String"] {
+            assert!(source.contains(method), "{method}: {source}");
+        }
+        assert!(source.contains(&format!("Any::{0}(r) => <crate::{0}::Reified as ::geo::Shape>::label(r, x1),", named.symbol)), "{source}");
     }
 
     #[test]
@@ -386,18 +505,25 @@ mod tests {
     }
 
     #[test]
-    fn a_reify_is_passed_as_its_struct_borrowed_or_boxed() {
-        let ways = ways(&[("clorus_rt_1".to_string(), "geo::Shape".to_string())]);
-        assert_eq!(ways.len(), 4);
+    fn a_reify_is_passed_as_its_traits_enum_borrowed_boxed_or_in_a_collection() {
+        let ways = ways(&["geo::Shape".to_string(), "geo::Shape".to_string()]);
+        assert_eq!(ways.len(), FORMS.len());
+        let m = trait_symbol("geo::Shape");
         let arg = "&clorus_interop::Arg::new(a1, 1, \"geo::total\")";
         let made = |ty: &str| argument(ty, arg).unwrap();
-        assert_eq!(made(&ways[0]), format!("crate::clorus_rt_1::of({arg})?"));
-        assert_eq!(made(&ways[1]), format!("&crate::clorus_rt_1::of({arg})?"));
-        assert_eq!(made(&ways[2]), format!("&mut crate::clorus_rt_1::of({arg})?"));
-        assert_eq!(made(&ways[3]), format!("Box::new(crate::clorus_rt_1::of({arg})?)"));
-        assert_eq!(never(&ways[1]).unwrap(), "&clorus_interop::never::<crate::clorus_rt_1::Reified>()");
-        assert_eq!(guard(&ways[0], 2).unwrap(), "crate::clorus_rt_1::reifies(a2)");
+        assert_eq!(made(&ways[0]), format!("crate::{m}::any({arg})?"));
+        assert_eq!(made(&ways[1]), format!("&crate::{m}::any({arg})?"));
+        assert_eq!(made(&ways[2]), format!("&mut crate::{m}::any({arg})?"));
+        assert_eq!(made(&ways[3]), format!("Box::new(crate::{m}::any({arg})?)"));
+        assert_eq!(made(&ways[4]), format!("&crate::{m}::all({arg})?.iter().map(|x| x as _).collect::<Vec<_>>()"));
+        assert_eq!(made(&ways[5]), format!("crate::{m}::all({arg})?.into_iter().map(|x| Box::new(x) as _).collect::<Vec<_>>()"));
+        assert_eq!(made(&ways[7]), format!("crate::{m}::all({arg})?.as_slice()"));
+        assert_eq!(made(&ways[8]), format!("crate::{m}::all({arg})?"));
+        assert_eq!(never(&ways[1]).unwrap(), format!("&clorus_interop::never::<crate::{m}::Any>()"));
+        assert_eq!(guard(&ways[0], 2).unwrap(), format!("crate::{m}::reifies(a2)"));
+        assert_eq!(guard(&ways[4], 1).unwrap(), format!("crate::{m}::reifies_all(a1)"));
         assert_eq!(described(&ways[3]).unwrap(), "a reify of geo::Shape");
+        assert_eq!(described(&ways[5]).unwrap(), "a collection of reifies of geo::Shape");
         assert!(is_way(&ways[2]) && !is_way("&str"));
     }
 }

@@ -174,13 +174,14 @@ pub fn signature(said: &str) -> Option<(Vec<String>, Option<String>)> {
 }
 
 /// The parameters (from 1) of a generic function whose types it leaves to
-/// its caller, from what `rustc` said of it (`fn(_, i64) -> i64
-/// {twice::<_>}`): those a call's argument settles.
+/// its caller, from what `rustc` said of it (`fn(_, &[_]) -> i64
+/// {twice::<_>}`): those a call's argument settles, each a type with a `_`
+/// in it.
 pub fn generic_parameters(said: &str) -> Vec<usize> {
     let Some((signature, _)) = witnessed(said) else { return Vec::new() };
     let Some(inner) = signature.strip_prefix("fn(") else { return Vec::new() };
     let params = inner.rsplit_once(") -> ").map_or(inner.strip_suffix(')').unwrap_or(inner), |(params, _)| params);
-    split_top_level(params).iter().enumerate().filter(|(_, p)| *p == "_").map(|(i, _)| i + 1).collect()
+    split_top_level(params).iter().enumerate().filter(|(_, p)| super::uninferred(p)).map(|(i, _)| i + 1).collect()
 }
 
 /// The function type `rustc` found for a `()` (lifetimes left out), and
@@ -508,7 +509,9 @@ mod tests {
         // A generic one's parameters its caller settles.
         assert_eq!(generic_parameters(&said("fn(_, i64) -> i64 {twice::<_>}")), vec![1]);
         assert_eq!(generic_parameters(&said("fn(_) -> _ {once::<_, _>}")), vec![1]);
-        assert_eq!(generic_parameters(&said("fn(Vec<_>, _) {f::<_, _>}")), vec![2]);
+        assert_eq!(generic_parameters(&said("fn(Vec<_>, _) {f::<_, _>}")), vec![1, 2]);
+        assert_eq!(generic_parameters(&said("fn(&[_], i64) -> f64 {largest::<_>}")), vec![1]);
+        assert_eq!(generic_parameters(&said("fn(Vec<i64>, Point_) {f}")), Vec::<usize>::new());
     }
 
     #[test]
