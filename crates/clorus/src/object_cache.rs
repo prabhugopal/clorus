@@ -4,12 +4,15 @@
 //! module whose LLVM IR is unchanged reuses the object generated for it
 //! before.
 //!
-//! Entries are keyed by each module's bitcode and by this cache's key: the
-//! compiler binary, the host CPU and its features, and the optimization
-//! level, everything else code generation depends on.
+//! Entries are keyed by each module's bitcode and by this cache's key:
+//! LLVM's version, the host CPU and its features, and the optimization
+//! level, everything else code generation depends on. Not the compiler
+//! binary: the IR names what it uses from the runtime (functions,
+//! globals) and holds no address of it, so a rebuilt compiler emitting the
+//! same IR for a module reuses its object, and one emitting other IR has
+//! other keys.
 
 use std::ffi::{c_char, c_void, CString};
-use std::time::SystemTime;
 
 use inkwell::execution_engine::ExecutionEngine;
 use inkwell::targets::TargetMachine;
@@ -68,14 +71,9 @@ impl Drop for ObjectCache {
 }
 
 fn key(level: OptimizationLevel) -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let meta = std::fs::metadata(&exe).ok()?;
-    let modified = meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let (major, minor, patch) = inkwell::support::get_llvm_version();
     Some(format!(
-        "{}|{}|{}|{}|{}|{:?}",
-        exe.display(),
-        meta.len(),
-        modified.as_nanos(),
+        "llvm {major}.{minor}.{patch}|{}|{}|{:?}",
         TargetMachine::get_host_cpu_name().to_string_lossy(),
         TargetMachine::get_host_cpu_features().to_string_lossy(),
         level,

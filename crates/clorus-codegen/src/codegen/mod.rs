@@ -16,6 +16,8 @@ mod go_machine;
 mod patterns;
 mod primitives;
 mod quotes;
+mod rust_bridge;
+pub use rust_bridge::{RustBridgeHook, RustCall, RustCallError};
 mod rust_library;
 mod rust_methods;
 mod symbols;
@@ -124,6 +126,14 @@ pub struct CodeGen<'ctx> {
     function_call_frames: Symbols<FunctionValue<'ctx>>,
     /// Rust FFI libraries available for use
     rust_libraries: HashMap<String, RustLibrary>,
+    /// Every adapter into Rust the program calls, by symbol (see rust_bridge).
+    rust_calls: std::collections::BTreeMap<String, RustCall>,
+    /// The adapters called since the bridge hook last ran.
+    rust_calls_new: Vec<RustCall>,
+    /// Where each adapter is first called (`file:line:column`), for its errors.
+    rust_call_sites: HashMap<String, String>,
+    /// Builds called adapters into the bridge; set by the host.
+    rust_bridge: Option<RustBridgeHook<'ctx>>,
     /// Namespace context for symbol resolution
     namespace: NamespaceContext,
     /// Sanitized module prefix for generated internal symbols.
@@ -238,6 +248,10 @@ impl<'ctx> CodeGen<'ctx> {
             raw_signatures: HashMap::new(),
             function_call_frames: Symbols::default(),
             rust_libraries: HashMap::new(),
+            rust_calls: Default::default(),
+            rust_calls_new: Vec::new(),
+            rust_call_sites: HashMap::new(),
+            rust_bridge: None,
             namespace: NamespaceContext::default_namespace(),
             generated_symbol_prefix: Self::sanitize_symbol_fragment(module_name),
             lambda_counter: 0,
@@ -2813,6 +2827,11 @@ impl<'ctx> CodeGen<'ctx> {
                             };
                         }
 
+                        // A Rust path's function, through the bridge.
+                        if let Some(path) = self.rust_call_path(namespace_or_alias, func_name) {
+                            return self.compile_rust_bridge_call(&path, args);
+                        }
+
                         // Not a Clorus function - try Rust FFI libraries
                         let rust_lib =
                             self.resolve_rust_library(namespace_or_alias).or_else(|| {
@@ -3083,17 +3102,12 @@ impl<'ctx> CodeGen<'ctx> {
                 }
 
                 // Process rust imports - register aliases AND declare FFI functions
+                // A Rust path an `ns` imports is called through the bridge
+                // (`(use rust.x)` is the older wrapper path's).
                 for rust_import in rust_imports {
-                    if let Some(ref alias) = rust_import.alias {
-                        // Register as rust.library format (keep hyphens as-is for lookup)
-                        let rust_module = format!("rust.{}", rust_import.library);
-                        self.namespace.aliases.insert(alias.clone(), rust_module);
-                    }
-
-                    // Declare FFI functions for this library
-                    if let Some(lib) = self.resolve_rust_library(&rust_import.library) {
-                        self.declare_rust_library_functions(&lib)?;
-                    }
+                    let path = rust_import.library.split("::").map(rust_bridge::rust_name).collect::<Vec<_>>().join("::");
+                    let alias = rust_bridge::rust_import_alias(&path, rust_import.alias.as_deref());
+                    self.namespace.aliases.insert(alias, format!("{}{path}", rust_bridge::RUST_PATH_PREFIX));
                 }
 
                 self.nil_value()

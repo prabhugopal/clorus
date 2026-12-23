@@ -25,7 +25,7 @@ pub use clorus_syntax::{ast, lexer, parser, parse, parse_and_expand, Expr, Lexer
 
 // Re-export codegen
 pub use clorus_codegen::{codegen, CodeGen};
-pub use clorus_codegen::codegen::{RustLibrary, RustFunction, RustParam};
+pub use clorus_codegen::codegen::{RustBridgeHook, RustCall, RustCallError, RustFunction, RustLibrary, RustParam};
 
 // Re-export inkwell for convenience
 pub use inkwell;

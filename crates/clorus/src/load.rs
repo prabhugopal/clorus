@@ -126,6 +126,9 @@ impl<'ctx> Loader<'ctx> {
         if !codegen.has_definitions() {
             return Ok(());
         }
+        // The Rust adapters this code calls are built and loaded first, so
+        // their symbols resolve.
+        codegen.prepare_rust_calls()?;
         let module = codegen.take_module(&format!("clorus_load_{}", self.modules.len()));
         if std::env::var_os("CLORUS_DUMP_IR").is_some() {
             use std::io::Write;

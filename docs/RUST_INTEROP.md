@@ -40,27 +40,33 @@ parentheses. So:
 
 ## What it looks like
 
-This is the language M1–M3 deliver; `clorus add` works today.
+This works today (M0 and M1):
 
 ```bash
 clorus add uuid --features v4
-clorus add serde_json
 ```
 
 ```clojure
 (ns demo
-  (:rust [uuid::Uuid :as Uuid]
-         [serde_json :as json]
-         [std::collections::HashMap :as HashMap]))
+  (:rust [uuid::Uuid]                 ; goes by its last segment: Uuid
+         [mylib :as m]))              ; a crate, by an alias
 
-(def id (Uuid/new_v4))
-(str id)                          ;=> "67e55044-10b1-426f-9247-bb680e5fe0c8"
-(= id (Uuid/parse_str (str id)))  ;=> true
+(def id (Uuid/new-v4))                ; uuid::Uuid::new_v4()
+(str id)                              ;=> "67e55044-10b1-426f-9247-bb680e5fe0c8"
+(= id (Uuid/parse-str (str id)))      ;=> true
+(Uuid/parse-str "nope")               ; raises: invalid character: found `n` at 0
+(m/sum [1 2 3])                       ; a vector passed as a Vec<i64>
+(rust/std::env::var "HOME")           ; any path, without an import
+(rust/std::cmp::max 3 9)              ; generic: settled by asking rustc
+```
 
-(rust/try (json/from_str :types [json/Value] "{\"a\": 1}"))
+M2 and M3 add method calls, borrowing and explicit generics:
 
+```clojure
+(.to-string id)
 (rust/with [m (HashMap/new :types [String i64])]
   (rust/with-mut [b m] (.insert b "apple" 100)))
+(rust/try (json/from-str "{\"a\": 1}"))
 ```
 
 ## How it works
@@ -155,6 +161,45 @@ Each build's library is kept under a name with its key. A REPL that has one
 loaded loads the next beside it; a library is never unloaded while values
 it made may be alive.
 
+### Calls
+
+A call `(Alias/name args...)`, where `Alias` is a `(:rust [...])` import,
+calls the Rust item at the import's path followed by `name`; `rust/path`
+calls any path without an import. A Clojure-style name is the Rust one with
+`-` for `_` (`new-v4` is `new_v4`). An import goes by its path's last
+segment unless `:as` names it. Associated functions and methods are called
+by path, Rust's own way: `(Point/dist a b)` is `Point::dist(&a, &b)`.
+
+Each kind of call (path and number of arguments) has one adapter. Its
+arguments are converted to whatever types the Rust function takes, as
+`rustc` infers them from its signature; a parameter `&T` is passed a
+handle of a `T` by reference. What the function returns is unwrapped by
+stages: an `Err` is raised as an exception saying its `Display`, `None` is
+nil, and what they hold is converted (`IntoClorus`) when it has a Clojure
+meaning, or else returned as a handle.
+
+A parameter whose type is generic (`S: AsRef<str>`, `T: Ord`) cannot be
+inferred. Clorus asks `rustc` which types it accepts, with one `cargo check`
+over probes of the candidates for each kind of Clorus value: a string as
+`&str` or `String`, an integer as `i64`, `u64`, `i32`, `u32` or `usize`, a
+double as `f64` or `f32`, a boolean as `bool`. The adapter it then
+generates passes each value as the first of its kind's types the function
+accepts, and refuses any other kind of value with an error saying which
+kinds the argument takes.
+
+The adapters a project has called are kept in `target/clorus-bridge`
+(`calls.json`, and `adapters.json` for the generic ones as probing settled
+them), so the next run starts with the same bridge and finds it in the
+cache. A call `rustc` rejects is a compile error at the call, in `rustc`'s
+words:
+
+```
+error: src/main.clrs:11:20: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
+```
+
+A program built ahead of time links the bridge's static library and hands
+it the runtime's table before its first form runs.
+
 ### `.clri` interface files (M3)
 
 A `.clri` file is a crate's interface as Clorus sees it, as OCaml's `.mli`
@@ -178,8 +223,8 @@ stays on the thread that made it, using it from another being an
 | Milestone | What it delivers | Status |
 |---|---|---|
 | **M0** Cargo-native dependencies | `[rust-dependencies]` as Cargo specs; `clorus add`/`remove`; the bridge crate, its cache and loader; `clorus-interop` and the runtime's table; handles as host objects | Done |
-| **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function and associated-function calls; fully qualified `rust/std::...` paths; the bridge built before compiling and linked into AOT executables; the old wrapper path removed | Next |
-| **M2** Handles and methods | `.method` calls, rustc probes for untyped receivers, `:types` generics, `rust/with`/`rust/with-mut` borrowing, `rust/as` and `rust/into`, operators through traits, the trait table above | |
+| **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
+| **M2** Handles and methods | `.method` calls, rustc probes for untyped receivers, `:types` generics, `rust/with`/`rust/with-mut` borrowing (`&mut self`), `rust/as` and `rust/into`, operators through traits, the trait table above; then the older wrapper path removed | Next |
 | **M3** Results and contracts | `rust/try`, `.clri` as the optional contract, macros inside adapters, inline Rust | |
 | After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
 
@@ -193,9 +238,10 @@ adapters or the compiler.
 
 ## The older wrapper path
 
-Until M1 replaces it, `(use rust.<crate>)` and `(:rust [<crate> :as x])`
-call a crate's free functions with C-compatible signatures through a
-wrapper crate per dependency in `target/rust-ffi/`. Its guides:
+Until M2 replaces it, `(use rust.<crate>)` calls a crate's free functions
+with C-compatible signatures, and `crate.Type/method` its methods taking
+`&mut self` or raw pointers, through a wrapper crate per dependency in
+`target/rust-ffi/`. Its guides:
 `docs/guide/RUST_FFI_GUIDE.md`, `docs/guides/RUST_FFI_QUICKREF.md`,
 `docs/guides/FFI_TROUBLESHOOTING.md`, `docs/guides/FFI_MIGRATION_GUIDE.md`
 and `docs/features/ffi.md`. They go when the path does.

@@ -1,0 +1,9 @@
+[package]
+name = "rust-bridge"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
+
+[rust-dependencies]
+geo = { path = "geo" }

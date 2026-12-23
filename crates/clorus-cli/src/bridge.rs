@@ -55,13 +55,49 @@ pub fn bridge_dir(target: &Path) -> PathBuf {
     target.join("clorus-bridge")
 }
 
+/// What `rustc` said of an adapter it rejected.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rejected {
+    /// Its errors, as `rustc` worded them.
+    pub said: String,
+    /// The arguments (from 1) whose type `rustc` could not tell: a generic
+    /// parameter's, which probing settles (see `BridgeHost`).
+    pub open: std::collections::BTreeSet<usize>,
+}
+
+/// Why a bridge did not build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuildError {
+    /// What `rustc` said of each adapter it rejected, by symbol.
+    pub adapters: BTreeMap<String, Rejected>,
+    /// Cargo's report, for a failure no adapter explains.
+    pub report: String,
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.adapters.is_empty() {
+            write!(f, "the Rust bridge does not compile:\n{}", self.report)
+        } else {
+            let messages: Vec<&str> = self.adapters.values().map(|r| r.said.as_str()).collect();
+            write!(f, "{}", messages.join("\n"))
+        }
+    }
+}
+
+impl From<String> for BuildError {
+    fn from(report: String) -> Self {
+        BuildError { adapters: BTreeMap::new(), report }
+    }
+}
+
 /// Build `spec`'s bridge in `target` (the project's target directory), or
 /// reuse the last build when nothing it depends on changed.
-pub fn build(spec: &BridgeSpec, target: &Path, verbose: bool) -> Result<Bridge, String> {
+pub fn build(spec: &BridgeSpec, target: &Path, verbose: bool) -> Result<Bridge, BuildError> {
     let dir = bridge_dir(target);
     fs::create_dir_all(dir.join("src")).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let cargo_toml = cargo_toml(spec)?;
-    let lib_rs = lib_rs(spec);
+    let (lib_rs, lines) = lib_rs(spec);
     write_if_changed(&dir.join("Cargo.toml"), &cargo_toml)?;
     write_if_changed(&dir.join("src/lib.rs"), &lib_rs)?;
 
@@ -76,29 +112,176 @@ pub fn build(spec: &BridgeSpec, target: &Path, verbose: bool) -> Result<Bridge, 
 
     crate::status::status("Compiling", format!("Rust bridge ({} adapters)", spec.adapters.len()));
     let mut cargo = Command::new("cargo");
-    cargo.arg("build").arg("--release").arg("--lib").current_dir(&dir);
+    cargo.arg("build").arg("--release").arg("--lib").arg("--message-format=json").current_dir(&dir);
+    // Its output under its own directory, wherever the environment would
+    // put Cargo's (a CARGO_TARGET_DIR of the user's, or of a build running
+    // Clorus).
+    cargo.env("CARGO_TARGET_DIR", dir.join("target")).env_remove("CARGO_BUILD_TARGET_DIR");
     if spec.dependencies.values().all(|d| d.get_path().is_some()) {
         // Nothing to fetch: never touch the network.
         cargo.arg("--offline");
     }
     let output = cargo.output().map_err(|e| format!("cannot run cargo: {e}"))?;
     if !output.status.success() {
-        return Err(format!("the Rust bridge does not compile:\n{}", String::from_utf8_lossy(&output.stderr).trim_end()));
+        return Err(rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines));
     }
     let built_dir = dir.join("target/release");
     let (dynamic, static_) = (built_dir.join(dynamic_name(CRATE)), built_dir.join(format!("lib{CRATE}.a")));
     for path in [&dynamic, &static_] {
         if !path.is_file() {
-            return Err(format!("cargo built the Rust bridge but left no {}", path.display()));
+            return Err(format!("cargo built the Rust bridge but left no {}", path.display()).into());
         }
     }
     // The key again: a first build writes Cargo.lock, which is part of it.
     let key = cache_key(spec, &dir, &cargo_toml, &lib_rs)?;
     let kept = kept_libraries(&dir, &key);
-    fs::create_dir_all(kept.0.parent().expect("kept libraries have a directory")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(kept.0.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
     copy_atomically(&dynamic, &kept.0)?;
     copy_atomically(&static_, &kept.1)?;
     Ok(Bridge { dynamic_lib: kept.0, static_lib: kept.1, built: true })
+}
+
+/// Which of `probes` (Rust items, by name) `rustc` accepts, built with
+/// `spec`'s dependencies: `cargo check`, once, over all of them.
+pub fn accepted(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+    let dir = bridge_dir(target);
+    fs::create_dir_all(dir.join("src")).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters: probes.clone() };
+    let cargo_toml = cargo_toml(&probing)?;
+    let (lib_rs, lines) = lib_rs(&probing);
+    write_if_changed(&dir.join("Cargo.toml"), &cargo_toml)?;
+    write_if_changed(&dir.join("src/lib.rs"), &lib_rs)?;
+    let mut cargo = Command::new("cargo");
+    cargo.arg("check").arg("--release").arg("--lib").arg("--message-format=json").current_dir(&dir);
+    // Its output under its own directory, wherever the environment would
+    // put Cargo's (a CARGO_TARGET_DIR of the user's, or of a build running
+    // Clorus).
+    cargo.env("CARGO_TARGET_DIR", dir.join("target")).env_remove("CARGO_BUILD_TARGET_DIR");
+    if spec.dependencies.values().all(|d| d.get_path().is_some()) {
+        cargo.arg("--offline");
+    }
+    let output = cargo.output().map_err(|e| format!("cannot run cargo: {e}"))?;
+    let mut ok: std::collections::BTreeSet<String> = probes.keys().cloned().collect();
+    if !output.status.success() {
+        let error = rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines);
+        if error.adapters.is_empty() {
+            return Err(error.to_string());
+        }
+        for name in error.adapters.keys() {
+            ok.remove(name);
+        }
+    }
+    Ok(ok)
+}
+
+/// The Rust types a Clorus value of each kind can be passed as, to a
+/// parameter whose type is generic, in the order they are tried: the
+/// first that the parameter accepts is the one passed.
+const PASSED_AS: &[(&str, &str, &[&str])] = &[
+    ("String", "a string", &["&str", "String"]),
+    ("Long", "an integer", &["i64", "u64", "i32", "u32", "usize"]),
+    ("Double", "a double", &["f64", "f32"]),
+    ("Bool", "a boolean", &["bool"]),
+];
+
+/// An adapter calling `call` whose `open` arguments' types are generic:
+/// probes, each the call with those arguments as one combination of
+/// `PASSED_AS` types, by name.
+fn probes_for(call: &clorus::RustCall, open: &[usize]) -> Vec<(String, Vec<&'static str>, Vec<&'static str>)> {
+    // Each combination: the kinds, and the types the open arguments get.
+    let mut combinations: Vec<(Vec<&str>, Vec<&str>)> = vec![(Vec::new(), Vec::new())];
+    for _ in open {
+        let mut next = Vec::new();
+        for (kinds, types) in &combinations {
+            for (kind, _, candidates) in PASSED_AS {
+                for ty in *candidates {
+                    let (mut k, mut t) = (kinds.clone(), types.clone());
+                    k.push(*kind);
+                    t.push(*ty);
+                    next.push((k, t));
+                }
+            }
+        }
+        combinations = next;
+    }
+    combinations
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kinds, types))| (format!("{}_probe_{i}", call.symbol), kinds, types))
+        .collect()
+}
+
+/// The call expression an adapter makes, arguments in `open` given `types`.
+fn call_expression(call: &clorus::RustCall, open: &[usize], types: &[&str]) -> String {
+    let args: Vec<String> = (1..=call.arity)
+        .map(|i| match open.iter().position(|o| *o == i) {
+            Some(at) => format!("clorus_interop::arg_at::<{}>(a{i}, {i}, {:?})?", types[at], call.path),
+            None => format!("clorus_interop::arg_at(a{i}, {i}, {:?})?", call.path),
+        })
+        .collect();
+    format!("clorus_interop::returned!({}({}))", call.path, args.join(", "))
+}
+
+fn parameters(call: &clorus::RustCall) -> String {
+    (1..=call.arity).map(|i| format!("a{i}: clorus_interop::RawValue")).collect::<Vec<_>>().join(", ")
+}
+
+/// The adapter for `call` whose `open` arguments are generic, from the
+/// probes `accepted` kept: it passes each such argument as the first type
+/// its kind of value can be that the function accepts, and refuses any
+/// other kind of value. None when no kind of value is accepted.
+fn dispatching_adapter(call: &clorus::RustCall, open: &[usize], accepted: &std::collections::BTreeSet<String>) -> Option<String> {
+    let mut arms: Vec<(Vec<&str>, String)> = Vec::new();
+    for (name, kinds, types) in probes_for(call, open) {
+        if accepted.contains(&name) && !arms.iter().any(|(k, _)| *k == kinds) {
+            arms.push((kinds, call_expression(call, open, &types)));
+        }
+    }
+    if arms.is_empty() {
+        return None;
+    }
+    let scrutinee: Vec<String> =
+        open.iter().map(|i| format!("clorus_interop::Value::from_raw(a{i}).kind()")).collect();
+    let mut body = String::new();
+    for (kinds, expression) in &arms {
+        let pattern: Vec<String> = kinds.iter().map(|k| format!("clorus_interop::Kind::{k}")).collect();
+        body.push_str(&format!("            ({},) => {expression},\n", pattern.join(", ")));
+    }
+    // What each open argument may be, for the error a value of another
+    // kind gets.
+    let wanted: Vec<String> = open
+        .iter()
+        .enumerate()
+        .map(|(at, i)| {
+            let mut names: Vec<&str> = Vec::new();
+            for (kinds, _) in &arms {
+                let described = PASSED_AS.iter().find(|(k, _, _)| *k == kinds[at]).map(|(_, d, _)| *d).unwrap_or("");
+                if !names.contains(&described) {
+                    names.push(described);
+                }
+            }
+            format!("argument {i} must be {}", names.join(" or "))
+        })
+        .collect();
+    body.push_str(&format!(
+        "            _ => Err(clorus_interop::Error::new(clorus_interop::ErrorKind::Cast, {:?})),\n",
+        format!("{}: {}", call.path, wanted.join("; "))
+    ));
+    Some(format!(
+        "/// `{path}`, called with {arity} argument{s}, generic in argument{os} {opens}.\n\
+         #[no_mangle]\n\
+         pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
+         clorus_interop::call(|| {{\n        match ({scrutinee},) {{\n{body}        }}\n    }})\n}}\n",
+        path = call.path,
+        arity = call.arity,
+        s = if call.arity == 1 { "" } else { "s" },
+        os = if open.len() == 1 { "" } else { "s" },
+        opens = open.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+        symbol = call.symbol,
+        params = parameters(call),
+        scrutinee = scrutinee.join(", "),
+        body = body,
+    ))
 }
 
 /// `Cargo.toml` of the bridge crate.
@@ -127,8 +310,9 @@ fn cargo_toml(spec: &BridgeSpec) -> Result<String, String> {
 }
 
 /// `src/lib.rs` of the bridge crate: its initializer and the adapters, in
-/// symbol order so the same adapters always make the same source.
-fn lib_rs(spec: &BridgeSpec) -> String {
+/// symbol order so the same adapters always make the same source; and the
+/// lines each adapter takes (from 1), to tell which one `rustc` rejects.
+fn lib_rs(spec: &BridgeSpec) -> (String, Vec<(usize, usize, String)>) {
     let mut out = String::from(
         "// Generated by clorus: the adapters this program calls Rust through.\n\
          #![allow(unused, non_snake_case, clippy::all)]\n\n\
@@ -139,12 +323,66 @@ fn lib_rs(spec: &BridgeSpec) -> String {
          pub unsafe extern \"C\" fn clorus_bridge_init(api: *const clorus_interop::Api) -> bool {\n    \
          clorus_interop::install(api)\n}\n",
     );
-    for adapter in spec.adapters.values() {
+    let mut lines = Vec::new();
+    for (symbol, adapter) in &spec.adapters {
         out.push('\n');
+        let first = out.lines().count() + 1;
         out.push_str(adapter.trim_end());
         out.push('\n');
+        lines.push((first, out.lines().count(), symbol.clone()));
     }
-    out
+    (out, lines)
+}
+
+/// What Cargo's JSON messages say was wrong: each rejected adapter's errors,
+/// by symbol, as `rustc` worded them (without the generated code, which is
+/// not the user's).
+fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, String)]) -> BuildError {
+    let mut adapters: BTreeMap<String, Rejected> = BTreeMap::new();
+    let mut other = Vec::new();
+    for line in json.lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if message["reason"] != "compiler-message" || message["message"]["level"] != "error" {
+            continue;
+        }
+        let diagnostic = &message["message"];
+        let mut text = diagnostic["message"].as_str().unwrap_or("").to_string();
+        for child in diagnostic["children"].as_array().into_iter().flatten() {
+            if let (Some(level), Some(note)) = (child["level"].as_str(), child["message"].as_str()) {
+                if matches!(level, "help" | "note") && !note.is_empty() {
+                    text.push_str(&format!("\n  {level}: {note}"));
+                }
+            }
+        }
+        let primary = diagnostic["spans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|span| span["is_primary"] == true && span["file_name"] == "src/lib.rs");
+        let line_of = primary.and_then(|span| span["line_start"].as_u64()).map(|l| l as usize);
+        // The argument the error is about, when it points at one: its
+        // `arg_at(aN, ...)`.
+        // (The span may cover the call, or only its path.)
+        let argument = primary.and_then(|span| {
+            let start = span["byte_start"].as_u64()? as usize;
+            let text = lib_rs.get(start..)?;
+            let digits: String = text.strip_prefix("clorus_interop::arg_at(a")?.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<usize>().ok()
+        });
+        match line_of.and_then(|l| lines.iter().find(|(first, last, _)| (*first..=*last).contains(&l))) {
+            Some((_, _, symbol)) => {
+                let entry = adapters.entry(symbol.clone()).or_default();
+                if !entry.said.is_empty() {
+                    entry.said.push('\n');
+                }
+                entry.said.push_str(&text);
+                entry.open.extend(argument);
+            }
+            None => other.push(diagnostic["rendered"].as_str().unwrap_or(&text).to_string()),
+        }
+    }
+    let report = if other.is_empty() { stderr.trim_end().to_string() } else { other.join("\n") };
+    BuildError { adapters, report }
 }
 
 fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
@@ -170,6 +408,10 @@ fn cache_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str, lib_rs: &str) -> R
             source_fingerprint(Path::new(path), &mut hasher);
         }
     }
+    // The boundary crate is a path dependency too: a Clorus whose
+    // boundary changed rebuilds the bridge.
+    hasher.update(b"clorus-interop");
+    source_fingerprint(&clorus::toolchain::interop_crate_dir()?, &mut hasher);
     Ok(hasher.finalize().to_hex()[..16].to_string())
 }
 
@@ -268,6 +510,202 @@ pub fn load(bridge: &Bridge) -> Result<LoadedBridge, String> {
     Ok(LoadedBridge { _library: library })
 }
 
+/// The adapter for `call`: Rust source, one function exporting its symbol.
+pub fn adapter_source(call: &clorus::RustCall) -> String {
+    format!(
+        "/// `{path}`, called with {arity} argument{s}.\n\
+         #[no_mangle]\n\
+         pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
+         clorus_interop::call(|| {expression})\n}}\n",
+        path = call.path,
+        arity = call.arity,
+        s = if call.arity == 1 { "" } else { "s" },
+        symbol = call.symbol,
+        params = parameters(call),
+        expression = call_expression(call, &[], &[]),
+    )
+}
+
+/// A probe: the call as `probes_for` names it, as a function `rustc`
+/// checks and no one calls.
+fn probe_source(name: &str, call: &clorus::RustCall, open: &[usize], types: &[&str]) -> String {
+    format!(
+        "#[allow(dead_code, unused)]\nunsafe fn {name}({params}) -> Result<clorus_interop::Owned, clorus_interop::Error> {{\n    \
+         {expression}\n}}\n",
+        params = parameters(call),
+        expression = call_expression(call, open, types),
+    )
+}
+
+/// What a program calls Rust through, for the length of a session: the
+/// adapters it has called, the bridge they are built into, and every
+/// bridge library loaded so far (kept loaded: values they made may live).
+///
+/// The adapters a project has called are kept in the bridge directory
+/// (`calls.json`), so the next run starts with them: its first build is
+/// the last run's, found in the cache, and Cargo does not run.
+pub struct BridgeHost {
+    dependencies: BTreeMap<String, RustDependency>,
+    target: PathBuf,
+    verbose: bool,
+    /// Every adapter known: the project's earlier ones and this session's.
+    calls: BTreeMap<String, clorus::RustCall>,
+    /// The ones this session called: a failure in another is no error.
+    called: std::collections::BTreeSet<String>,
+    /// Adapters probing settled (generic calls), by symbol: their source.
+    resolved: BTreeMap<String, String>,
+    built: Option<Bridge>,
+    loaded: Vec<LoadedBridge>,
+}
+
+impl BridgeHost {
+    /// A host for a project whose Rust dependencies are `dependencies`
+    /// (paths absolute), building in `target`.
+    pub fn new(dependencies: BTreeMap<String, RustDependency>, target: PathBuf, verbose: bool) -> Self {
+        let calls = fs::read_to_string(calls_file(&target))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Vec<clorus::RustCall>>(&text).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|call| (call.symbol.clone(), call))
+            .collect();
+        let resolved = fs::read_to_string(resolved_file(&target))
+            .ok()
+            .and_then(|text| serde_json::from_str::<BTreeMap<String, String>>(&text).ok())
+            .unwrap_or_default();
+        BridgeHost { dependencies, target, verbose, calls, called: Default::default(), resolved, built: None, loaded: Vec::new() }
+    }
+
+    /// The bridge last built, for an executable to link.
+    pub fn built(&self) -> Option<&Bridge> {
+        self.built.as_ref()
+    }
+
+    /// Build `new` adapters, with every one known, into a bridge, and load
+    /// it. An earlier run's adapter that no longer compiles (its crate
+    /// changed or went) is dropped; one this session calls is an error,
+    /// naming the call and saying what `rustc` said.
+    pub fn add(&mut self, new: &[clorus::RustCall]) -> Result<(), Vec<clorus::RustCallError>> {
+        for call in new {
+            self.called.insert(call.symbol.clone());
+            self.calls.insert(call.symbol.clone(), call.clone());
+        }
+        let bridge = loop {
+            let spec = self.spec();
+            match build(&spec, &self.target, self.verbose) {
+                Ok(bridge) => break bridge,
+                Err(error) if error.adapters.is_empty() => return Err(vec![error.to_string().into()]),
+                Err(error) => {
+                    let mut ours = Vec::new();
+                    let mut to_probe = Vec::new();
+                    for (symbol, rejected) in &error.adapters {
+                        let Some(call) = self.calls.get(symbol).cloned() else { continue };
+                        let mine = self.called.contains(symbol);
+                        if mine && !rejected.open.is_empty() && !self.resolved.contains_key(symbol) {
+                            to_probe.push((call, rejected.clone()));
+                            continue;
+                        }
+                        self.calls.remove(symbol);
+                        self.resolved.remove(symbol);
+                        if mine {
+                            ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(&call, &rejected.said) });
+                        }
+                    }
+                    if !ours.is_empty() {
+                        self.remember();
+                        return Err(ours);
+                    }
+                    if !to_probe.is_empty() {
+                        self.probe(&spec, &to_probe)?;
+                    }
+                }
+            }
+        };
+        self.remember();
+        if self.built.as_ref().map(|b| &b.dynamic_lib) != Some(&bridge.dynamic_lib) {
+            self.loaded.push(load(&bridge).map_err(|e| vec![e.into()])?);
+        }
+        self.built = Some(bridge);
+        Ok(())
+    }
+
+    fn spec(&self) -> BridgeSpec {
+        BridgeSpec {
+            dependencies: self.dependencies.clone(),
+            adapters: self
+                .calls
+                .values()
+                .map(|c| (c.symbol.clone(), self.resolved.get(&c.symbol).cloned().unwrap_or_else(|| adapter_source(c))))
+                .collect(),
+        }
+    }
+
+    /// Settle generic calls by asking `rustc`, once for all of them, which
+    /// types each open argument accepts, and generate adapters that pass a
+    /// value as the type its kind can be. A call no type settles is an
+    /// error.
+    fn probe(&mut self, spec: &BridgeSpec, calls: &[(clorus::RustCall, Rejected)]) -> Result<(), Vec<clorus::RustCallError>> {
+        const MOST_OPEN: usize = 2;
+        let mut probes = BTreeMap::new();
+        for (call, rejected) in calls {
+            let open: Vec<usize> = rejected.open.iter().copied().collect();
+            if open.len() > MOST_OPEN {
+                return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said) }]);
+            }
+            for (name, _, types) in probes_for(call, &open) {
+                probes.insert(name.clone(), probe_source(&name, call, &open, &types));
+            }
+        }
+        // The adapters that build, beside the probes, so the check sees
+        // the same crate.
+        for (symbol, source) in &spec.adapters {
+            if !calls.iter().any(|(c, _)| &c.symbol == symbol) {
+                probes.insert(symbol.clone(), source.clone());
+            }
+        }
+        crate::status::status("Checking", format!("Rust calls generic in their arguments ({})", calls.len()));
+        let accepted = accepted(spec, &probes, &self.target).map_err(|e| vec![e.into()])?;
+        for (call, rejected) in calls {
+            let open: Vec<usize> = rejected.open.iter().copied().collect();
+            match dispatching_adapter(call, &open, &accepted) {
+                Some(source) => {
+                    self.resolved.insert(call.symbol.clone(), source);
+                }
+                None => {
+                    self.calls.remove(&call.symbol);
+                    self.remember();
+                    return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said) }]);
+                }
+            }
+        }
+        self.remember();
+        Ok(())
+    }
+
+    fn remember(&self) {
+        let calls: Vec<&clorus::RustCall> = self.calls.values().collect();
+        let _ = fs::create_dir_all(bridge_dir(&self.target));
+        if let Ok(text) = serde_json::to_string_pretty(&calls) {
+            let _ = fs::write(calls_file(&self.target), text);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&self.resolved) {
+            let _ = fs::write(resolved_file(&self.target), text);
+        }
+    }
+}
+
+fn cannot_call(call: &clorus::RustCall, said: &str) -> String {
+    format!("{} cannot be called with {} argument{}: {said}", call.path, call.arity, if call.arity == 1 { "" } else { "s" })
+}
+
+fn calls_file(target: &Path) -> PathBuf {
+    bridge_dir(target).join("calls.json")
+}
+
+fn resolved_file(target: &Path) -> PathBuf {
+    bridge_dir(target).join("adapters.json")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,6 +774,137 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
         assert_eq!(call(&changed, 6, 7), 84);
     }
 
+    /// `value` printed as `pr-str` prints it; released.
+    fn printed(value: *mut clorus_runtime::value::Value) -> String {
+        let text = clorus_runtime::string::clorus_pr_str(value);
+        let printed = unsafe { (*text).as_string().to_string() };
+        clorus_runtime::value::clorus_release(text);
+        clorus_runtime::value::clorus_release(value);
+        printed
+    }
+
+    /// Call `call`'s adapter in the bridge `host` built last, with `args`
+    /// (released after), and print what it returns.
+    fn call_through(host: &BridgeHost, call: &clorus::RustCall, args: Vec<*mut clorus_runtime::value::Value>) -> String {
+        let bridge = host.built().expect("built");
+        let library = unsafe { libloading::Library::new(&bridge.dynamic_lib) }.unwrap();
+        let raw = |v: *mut clorus_runtime::value::Value| clorus_interop::RawValue(v as *mut std::ffi::c_void);
+        let result = unsafe {
+            match args.len() {
+                1 => {
+                    let f: libloading::Symbol<unsafe extern "C" fn(clorus_interop::RawValue) -> clorus_interop::RawValue> =
+                        library.get(call.symbol.as_bytes()).unwrap();
+                    f(raw(args[0]))
+                }
+                2 => {
+                    type Two = unsafe extern "C" fn(clorus_interop::RawValue, clorus_interop::RawValue) -> clorus_interop::RawValue;
+                    let f: libloading::Symbol<Two> = library.get(call.symbol.as_bytes()).unwrap();
+                    f(raw(args[0]), raw(args[1]))
+                }
+                n => panic!("{n} arguments"),
+            }
+        };
+        for arg in args {
+            clorus_runtime::value::clorus_release(arg);
+        }
+        let result = result.0 as *mut clorus_runtime::value::Value;
+        if unsafe { clorus_runtime::value::tag_of(result) } == clorus_runtime::value::ValueTag::Exception {
+            return format!("raised {}", printed(result));
+        }
+        printed(result)
+    }
+
+    const SHAPES: &str = r#"
+#[derive(Debug, PartialEq)]
+pub struct Square(pub i64);
+impl std::fmt::Display for Square {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "square {}", self.0) }
+}
+pub fn square(side: i64) -> Square { Square(side) }
+pub fn area(s: &Square) -> i64 { s.0 * s.0 }
+pub fn parse(text: &str) -> Result<Square, std::num::ParseIntError> { text.parse().map(Square) }
+pub fn find(xs: Vec<i64>, x: i64) -> Option<Square> { xs.contains(&x).then(|| Square(x)) }
+pub fn shout<S: AsRef<str>>(s: S) -> String { s.as_ref().to_uppercase() }
+pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
+"#;
+
+    #[test]
+    fn a_host_builds_the_calls_a_program_makes_and_settles_generic_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let geometry = path_crate(&dir.path().join("geometry"), SHAPES);
+        let dependencies: BTreeMap<String, RustDependency> = [("geometry".to_string(), geometry)].into_iter().collect();
+        let target = dir.path().join("target");
+        let mut host = BridgeHost::new(dependencies.clone(), target.clone(), false);
+
+        let calls: Vec<clorus::RustCall> = [("square", 1), ("area", 1), ("parse", 1), ("find", 2), ("shout", 1), ("twice", 1)]
+            .iter()
+            .map(|(name, arity)| clorus::RustCall::function(&format!("geometry::{name}"), *arity))
+            .collect();
+        host.add(&calls).expect("the calls build");
+        let by = |name: &str| calls.iter().find(|c| c.path == format!("geometry::{name}")).unwrap();
+        let long = clorus_runtime::value::Value::long;
+        let string = clorus_runtime::value::Value::string;
+
+        // A Rust value with no Clojure meaning is a handle: printed as an
+        // object, its Display as its text; passed back by reference.
+        let square = |side| {
+            let bridge = host.built().unwrap();
+            let library = unsafe { libloading::Library::new(&bridge.dynamic_lib) }.unwrap();
+            let f: libloading::Symbol<unsafe extern "C" fn(clorus_interop::RawValue) -> clorus_interop::RawValue> =
+                unsafe { library.get(by("square").symbol.as_bytes()) }.unwrap();
+            let side = long(side);
+            let result = unsafe { f(clorus_interop::RawValue(side as *mut std::ffi::c_void)) }.0 as *mut clorus_runtime::value::Value;
+            clorus_runtime::value::clorus_release(side);
+            result
+        };
+        assert!(call_through(&host, by("square"), vec![long(3)]).contains("\"square 3\""));
+        assert_eq!(call_through(&host, by("area"), vec![square(4)]), "16");
+        // Ok's value and Some's are returned as any value is; Err raises,
+        // None is nil.
+        assert!(call_through(&host, by("parse"), vec![string("7")]).contains("\"square 7\""));
+        let raised = call_through(&host, by("parse"), vec![string("x")]);
+        assert!(raised.starts_with("raised") && raised.contains("invalid digit found in string"), "{raised}");
+        let vector = |items: &[i64]| {
+            let items: Vec<_> = items.iter().map(|n| long(*n)).collect();
+            let vector = clorus_runtime::collections::clorus_vector_of(items.as_ptr(), items.len() as u32);
+            items.into_iter().for_each(|v| clorus_runtime::value::clorus_release(v));
+            vector
+        };
+        assert!(call_through(&host, by("find"), vec![vector(&[1, 2]), long(2)]).contains("square 2"));
+        assert_eq!(call_through(&host, by("find"), vec![vector(&[1, 2]), long(5)]), "nil");
+        // Generic: a value is passed as the first type its kind can be
+        // that the function accepts.
+        assert_eq!(call_through(&host, by("shout"), vec![string("hi")]), "\"HI\"");
+        let raised = call_through(&host, by("shout"), vec![long(1)]);
+        assert!(raised.starts_with("raised") && raised.contains("geometry::shout: argument 1 must be a string"), "{raised}");
+        assert_eq!(call_through(&host, by("twice"), vec![long(4)]), "8.0");
+        assert_eq!(call_through(&host, by("twice"), vec![clorus_runtime::value::Value::double(1.5)]), "3.0");
+        let raised = call_through(&host, by("area"), vec![long(4)]);
+        assert!(raised.starts_with("raised") && raised.contains("geometry::area: argument 1: expected a geometry::Square"), "{raised}");
+
+        // The next run starts with these calls, settled, and finds them
+        // built: Cargo does not run.
+        let mut next = BridgeHost::new(dependencies, target, false);
+        next.add(&[]).unwrap();
+        assert!(!next.built().unwrap().built, "the same calls: Cargo is not run");
+        assert_eq!(call_through(&next, by("shout"), vec![string("again")]), "\"AGAIN\"");
+    }
+
+    #[test]
+    fn a_call_rust_rejects_names_the_call_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let geometry = path_crate(&dir.path().join("geometry"), SHAPES);
+        let mut host = BridgeHost::new([("geometry".to_string(), geometry)].into_iter().collect(), dir.path().join("target"), false);
+        let said = |errors: Vec<clorus::RustCallError>| errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n");
+        let error = said(host.add(&[clorus::RustCall::function("geometry::volume", 1)]).unwrap_err());
+        assert!(error.starts_with("geometry::volume cannot be called with 1 argument: cannot find function `volume`"), "{error}");
+        let error = said(host.add(&[clorus::RustCall::function("geometry::area", 2)]).unwrap_err());
+        assert!(error.contains("geometry::area cannot be called with 2 arguments"), "{error}");
+        assert!(error.contains("takes 1 argument"), "{error}");
+        // A rejected call is forgotten: the rest still build.
+        host.add(&[clorus::RustCall::function("geometry::square", 1)]).expect("builds");
+    }
+
     #[test]
     fn an_adapter_rustc_rejects_is_reported_with_rustcs_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -344,6 +913,8 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
         spec.dependencies.insert("geometry".into(), geometry);
         spec.adapters.insert("bad".into(), "#[no_mangle] pub extern \"C\" fn bad() { geometry::volume(); }".into());
         let error = build(&spec, &dir.path().join("target"), false).unwrap_err();
-        assert!(error.contains("volume"), "{error}");
+        let said = &error.adapters["bad"].said;
+        assert!(said.contains("volume"), "{error:?}");
+        assert!(!said.contains("#[no_mangle]"), "the generated code is not shown: {said}");
     }
 }

@@ -16,6 +16,9 @@ use crate::rust_ffi::RustFfiProcessor;
 /// calls kept loaded for as long as the session lives.
 pub struct Session<'ctx> {
     pub program: Program<'ctx>,
+    /// What the program calls Rust through (see `bridge`), shared with the
+    /// compiler's hook; a build ahead of time links the bridge it built.
+    pub bridge: std::rc::Rc<std::cell::RefCell<crate::bridge::BridgeHost>>,
     _libraries: Vec<libloading::Library>,
 }
 
@@ -54,6 +57,19 @@ impl<'ctx> Session<'ctx> {
 
         let project_root = std::env::current_dir()
             .map_err(|e| format!("Failed to get current directory: {e}"))?;
+
+        // Rust paths a program imports are called through the bridge, built
+        // from the project's Rust dependencies as the program calls them.
+        let dependencies = manifest
+            .map(|m| m.rust_dependencies.iter().map(|(name, dep)| (name.clone(), dep.rebased(&project_root))).collect())
+            .unwrap_or_default();
+        let bridge = std::rc::Rc::new(std::cell::RefCell::new(crate::bridge::BridgeHost::new(
+            dependencies,
+            project_root.join(clorus::toolchain::project_target_dir()),
+            verbose,
+        )));
+        let hook = bridge.clone();
+        codegen.set_rust_bridge(Box::new(move |calls| hook.borrow_mut().add(calls)));
         let mut source_dirs = match manifest {
             Some(manifest) => {
                 crate::deps::warn_if_no_stdlib(manifest, Path::new("Clorus.toml"));
@@ -64,7 +80,7 @@ impl<'ctx> Session<'ctx> {
         source_dirs.extend(dependency_dirs.iter().cloned());
         let program = Program::new(codegen, project_root, source_dirs)?;
         program.load_stdlib()?;
-        Ok(Self { program, _libraries: libraries })
+        Ok(Self { program, bridge, _libraries: libraries })
     }
 }
 

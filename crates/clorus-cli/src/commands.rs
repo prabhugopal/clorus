@@ -365,7 +365,7 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     // Clorus dependencies, then Rust ones (theirs included).
     let mut manifest = manifest;
     let dependency_dirs = crate::deps::resolve(&mut manifest)?;
-    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, true)?;
+    let rust_ffi = crate::rust_ffi::RustFfiProcessor::process_dependencies(&manifest, verbose)?;
 
     status("Compiling", format!("{} v{}", manifest.package.name, manifest.package.version));
 
@@ -466,6 +466,16 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     let builder = codegen.get_builder();
     builder.position_at_end(entry_block);
 
+
+    // A program calling Rust first connects the bridge it links to the
+    // runtime, as `run` does when it loads the bridge.
+    if !codegen.rust_calls().is_empty() {
+        let ptr = context.ptr_type(inkwell::AddressSpace::default());
+        let api_fn = codegen.get_module().add_function("clorus_bridge_api", ptr.fn_type(&[], false), None);
+        let init_fn = codegen.get_module().add_function("clorus_bridge_init", context.bool_type().fn_type(&[ptr.into()], false), None);
+        let api = builder.build_call(api_fn, &[], "bridge_api").unwrap().try_as_basic_value().left().unwrap();
+        builder.build_call(init_fn, &[api.into()], "bridge_init").unwrap();
+    }
 
     let is_exception_fn = codegen.get_module()
         .get_function("clorus_is_exception_i32")
@@ -650,6 +660,10 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     // Add Rust FFI libraries
     for lib_path in rust_ffi.get_static_lib_paths() {
         link_cmd.arg(lib_path);
+    }
+    // And the bridge the program calls Rust through, as loading it built it.
+    if let Some(bridge) = session.bridge.borrow().built() {
+        link_cmd.arg(&bridge.static_lib);
     }
 
     // Add output path

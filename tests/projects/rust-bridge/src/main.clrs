@@ -1,0 +1,22 @@
+(ns main
+  (:rust [geo :as g]
+         [geo::Point]))
+
+(defn -main [& _]
+  (let [a (Point/new 3.0 4.0)
+        o (Point/origin)]
+    (println "point" (str a) (str (Point/scaled a 2)))
+    (println "distance" (Point/dist a o))
+    (println "equal" (= a (Point/new 3.0 4.0)) (= a o))
+    (println "sum" (g/sum [1 2 3 4]) (g/sum '(5 6)) (g/sum (range 5)))
+    (println "words" (g/words "a bb  ccc"))
+    (println "div" (g/checked-div 7 2)
+             (try (g/checked-div 1 0) (catch Exception e (ex-message e))))
+    (println "parse" (str (g/parse-point "1, 2"))
+             (try (g/parse-point "x") (catch Exception e (ex-message e))))
+    (println "find" (g/find [4 5 6] 6) (g/find [4 5 6] 9))
+    (println "shout" (g/shout "hi")
+             (try (g/shout 1) (catch Exception e (ex-message e))))
+    (println "std" (rust/std::cmp::max 3 9) (rust/std::cmp::max "a" "b")
+             (try (rust/std::env::var "CLORUS_NOT_SET_ANYWHERE") (catch Exception e (ex-message e))))
+    (println "bad arg" (try (g/sum "x") (catch Exception e (ex-message e))))))

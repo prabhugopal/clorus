@@ -924,3 +924,235 @@ fn quiet_panics() {
 pub unsafe fn arg<'a, T: FromClorus<'a>>(raw: RawValue) -> Result<T, Error> {
     T::from_clorus(Value::from_raw(raw))
 }
+
+/// The `position`th argument (from 1) of a call to `callee`, converted for
+/// the parameter it is passed to; an error names both.
+///
+/// # Safety
+/// `raw` is a live value for the call.
+pub unsafe fn arg_at<'a, T: FromClorus<'a>>(raw: RawValue, position: usize, callee: &str) -> Result<T, Error> {
+    T::from_clorus(Value::from_raw(raw)).map_err(|error| match error {
+        Error::New { kind, message } => Error::New { kind, message: format!("{callee}: argument {position}: {message}") },
+        raised => raised,
+    })
+}
+
+/// A handle's object, borrowed, for a parameter of type `&T`: what a Rust
+/// function taking `&Uuid` is passed when called with a handle of a Uuid.
+impl<'a, T: std::any::Any + Send + Sync> FromClorus<'a> for &'a T {
+    fn from_clorus(value: Value<'a>) -> Result<Self, Error> {
+        handle_ref::<T>(value).ok_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))
+    }
+}
+
+// --- Returning any value -------------------------------------------------------
+
+/// How an adapter returns what a Rust call returned: converted when its type
+/// has a Clojure meaning (`IntoClorus`), else as a handle whose class has the
+/// type's `Display`, `Debug`, `PartialEq`, `Hash` and `PartialOrd` where it
+/// implements them. The choice is made by `rustc` for the call's concrete
+/// type (autoref dispatch: the more specific impl is found first), so it
+/// needs no specialization.
+#[macro_export]
+macro_rules! returned {
+    ($value:expr) => {{
+        #[allow(unused_imports)]
+        use $crate::dispatch::{
+            CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _, DisplayYes as _,
+            EqNo as _, EqYes as _, HashNo as _, HashYes as _, OptionNo as _, OptionYes as _, ResultNo as _,
+            ResultYes as _, ViaHandle as _, ViaInto as _,
+        };
+        let value = $value;
+        // An `Err` is raised, as an exception saying its `Display`; `None`
+        // is nil; what they hold is returned as any value is.
+        let value = (&$crate::dispatch::Stage::new(value)).stage_result()?;
+        let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
+            Some(value) => value,
+            None => return $crate::IntoClorus::into_clorus(()),
+        };
+        let probe = $crate::dispatch::Probe::of(&value);
+        let parts = $crate::dispatch::ClassParts {
+            display: (&probe).display_fn(),
+            debug: (&probe).debug_fn(),
+            eq: (&probe).eq_fn(),
+            hash: (&probe).hash_fn(),
+            compare: (&probe).compare_fn(),
+        };
+        (&$crate::dispatch::Ret::new(value)).into_clorus_value(parts)
+    }};
+}
+
+/// What [`returned!`] expands to use. Each capability has two traits with
+/// one method name: `…Yes`, implemented on `Probe<T>` when `T` has the
+/// trait, and `…No`, on `&Probe<T>` for any `T`. Called on `&Probe<T>`,
+/// the method resolves to `…Yes` when it applies, as it needs no autoref.
+pub mod dispatch {
+    use super::*;
+    use std::cell::Cell;
+    use std::sync::Mutex;
+
+    pub struct Probe<T>(PhantomData<fn() -> T>);
+
+    impl<T> Probe<T> {
+        pub fn of(_: &T) -> Self {
+            Probe(PhantomData)
+        }
+    }
+
+    pub type TextFn = unsafe extern "C" fn(*mut c_void, *mut c_void, WriteFn);
+
+    macro_rules! capability {
+        ($yes:ident, $no:ident, $method:ident, $ty:ty, $bound:path, $f:ident) => {
+            pub trait $yes {
+                fn $method(&self) -> Option<$ty>;
+            }
+            impl<T: $bound> $yes for Probe<T> {
+                fn $method(&self) -> Option<$ty> {
+                    Some(super::$f::<T>)
+                }
+            }
+            pub trait $no {
+                fn $method(&self) -> Option<$ty>;
+            }
+            impl<T> $no for &Probe<T> {
+                fn $method(&self) -> Option<$ty> {
+                    None
+                }
+            }
+        };
+    }
+
+    capability!(DisplayYes, DisplayNo, display_fn, TextFn, std::fmt::Display, display_of);
+    capability!(DebugYes, DebugNo, debug_fn, TextFn, std::fmt::Debug, debug_of);
+    capability!(EqYes, EqNo, eq_fn, unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool, PartialEq, eq_of);
+    capability!(HashYes, HashNo, hash_fn, unsafe extern "C" fn(*mut c_void) -> u64, Hash, hash_of);
+    capability!(CompareYes, CompareNo, compare_fn, unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32, PartialOrd, compare_of);
+
+    /// A value being unwrapped, by stages, before it is returned.
+    pub struct Stage<T>(Cell<Option<T>>);
+
+    impl<T> Stage<T> {
+        pub fn new(value: T) -> Self {
+            Stage(Cell::new(Some(value)))
+        }
+
+        fn take(&self) -> T {
+            self.0.take().expect("a staged value is unwrapped once")
+        }
+    }
+
+    pub trait ResultYes {
+        type Out;
+        fn stage_result(&self) -> Result<Self::Out, Error>;
+    }
+
+    impl<T, E: std::fmt::Display> ResultYes for Stage<Result<T, E>> {
+        type Out = T;
+        fn stage_result(&self) -> Result<T, Error> {
+            self.take().map_err(|e| Error::new(ErrorKind::Runtime, e.to_string()))
+        }
+    }
+
+    pub trait ResultNo {
+        type Out;
+        fn stage_result(&self) -> Result<Self::Out, Error>;
+    }
+
+    impl<T> ResultNo for &Stage<T> {
+        type Out = T;
+        fn stage_result(&self) -> Result<T, Error> {
+            Ok(self.take())
+        }
+    }
+
+    pub trait OptionYes {
+        type Out;
+        fn stage_option(&self) -> Option<Self::Out>;
+    }
+
+    impl<T> OptionYes for Stage<Option<T>> {
+        type Out = T;
+        fn stage_option(&self) -> Option<T> {
+            self.take()
+        }
+    }
+
+    pub trait OptionNo {
+        type Out;
+        fn stage_option(&self) -> Option<Self::Out>;
+    }
+
+    impl<T> OptionNo for &Stage<T> {
+        type Out = T;
+        fn stage_option(&self) -> Option<T> {
+            Some(self.take())
+        }
+    }
+
+    /// What a handle's class says of its type beyond how to drop it.
+    pub struct ClassParts {
+        pub display: Option<TextFn>,
+        pub debug: Option<TextFn>,
+        pub eq: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool>,
+        pub hash: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
+        pub compare: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>,
+    }
+
+    /// The value a call returned, to convert once.
+    pub struct Ret<T>(Cell<Option<T>>);
+
+    impl<T> Ret<T> {
+        pub fn new(value: T) -> Self {
+            Ret(Cell::new(Some(value)))
+        }
+
+        fn take(&self) -> T {
+            self.0.take().expect("a returned value is converted once")
+        }
+    }
+
+    pub trait ViaInto {
+        fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
+    }
+
+    impl<T: IntoClorus> ViaInto for Ret<T> {
+        fn into_clorus_value(&self, _parts: ClassParts) -> Result<Owned, Error> {
+            self.take().into_clorus()
+        }
+    }
+
+    pub trait ViaHandle {
+        fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
+    }
+
+    impl<T: Send + Sync + 'static> ViaHandle for &Ret<T> {
+        fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error> {
+            Ok(unsafe { handle(self.take(), class_of::<T>(parts)) })
+        }
+    }
+
+    /// The one class of `T` in this library, made on first use.
+    pub fn class_of<T: 'static>(parts: ClassParts) -> &'static HandleClass {
+        static CLASSES: Mutex<Vec<(u64, &'static HandleClass)>> = Mutex::new(Vec::new());
+        let key = type_key::<T>();
+        let mut classes = CLASSES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, class)) = classes.iter().find(|(k, _)| *k == key) {
+            return class;
+        }
+        let name = std::any::type_name::<T>();
+        let class: &'static HandleClass = Box::leak(Box::new(HandleClass {
+            abi_version: ABI_VERSION,
+            type_key: key,
+            name: name.as_ptr(),
+            name_len: name.len(),
+            drop: drop_box::<T>,
+            display: parts.display,
+            debug: parts.debug,
+            eq: parts.eq,
+            hash: parts.hash,
+            compare: parts.compare,
+        }));
+        classes.push((key, class));
+        class
+    }
+}
