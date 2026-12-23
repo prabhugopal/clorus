@@ -89,5 +89,9 @@ exit 0
     Finished parsing in Ns
      Running `src/main.clrs`
    Compiling Rust bridge (63 adapters)
-error: src/main.clrs:14:20: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
+error: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
+  --> src/main.clrs:14:20
+   |
+14 |     (println "sum" (g/volume 1) (g/sum '(5 6)) (g/sum (range 5)))
+   |                    ^^^^^^^^^^^^
 exit 1

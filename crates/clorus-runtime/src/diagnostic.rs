@@ -36,7 +36,12 @@ impl Diagnostic {
         let mut lines = self.message.lines();
         let mut out = format!("error: {}\n", lines.next().unwrap_or_default());
         let mut notes: Vec<String> =
-            lines.filter(|l| !l.trim().is_empty()).map(|l| format!("note: {}", l.trim())).collect();
+            lines
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                // A line with its own label keeps it.
+                .map(|l| if l.starts_with("note:") || l.starts_with("help:") { l.to_string() } else { format!("note: {l}") })
+                .collect();
         notes.extend(self.notes.iter().cloned());
         let at = format!("{}:{}:{}", self.file, self.mark.line, self.mark.column);
         let shown = source.and_then(|source| self.snippet(source));
@@ -184,6 +189,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_message_line_with_its_own_label_keeps_it() {
+        let diagnostic = Diagnostic {
+            message: "mismatched types\n  note: expected `f64`\n  help: convert it\nfound `i64`".into(),
+            file: "src/area.clrs".into(),
+            mark: Mark { line: 2, column: 1, width: 1, label: None },
+            notes: Vec::new(),
+            form_line: 2,
+            help: Vec::new(),
+        };
+        let rendered = diagnostic.render(None);
+        assert!(rendered.ends_with("= note: expected `f64`\n  = help: convert it\n  = note: found `i64`"), "{rendered}");
+    }
 
     #[test]
     fn measures_a_call_on_its_line() {

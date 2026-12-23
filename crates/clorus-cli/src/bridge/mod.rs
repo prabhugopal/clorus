@@ -65,6 +65,10 @@ pub fn bridge_dir(target: &Path) -> PathBuf {
 pub struct Rejected {
     /// Its errors, as `rustc` worded them.
     pub said: String,
+    /// The same, each naming the line of code it points at: what a
+    /// function the program writes in Rust is told (its code is the
+    /// program's, where an adapter's is generated).
+    pub said_with_code: String,
     /// The arguments (from 1) whose type `rustc` could not tell: a generic
     /// parameter's, which probing settles (see `BridgeHost`).
     pub open: BTreeSet<usize>,
@@ -571,8 +575,21 @@ fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, Stri
                 let entry = adapters.entry(symbol.clone()).or_default();
                 if !entry.said.is_empty() {
                     entry.said.push('\n');
+                    entry.said_with_code.push('\n');
                 }
                 entry.said.push_str(&text);
+                // The code after the error's first line: `mismatched types,
+                // in `xs.len()``, then its notes.
+                let (first, notes) = text.split_once('\n').unwrap_or((&text, ""));
+                entry.said_with_code.push_str(first);
+                let code_line = primary.and_then(|span| span["text"][0]["text"].as_str()).map(str::trim).filter(|l| !l.is_empty());
+                if let Some(code_line) = code_line {
+                    entry.said_with_code.push_str(&format!(", in `{code_line}`"));
+                }
+                if !notes.is_empty() {
+                    entry.said_with_code.push('\n');
+                    entry.said_with_code.push_str(notes);
+                }
                 // A parameter of a type Clorus does not convert to (`rustc`
                 // names it, unsatisfied by `FromArg`) takes a copy of a
                 // handle's value; one of a type it cannot tell is probed for.
@@ -751,7 +768,9 @@ pub fn load(bridge: &Bridge) -> Result<LoadedBridge, String> {
 
 /// The adapter for `call`: Rust source, one function exporting its symbol.
 pub fn adapter_source(call: &clorus::RustCall) -> String {
-    format!(
+    // A function the program writes in Rust, beside the adapter calling it.
+    let inline = call.inline_module().unwrap_or_default();
+    inline + &format!(
         "/// `{path}`, called with {arity} argument{s}.\n\
          #[no_mangle]\n\
          pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
@@ -925,14 +944,18 @@ impl BridgeHost {
                     self.resolved.remove(symbol);
                     continue;
                 }
-                if mine && !rejected.passed().is_empty() && !self.resolved.contains_key(symbol) {
+                if mine && call.source.is_none() && !rejected.passed().is_empty() && !self.resolved.contains_key(symbol) {
                     to_probe.push((call, rejected.clone()));
                     continue;
                 }
                 self.calls.remove(symbol);
                 self.resolved.remove(symbol);
                 if mine {
-                    ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(&call, &rejected.said) });
+                    let message = match call.inline_name() {
+                        Some(name) => format!("the Rust of {name} does not compile: {}", rejected.said_with_code),
+                        None => cannot_call(&call, &rejected.said),
+                    };
+                    ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message });
                 }
             }
             if !ours.is_empty() {
@@ -1034,9 +1057,10 @@ fn write_json<T: serde::Serialize>(path: &Path, value: &T) {
 }
 
 /// The crate a function call's path names, unless it is one every Rust
-/// program has (`std`, `core`, `alloc`) or the call is a method.
+/// program has (`std`, `core`, `alloc`), or the call is a method or of a
+/// function the program writes in Rust.
 fn crate_of(call: &clorus::RustCall) -> Option<&str> {
-    if call.is_method() || call.is_clojure_function() {
+    if call.is_method() || call.is_clojure_function() || call.source.is_some() {
         return None;
     }
     let root = call.path.split("::").next()?;

@@ -43,6 +43,10 @@ pub struct RustCall {
     /// bridge settles when `rustc` rejects them on the type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub generics_on_function: bool,
+    /// For a function written in Rust in the program (`rust/defn`), its
+    /// item: the bridge holds it in the module `path` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl RustCall {
@@ -56,7 +60,31 @@ impl RustCall {
     pub fn generic(path: &str, arity: usize, types: &[String]) -> Self {
         let name = if types.is_empty() { format!("fn {path}/{arity}") } else { format!("fn {path}<{}>/{arity}", types.join(", ")) };
         let symbol = format!("clorus_rs_{:016x}", fnv1a(&name));
-        RustCall { symbol, path: path.to_string(), arity, method: None, types: types.to_vec(), generics_on_function: false }
+        RustCall { symbol, path: path.to_string(), arity, method: None, types: types.to_vec(), generics_on_function: false, source: None }
+    }
+
+    /// A call of `name`, a function the program writes in Rust: `item`
+    /// defines it, and the bridge holds it in a module named by the item,
+    /// so a changed item is a new function (and a new adapter).
+    pub fn inline(name: &str, item: &str, arity: usize) -> Self {
+        let module = format!("{INLINE_MODULE}{:016x}", fnv1a(item));
+        let mut call = Self::function(&format!("{module}::{}", rust_name(name)), arity);
+        call.source = Some(item.to_string());
+        call
+    }
+
+    /// The Rust the bridge holds for a function the program writes in
+    /// Rust: its item, in its module.
+    pub fn inline_module(&self) -> Option<String> {
+        let item = self.source.as_ref()?;
+        let module = self.path.split("::").next()?;
+        Some(format!("pub mod {module} {{\n{item}\n}}\n"))
+    }
+
+    /// For a function the program writes in Rust, its name.
+    pub fn inline_name(&self) -> Option<&str> {
+        self.source.as_ref()?;
+        self.path.rsplit("::").next()
     }
 
     /// Whether the path names a function of a type (`HashMap::new`), whose
@@ -92,6 +120,7 @@ impl RustCall {
             method: Some(name.to_string()),
             types: Vec::new(),
             generics_on_function: false,
+            source: None,
         }
     }
 
@@ -108,6 +137,7 @@ impl RustCall {
                 method: Some(name.to_string()),
                 types: Vec::new(),
                 generics_on_function: false,
+                source: None,
             })
             .collect()
     }
@@ -123,6 +153,10 @@ impl RustCall {
         self.method.is_some()
     }
 }
+
+/// The prefix of the module the bridge holds a function written in Rust
+/// in (see `RustCall::inline`).
+const INLINE_MODULE: &str = "clorus_inline_";
 
 /// FNV-1a, 64 bits: a stable name for an adapter, the same in every build.
 fn fnv1a(text: &str) -> u64 {
@@ -181,16 +215,23 @@ impl<'ctx> CodeGen<'ctx> {
         let Some(hook) = self.rust_bridge.as_mut() else {
             return Err(format!("{} calls Rust, which needs the Rust bridge a project run has", calls[0].path));
         };
-        hook(&calls).map_err(|errors| {
-            // Each one where the program makes the call.
-            errors
-                .into_iter()
-                .map(|error| match error.symbol.as_ref().and_then(|symbol| self.rust_call_sites.get(symbol)) {
-                    Some(site) => format!("{site}: {}", error.message),
-                    None => error.message,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
+        let result = hook(&calls);
+        result.map_err(|errors| {
+            // Each one where the program makes the call: the first marked
+            // there, the others saying where. (The bridge is built when the
+            // code runs, maybe after another form, or file, is compiled.)
+            let mut messages = Vec::new();
+            for error in errors {
+                match error.symbol.as_ref().and_then(|symbol| self.rust_call_sites.get(symbol)).cloned() {
+                    Some((file, pos)) if messages.is_empty() => {
+                        self.error_place = Some(ErrorPlace { pos, subject: None, file: Some(file) });
+                        messages.push(error.message);
+                    }
+                    Some((file, pos)) => messages.push(format!("{file}:{}:{}: {}", pos.line, pos.column, error.message)),
+                    None => messages.push(error.message),
+                }
+            }
+            messages.join("\n")
         })
     }
 
@@ -247,8 +288,7 @@ impl<'ctx> CodeGen<'ctx> {
             self.rust_calls_new.push(call.clone());
         }
         if self.position.is_known() && !self.source_file.is_empty() && !self.rust_call_sites.contains_key(&call.symbol) {
-            let site = format!("{}:{}:{}", self.source_file, self.position.line, self.position.column);
-            self.rust_call_sites.insert(call.symbol.clone(), site);
+            self.rust_call_sites.insert(call.symbol.clone(), (self.source_file.clone(), self.position));
         }
     }
 
@@ -276,6 +316,21 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn compile_rust_bridge_call(&mut self, path: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
         let (args, types) = self.rust_generic_arguments(path, args)?;
         let call = RustCall::generic(path, args.len(), &types);
+        self.compile_rust_adapter_call(call, args)
+    }
+
+    /// `(rust/inline* name item args...)`: a call of `name`, a function the
+    /// program writes in Rust, defined by `item` (what `rust/defn` expands
+    /// to), through its adapter.
+    pub(super) fn compile_rust_inline_call(&mut self, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let [Expr::String(name), Expr::String(item), args @ ..] = args else {
+            return Err("rust/inline* takes a function's name and its Rust item, as strings, then its arguments".to_string());
+        };
+        let call = RustCall::inline(name, item, args.len());
+        self.compile_rust_adapter_call(call, args)
+    }
+
+    fn compile_rust_adapter_call(&mut self, call: RustCall, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let function = match self.module.get_function(&call.symbol) {
             Some(function) => function,
@@ -320,6 +375,22 @@ mod tests {
             codegen.wrap_in_function(expr, &format!("form_{i}"))?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_function_written_in_rust_lives_in_a_module_named_by_its_item() {
+        let item = "pub fn mean(xs: Vec<f64>) -> f64 {\nxs.iter().sum::<f64>() / xs.len() as f64\n}";
+        let call = RustCall::inline("mean", item, 1);
+        let module = format!("{INLINE_MODULE}{:016x}", fnv1a(item));
+        assert_eq!(call.path, format!("{module}::mean"));
+        assert_eq!(call.inline_name(), Some("mean"));
+        assert_eq!(call.inline_module(), Some(format!("pub mod {module} {{\n{item}\n}}\n")));
+        // An edited item is another function, with another adapter.
+        let edited = RustCall::inline("mean", &item.replace("sum", "product"), 1);
+        assert_ne!(edited.symbol, call.symbol);
+        // A Clojure name is Rust's: `-` is `_`.
+        assert!(RustCall::inline("checked-div", "pub fn checked_div() {}", 0).path.ends_with("::checked_div"));
+        assert_eq!(RustCall::function("geo::area", 1).inline_name(), None);
     }
 
     #[test]

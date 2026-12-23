@@ -1,12 +1,14 @@
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (9 adapters)
+   Compiling Rust bridge (1 adapters)
+    Checking Rust methods (10 on 1 types)
+   Compiling Rust bridge (10 adapters)
     Checking Rust calls generic in their arguments (1)
-   Compiling Rust bridge (9 adapters)
-    Checking Rust methods (13 on 9 types)
-    Checking Rust methods (13 on 12 types)
-   Compiling Rust bridge (12 adapters)
+   Compiling Rust bridge (10 adapters)
+    Checking Rust methods (13 on 10 types)
+    Checking Rust methods (13 on 13 types)
+   Compiling Rust bridge (13 adapters)
 30.0 120 false
 Hello, Clorus! SEAMLESS RUST INTEROP
 2 #counter 2
@@ -15,6 +17,9 @@ Hello, Clorus! SEAMLESS RUST INTEROP
 [refused a counter starting at 0 refused a counter starting at 0]
 {:err refused a counter starting at 0} #counter 3
 nil No such file or directory (os error 2)
+rust   ####
+and    ###
+clorus ######
 exit 0
 30.0 120 false
 Hello, Clorus! SEAMLESS RUST INTEROP
@@ -24,11 +29,18 @@ Hello, Clorus! SEAMLESS RUST INTEROP
 [refused a counter starting at 0 refused a counter starting at 0]
 {:err refused a counter starting at 0} #counter 3
 nil No such file or directory (os error 2)
+rust   ####
+and    ###
+clorus ######
 exit 0
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-error: src/main.clrs:9:26: serde_json::to_string cannot be called: `serde_json` is not a Rust dependency of this project; add it with `clorus add serde_json`
+error: serde_json::to_string cannot be called: `serde_json` is not a Rust dependency of this project; add it with `clorus add serde_json`
+  --> src/main.clrs:16:26
+   |
+16 |   (println (c/add 10 20) (serde-json/to-string 5) (c/negate true))
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
@@ -41,15 +53,31 @@ Hello, Clorus! SEAMLESS RUST INTEROP
 [refused a counter starting at 0 refused a counter starting at 0]
 {:err refused a counter starting at 0} #counter 3
 nil No such file or directory (os error 2)
+rust   ####
+and    ###
+clorus ######
 exit 0
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
 error: c/factorial is not among the names its import's :only lists: [add negate greet shout counter-from checked-counter]
- --> src/main.clrs:9:26
+  --> src/main.clrs:16:26
+   |
+14 | (defn -main [& _]
+15 |   ;; Functions, with Clorus's numbers, strings and booleans.
+16 |   (println (c/add 10 20) (c/factorial 5) (c/negate true))
+   |                          ^^^^^^^^^^^^^^^
+exit 1
+   Compiling rust-interop v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (14 adapters)
+error: the Rust of histogram does not compile: mismatched types, in `words.iter().map(|w| format!("{:<6} {}", w, "#".repeat(w.len() as u8))).collect::<Vec<_>>().join("\n")`
+ --> src/main.clrs:9:1
   |
-7 | (defn -main [& _]
-8 |   ;; Functions, with Clorus's numbers, strings and booleans.
-9 |   (println (c/add 10 20) (c/factorial 5) (c/negate true))
-  |                          ^^^^^^^^^^^^^^^
+9 | (rust/defn histogram
+  | ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: method defined here
+  = help: you can convert a `u8` to a `usize`
 exit 1

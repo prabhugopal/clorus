@@ -223,7 +223,7 @@ impl<'ctx> Program<'ctx> {
         self.undoable(file, || self.load_form(Path::new("REPL"), at, form, file))
             .map_err(|e| self.locate(e, at, Some(source)).message())?;
         // Run it, keeping its value in *1 (or its exception in *e).
-        let forms = self.take_pending()?;
+        let forms = self.take_pending_reported()?;
         let result = self.running(|| crate::load::run_forms_raw(&forms));
         clorus_runtime::var::repl_result(result);
         // The next form is read and compiled in the namespace *ns* is now,
@@ -302,7 +302,7 @@ impl<'ctx> Program<'ctx> {
                 self.codegen.borrow_mut().take_error_place();
                 return e.raise();
             }
-            match self.take_pending() {
+            match self.take_pending_reported() {
                 Ok(forms) => self.running(|| crate::load::run_forms_raw(&forms)),
                 Err(e) => raise(Kind::Compile, &e),
             }
@@ -393,7 +393,7 @@ impl<'ctx> Program<'ctx> {
                 self.codegen.borrow_mut().take_error_place();
                 e.raise()
             }
-            Ok(()) => match self.take_pending() {
+            Ok(()) => match self.take_pending_reported() {
                 Ok(forms) => self.running(|| crate::load::run_forms_raw(&forms)),
                 Err(e) => raise(Kind::Compile, &e),
             },
@@ -458,7 +458,15 @@ impl<'ctx> Program<'ctx> {
             LoadError::Here(message) => {
                 let subject = place.as_ref().and_then(|p| p.subject.as_ref());
                 let help = subject.and_then(|s| self.suggestion(s)).into_iter().collect();
-                LoadError::At(diagnostic::compiling(form_at, source, &message, place, help))
+                // A place in another file is shown from that file.
+                let elsewhere = place.as_ref().and_then(|p| p.file.as_ref().map(|file| (file, p.pos)));
+                match elsewhere {
+                    Some((file, pos)) if file.as_str() != diagnostic::file_of(form_at) => {
+                        let at = format!("{file}:{}:{}", pos.line, pos.column);
+                        LoadError::At(diagnostic::compiling(&at, None, &message, place, help))
+                    }
+                    _ => LoadError::At(diagnostic::compiling(form_at, source, &message, place, help)),
+                }
             }
             located => located,
         }
@@ -736,6 +744,13 @@ impl<'ctx> Program<'ctx> {
     /// of the program borrowed (see `Program`). Returns what the last one
     /// evaluates to; an exception nothing caught ends the run, as in Clojure.
     pub fn flush(&self) -> Result<Owned, String> {
+        let forms = self.take_pending_reported()?;
+        self.running(|| crate::load::run_forms(&forms))
+    }
+
+    /// Flush, leaving an error for the caller to place (`locate`): a macro
+    /// about to run, inside the form being loaded.
+    fn flush_unplaced(&self) -> Result<Owned, String> {
         let forms = self.take_pending()?;
         self.running(|| crate::load::run_forms(&forms))
     }
@@ -743,6 +758,23 @@ impl<'ctx> Program<'ctx> {
     fn take_pending(&self) -> Result<Vec<crate::load::Form>, String> {
         let mut codegen = self.codegen.borrow_mut();
         self.loader.borrow_mut().take_pending(&mut codegen)
+    }
+
+    /// `take_pending`, its error as reported: marked where the compiler
+    /// found it, when it knows the file (a Rust call the bridge could not
+    /// build, made in code compiled earlier).
+    fn take_pending_reported(&self) -> Result<Vec<crate::load::Form>, String> {
+        self.take_pending().map_err(|message| {
+            let place = self.codegen.borrow_mut().take_error_place();
+            match place {
+                Some(place) if place.file.is_some() => {
+                    let file = place.file.clone().expect("just checked");
+                    let at = format!("{file}:{}:{}", place.pos.line, place.pos.column);
+                    diagnostic::compiling(&at, None, &message, Some(place), Vec::new()).report
+                }
+                _ => message,
+            }
+        })
     }
 
     /// Run `code`, which runs compiled code, as this thread's running
@@ -881,7 +913,7 @@ impl<'ctx> Program<'ctx> {
             // At the form that is wrong, when the parser knows it; else the
             // form as macros expanded it, when they changed it.
             if let Some(pos) = parser.error_at() {
-                *self.error_place.borrow_mut() = Some(ErrorPlace { pos, subject: None });
+                *self.error_place.borrow_mut() = Some(ErrorPlace { pos, subject: None, file: None });
             }
             if expanded == *form { e } else { format!("{e}, in its expansion {expanded}") }
         })?;
@@ -970,7 +1002,7 @@ impl<'ctx> Program<'ctx> {
                         unresolved_among: None,
                         help: None,
                     };
-                    let place = ErrorPlace { pos: at, subject: Some(subject) };
+                    let place = ErrorPlace { pos: at, subject: Some(subject), file: None };
                     return Err((format!("var: #'{namespace}/{name} is not public"), place));
                 }
                 Ok(())
@@ -1019,7 +1051,7 @@ impl<'ctx> Program<'ctx> {
                         .and_then(|()| clorus_syntax::classes::import(&namespace, qualified));
                     if let Err(message) = imported {
                         // At the import, which a :import clause is.
-                        *self.error_place.borrow_mut() = Some(ErrorPlace { pos: *pos, subject: None });
+                        *self.error_place.borrow_mut() = Some(ErrorPlace { pos: *pos, subject: None, file: None });
                         return Err(message);
                     }
                 }
@@ -1148,7 +1180,7 @@ impl Macros for MacroHost<'_, '_> {
 
     fn expand(&mut self, name: &str, form: &Form, args: &[Form], locals: Option<&[String]>) -> Result<Form, String> {
         // The macro, and what it uses, run before it can.
-        self.program.flush()?;
+        self.program.flush_unplaced()?;
         let (namespace, short) = name.rsplit_once('/').expect("macro names are qualified");
         let symbol = self.program.codegen.borrow().var_symbol(namespace, short);
         let function = symbol
@@ -1182,7 +1214,7 @@ impl Macros for MacroHost<'_, '_> {
             };
             clorus_release(message);
             if form.pos().is_known() {
-                *self.program.error_place.borrow_mut() = Some(ErrorPlace { pos: form.pos(), subject: None });
+                *self.program.error_place.borrow_mut() = Some(ErrorPlace { pos: form.pos(), subject: None, file: None });
             }
             Err(format!("{said} (expanding {name})"))
         } else {

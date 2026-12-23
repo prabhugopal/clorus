@@ -107,7 +107,7 @@ pub struct CodeGen<'ctx> {
     /// The adapters called since the bridge hook last ran.
     rust_calls_new: Vec<RustCall>,
     /// Where each adapter is first called (`file:line:column`), for its errors.
-    rust_call_sites: HashMap<String, String>,
+    rust_call_sites: HashMap<String, (String, Pos)>,
     /// Builds called adapters into the bridge; set by the host.
     rust_bridge: Option<RustBridgeHook<'ctx>>,
     /// Namespace context for symbol resolution
@@ -1295,7 +1295,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.position = outer;
         if result.is_err() && self.error_place.is_none() {
             let subject = self.error_subject.take();
-            self.error_place = Some(ErrorPlace { pos, subject });
+            self.error_place = Some(ErrorPlace { pos, subject, file: None });
         }
         result
     }
@@ -1304,7 +1304,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// with a position around it, and what in that call it is about.
     pub fn take_error_place(&mut self) -> Option<ErrorPlace> {
         let subject = self.error_subject.take();
-        self.error_place.take().or(subject.map(|subject| ErrorPlace { pos: Pos::NONE, subject: Some(subject) }))
+        self.error_place.take().or(subject.map(|subject| ErrorPlace { pos: Pos::NONE, subject: Some(subject), file: None }))
     }
 
     /// The error for a symbol that names no local or var, as Clojure's
@@ -2802,6 +2802,11 @@ impl<'ctx> CodeGen<'ctx> {
                             };
                         }
 
+                        // A function the program writes in Rust.
+                        if namespace_or_alias == "rust" && func_name == "inline*" {
+                            return self.compile_rust_inline_call(args);
+                        }
+
                         // A Rust path's function, through the bridge.
                         if let Some(path) = self.rust_call_path(namespace_or_alias, func_name) {
                             return self.compile_rust_bridge_call(&path?, args);
@@ -3521,6 +3526,9 @@ impl<'ctx> CodeGen<'ctx> {
 pub struct ErrorPlace {
     pub pos: Pos,
     pub subject: Option<ErrorSubject>,
+    /// The file `pos` is in, when not the one whose form raised the error:
+    /// a Rust call the bridge built after its form was compiled.
+    pub file: Option<String>,
 }
 
 /// A symbol an error is about, to point at inside the call it is in, and

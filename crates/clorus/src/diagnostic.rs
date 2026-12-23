@@ -199,6 +199,7 @@ mod tests {
 
     fn about(symbol: &str, label: &str) -> clorus_codegen::ErrorPlace {
         clorus_codegen::ErrorPlace {
+            file: None,
             pos: Pos::new(3, 3),
             subject: Some(clorus_codegen::ErrorSubject {
                 symbol: symbol.to_string(),

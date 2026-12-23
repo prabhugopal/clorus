@@ -4,6 +4,13 @@
   (:rust [counters :as c]
          [counters::Counter]))
 
+;; Inline Rust, an escape hatch for what has no Clojure spelling: a
+;; function whose body is Rust, called as any Clojure function is.
+(rust/defn histogram
+  "Each word's length as that many #s, one line each."
+  ^String [^"Vec<String>" words]
+  "words.iter().map(|w| format!(\"{:<6} {}\", w, \"#\".repeat(w.len()))).collect::<Vec<_>>().join(\"\\n\")")
+
 (defn -main [& _]
   ;; Functions, with Clorus's numbers, strings and booleans.
   (println (c/add 10 20) (c/factorial 5) (c/negate true))
@@ -28,4 +35,6 @@
   ;; Or, with rust/try, the Result as data: {:ok value} or {:err error}.
   (println (rust/try (c/checked-counter 0)) (str (:ok (rust/try (c/checked-counter 3)))))
   (let [{:keys [ok err]} (rust/try (rust/std::fs::read-to-string "/no/such/file"))]
-    (println ok (str err))))
+    (println ok (str err)))
+
+  (println (histogram ["rust" "and" "clorus"])))

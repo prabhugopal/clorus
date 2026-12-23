@@ -36,8 +36,8 @@ parentheses. So:
   generic arguments in `:types`. Calls are Clojure calls: `(Uuid/new-v4)`,
   `(.to-string id)`. Borrowing needs no syntax: it is checked as values are
   used, by Rust's rules (see Borrowing).
-- **Inline Rust is an escape hatch,** for what has no Clojure spelling, not
-  the way crates are used.
+- **Inline Rust is an escape hatch** (`rust/defn`, see Inline Rust), for
+  what has no Clojure spelling, not the way crates are used.
 
 ## What it looks like
 
@@ -274,6 +274,39 @@ error: src/main.clrs:11:20: geo::volume cannot be called with 1 argument: cannot
 A program built ahead of time links the bridge's static library and hands
 it the runtime's table before its first form runs.
 
+### Inline Rust: `rust/defn`
+
+For what has no Clojure spelling and no crate to call, a function can be
+written in Rust, and is then called as any Clojure function is:
+
+```clojure
+(rust/defn mean
+  "The mean of some numbers."
+  ^f64 [^"Vec<f64>" xs]
+  "xs.iter().sum::<f64>() / xs.len() as f64")
+
+(mean [1.0 2.0 4.5])   ; 2.5
+```
+
+- **Types are hints,** as in Clojure: each parameter's Rust type is its
+  hint, a symbol (`^f64`, `^String`) or a string for what a symbol cannot
+  spell (`^"Vec<f64>"`, `^"&str"`); the return type is the hint on the
+  vector (or the name). Without one the function returns nothing: nil.
+- **The body is Rust:** its macros (`format!`, `write!`, `vec!`), `use`
+  declarations and helper items work there, and the project's Rust
+  dependencies are in scope by their paths. No crate is needed to write
+  one.
+- **Values convert as any Rust function's do:** `Vec` to a vector, `Option`
+  to a value or nil, and an `Err` is thrown (or kept as data by
+  `rust/try`).
+- **A body that does not compile is an error at its `rust/defn`,** in
+  `rustc`'s words, naming the line of Rust.
+
+The bridge holds each function in a module named by its Rust, so an edited
+body is a new function: a run rebuilds the bridge once, and runs after
+that build nothing. It is an escape hatch: a crate stays the way to share
+Rust, and Clojure the way to use it.
+
 ### Methods
 
 `(.dist p q)` calls `dist` on whatever `p` is, as Clojure's reflection
@@ -360,7 +393,7 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M0** Cargo-native dependencies | `[rust-dependencies]` as Cargo specs; `clorus add`/`remove`; the bridge crate, its cache and loader; `clorus-interop` and the runtime's table; handles as host objects | Done |
 | **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
 | **M2** Handles and methods | `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. The older wrapper path removed: `(use rust.x)` is an error saying to import in `ns` | Done |
-| **M3** Results and contracts | Done: `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports. Next: macros inside adapters, inline Rust, then the typed `.clri` contract | In progress |
+| **M3** Results and contracts | Done: `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports; inline Rust (`rust/defn`), whose body is where Rust's macros are used. Next: the typed `.clri` contract | In progress |
 | After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
 
 ## Building against the API source

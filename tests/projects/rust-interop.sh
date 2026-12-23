@@ -12,3 +12,8 @@ sed -i.bak 's#(:rust \[counters :as c\]#(:rust [counters :as c :only [add factor
 $CLORUS run; echo "exit $?"
 sed -i.bak 's#:only \[add factorial #:only [add #' src/main.clrs
 $CLORUS run; echo "exit $?"
+# Inline Rust that does not compile is an error at its rust/defn, in
+# rustc's words, naming the line.
+cp src/main.clrs.bak src/main.clrs
+sed -i.bak 's#w.len()))#w.len() as u8))#' src/main.clrs
+$CLORUS run; echo "exit $?"
