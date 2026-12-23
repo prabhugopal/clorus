@@ -552,8 +552,11 @@ impl<'ctx> Program<'ctx> {
 
         let first = self.forms.borrow().len();
         for (relative, (path, _)) in crate::toolchain::STARTUP_STDLIB.iter().zip(&sources) {
-            self.load_path(path, Some(CORE_NAMESPACE)).map_err(LoadError::message)?;
-            self.loaded.borrow_mut().insert(crate::toolchain::namespace_of_stdlib_file(relative));
+            // Each in the namespace its path names (clojure/core.clrs is
+            // clojure.core).
+            let namespace = crate::toolchain::namespace_of_stdlib_file(relative);
+            self.load_path(path, Some(&namespace)).map_err(LoadError::message)?;
+            self.loaded.borrow_mut().insert(namespace);
         }
         if let Some((dir, key)) = &cache {
             // A cache that cannot be written leaves every run to load the
@@ -1167,7 +1170,21 @@ impl Macros for MacroHost<'_, '_> {
         values.into_iter().for_each(|v| clorus_release(v));
 
         let expansion = if clorus_runtime::value::clorus_is_exception(result) {
-            Err(format!("macro {name} threw {}", crate::load::printed(clorus_runtime::value::clorus_exception_payload(result))))
+            // What the macro said, at its call, as Clojure reports a
+            // macroexpansion's error; an exception saying nothing, printed.
+            let payload = clorus_runtime::value::clorus_exception_payload(result);
+            let message = clorus_runtime::error::field(payload, "message");
+            // SAFETY: `message` is a live value, retained above.
+            let said = if unsafe { clorus_runtime::value::tag_of(message) } == clorus_runtime::value::ValueTag::String {
+                unsafe { (*message).as_string().to_string() }
+            } else {
+                format!("threw {}", crate::load::printed(payload))
+            };
+            clorus_release(message);
+            if form.pos().is_known() {
+                *self.program.error_place.borrow_mut() = Some(ErrorPlace { pos: form.pos(), subject: None });
+            }
+            Err(format!("{said} (expanding {name})"))
         } else {
             forms::from_value(result).map_err(|e| format!("{e} (expanding {name})"))
         };

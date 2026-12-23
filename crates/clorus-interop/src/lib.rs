@@ -380,6 +380,9 @@ impl<'a> Value<'a> {
     }
 }
 
+/// The key of an `Err`'s exception data holding the error value.
+pub const RUST_ERROR: &str = "rust/error";
+
 /// Why a conversion or call failed: an exception for Clorus to throw.
 #[derive(Debug)]
 pub enum Error {
@@ -387,6 +390,10 @@ pub enum Error {
     New { kind: ErrorKind, message: String },
     /// An exception Clorus raised (realizing a lazy seq, say), to rethrow.
     Raised(Owned),
+    /// An `Err` a Rust call returned: an exception saying its `Display`,
+    /// whose data holds the error as a Clorus value, under `:rust/error`
+    /// (as `rust/try` gives it).
+    Returned { message: String, error: Owned },
 }
 
 impl Error {
@@ -400,6 +407,11 @@ impl Error {
         Error::new(kind, format!("expected {what}, got {}", value.describe()))
     }
 
+    /// The `Err` a Rust call returned: `error` is it, as a Clorus value.
+    pub fn returned(message: String, error: Owned) -> Self {
+        Error::Returned { message, error }
+    }
+
     /// The exception value, owned.
     pub fn into_exception(self) -> RawValue {
         match self {
@@ -407,6 +419,11 @@ impl Error {
             Error::New { kind, message } => unsafe {
                 let nil = (api().nil)();
                 (api().exception)(kind as u32, message.as_ptr(), message.len(), nil)
+            },
+            Error::Returned { message, error } => unsafe {
+                let key = (api().keyword)(RUST_ERROR.as_ptr(), RUST_ERROR.len());
+                let data = (api().map)(&key, &error.into_raw(), 1);
+                (api().exception)(ErrorKind::Runtime as u32, message.as_ptr(), message.len(), data)
             },
         }
     }
@@ -1172,7 +1189,7 @@ unsafe fn read_object<'a, T>(object: *mut c_void) -> Result<SlotRef<'a, T>, Erro
 
 fn unreadable(error: Error) -> String {
     match error {
-        Error::New { message, .. } => format!("<{message}>"),
+        Error::New { message, .. } | Error::Returned { message, .. } => format!("<{message}>"),
         Error::Raised(_) => "<unreadable>".to_string(),
     }
 }
@@ -1520,17 +1537,46 @@ macro_rules! returned {
                     StepYes as _, SyncNo as _, SyncYes as _, ViaBound as _, ViaInto as _, ViaShared as _,
                 };
                 // The end of an iterator's items is said as such; an `Err`
-                // is raised, as an exception saying its `Display`; `None`
+                // is raised, as an exception saying its `Display` and
+                // holding the error; `None`
                 // is nil; a reference is to a copy of what it refers to;
                 // what is left is returned as any value is.
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_step() {
                     Some(value) => value,
                     None => return Ok($crate::end()),
                 };
-                let value = (&$crate::dispatch::Stage::new(value)).stage_result()?;
+                let value = match (&$crate::dispatch::Stage::new(value)).stage_result() {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let message = error.to_string();
+                        return Err($crate::Error::returned(message, $crate::value_of!(error)?));
+                    }
+                };
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
                     Some(value) => value,
                     None => return $crate::IntoClorus::into_clorus(()),
+                };
+                $crate::value_of!(value)
+            }
+        }
+    };
+}
+
+/// A Rust value as a Clorus value, as [`returned!`] returns what is left
+/// of a call's value (and an `Err`'s error): a reference is to a copy of
+/// what it refers to; converted when its type has a Clojure meaning, else a
+/// handle.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! value_of {
+    ($value:expr) => {
+        match $value {
+            value => {
+                #[allow(unused_imports)]
+                use $crate::dispatch::{
+                    CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _,
+                    DisplayYes as _, EqNo as _, EqYes as _, HashNo as _, HashYes as _, OwnedNo as _,
+                    OwnedYes as _, SyncNo as _, SyncYes as _, ViaBound as _, ViaInto as _, ViaShared as _,
                 };
                 let value = (&$crate::dispatch::Stage::new(value)).stage_owned();
                 let probe = $crate::dispatch::Probe::of(&value);
@@ -1693,27 +1739,50 @@ pub mod dispatch {
         }
     }
 
+    /// A `Result`: its `Err` is returned as a value of its own, for the
+    /// exception to hold.
     pub trait ResultYes {
         type Out;
-        fn stage_result(&self) -> Result<Self::Out, Error>;
+        type Err: std::fmt::Display;
+        fn stage_result(&self) -> Result<Self::Out, Self::Err>;
     }
 
     impl<T, E: std::fmt::Display> ResultYes for Stage<Result<T, E>> {
         type Out = T;
-        fn stage_result(&self) -> Result<T, Error> {
-            self.take().map_err(|e| Error::new(ErrorKind::Runtime, e.to_string()))
+        type Err = E;
+        fn stage_result(&self) -> Result<T, E> {
+            self.take()
         }
     }
 
     pub trait ResultNo {
         type Out;
-        fn stage_result(&self) -> Result<Self::Out, Error>;
+        type Err: std::fmt::Display;
+        fn stage_result(&self) -> Result<Self::Out, Self::Err>;
     }
 
     impl<T> ResultNo for &Stage<T> {
         type Out = T;
-        fn stage_result(&self) -> Result<T, Error> {
+        type Err = NoError;
+        fn stage_result(&self) -> Result<T, NoError> {
             Ok(self.take())
+        }
+    }
+
+    /// The error of a call returning no `Result`: never made. An ordinary
+    /// type, not `Infallible`, so the `Err` arm that converts it still
+    /// type-checks as any other.
+    pub struct NoError;
+
+    impl std::fmt::Display for NoError {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            Ok(())
+        }
+    }
+
+    impl IntoClorus for NoError {
+        fn into_clorus(self) -> Result<Owned, Error> {
+            ().into_clorus()
         }
     }
 

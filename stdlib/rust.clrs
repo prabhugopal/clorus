@@ -1,0 +1,23 @@
+(ns rust
+  "Rust interop's forms besides calls (see docs/RUST_INTEROP.md). Loaded
+  with clojure.core, so `rust/try` needs no require.")
+
+(defmacro try
+  "The Result of a Rust call, as data: {:ok value} when it returns Ok, and
+  {:err error} when it returns Err, error being the Rust error itself (a
+  string, a Clojure value it converts to, or a handle printing as its
+  Display). The call's arguments are evaluated first, and an error of
+  theirs, or any error that is no Err of Rust's, is thrown as ever."
+  [call]
+  (when-not (and (seq? call) (symbol? (first call)))
+    (throw (ex-info (str "rust/try takes a call, as (rust/try (f args...)), not " (pr-str call)) {:form call})))
+  (let [[f & args] call
+        names (map (fn [_] (gensym "arg")) args)]
+    `(let [~@(interleave names args)]
+       (try
+         {:ok (~f ~@names)}
+         (catch Exception e#
+           (let [data# (ex-data e#)]
+             (if (contains? data# :rust/error)
+               {:err (:rust/error data#)}
+               (throw e#))))))))

@@ -765,8 +765,28 @@ mod tests {
 
     fn message(error: clorus_interop::Error) -> String {
         match error {
-            clorus_interop::Error::New { message, .. } => message,
+            clorus_interop::Error::New { message, .. } | clorus_interop::Error::Returned { message, .. } => message,
             clorus_interop::Error::Raised(_) => "raised".to_string(),
+        }
+    }
+
+    #[test]
+    fn an_err_is_an_exception_holding_the_error() {
+        installed();
+        let error = clorus_interop::IntoClorus::into_clorus("bad input".to_string()).unwrap();
+        let exception = clorus_interop::Error::returned("bad input".to_string(), error).into_exception();
+        let exception = exception.0 as *mut Value;
+        assert!(crate::value::clorus_is_exception(exception));
+        let payload = crate::value::clorus_exception_payload(exception);
+        let data = crate::error::field(payload, "data");
+        let key = Value::keyword("rust/error");
+        let held = crate::map::clorus_map_get(data, key);
+        assert_eq!(unsafe { crate::value::tag_of(held) }, ValueTag::String);
+        assert_eq!(unsafe { crate::string::value_to_print_string(held) }, "bad input");
+        let said = crate::error::field(payload, "message");
+        assert_eq!(unsafe { (*said).as_string() }, "bad input");
+        for v in [held, key, data, said, exception] {
+            crate::value::clorus_release(v);
         }
     }
 

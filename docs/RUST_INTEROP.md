@@ -67,10 +67,11 @@ clorus add uuid --features v4
 (count heap) (seq heap) (get ps 1)    ; len, a copy's items, get
 ```
 
-M3 adds errors as values:
+An `Err` is an exception, or with `rust/try` a value:
 
 ```clojure
-(rust/try (json/from-str "{\"a\": 1}"))
+(rust/try (Uuid/parse-str "nope"))     ; {:err e}, e the uuid::Error
+(rust/try (Uuid/parse-str (str id)))   ; {:ok u}, u the Uuid
 ```
 
 ## How it works
@@ -188,6 +189,24 @@ handle of a `T` by reference. What the function returns is unwrapped by
 stages: an `Err` is raised as an exception saying its `Display`, `None` is
 nil, and what they hold is converted (`IntoClorus`) when it has a Clojure
 meaning, or else returned as a handle.
+
+### Errors as values: `rust/try`
+
+The exception an `Err` raises holds the error itself in its data, under
+`:rust/error`, converted as any value the call could return: a `String`
+error is a string, an `std::io::Error` a handle printing as its `Display`.
+`(rust/try (f args...))` gives the call's `Result` as data instead,
+`{:ok value}` or `{:err error}`, to destructure:
+
+```clojure
+(let [{:keys [ok err]} (rust/try (rust/std::fs::read-to-string path))]
+  (if err (str "cannot read: " err) ok))
+```
+
+Its arguments are evaluated before the call, and their errors, like any
+error that is not an `Err` a Rust call returned, are thrown as ever.
+`rust/try` is a macro of the `rust` namespace, which loads with
+`clojure.core`, so it needs no require.
 
 A parameter whose type is generic (`S: AsRef<str>`, `T: Ord`) cannot be
 inferred. Clorus asks `rustc` which types it accepts, with one `cargo check`
@@ -322,7 +341,7 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M0** Cargo-native dependencies | `[rust-dependencies]` as Cargo specs; `clorus add`/`remove`; the bridge crate, its cache and loader; `clorus-interop` and the runtime's table; handles as host objects | Done |
 | **M1** Calls | `(:rust [path :as alias])` imports; adapters generated for function, associated-function and by-path method calls; fully qualified `rust/std::...` paths; `Result` and `Option` unwrapped; generic arguments settled by rustc probes; errors at the call; the bridge built as the program loads and linked into AOT executables | Done |
 | **M2** Handles and methods | `.method` calls found by the value's type, settled by rustc for every type the program's values can have; `&self`, `&mut self` and `self` receivers; borrowing checked as Rust's; types that are not `Send` kept on their thread; `:types` generics; generic arguments taking the types rustc names (`From`); operators, `count`, `seq` and `get` through the types' traits. The older wrapper path removed: `(use rust.x)` is an error saying to import in `ns` | Done |
-| **M3** Results and contracts | `rust/try`, `.clri` as the optional contract, macros inside adapters, inline Rust | |
+| **M3** Results and contracts | Done: `rust/try`, and an `Err`'s value in its exception's data. Next: `.clri` as the optional contract, macros inside adapters, inline Rust | In progress |
 | After M3 | Closures passed to Rust (iterators, `sort_by`, callbacks); then Clorus types implementing Rust traits, and async | |
 
 ## Building against the API source

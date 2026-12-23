@@ -155,7 +155,7 @@ pub(crate) fn trim_cache(dir: &Path, wanted: impl Fn(&Path) -> bool, above: u64,
 pub const STDLIB_ENV: &str = "CLORUS_STDLIB";
 
 /// Stdlib sources loaded before user code, in dependency order.
-pub const STARTUP_STDLIB: &[&str] = &["clojure/core.clrs"];
+pub const STARTUP_STDLIB: &[&str] = &["clojure/core.clrs", "rust.clrs"];
 
 /// The source tree this compiler was built from (`<workspace>/stdlib`).
 fn build_tree_stdlib() -> PathBuf {

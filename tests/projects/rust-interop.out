@@ -1,23 +1,29 @@
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (8 adapters)
-    Checking Rust methods (13 on 8 types)
-    Checking Rust methods (13 on 11 types)
-   Compiling Rust bridge (11 adapters)
+   Compiling Rust bridge (9 adapters)
+    Checking Rust calls generic in their arguments (1)
+   Compiling Rust bridge (9 adapters)
+    Checking Rust methods (13 on 9 types)
+    Checking Rust methods (13 on 12 types)
+   Compiling Rust bridge (12 adapters)
 30.0 120 false
 Hello, Clorus! SEAMLESS RUST INTEROP
 2 #counter 2
 10
 #counter 5 nil
-refused a counter starting at 0
+[refused a counter starting at 0 refused a counter starting at 0]
+{:err refused a counter starting at 0} #counter 3
+nil No such file or directory (os error 2)
 exit 0
 30.0 120 false
 Hello, Clorus! SEAMLESS RUST INTEROP
 2 #counter 2
 10
 #counter 5 nil
-refused a counter starting at 0
+[refused a counter starting at 0 refused a counter starting at 0]
+{:err refused a counter starting at 0} #counter 3
+nil No such file or directory (os error 2)
 exit 0
    Compiling rust-interop v0.1.0
     Finished parsing in Ns

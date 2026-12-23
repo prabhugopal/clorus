@@ -18,8 +18,14 @@
     (.reset counter 10)
     (println (.peek counter)))
 
-  ;; Option is a value or nil; Result a value or an exception.
+  ;; Option is a value or nil; Result a value or an exception, holding the
+  ;; Rust error in its data.
   (println (str (c/counter-from 5)) (c/counter-from -1))
   (println (try
              (c/checked-counter 0)
-             (catch Exception e (ex-message e)))))
+             (catch Exception e [(ex-message e) (:rust/error (ex-data e))])))
+
+  ;; Or, with rust/try, the Result as data: {:ok value} or {:err error}.
+  (println (rust/try (c/checked-counter 0)) (str (:ok (rust/try (c/checked-counter 3)))))
+  (let [{:keys [ok err]} (rust/try (rust/std::fs::read-to-string "/no/such/file"))]
+    (println ok (str err))))
