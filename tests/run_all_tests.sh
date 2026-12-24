@@ -23,6 +23,9 @@ export CLORUS_HOME="${CLORUS_HOME:-$(pwd)}"
 # Engines for semantics parity checks. Values: "jit", "aot"
 CLORUS_TEST_ENGINES="${CLORUS_TEST_ENGINES:-jit aot}"
 CLORUS_TEST_TIMEOUT_SECONDS="${CLORUS_TEST_TIMEOUT_SECONDS:-60}"
+# Each command of a project test: one may build a Rust bridge from nothing,
+# compiling its crates with Cargo, which takes minutes, not seconds.
+CLORUS_PROJECT_TIMEOUT_SECONDS="${CLORUS_PROJECT_TIMEOUT_SECONDS:-600}"
 # Test runs in parallel: every (test file, engine) pair is one job. Default:
 # all but two of the machine's logical CPUs.
 default_jobs() {
@@ -53,14 +56,14 @@ done
 
 # Detect timeout command (timeout on Linux, gtimeout on macOS with coreutils)
 TIMEOUT_CMD=""
-if command -v timeout &> /dev/null; then
-    TIMEOUT_CMD="timeout ${CLORUS_TEST_TIMEOUT_SECONDS}s"
-elif command -v gtimeout &> /dev/null; then
-    TIMEOUT_CMD="gtimeout ${CLORUS_TEST_TIMEOUT_SECONDS}s"
-else
-    # No timeout available - tests will run without timeout
-    TIMEOUT_CMD=""
-fi
+PROJECT_TIMEOUT_CMD=""
+for tool in timeout gtimeout; do
+    if command -v "$tool" &> /dev/null; then
+        TIMEOUT_CMD="$tool ${CLORUS_TEST_TIMEOUT_SECONDS}s"
+        PROJECT_TIMEOUT_CMD="$tool ${CLORUS_PROJECT_TIMEOUT_SECONDS}s"
+        break
+    fi
+done
 
 echo "================================================"
 echo "  CLORUS COMPREHENSIVE TEST SUITE"
@@ -69,7 +72,7 @@ echo "  Engines: $CLORUS_TEST_ENGINES"
 echo "  Parallel jobs: $CLORUS_TEST_JOBS"
 echo "  Isolated artifacts: $CLORUS_TEST_ISOLATE"
 if [ -n "$TIMEOUT_CMD" ]; then
-    echo "  Timeout: ${CLORUS_TEST_TIMEOUT_SECONDS}s per test"
+    echo "  Timeout: ${CLORUS_TEST_TIMEOUT_SECONDS}s per test, ${CLORUS_PROJECT_TIMEOUT_SECONDS}s per project command"
 else
     echo "  Timeout: disabled (timeout command not found)"
 fi
@@ -384,7 +387,7 @@ run_project_tests() {
         work=$(mktemp -d "/tmp/clorus-project-$name.XXXXXX")
         printf "%-50s" "Testing projects/$name..."
         cp -R "$projects_dir/$name/." "$work/"
-        (cd "$work" && CLORUS="env CLORUS_HOME=$clorus_home $TIMEOUT_CMD $CLORUS_BIN_ABS" bash "$script" 2>&1) \
+        (cd "$work" && CLORUS="env CLORUS_HOME=$clorus_home $PROJECT_TIMEOUT_CMD $CLORUS_BIN_ABS" bash "$script" 2>&1) \
             | sed -E 's/ in [0-9]+\.[0-9]+s$/ in Ns/' > "$actual"
         if [ "$BLESS_PROJECTS" = "1" ]; then
             cp "$actual" "$expected"

@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -202,6 +202,11 @@ pub struct Api {
     /// borrowed, the first the value it dispatches on: its result, or the
     /// exception it raised.
     pub invoke: unsafe extern "C" fn(key: *const u8, len: usize, args: *const RawValue, n: usize) -> RawValue,
+    /// A new Clorus future, not done: what an async Rust call returns.
+    pub future_pending: unsafe extern "C" fn() -> RawValue,
+    /// Complete a future of `future_pending` with `value` (borrowed), or the
+    /// exception it is, which its `deref` then rethrows.
+    pub future_complete: unsafe extern "C" fn(future: RawValue, value: RawValue),
 }
 
 /// A Rust type whose values Clorus holds as handles: how the runtime
@@ -1798,6 +1803,139 @@ pub unsafe fn arg<'a, T: FromClorus<'a>>(raw: RawValue) -> Result<T, Error> {
     T::from_clorus(Value::from_raw(raw))
 }
 
+// --- Futures ----------------------------------------------------------------
+
+/// A future run for an async call: its output already sent where it goes.
+pub type Task = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+/// The same, for a future that is not `Send`, run on the calling thread.
+pub type LocalTask<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+
+/// What runs the futures of async Rust calls. The default runs each on a
+/// thread of its own; a bridge whose crates use tokio installs tokio's
+/// runtime, as tokio's futures need (see [`set_executor`]).
+#[derive(Clone, Copy)]
+pub struct Executor {
+    /// Run a task to its end, returning at once.
+    pub spawn: fn(Task),
+    /// Run a task to its end before returning.
+    pub block_on: for<'a> fn(LocalTask<'a>),
+}
+
+static EXECUTOR: std::sync::OnceLock<Executor> = std::sync::OnceLock::new();
+
+/// Install the executor async calls run on, once, when the bridge is
+/// loaded, before any call is made: false when one is already installed.
+pub fn set_executor(executor: Executor) -> bool {
+    EXECUTOR.set(executor).is_ok()
+}
+
+fn executor() -> &'static Executor {
+    EXECUTOR.get_or_init(|| Executor {
+        spawn: |task| {
+            std::thread::Builder::new()
+                .name("clorus-async".to_string())
+                .spawn(move || block_on(task))
+                .expect("could not start a thread for an async call");
+        },
+        block_on: |task| block_on(task),
+    })
+}
+
+/// Run `future` to its end on this thread, parking it while it waits.
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+        fn wake_by_ref(self: &std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut future = std::pin::pin!(future);
+    let waker = Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::park();
+    }
+}
+
+/// A future polled with panics caught: its output, or what it panicked
+/// with, for [`call`] to raise.
+struct CatchPanic<F>(F);
+
+impl<F: std::future::Future> std::future::Future for CatchPanic<F> {
+    type Output = std::thread::Result<F::Output>;
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        // SAFETY: the future is never moved out of its pin.
+        let future = unsafe { self.map_unchecked_mut(|s| &mut s.0) };
+        quiet_panics();
+        match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+            Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(payload) => std::task::Poll::Ready(Err(payload)),
+        }
+    }
+}
+
+/// The Clorus value of a future's outcome: its output, converted, or the
+/// exception its `Err`, its panic or a Clorus exception through it is.
+fn outcome<T>(output: std::thread::Result<T>, convert: dispatch::Convert<T>) -> RawValue {
+    call(move || match output {
+        Ok(output) => convert(output),
+        Err(payload) => std::panic::resume_unwind(payload),
+    })
+}
+
+/// A pending Clorus future, completed with `future`'s outcome once it is
+/// done, as the executor runs it.
+pub fn spawn_future<F>(future: F, convert: dispatch::Convert<F::Output>) -> Owned
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    // SAFETY: the runtime returns a new future, owned.
+    let pending = unsafe { Owned::from_raw((api().future_pending)()) };
+    let completion = Completion(pending.clone());
+    (executor().spawn)(Box::pin(async move {
+        completion.complete(outcome(CatchPanic(future).await, convert));
+    }));
+    pending
+}
+
+/// A pending future, completed from the thread its task ends on.
+struct Completion(Owned);
+
+// SAFETY: a Clorus value may be used from any thread.
+unsafe impl Send for Completion {}
+
+impl Completion {
+    /// Complete it with `raw`, which this takes.
+    fn complete(self, raw: RawValue) {
+        unsafe {
+            (api().future_complete)(self.0.borrow().raw(), raw);
+            (api().release)(raw);
+        }
+    }
+}
+
+/// A Clorus future done with `future`'s outcome, run to its end here.
+pub fn run_future<F: std::future::Future>(future: F, convert: dispatch::Convert<F::Output>) -> Owned {
+    let mut output = None;
+    (executor().block_on)(Box::pin(async {
+        output = Some(CatchPanic(future).await);
+    }));
+    let output = output.expect("block_on runs a task to its end");
+    // SAFETY: the runtime returns a new future, owned.
+    let done = unsafe { Owned::from_raw((api().future_pending)()) };
+    Completion(done.clone()).complete(outcome(output, convert));
+    done
+}
+
 // --- Returning any value -------------------------------------------------------
 
 /// How an adapter returns what a Rust call returned: converted when its type
@@ -1810,8 +1948,31 @@ pub unsafe fn arg<'a, T: FromClorus<'a>>(raw: RawValue) -> Result<T, Error> {
 /// It is a `match`, so the call's temporaries (its [`Arg`]s, holding what
 /// they borrowed) live until what it returned is converted: a `&str` or
 /// `&T` borrowed from an argument is copied while still borrowed.
+///
+/// A future (an `async fn`'s value) is returned as a Clorus future, its
+/// output returned as [`returned_now!`] returns a value once it is ready:
+/// one that is `Send + 'static` runs on the [`Executor`], the call
+/// returning at once; another runs to its end on the calling thread.
 #[macro_export]
 macro_rules! returned {
+    ($value:expr) => {
+        match $value {
+            value => {
+                #[allow(unused_imports)]
+                use $crate::dispatch::{FutureLocal as _, FutureNo as _, FutureSend as _};
+                match (&&&$crate::dispatch::Stage::new(value)).stage_future(|output| $crate::returned_now!(output)) {
+                    Ok(value) => $crate::returned_now!(value),
+                    Err(future) => Ok(future),
+                }
+            }
+        }
+    };
+}
+
+/// What [`returned!`] does with a value that is not a future.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! returned_now {
     ($value:expr) => {
         match $value {
             value => {
@@ -1890,9 +2051,11 @@ macro_rules! returned_type {
             value => {
                 #[allow(unused_imports)]
                 use $crate::dispatch::{
-                    OptionNo as _, OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _, StepNo as _,
-                    StepYes as _,
+                    FutureOutput as _, NotFutureOutput as _, OptionNo as _, OptionYes as _, OwnedNo as _, OwnedYes as _,
+                    ResultNo as _, ResultYes as _, StepNo as _, StepYes as _,
                 };
+                // A future's value is its output's, as `deref` gives it.
+                let value = (&$crate::dispatch::Stage::new(value)).stage_output();
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_step() {
                     Some(value) => value,
                     None => unreachable!(),
@@ -1995,6 +2158,95 @@ pub mod dispatch {
 
         fn take(&self) -> T {
             self.0.take().expect("a staged value is unwrapped once")
+        }
+    }
+
+    /// How [`returned!`] returns a future's output once it is ready.
+    pub type Convert<T> = fn(T) -> Result<Owned, Error>;
+
+    /// A future that is `Send + 'static`: spawned on the executor, the call
+    /// returning a pending Clorus future (the `Err`). Implemented on
+    /// `&&Stage`, so found before the two below (called on `&&&Stage`).
+    pub trait FutureSend {
+        type Out;
+        type Output;
+        fn stage_future(&self, convert: Convert<Self::Output>) -> Result<Self::Out, Owned>;
+    }
+
+    impl<F: std::future::Future + Send + 'static> FutureSend for &&Stage<F>
+    where
+        F::Output: Send + 'static,
+    {
+        type Out = NotAFuture;
+        type Output = F::Output;
+        fn stage_future(&self, convert: Convert<F::Output>) -> Result<NotAFuture, Owned> {
+            Err(crate::spawn_future(self.take(), convert))
+        }
+    }
+
+    /// Any other future: run to its end here, the call returning a Clorus
+    /// future already done.
+    pub trait FutureLocal {
+        type Out;
+        type Output;
+        fn stage_future(&self, convert: Convert<Self::Output>) -> Result<Self::Out, Owned>;
+    }
+
+    impl<F: std::future::Future> FutureLocal for &Stage<F> {
+        type Out = NotAFuture;
+        type Output = F::Output;
+        fn stage_future(&self, convert: Convert<F::Output>) -> Result<NotAFuture, Owned> {
+            Err(crate::run_future(self.take(), convert))
+        }
+    }
+
+    /// What is not a future, returned as it is.
+    pub trait FutureNo {
+        type Out;
+        type Output;
+        fn stage_future(&self, convert: Convert<Self::Output>) -> Result<Self::Out, Owned>;
+    }
+
+    impl<T> FutureNo for Stage<T> {
+        type Out = T;
+        type Output = NotAFuture;
+        fn stage_future(&self, _: Convert<NotAFuture>) -> Result<T, Owned> {
+            Ok(self.take())
+        }
+    }
+
+    /// The value a future stage passes on when it took the future: none is.
+    pub enum NotAFuture {}
+
+    impl IntoClorus for NotAFuture {
+        fn into_clorus(self) -> Result<Owned, Error> {
+            match self {}
+        }
+    }
+
+    /// For [`returned_type!`]: a future's output, for code that is never
+    /// run; what is not a future, itself.
+    pub trait FutureOutput {
+        type Out;
+        fn stage_output(&self) -> Self::Out;
+    }
+
+    impl<F: std::future::Future> FutureOutput for Stage<F> {
+        type Out = F::Output;
+        fn stage_output(&self) -> F::Output {
+            unreachable!("a type is only named")
+        }
+    }
+
+    pub trait NotFutureOutput {
+        type Out;
+        fn stage_output(&self) -> Self::Out;
+    }
+
+    impl<T> NotFutureOutput for &Stage<T> {
+        type Out = T;
+        fn stage_output(&self) -> T {
+            self.take()
         }
     }
 

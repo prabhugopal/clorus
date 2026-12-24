@@ -1,8 +1,9 @@
-;; Async Rust on smol, called from Clorus: the crate runs its tasks to
-;; completion behind plain functions (rust-lib/src/lib.rs), and Clorus's own
-;; threads call into Rust at once.
+;; Async Rust on smol, called from Clorus as it is: an async fn returns a
+;; Clorus future, running at once; deref waits for its value, and rethrows
+;; its error. Rust's own tasks, Clorus's futures and threads all mix.
 (ns main
   (:rust [async-demo :as demo]
+         [async-demo::Greeter]
          [async-demo::Tally]))
 
 (defn elapsed-ms [f]
@@ -10,16 +11,27 @@
         result (f)]
     [result (quot (- (System/nanoTime) start) 1000000)]))
 
+(defn at-once [ms]
+  (if (< ms 550) "ran at once" (str "ran one by one: " ms " ms")))
+
 (defn -main [& _]
-  (println (demo/hello-blocking))
+  (let [hello (demo/async-hello)]
+    (println "future" (future? hello) @hello (realized? hello)))
 
-  ;; Three smol tasks at once: about 300 ms, not 600.
-  (let [[delays ms] (elapsed-ms #(demo/sleep-all [300 100 200]))]
-    (println "smol tasks" delays (if (< ms 550) "ran at once" (str "ran one by one: " ms " ms"))))
+  ;; Three async calls at once: about 300 ms, not 900.
+  (let [[delays ms] (elapsed-ms #(mapv deref (mapv (fn [d] (demo/sleep-ms d)) [300 300 300])))]
+    (println "async calls" delays (at-once ms)))
 
-  ;; Clorus futures, each calling Rust on its own thread.
-  (let [[results ms] (elapsed-ms #(mapv deref (mapv (fn [d] (future (demo/sleep-all [d]))) [300 300 300])))]
-    (println "futures" results (if (< ms 550) "ran at once" (str "ran one by one: " ms " ms"))))
+  ;; Smol tasks inside one async call.
+  (let [[delays ms] (elapsed-ms #(deref (demo/sleep-all [300 100 200])))]
+    (println "smol tasks" delays (at-once ms)))
+
+  ;; A wait with a limit, an Err and an async method.
+  (println "timeout" (deref (demo/sleep-ms 2000) 50 :still-waiting))
+  (println "results" @(demo/checked-double 21)
+           (try @(demo/checked-double -1)
+                (catch Exception e (ex-message (ex-cause e)))))
+  (println "method" @(.greet (Greeter/new "clorus")))
 
   ;; One Rust value, changed by &mut self from 8 threads, 1000 times each.
   (let [tally (Tally/new)

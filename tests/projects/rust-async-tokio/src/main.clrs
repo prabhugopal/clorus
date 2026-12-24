@@ -1,0 +1,12 @@
+;; Async calls into a crate using tokio: the bridge runs them on tokio's
+;; runtime, as tokio's futures need.
+(ns main (:rust [tok :as t]))
+
+(defn -main [& _]
+  (let [start (System/nanoTime)
+        naps (mapv (fn [ms] (t/nap ms)) [300 300 300 300])]
+    (println "naps" (mapv deref naps)
+             (if (< (quot (- (System/nanoTime) start) 1000000) 550) "at once" "one by one")))
+  (println "tasks" @(t/fan-out 10))
+  (let [f (t/local 7)]
+    (println "local" (realized? f) @f)))

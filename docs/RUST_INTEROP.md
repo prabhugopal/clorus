@@ -483,6 +483,41 @@ interface: with `reify`, naming the trait an `ns` imports.
 Not yet: a trait whose methods are generic, or that has constants;
 `deftype` and `extend-type` implementing a Rust trait.
 
+### Async: Rust futures as Clojure futures
+
+An `async fn` (or any function returning a future) returns a Clojure
+future, the way Clojure's Java interop gives a `CompletableFuture` to
+`deref`: it runs at once, and `deref` waits for its value.
+
+```clojure
+(def hello (demo/async-hello))      ; pub async fn async_hello() -> String
+(future? hello)                     ; true
+@hello                              ; "Hello from async world!"
+
+(mapv deref (mapv (fn [ms] (demo/sleep-ms ms)) [300 300 300]))
+                                    ; about 300 ms: the three run at once
+(deref (demo/sleep-ms 2000) 50 :still-waiting)
+@(.greet (Greeter/new "clorus"))    ; an async method's, too
+```
+
+- **Its value converts as any call's does,** once it is ready: a
+  `Result`'s `Err` and a panic are rethrown by `deref`, as Clojure's
+  `future` rethrows: an `:execution` exception caused by the Rust error,
+  whose `ex-data` holds it as `:rust/error`. `rust/try` cannot make data of
+  it, since the call itself succeeds; catch it at the `deref`.
+- **`realized?`, `future?`, `future-done?` and `deref` with a timeout** work
+  as on any Clojure future.
+- **Where it runs:** each async call on a thread of its own by default, as
+  Clorus's `future` runs; when a crate the program uses depends on tokio
+  (directly, or through a crate such as reqwest), on one tokio runtime the
+  bridge starts, as tokio's futures need, its tasks sharing tokio's
+  threads. The bridge reads which from `Cargo.lock`.
+- **A future that is not `Send`** (one holding an `Rc`) runs to its end on
+  the calling thread, and the call returns a future already done.
+
+Not yet: `future-cancel` marks the future cancelled but does not stop the
+Rust work, which runs to its end; async closures and streams.
+
 ### Borrowing
 
 A handle's value follows Rust's borrowing rules, checked as it is used:
@@ -512,7 +547,7 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M3** Results and contracts | `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports; inline Rust (`rust/defn`), whose body is where Rust's macros are used; a crate's typed contract (`.clri`), and `clorus interface` writing one | Done |
 | After M3 | Closures: a Clorus function where Rust takes one, its shape settled by `rustc` | Done |
 | After M3 | Rust traits implemented with `reify`: passed by value, `&`, `&mut` or boxed, to generic parameters and trait objects, and in collections of them; default methods kept; associated types as Clorus values | Done |
-| Next | Async: Rust futures awaited from Clorus | |
+| After M3 | Async: an `async fn` returns a Clojure future, run at once on a thread or, when the crates use tokio, on tokio's runtime; `deref` waits and rethrows its error | Done |
 
 ## Candidate sugar
 

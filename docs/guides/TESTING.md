@@ -41,7 +41,8 @@ report them. Other settings:
 |---|---|---|
 | `CLORUS_BIN` | `./target/release/clorus` | The compiler to test |
 | `CLORUS_TEST_ENGINES` | `jit aot` | The engines to run |
-| `CLORUS_TEST_TIMEOUT_SECONDS` | 20 | Per job |
+| `CLORUS_TEST_TIMEOUT_SECONDS` | 60 | Per job |
+| `CLORUS_PROJECT_TIMEOUT_SECONDS` | 600 | Per command of a project test, which may build a Rust bridge from nothing |
 | `CLORUS_TEST_ISOLATE` | 1 | Separate Cargo and temporary directories per engine |
 
 The runner never stops at the first failure: it runs everything and prints

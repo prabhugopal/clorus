@@ -6,5 +6,5 @@ executable. The test suite runs each one (`tests/projects/`).
 | Example | What it shows |
 |---|---|
 | [`rust-interop`](rust-interop) | Calling a Rust crate of the project's own: functions, methods, `Option` and `Result`, `rust/try`, `:only`/`:rename`, inline Rust |
-| [`async-demo`](async-demo) | Async Rust on smol behind plain functions, called from Clorus futures at once; one Rust value changed from many threads |
+| [`async-demo`](async-demo) | Async Rust on smol called as it is: `async fn`s return Clorus futures, run at once; one Rust value changed from many threads |
 | [`channels`](channels) | core.async: go blocks, `alts!`, a transducing pipeline |

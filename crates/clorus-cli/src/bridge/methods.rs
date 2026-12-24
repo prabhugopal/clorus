@@ -420,7 +420,7 @@ impl BridgeHost {
         }
         let spec = self.function_spec();
         // A new reify is a new way of passing an argument: settled again.
-        let key = format!("{} {}", dependencies_key(&spec, &bridge_dir(&self.target), &cargo_toml(&spec)?)?, self.reified_ways().join(" "));
+        let key = format!("{} {}", dependencies_key(&spec, &bridge_dir(&self.target), &cargo_toml(&spec, false)?)?, self.reified_ways().join(" "));
         if self.methods.key != key {
             self.methods = Methods { key, ..Methods::default() };
         }

@@ -197,6 +197,20 @@ pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
     }
 }
 
+/// A future whose result comes from elsewhere (an async Rust call): not
+/// done until `complete_future` gives it one.
+pub(crate) fn pending_future() -> *mut Value {
+    deferred_value(Deferred::Future(Slot::new(), Mutex::new(false)))
+}
+
+/// Give a pending future its result (borrowed), or the exception its
+/// `deref` rethrows; a future already done keeps what it had.
+pub(crate) unsafe fn complete_future(future: *mut Value, value: *mut Value) {
+    if let Some(Deferred::Future(slot, _)) = deferred_of(future) {
+        slot.fill(value);
+    }
+}
+
 /// `(future-cancel f)`: true when `f` had not finished; its deref then
 /// throws. (The thread is not interrupted: it runs to completion and its
 /// result is discarded.)

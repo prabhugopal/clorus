@@ -362,6 +362,8 @@ static API: Api = Api {
     call,
     own_methods,
     invoke,
+    future_pending,
+    future_complete,
 };
 
 unsafe extern "C" fn callable(f: RawValue) -> bool {
@@ -381,6 +383,14 @@ unsafe extern "C" fn own_methods(value: RawValue, protocol: *const u8, len: usiz
         }
         None => raw(Value::nil()),
     }
+}
+
+unsafe extern "C" fn future_pending() -> RawValue {
+    raw(crate::deferred::pending_future())
+}
+
+unsafe extern "C" fn future_complete(future: RawValue, value: RawValue) {
+    crate::deferred::complete_future(val(future), val(value));
 }
 
 unsafe extern "C" fn invoke(key: *const u8, len: usize, args: *const RawValue, n: usize) -> RawValue {
@@ -771,6 +781,70 @@ mod tests {
         let panic = clorus_interop::call(|| -> Result<Owned, clorus_interop::Error> { panic!("boom") });
         assert_eq!(unsafe { tag_of(val(panic)) }, ValueTag::Exception);
         clorus_release(val(panic));
+    }
+
+    /// `@f`: its value, or the exception it rethrows; and whether it was
+    /// done before.
+    fn deref_future(f: RawValue) -> (bool, Result<i64, String>) {
+        unsafe {
+            let d = crate::deferred::deferred_of(val(f)).expect("an async value is a future");
+            let done = d.is_realized();
+            let result = match crate::deferred::deref(d, Some(std::time::Duration::from_secs(10))) {
+                Ok(Some(v)) => {
+                    let n = crate::value::long_of(v);
+                    clorus_release(v);
+                    Ok(n)
+                }
+                Ok(None) => Err("timed out".to_string()),
+                // Rethrown as Clojure's future rethrows: an execution error,
+                // caused by the Rust one.
+                Err(e) => {
+                    let printed = crate::printer::print_plain(e, crate::printer::PrintMode::Readable);
+                    clorus_release(e);
+                    Err(printed)
+                }
+            };
+            clorus_release(val(f));
+            (done, result)
+        }
+    }
+
+    #[test]
+    fn an_async_value_is_a_clorus_future_that_deref_waits_for() {
+        installed();
+        // Spawned: the call returns at once, the future done later.
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let f = clorus_interop::call(move || {
+            clorus_interop::returned!(async move {
+                let _ = rx.recv();
+                21i64 * 2
+            })
+        });
+        assert!(!unsafe { crate::deferred::deferred_of(val(f)).unwrap().is_realized() });
+        tx.send(()).unwrap();
+        assert_eq!(deref_future(f), (false, Ok(42)));
+        // An Err, and a panic, are rethrown by deref.
+        let err = clorus_interop::call(|| clorus_interop::returned!(async { Err::<i64, String>("bad input".into()) }));
+        assert!(deref_future(err).1.unwrap_err().contains("bad input"));
+        let panicked = clorus_interop::call(|| {
+            clorus_interop::returned!(async {
+                if std::hint::black_box(true) {
+                    panic!("async boom");
+                }
+                1i64
+            })
+        });
+        assert!(deref_future(panicked).1.unwrap_err().contains("async boom"));
+        // A future that is not Send runs to its end where it is called. (An
+        // async fn's, as a call returns one: an async block's auto traits are
+        // not known in the function that writes it.)
+        async fn not_send() -> i64 {
+            let shared = std::rc::Rc::new(5i64);
+            std::future::ready(()).await;
+            *shared
+        }
+        let local = clorus_interop::call(|| clorus_interop::returned!(not_send()));
+        assert_eq!(deref_future(local), (true, Ok(5)));
     }
 
     #[derive(PartialEq, Hash, PartialOrd, Debug)]

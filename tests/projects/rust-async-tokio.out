@@ -1,0 +1,13 @@
+   Compiling rust-async-tokio v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (3 adapters)
+    Checking Rust methods (10 on 3 types)
+naps [300 300 300 300] at once
+tasks 385
+local true local 7
+exit 0
+naps [300 300 300 300] at once
+tasks 385
+local true local 7
+exit 0
