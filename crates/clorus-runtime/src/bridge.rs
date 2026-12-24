@@ -367,6 +367,7 @@ static API: Api = Api {
     function_new,
     future_on_cancel,
     ready,
+    datafy,
 };
 
 unsafe extern "C" fn callable(f: RawValue) -> bool {
@@ -394,6 +395,27 @@ unsafe extern "C" fn function_new(frame: clorus_interop::FrameFn, arity: i32) ->
 
 unsafe extern "C" fn ready(value: RawValue) -> RawValue {
     raw(crate::deferred::ready(val(value)))
+}
+
+unsafe extern "C" fn datafy(value: RawValue) -> RawValue {
+    raw(clorus_rust_datafy(val(value)))
+}
+
+/// `(__clorus_rust_datafy x)`: a Rust value as Clorus data, by its type's
+/// `clojure.datafy/datafy` (a `Serialize` type's), or `x` itself when it is
+/// no Rust value or its type has none, as clojure.core.protocols' default
+/// `datafy` is identity. Borrows `x`; the result is owned.
+#[no_mangle]
+pub extern "C" fn clorus_rust_datafy(x: *mut Value) -> *mut Value {
+    unsafe {
+        match foreign_of(x).and_then(|foreign| foreign.function(clojure::DATAFY, 0)) {
+            Some(f) => Foreign::call(f, x, &[]).unwrap_or_else(|exception| exception),
+            None => {
+                clorus_retain(x);
+                x
+            }
+        }
+    }
 }
 
 unsafe extern "C" fn future_on_cancel(future: RawValue, hook: clorus_interop::CancelHook) {
@@ -712,6 +734,39 @@ mod tests {
     /// `(str x)`.
     fn str_of(x: *mut Value) -> String {
         unsafe { crate::string::str_of(x).expect("str") }
+    }
+
+    #[test]
+    fn a_serialize_rust_value_datafies_to_clorus_data() {
+        use clorus_interop::data::datafy;
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "kebab-case")]
+        struct Point {
+            x_pos: i32,
+            tags: Vec<&'static str>,
+            shape: Shape,
+            corner: (u8, f64),
+            none: Option<i64>,
+        }
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "kebab-case")]
+        enum Shape {
+            Dot,
+            Line(u32),
+            Pair(i8, i8),
+            Rect { w: u32 },
+        }
+        installed();
+        let point = Point { x_pos: 1, tags: vec!["a"], shape: Shape::Dot, corner: (2, 0.5), none: None };
+        // A struct is a map of keywords, a unit variant a keyword.
+        assert_eq!(printed(&datafy(&point).unwrap().0), r#"{:x-pos 1, :tags ["a"], :shape :dot, :corner [2 0.5], :none nil}"#);
+        // Any other variant, a map of its keyword to its content.
+        let shapes = vec![Shape::Line(3), Shape::Pair(-1, 1), Shape::Rect { w: 4 }];
+        assert_eq!(printed(&datafy(&shapes).unwrap().0), "[{:line 3} {:pair [-1 1]} {:rect {:w 4}}]");
+        // A map's keys as they serialize; an integer past a long, a BigInt.
+        let sizes: std::collections::BTreeMap<String, u64> = [("a".to_string(), u64::MAX)].into_iter().collect();
+        assert_eq!(printed(&datafy(&sizes).unwrap().0), r#"{"a" 18446744073709551615N}"#);
+        assert_eq!(printed(&datafy("text").unwrap().0), r#""text""#);
     }
 
     #[test]

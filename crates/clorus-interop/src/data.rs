@@ -7,6 +7,10 @@
 //!   Deserialize` it lets the caller choose (`serde_json::from_str`).
 //! - [`read`] makes a Rust type that is `Deserialize` (a `Person` struct)
 //!   from Clorus data: a map for a struct, as Clojure code writes a record.
+//! - [`datafy`] makes Clorus data of a Rust value that is `Serialize`:
+//!   `clojure.datafy/datafy` of it, and what it serializes as inside Clorus
+//!   data. A struct is a map with keyword keys, a unit variant a keyword,
+//!   any other variant a map of its keyword to its content.
 //!
 //! The mapping is the one Clojure's JSON libraries use. `nil` is serde's
 //! none, a keyword or symbol is its name (`:active` is `"active"`), vectors,
@@ -162,7 +166,306 @@ fn serialize<S: Serializer>(value: Value<'_>, serializer: S) -> Result<S::Ok, S:
             }
             map.end()
         }
+        // A Rust value, as the data it datafies to.
+        Kind::Handle => {
+            let data = unsafe { Owned::from_raw((api().datafy)(value.raw())) };
+            match data.borrow().kind() {
+                Kind::Exception => Err(<S::Error as ser::Error>::custom(data.borrow().describe())),
+                Kind::Handle => Err(<S::Error as ser::Error>::custom(format!("{} is not data serde can write", value.describe()))),
+                _ => serialize(data.borrow(), serializer),
+            }
+        }
         _ => Err(<S::Error as ser::Error>::custom(format!("{} is not data serde can write", value.describe()))),
+    }
+}
+
+// --- Serializing Rust values into Clorus data ---------------------------------------
+
+/// A Rust value as Clorus data: what `clojure.datafy/datafy` gives of a
+/// type that is `Serialize` (see `clojure::ClorusDatafy`).
+pub fn datafy<T: Serialize + ?Sized>(value: &T) -> Result<Data, Unmade> {
+    value.serialize(Datafying).map(Data)
+}
+
+/// Why a Rust value did not serialize into Clorus data.
+#[derive(Debug)]
+pub struct Unmade(String);
+
+impl fmt::Display for Unmade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unmade {}
+
+impl ser::Error for Unmade {
+    fn custom<T: fmt::Display>(msg: T) -> Self {
+        Unmade(msg.to_string())
+    }
+}
+
+fn into<T: IntoClorus>(value: T) -> Result<Owned, Unmade> {
+    value.into_clorus().map_err(|e| Unmade(said(e)))
+}
+
+fn keyword(name: &str) -> Owned {
+    unsafe { Owned::from_raw((api().keyword)(name.as_ptr(), name.len())) }
+}
+
+fn vector(items: Vec<Owned>) -> Owned {
+    let raws: Vec<RawValue> = items.into_iter().map(Owned::into_raw).collect();
+    unsafe { Owned::from_raw((api().vector)(raws.as_ptr(), raws.len())) }
+}
+
+fn map(entries: Vec<(Owned, Owned)>) -> Owned {
+    let (keys, vals): (Vec<RawValue>, Vec<RawValue>) = entries.into_iter().map(|(k, v)| (k.into_raw(), v.into_raw())).unzip();
+    unsafe { Owned::from_raw((api().map)(keys.as_ptr(), vals.as_ptr(), keys.len())) }
+}
+
+/// `{:variant content}`: a variant with content.
+fn variant(name: &str, content: Owned) -> Owned {
+    map(vec![(keyword(name), content)])
+}
+
+/// Serializes into Clorus data.
+struct Datafying;
+
+/// A sequence, tuple or tuple variant being made: a vector, in a map of
+/// its variant's keyword when it is one.
+struct Seq {
+    items: Vec<Owned>,
+    variant: Option<&'static str>,
+}
+
+impl Seq {
+    fn add<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unmade> {
+        self.items.push(value.serialize(Datafying)?);
+        Ok(())
+    }
+    fn made(self) -> Result<Owned, Unmade> {
+        let items = vector(self.items);
+        Ok(match self.variant {
+            Some(name) => variant(name, items),
+            None => items,
+        })
+    }
+}
+
+/// A map, struct or struct variant being made: a struct's fields are
+/// keywords, a map's keys what they serialize as.
+struct Map {
+    entries: Vec<(Owned, Owned)>,
+    key: Option<Owned>,
+    variant: Option<&'static str>,
+}
+
+impl Map {
+    fn field<T: Serialize + ?Sized>(&mut self, name: &'static str, value: &T) -> Result<(), Unmade> {
+        self.entries.push((keyword(name), value.serialize(Datafying)?));
+        Ok(())
+    }
+    fn made(self) -> Result<Owned, Unmade> {
+        let entries = map(self.entries);
+        Ok(match self.variant {
+            Some(name) => variant(name, entries),
+            None => entries,
+        })
+    }
+}
+
+impl Serializer for Datafying {
+    type Ok = Owned;
+    type Error = Unmade;
+    type SerializeSeq = Seq;
+    type SerializeTuple = Seq;
+    type SerializeTupleStruct = Seq;
+    type SerializeTupleVariant = Seq;
+    type SerializeMap = Map;
+    type SerializeStruct = Map;
+    type SerializeStructVariant = Map;
+
+    fn serialize_bool(self, v: bool) -> Result<Owned, Unmade> {
+        into(v)
+    }
+    fn serialize_i8(self, v: i8) -> Result<Owned, Unmade> {
+        into(v as i64)
+    }
+    fn serialize_i16(self, v: i16) -> Result<Owned, Unmade> {
+        into(v as i64)
+    }
+    fn serialize_i32(self, v: i32) -> Result<Owned, Unmade> {
+        into(v as i64)
+    }
+    fn serialize_i64(self, v: i64) -> Result<Owned, Unmade> {
+        into(v)
+    }
+    fn serialize_i128(self, v: i128) -> Result<Owned, Unmade> {
+        into(v)
+    }
+    fn serialize_u8(self, v: u8) -> Result<Owned, Unmade> {
+        into(v as i64)
+    }
+    fn serialize_u16(self, v: u16) -> Result<Owned, Unmade> {
+        into(v as i64)
+    }
+    fn serialize_u32(self, v: u32) -> Result<Owned, Unmade> {
+        into(v as i64)
+    }
+    fn serialize_u64(self, v: u64) -> Result<Owned, Unmade> {
+        into(v)
+    }
+    fn serialize_u128(self, v: u128) -> Result<Owned, Unmade> {
+        into(v)
+    }
+    fn serialize_f32(self, v: f32) -> Result<Owned, Unmade> {
+        into(v as f64)
+    }
+    fn serialize_f64(self, v: f64) -> Result<Owned, Unmade> {
+        into(v)
+    }
+    fn serialize_char(self, v: char) -> Result<Owned, Unmade> {
+        into(v)
+    }
+    fn serialize_str(self, v: &str) -> Result<Owned, Unmade> {
+        into(v)
+    }
+    /// Bytes, as a vector of their values, as they deserialize.
+    fn serialize_bytes(self, v: &[u8]) -> Result<Owned, Unmade> {
+        into(v.iter().map(|b| *b as i64).collect::<Vec<_>>())
+    }
+    fn serialize_none(self) -> Result<Owned, Unmade> {
+        into(())
+    }
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<Owned, Unmade> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<Owned, Unmade> {
+        into(())
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<Owned, Unmade> {
+        into(())
+    }
+    /// A unit variant, as its keyword: `Role::Admin` is `:admin` when serde
+    /// names it so.
+    fn serialize_unit_variant(self, _name: &'static str, _index: u32, variant: &'static str) -> Result<Owned, Unmade> {
+        Ok(keyword(variant))
+    }
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _name: &'static str, value: &T) -> Result<Owned, Unmade> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _name: &'static str,
+        _index: u32,
+        name: &'static str,
+        value: &T,
+    ) -> Result<Owned, Unmade> {
+        Ok(variant(name, value.serialize(self)?))
+    }
+    fn serialize_seq(self, len: Option<usize>) -> Result<Seq, Unmade> {
+        Ok(Seq { items: Vec::with_capacity(len.unwrap_or(0)), variant: None })
+    }
+    fn serialize_tuple(self, len: usize) -> Result<Seq, Unmade> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_struct(self, _name: &'static str, len: usize) -> Result<Seq, Unmade> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_variant(self, _name: &'static str, _index: u32, name: &'static str, len: usize) -> Result<Seq, Unmade> {
+        Ok(Seq { items: Vec::with_capacity(len), variant: Some(name) })
+    }
+    fn serialize_map(self, len: Option<usize>) -> Result<Map, Unmade> {
+        Ok(Map { entries: Vec::with_capacity(len.unwrap_or(0)), key: None, variant: None })
+    }
+    fn serialize_struct(self, _name: &'static str, len: usize) -> Result<Map, Unmade> {
+        self.serialize_map(Some(len))
+    }
+    fn serialize_struct_variant(self, _name: &'static str, _index: u32, name: &'static str, len: usize) -> Result<Map, Unmade> {
+        Ok(Map { entries: Vec::with_capacity(len), key: None, variant: Some(name) })
+    }
+}
+
+impl ser::SerializeSeq for Seq {
+    type Ok = Owned;
+    type Error = Unmade;
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unmade> {
+        self.add(value)
+    }
+    fn end(self) -> Result<Owned, Unmade> {
+        self.made()
+    }
+}
+
+impl ser::SerializeTuple for Seq {
+    type Ok = Owned;
+    type Error = Unmade;
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unmade> {
+        self.add(value)
+    }
+    fn end(self) -> Result<Owned, Unmade> {
+        self.made()
+    }
+}
+
+impl ser::SerializeTupleStruct for Seq {
+    type Ok = Owned;
+    type Error = Unmade;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unmade> {
+        self.add(value)
+    }
+    fn end(self) -> Result<Owned, Unmade> {
+        self.made()
+    }
+}
+
+impl ser::SerializeTupleVariant for Seq {
+    type Ok = Owned;
+    type Error = Unmade;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unmade> {
+        self.add(value)
+    }
+    fn end(self) -> Result<Owned, Unmade> {
+        self.made()
+    }
+}
+
+impl ser::SerializeMap for Map {
+    type Ok = Owned;
+    type Error = Unmade;
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Unmade> {
+        self.key = Some(key.serialize(Datafying)?);
+        Ok(())
+    }
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unmade> {
+        let key = self.key.take().ok_or_else(|| Unmade("a map value without its key".to_string()))?;
+        self.entries.push((key, value.serialize(Datafying)?));
+        Ok(())
+    }
+    fn end(self) -> Result<Owned, Unmade> {
+        self.made()
+    }
+}
+
+impl ser::SerializeStruct for Map {
+    type Ok = Owned;
+    type Error = Unmade;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, name: &'static str, value: &T) -> Result<(), Unmade> {
+        self.field(name, value)
+    }
+    fn end(self) -> Result<Owned, Unmade> {
+        self.made()
+    }
+}
+
+impl ser::SerializeStructVariant for Map {
+    type Ok = Owned;
+    type Error = Unmade;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, name: &'static str, value: &T) -> Result<(), Unmade> {
+        self.field(name, value)
+    }
+    fn end(self) -> Result<Owned, Unmade> {
+        self.made()
     }
 }
 

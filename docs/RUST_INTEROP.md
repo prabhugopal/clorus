@@ -618,8 +618,23 @@ libraries use:
 The bridge supports serde when a crate the program uses depends on it, as
 `Cargo.lock` says.
 
-Not yet: a handle passed where Rust takes `T: Serialize`, and a Rust value
-given back as Clorus data (Clojure's `datafy`).
+A Rust value of a type that is `Serialize` is data too, through Clojure's
+`clojure.datafy`:
+
+```clojure
+(d/datafy (people/person "Di" 30))   ; {:name "Di", :age 30, :tags ["new"], :role {:custom "ops"}, :nick-name nil}
+(json/to-string (people/person "Ed" 50))           ; passed as itself
+(json/to-string {:lead (people/person "Ed" 50)})   ; inside Clorus data: as its data
+```
+
+- **`datafy`** gives a struct as a map with keyword keys, a unit variant
+  as a keyword, any other variant as a map of its keyword to its content,
+  a tuple as a vector, a map with the keys it serializes. The data carries
+  `:clojure.datafy/obj` (the Rust value) and `:clojure.datafy/class` in its
+  metadata, as Clojure's does.
+- **A type that is not `Serialize`** stays itself under `datafy`, as any
+  value Clojure cannot turn into data does, and inside Clorus data serde
+  cannot write it: `a people::Secret is not data serde can write`.
 
 ### Borrowing
 
@@ -651,7 +666,7 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | After M3 | Closures: a Clorus function where Rust takes one, its shape settled by `rustc` | Done |
 | After M3 | Rust traits implemented with `reify`: passed by value, `&`, `&mut` or boxed, to generic parameters and trait objects, and in collections of them; default methods kept; associated types as Clorus values | Done |
 | After M3 | Async: an `async fn` returns a Clojure future, run at once on a thread or, when the crates use tokio, on tokio's runtime; `deref` waits and rethrows its error; `future-cancel` drops the Rust future; Clorus functions where Rust awaits a callback; streams walked as seqs | Done |
-| After M3 | Serde: Clorus data where Rust takes `T: Serialize` or a `Deserialize` type, and back where Rust gives a type its caller chooses | Done |
+| After M3 | Serde: Clorus data where Rust takes `T: Serialize` or a `Deserialize` type, and back where Rust gives a type its caller chooses; `datafy` of a `Serialize` Rust value | Done |
 
 ## Candidate sugar
 

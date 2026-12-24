@@ -69,6 +69,14 @@ qualified symbols.
   `tests/language/test-host-methods.clrs`).
 - `clojure.data`: `diff` and its protocols, ported from Clojure's source
   (`stdlib/clojure/data.clrs`, `tests/stdlib/test-clojure-data.clrs`).
+- `clojure.datafy` and `clojure.core.protocols`' `Datafiable` and
+  `Navigable`, as Clojure 1.12's: `datafy` and `nav`, extended by type or
+  by a value's metadata (`:extend-via-metadata`), with references,
+  exceptions and namespaces as data; a Rust value of a `Serialize` type is
+  its data (`stdlib/clojure/datafy.clrs`, `stdlib/clojure/core/protocols.clrs`,
+  `tests/stdlib/test-clojure-datafy.clrs`). Missing: `datafy` of a class
+  (Clojure's reflection), and `clojure.core.protocols`' reduce protocols
+  (`CollReduce`, `IKVReduce`): Clorus's `reduce` is the runtime's.
 - `clojure.pprint`: Clojure 1.12's own source, unchanged (`pprint`, `cl-format`,
   `print-table`, `pp`, `write` and the dispatch tables;
   `tests/stdlib/test-clojure-pprint.clrs`, answers recorded from Clojure).

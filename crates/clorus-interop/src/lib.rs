@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 9;
+pub const ABI_VERSION: u32 = 10;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -218,6 +218,10 @@ pub struct Api {
     /// promise's, waited for (an exception if it threw or was cancelled),
     /// anything else itself. New, owned.
     pub ready: unsafe extern "C" fn(value: RawValue) -> RawValue,
+    /// A Rust value as Clorus data (its type's `clojure.datafy/datafy`, a
+    /// map for a struct), or the value itself when its type has none. New,
+    /// owned; an exception if making the data raised.
+    pub datafy: unsafe extern "C" fn(value: RawValue) -> RawValue,
 }
 
 /// What stops a pending future's work: `call` when it is cancelled, then
@@ -1126,7 +1130,12 @@ pub mod clojure {
         (MOVE_ITEMS, 0, "clorus_iter"),
         (COUNT, 0, "len"),
         (GET, 1, "get"),
+        (DATAFY, 0, "clorus_datafy"),
     ];
+
+    /// The functions whose results are always Clorus data (an integer, a
+    /// map), never a Rust value a method could be called on.
+    pub const GIVING_DATA: &[&str] = &[COUNT, DATAFY];
 
     pub const ADD: &str = "clojure.core/+";
     pub const SUB: &str = "clojure.core/-";
@@ -1143,6 +1152,9 @@ pub mod clojure {
     pub const MOVE_ITEMS: &str = "clojure.core/move-items";
     pub const COUNT: &str = "clojure.core/count";
     pub const GET: &str = "clojure.core/get";
+    /// A value as Clorus data, for a type that is `Serialize` (see
+    /// [`crate::data`]).
+    pub const DATAFY: &str = "clojure.datafy/datafy";
 
     /// One step of an iterator: an item, or the end.
     pub enum Step<T> {
@@ -1195,6 +1207,19 @@ pub mod clojure {
                 Some(item) => Step::Item(item),
                 None => Step::End,
             }
+        }
+    }
+
+    /// A value as Clorus data, as `clojure.datafy/datafy` gives it: for a
+    /// type that is `Serialize`, when the bridge's crates use serde.
+    #[cfg(feature = "serde")]
+    pub trait ClorusDatafy {
+        fn clorus_datafy(&self) -> Result<crate::data::Data, crate::data::Unmade>;
+    }
+    #[cfg(feature = "serde")]
+    impl<T: serde::Serialize + ?Sized> ClorusDatafy for T {
+        fn clorus_datafy(&self) -> Result<crate::data::Data, crate::data::Unmade> {
+            crate::data::datafy(self)
         }
     }
 

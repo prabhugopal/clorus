@@ -2151,10 +2151,14 @@ pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
             ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Channel |
             ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var |
             ValueTag::Exception | ValueTag::Regex
-            | ValueTag::Deferred | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
+            | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
             | ValueTag::Array | ValueTag::Reader | ValueTag::Chunk | ValueTag::ChunkBuffer => {
                 (*left).as_ptr() == (*right).as_ptr()
             }
+
+            // The value itself: a promise's copy carrying metadata shares
+            // its state, but is another object, as Clojure's reify copy is.
+            ValueTag::Deferred => left == right,
 
             // As the object's class's equals.
             ValueTag::Host => crate::host::equal(left, right),

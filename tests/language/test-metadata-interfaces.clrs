@@ -1,0 +1,71 @@
+(ns test-metadata-interfaces)
+
+;; Which values carry metadata (IMeta, IObj) and which are references
+;; (IReference, IRef), as Clojure answers instance? for each; and a
+;; promise's or future's copy with metadata shares its state.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed: " label " actual=" (pr-str actual) " expected=" (pr-str expected)) {}))))
+
+(defrecord R [a])
+(deftype T [a])
+
+(def expected
+  {"vector" [true true false false]
+   "list" [true true false false]
+   "empty list" [true true false false]
+   "array map" [true true false false]
+   "hash map" [true true false false]
+   "sorted map" [true true false false]
+   "hash set" [true true false false]
+   "sorted set" [true true false false]
+   "lazy seq" [true true false false]
+   "cons" [true true false false]
+   "vector seq" [true true false false]
+   "range" [true true false false]
+   "repeat" [true true false false]
+   "iterate" [true true false false]
+   "cycle" [true true false false]
+   "map entry" [false false false false]
+   "symbol" [true true false false]
+   "keyword" [false false false false]
+   "fn" [true true false false]
+   "string" [false false false false]
+   "long" [false false false false]
+   "atom" [true false true true]
+   "ref" [true false true true]
+   "agent" [true false true true]
+   "var" [true false true true]
+   "namespace" [true false true false]
+   "record" [true true false false]
+   "deftype" [false false false false]
+   "ex-info" [false false false false]
+   "volatile" [false false false false]
+   "delay" [false false false false]
+   "promise" [true true false false]})
+
+(def values
+  [["vector" [1]] ["list" '(1)] ["empty list" '()] ["array map" {:a 1}] ["hash map" (zipmap (range 20) (range 20))]
+   ["sorted map" (sorted-map 1 2)] ["hash set" #{1}] ["sorted set" (sorted-set 1)] ["lazy seq" (map inc [1])]
+   ["cons" (cons 1 [2])] ["vector seq" (seq [1 2])] ["range" (range 3)] ["repeat" (repeat 2 1)] ["iterate" (iterate inc 1)]
+   ["cycle" (cycle [1])] ["map entry" (first {:a 1})] ["symbol" 'a] ["keyword" :a] ["fn" (fn [])] ["string" "s"] ["long" 1]
+   ["atom" (atom 1)] ["ref" (ref 1)] ["agent" (agent 1)] ["var" #'first] ["namespace" *ns*] ["record" (->R 1)] ["deftype" (->T 1)]
+   ["ex-info" (ex-info "x" {})] ["volatile" (volatile! 1)] ["delay" (delay 1)] ["promise" (promise)]])
+
+(defn -main [& _]
+  (doseq [[label v] values]
+    (assert-eq label
+               (mapv #(instance? % v) [clojure.lang.IMeta clojure.lang.IObj clojure.lang.IReference clojure.lang.IRef])
+               (expected label)))
+  (let [p (promise) q (with-meta p {:a 1})]
+    (deliver p 5)
+    (assert-eq "promise copy" [(meta q) @q (realized? q) (meta p) (identical? p q) (= p q)] [{:a 1} 5 true nil false false]))
+  (let [f (future (+ 1 2)) g (vary-meta f assoc :b 2)]
+    (assert-eq "future copy" [(meta g) @g (future? g)] [{:b 2} 3 true]))
+  (assert-eq "a delay has none"
+             (try (with-meta (delay 1) {}) (catch Exception e :refused))
+             :refused)
+  (shutdown-agents)
+  (println "metadata interfaces: ok"))

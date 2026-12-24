@@ -790,8 +790,20 @@ impl Parser {
         } else {
             None
         };
-        if let Token::Keyword(option, _) = self.current_token() {
-            return Err(format!("defprotocol {name}: the option :{option} is not supported"));
+        // Options, as Clojure's: `:extend-via-metadata true`.
+        let mut via_metadata = false;
+        while let Token::Keyword(option, _) = self.current_token() {
+            let option = option.clone();
+            if option != "extend-via-metadata" {
+                return Err(format!("defprotocol {name}: the option :{option} is not supported"));
+            }
+            self.advance();
+            via_metadata = match self.current_token() {
+                Token::Bool(b, _) => *b,
+                Token::Nil(_) => false,
+                _ => return Err(format!("defprotocol {name}: :extend-via-metadata takes true or false")),
+            };
+            self.advance();
         }
 
         // Parse method signatures: (method-name [params] "optional docstring")
@@ -855,7 +867,7 @@ impl Parser {
 
         self.expect(Token::RParen(Span::dummy()))?; // consume ) for defprotocol
 
-        Ok(Expr::Defprotocol { name, doc, methods })
+        Ok(Expr::Defprotocol { name, doc, methods, via_metadata })
     }
 
     /// The method implementations of one protocol or interface in a
@@ -3086,7 +3098,7 @@ mod tests {
         // As Clojure's clojure.data writes it.
         let exprs = parse_str(r#"(defprotocol ^{:added "1.3"} Diff "doc" (^{:added "1.3"} diff-similar [a b] "d"))"#).unwrap();
         match &exprs[0] {
-            Expr::Defprotocol { name, doc, methods } => {
+            Expr::Defprotocol { name, doc, methods, .. } => {
                 assert_eq!(name, "Diff");
                 assert_eq!(doc.as_deref(), Some("doc"));
                 assert_eq!(methods.len(), 1);
@@ -3094,6 +3106,21 @@ mod tests {
             }
             other => panic!("Expected defprotocol, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn defprotocol_takes_extend_via_metadata() {
+        let via = |source: &str| match &parse_str(source).unwrap()[0] {
+            Expr::Defprotocol { via_metadata, methods, .. } => (*via_metadata, methods.len()),
+            other => panic!("Expected defprotocol, got {other:?}"),
+        };
+        assert_eq!(via("(defprotocol P :extend-via-metadata true (m [x]))"), (true, 1));
+        assert_eq!(via("(defprotocol P \"doc\" :extend-via-metadata false (m [x]))"), (false, 1));
+        assert_eq!(via("(defprotocol P (m [x]))"), (false, 1));
+        let unknown = parse_str("(defprotocol P :other true (m [x]))").unwrap_err();
+        assert!(unknown.contains(":other"), "{unknown}");
+        let bad = parse_str("(defprotocol P :extend-via-metadata 1 (m [x]))").unwrap_err();
+        assert!(bad.contains("true or false"), "{bad}");
     }
 
     #[test]

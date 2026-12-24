@@ -23,6 +23,9 @@ fancy-regex = "0.22.0"
 clorus-interop = { path = "../clorus-interop" }
 
 [dev-dependencies]
+# The serde bridge's conversions, tested against the runtime's table.
+clorus-interop = { path = "../clorus-interop", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
 
 [features]
 # Reference-count debugging: double-free detection with backtraces and

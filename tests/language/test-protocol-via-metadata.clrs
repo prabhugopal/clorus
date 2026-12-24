@@ -1,0 +1,49 @@
+(ns test-protocol-via-metadata)
+
+;; A protocol declared :extend-via-metadata true is implemented by a
+;; value's metadata, under the method's symbol, as Clojure 1.10's: a
+;; type's own method comes first, then the metadata, then extend.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed: " label " actual=" (pr-str actual) " expected=" (pr-str expected)) {}))))
+
+(defprotocol Shown :extend-via-metadata true
+  (shown [o] [o prefix]))
+
+(defprotocol Plain
+  (plain [o]))
+
+(defprotocol Only :extend-via-metadata true
+  (only [o]))
+
+(extend-protocol Shown
+  Object
+  (shown ([o] [:object o]) ([o prefix] [prefix :object])))
+
+(defrecord Own []
+  Shown
+  (shown [o] :own)
+  (shown [o prefix] [prefix :own]))
+
+(defn -main [& _]
+  (let [m (with-meta {:a 1} {`shown (fn ([o] [:meta (:a o)]) ([o prefix] [prefix :meta]))})]
+    (assert-eq "metadata first" (shown m) [:meta 1])
+    (assert-eq "every arity" (shown m "p") ["p" :meta])
+    (assert-eq "extend without metadata" (shown {:a 1}) [:object {:a 1}])
+    (assert-eq "metadata of another key" (shown (with-meta [1] {:doc "x"})) [:object [1]])
+    (assert-eq "own method first" (shown (with-meta (->Own) {`shown (fn [o] :meta)})) :own))
+  ;; Metadata alone: the method works, though satisfies? says no, as
+  ;; Clojure's does.
+  (let [v (with-meta [1 2] {`only count})]
+    (assert-eq "metadata only" (only v) 2)
+    (assert-eq "satisfies? ignores metadata" (satisfies? Only v) false))
+  (assert-eq "no metadata, no implementation"
+             (try (only [1]) (catch Exception e :none))
+             :none)
+  ;; A protocol that does not say so ignores metadata.
+  (assert-eq "not extended via metadata"
+             (try (plain (with-meta [1] {`plain (fn [o] :meta)})) (catch Exception e :none))
+             :none)
+  (println "protocol via metadata: ok"))

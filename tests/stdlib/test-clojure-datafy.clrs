@@ -1,0 +1,60 @@
+(ns test-clojure-datafy
+  (:require [clojure.datafy :as d]
+            [clojure.core.protocols :as p]
+            clojure.set))
+
+;; clojure.datafy as Clojure 1.12's (answers recorded from Clojure):
+;; extension by type and by metadata, references, exceptions,
+;; namespaces, and the ::obj and ::class metadata on transformed values.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed: " label " actual=" (pr-str actual) " expected=" (pr-str expected)) {}))))
+
+(defrecord Pt [x y])
+(deftype Box [v])
+(extend-protocol p/Datafiable Box (datafy [b] {:box (.-v b)}))
+
+(def hidden (with-meta {:secret 1} {`p/datafy (fn [m] (assoc m :shown true))}))
+(def navy (with-meta {:id 1} {`p/nav (fn [coll k v] [:navigated k v])}))
+
+(defn -main [& _]
+  (assert-eq "nil" (d/datafy nil) nil)
+  (assert-eq "number" (d/datafy 1) 1)
+  (assert-eq "string" (d/datafy "s") "s")
+  (assert-eq "a map is itself" (let [m {:a 1}] (identical? m (d/datafy m))) true)
+  (assert-eq "a record is itself" (let [r (->Pt 1 2)] (identical? r (d/datafy r))) true)
+  (assert-eq "metadata kept when unchanged" (meta (d/datafy (with-meta [1] {:m 1}))) {:m 1})
+  (let [a (atom 5 :meta {:m 1})
+        v (d/datafy a)]
+    (assert-eq "atom" v [5])
+    (assert-eq "atom metadata" (dissoc (meta v) ::d/obj ::d/class) {:m 1})
+    (assert-eq "atom ::obj" (identical? a (::d/obj (meta v))) true)
+    (assert-eq "atom ::class" (::d/class (meta v)) (symbol (.getName (class a)))))
+  (assert-eq "ref" (d/datafy (ref [1])) [[1]])
+  (assert-eq "agent" (d/datafy (agent :x)) [:x])
+  (assert-eq "var" (d/datafy #'first) [first])
+  (let [b (->Box 3)
+        v (d/datafy b)]
+    (assert-eq "extended type" v {:box 3})
+    (assert-eq "extended ::obj" (identical? b (::d/obj (meta v))) true)
+    (assert-eq "extended ::class" (::d/class (meta v)) (symbol (.getName (class b)))))
+  (assert-eq "via metadata" (d/datafy hidden) {:secret 1 :shown true})
+  (assert-eq "via metadata, metadata keys"
+             (sort (map str (keys (meta (d/datafy hidden)))))
+             [":clojure.datafy/class" ":clojure.datafy/obj" "clojure.core.protocols/datafy"])
+  (let [m (d/datafy (ex-info "boom" {:a 1}))]
+    (assert-eq "ex-info" [(:cause m) (:data m) (count (:via m))] ["boom" {:a 1} 1]))
+  (assert-eq "nav default" (d/nav {:a 1} :a 1) 1)
+  (assert-eq "nav of nil has no implementation"
+             (try (d/nav nil :a 2) (catch Exception e :none))
+             :none)
+  (assert-eq "nav via metadata" (d/nav navy :k :v) [:navigated :k :v])
+  (let [n (d/datafy (the-ns 'clojure.set))]
+    (assert-eq "namespace keys" (sort (keys n)) [:imports :interns :name :publics])
+    (assert-eq "namespace name" (:name n) 'clojure.set)
+    (assert-eq "namespace publics" (contains? (:publics n) 'union) true)
+    (assert-eq "namespace publics sorted" (sorted? (:publics n)) true))
+  (shutdown-agents)
+  (println "clojure.datafy: ok"))

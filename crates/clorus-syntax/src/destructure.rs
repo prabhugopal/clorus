@@ -455,7 +455,9 @@ pub fn lower(expr: Expr) -> Expr {
             Expr::FnMulti { arities: arities.into_iter().map(lower_arity).collect() }
         }
         // Protocols become plain definitions and runtime calls.
-        Expr::Defprotocol { name, doc, methods } => lower(protocols::defprotocol(&name, doc.as_deref(), &methods)),
+        Expr::Defprotocol { name, doc, methods, via_metadata } => {
+            lower(protocols::defprotocol(&name, doc.as_deref(), &methods, via_metadata))
+        }
         Expr::Defrecord { name, fields, field_hints, protocols: impls } => Expr::Do {
             exprs: lower_all(protocols::define_type(protocols::TypeKind::Record, &name, &fields, &field_hints, &impls)),
         },

@@ -283,7 +283,7 @@ fn method_key(protocol: &str, method: &str) -> Expr {
 /// by its namespace (`{:__protocol__ "geo/P"}`), so protocols of the same
 /// name in different namespaces stay distinct; its docstring is the var's
 /// `:doc`.
-pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod]) -> Expr {
+pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod], via_metadata: bool) -> Expr {
     let mut forms = vec![Expr::Def {
         name: name.to_string(),
         value: Some(Box::new(Expr::Map(vec![(
@@ -308,15 +308,17 @@ pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod]) ->
                     // The key is a constant: the method is defined in the
                     // protocol's namespace. Up to four arguments are passed
                     // as they are; more, in a vector.
-                    body: Box::new(match params.len() {
-                        n @ 1..=4 => call(
-                            &format!("__clorus_protocol_invoke{n}"),
-                            std::iter::once(key.clone()).chain(params.into_iter().map(Expr::Symbol)).collect(),
-                        ),
-                        _ => call(
-                            "__clorus_protocol_invoke",
-                            vec![key.clone(), Expr::Vector(params.into_iter().map(Expr::Symbol).collect())],
-                        ),
+                    body: Box::new({
+                        let args: Vec<Expr> = params.iter().cloned().map(Expr::Symbol).collect();
+                        let dispatched = match params.len() {
+                            n @ 1..=4 => call(&format!("__clorus_protocol_invoke{n}"), std::iter::once(key.clone()).chain(args.clone()).collect()),
+                            _ => call("__clorus_protocol_invoke", vec![key.clone(), Expr::Vector(args.clone())]),
+                        };
+                        if via_metadata {
+                            by_metadata(&key, args, dispatched)
+                        } else {
+                            dispatched
+                        }
                     }),
                     hints: Default::default(),
                 }
@@ -337,6 +339,21 @@ pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod]) ->
         });
     }
     Expr::Do { exprs: forms }
+}
+
+/// A method's body for a protocol extended through metadata: the
+/// implementation the dispatch value's metadata gives (see
+/// `clorus_protocol_by_metadata`), else the `dispatched` call.
+fn by_metadata(key: &Expr, args: Vec<Expr>, dispatched: Expr) -> Expr {
+    const FOUND: &str = "__clorus_by_metadata";
+    Expr::Let {
+        bindings: vec![(Pattern::Symbol(FOUND.to_string()), Box::new(call("__clorus_protocol_by_metadata", vec![key.clone(), args[0].clone()])))],
+        body: Box::new(Expr::If {
+            condition: Box::new(Expr::Symbol(FOUND.to_string())),
+            then_branch: Box::new(call(FOUND, args)),
+            else_branch: Box::new(dispatched),
+        }),
+    }
 }
 
 /// The runtime's field read: a record's or type's field, by keyword.
@@ -496,13 +513,15 @@ fn method_fns(methods: &[ProtocolMethodImpl], fields: Option<Fields>) -> Vec<(St
         .collect()
 }
 
-/// Register `methods` of `protocol` for the type named `type_name`.
+/// Register `methods` of `protocol` for the type named `type_name`: with
+/// its `fields`, the type's own (a `defrecord`'s or `deftype`'s), which
+/// come before an implementation in a value's metadata; without, an
+/// extension (`extend-type`), which comes after.
 pub fn extend(type_name: &str, protocol: &str, methods: &[ProtocolMethodImpl], fields: Option<Fields>) -> Vec<Expr> {
+    let register = if fields.is_some() { "__clorus_protocol_implement" } else { "__clorus_protocol_extend" };
     method_fns(methods, fields)
         .into_iter()
-        .map(|(name, function)| {
-            call("__clorus_protocol_extend", vec![method_key(protocol, &name), type_name_expr(type_name), function])
-        })
+        .map(|(name, function)| call(register, vec![method_key(protocol, &name), type_name_expr(type_name), function]))
         .collect()
 }
 

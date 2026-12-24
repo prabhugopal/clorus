@@ -4,7 +4,7 @@
 //! delivered once and deref blocks until then; a future runs its thunk on
 //! another thread; a volatile is a mutable box without atomic updates.
 
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::once::{Completion, OnceCell};
@@ -113,7 +113,9 @@ impl Deferred {
     pub(crate) fn interfaces(&self) -> &'static [&'static str] {
         match self {
             Deferred::Volatile(_) => &["IDeref"],
-            _ => &["IDeref", "IPending"],
+            Deferred::Delay(_) => &["IDeref", "IPending"],
+            // A promise or future carries metadata, as Clojure's (a reify).
+            Deferred::Promise(_) | Deferred::Future(..) => &["IDeref", "IPending", "IObj"],
         }
     }
 
@@ -147,14 +149,41 @@ impl Drop for Deferred {
     }
 }
 
+/// A deferred value is shared by the values holding it: one `with-meta`
+/// made holds the same promise or future, as Clojure's copy of a reify
+/// closes over the same state.
 pub(crate) unsafe fn release_deferred(ptr: *mut Deferred) {
     if !ptr.is_null() {
-        drop(Box::from_raw(ptr));
+        drop(Arc::from_raw(ptr as *const Deferred));
     }
 }
 
 fn deferred_value(d: Deferred) -> *mut Value {
-    Value::from_ptr(ValueTag::Deferred, Box::into_raw(Box::new(d)) as *mut u8)
+    Value::from_ptr(ValueTag::Deferred, Arc::into_raw(Arc::new(d)) as *mut u8)
+}
+
+/// The kind of a deferred value: a promise's or future's copy shares it,
+/// to carry metadata.
+pub(crate) struct DeferredType;
+pub(crate) static DEFERRED: DeferredType = DeferredType;
+
+impl crate::interfaces::ValueType for DeferredType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
+}
+
+impl crate::interfaces::IObj for DeferredType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        match deferred_of(this) {
+            Some(Deferred::Promise(_) | Deferred::Future(..)) => {
+                let ptr = (*this).as_ptr() as *const Deferred;
+                Arc::increment_strong_count(ptr);
+                Ok(Value::from_ptr(ValueTag::Deferred, ptr as *mut u8))
+            }
+            _ => Err(crate::protocols::cast_error(this, "clojure.lang.IObj")),
+        }
+    }
 }
 
 /// The deferred value `val` holds, if it is one.

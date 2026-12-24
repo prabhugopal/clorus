@@ -4,11 +4,11 @@
    Compiling Rust bridge (4 adapters)
     Checking Rust calls generic in their arguments (3)
    Compiling Rust bridge (4 adapters)
-    Checking Rust methods (10 on 4 types)
+    Checking Rust methods (11 on 4 types)
     Checking Rust functions used as values (3)
    Compiling Rust bridge (14 adapters)
-    Checking Rust methods (12 on 12 types)
-    Checking Rust methods (12 on 22 types)
+    Checking Rust methods (13 on 12 types)
+    Checking Rust methods (13 on 22 types)
    Compiling Rust bridge (24 adapters)
 naps [300 300 300 300] at once
 tasks 385

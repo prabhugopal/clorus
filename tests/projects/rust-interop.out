@@ -2,12 +2,12 @@
     Finished parsing in Ns
      Running `src/main.clrs`
    Compiling Rust bridge (1 adapters)
-    Checking Rust methods (10 on 1 types)
+    Checking Rust methods (11 on 1 types)
    Compiling Rust bridge (10 adapters)
     Checking Rust calls generic in their arguments (1)
    Compiling Rust bridge (10 adapters)
-    Checking Rust methods (13 on 10 types)
-    Checking Rust methods (13 on 13 types)
+    Checking Rust methods (14 on 10 types)
+    Checking Rust methods (14 on 13 types)
    Compiling Rust bridge (13 adapters)
 30.0 120 false
 Hello, Clorus! SEAMLESS RUST INTEROP

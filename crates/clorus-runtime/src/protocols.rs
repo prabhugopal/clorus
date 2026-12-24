@@ -13,7 +13,7 @@
 
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
 
 /// A retained function value, shared between threads like every Value.
@@ -64,7 +64,7 @@ pub(crate) unsafe fn type_chain(val: *mut Value) -> Cow<'static, [&'static str]>
         return match t.kind {
             // A record is a map, and what it was declared to implement.
             TypeKind::Record => {
-                let mut parents = vec!["IRecord", "IPersistentMap", "Map"];
+                let mut parents = vec!["IRecord", "IPersistentMap", "Map", "IObj"];
                 parents.extend(t.interfaces());
                 let mut chain = vec![head];
                 chain.extend(inheriting(&parents));
@@ -641,10 +641,40 @@ pub extern "C" fn clorus_protocol_extend(
     type_name: *mut Value,
     implementation: *mut Value,
 ) -> *mut Value {
+    register(key, type_name, implementation, false)
+}
+
+/// `clorus_protocol_extend` for a method the type defines itself (a
+/// `defrecord`'s or `deftype`'s): one an implementation in a value's
+/// metadata does not replace.
+#[no_mangle]
+pub extern "C" fn clorus_protocol_implement(
+    key: *mut Value,
+    type_name: *mut Value,
+    implementation: *mut Value,
+) -> *mut Value {
+    register(key, type_name, implementation, true)
+}
+
+/// The methods types define themselves, by method key and type name.
+fn defined_by_types() -> &'static RwLock<HashSet<(String, String)>> {
+    static OWN: OnceLock<RwLock<HashSet<(String, String)>>> = OnceLock::new();
+    OWN.get_or_init(Default::default)
+}
+
+fn register(key: *mut Value, type_name: *mut Value, implementation: *mut Value, own: bool) -> *mut Value {
     unsafe {
         let (Some(key), Some(type_name)) = (string_of(key), string_of(type_name)) else {
             return crate::error::raise(crate::error::Kind::IllegalArgument, "protocol extend: method and type must be strings");
         };
+        let mut owned = defined_by_types().write().unwrap_or_else(|e| e.into_inner());
+        let entry = (key.to_string(), type_name.to_string());
+        if own {
+            owned.insert(entry);
+        } else {
+            owned.remove(&entry);
+        }
+        drop(owned);
         clorus_retain(implementation);
         let mut registry = registry().write().unwrap_or_else(|e| e.into_inner());
         let previous = registry
@@ -725,6 +755,36 @@ pub extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *
             clorus_release(item);
         }
         result
+    }
+}
+
+/// The implementation of protocol method `key` ("ns/Protocol/method") that
+/// `val`'s metadata gives under the method's symbol (`ns/method`), for a
+/// protocol extended through metadata: owned; nil when it gives none, or
+/// when `val`'s own type implements the method (a `deftype`'s, record's or
+/// `reify`'s), which comes first, as Clojure's does. Borrows both.
+#[no_mangle]
+pub extern "C" fn clorus_protocol_by_metadata(key: *mut Value, val: *mut Value) -> *mut Value {
+    unsafe {
+        let Some(name) = string_of(key) else { return Value::nil() };
+        if let Some(info) = type_info(val) {
+            let reified = methods_of(info).is_some_and(|methods| (*methods).get_entry(key).is_some());
+            let own = defined_by_types().read().unwrap_or_else(|e| e.into_inner()).contains(&(name.to_string(), info.name.clone()));
+            if reified || own {
+                return Value::nil();
+            }
+        }
+        let meta = crate::var::clorus_meta(val);
+        if crate::value::tag_of(meta) == ValueTag::Nil {
+            return meta;
+        }
+        let (ns, rest) = name.split_once('/').unwrap_or(("", name));
+        let method = rest.rsplit('/').next().unwrap_or(rest);
+        let symbol = Value::symbol(&format!("{ns}/{method}"));
+        let found = crate::collections::clorus_get(meta, symbol);
+        clorus_release(symbol);
+        clorus_release(meta);
+        found
     }
 }
 
@@ -1025,8 +1085,8 @@ mod tests {
             assert_eq!(type_chain(n)[..2], ["Long", "Number"]);
             clorus_release(n);
             assert_eq!(type_chain(std::ptr::null_mut()), vec!["nil"]);
-            // The same types as before the class table, in the same
-            // places: the class first, Object last.
+            // Clojure's interfaces of a vector, the class first, Object
+            // last.
             let v = crate::vector::clorus_vector_empty();
             let mut chain = type_chain(v).into_owned();
             assert_eq!((chain[0], chain[chain.len() - 1]), ("PersistentVector", "Object"));
@@ -1034,7 +1094,7 @@ mod tests {
             let mut was = vec![
                 "PersistentVector", "IPersistentVector", "Sequential", "Associative", "Indexed", "Reversible",
                 "Counted", "ILookup", "IFn", "IPersistentCollection", "Seqable", "Collection", "List", "Object",
-                "IEditableCollection", "IReduce", "IReduceInit",
+                "IEditableCollection", "IReduce", "IReduceInit", "IMeta", "IObj",
             ];
             was.sort();
             assert_eq!(chain, was);

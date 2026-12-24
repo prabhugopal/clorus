@@ -554,11 +554,14 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_unsigned_bit_shift_right", "clorus_unsigned_bit_shift_right", 2),
         // Protocols (see clorus_syntax::protocols)
         ("__clorus_protocol_extend", "clorus_protocol_extend", 3),
+        ("__clorus_protocol_implement", "clorus_protocol_implement", 3),
+        ("__clorus_rust_datafy", "clorus_rust_datafy", 1),
         ("__clorus_protocol_invoke", "clorus_protocol_invoke", 2),
         ("__clorus_protocol_invoke1", "clorus_protocol_invoke1", 2),
         ("__clorus_protocol_invoke2", "clorus_protocol_invoke2", 3),
         ("__clorus_protocol_invoke3", "clorus_protocol_invoke3", 4),
         ("__clorus_protocol_invoke4", "clorus_protocol_invoke4", 5),
+        ("__clorus_protocol_by_metadata", "clorus_protocol_by_metadata", 2),
         ("__clorus_protocol_satisfies", "clorus_protocol_satisfies", 2),
         ("__clorus_protocol_extends", "clorus_protocol_extends", 2),
         // Types: class, instance?

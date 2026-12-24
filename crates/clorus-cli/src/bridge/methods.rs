@@ -194,7 +194,10 @@ impl Methods {
                 exprs.push(settled_call(open, &types, format!("{}({})", call.target(), typed_arguments(call.arity, open, &types).join(", "))));
             }
         }
-        for call in methods {
+        let giving_data = |call: &clorus::RustCall| {
+            call.method.as_deref().is_some_and(|name| clorus_interop::clojure::GIVING_DATA.contains(&name))
+        };
+        for call in methods.iter().filter(|call| !giving_data(call)) {
             for (candidate, settled) in self.settled.get(&call.symbol).into_iter().flatten() {
                 let Settled::Entry { receiver, open, types: all_types } = settled else { continue };
                 if self.handle_name(*candidate).is_none() {

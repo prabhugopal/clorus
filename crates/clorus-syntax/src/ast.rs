@@ -276,6 +276,9 @@ pub enum Expr {
         /// The protocol's docstring, its var's `:doc`.
         doc: Option<String>,
         methods: Vec<ProtocolMethod>,      // Method signatures
+        /// `:extend-via-metadata true`: a value's metadata may implement
+        /// a method, under its symbol (`ns/method`).
+        via_metadata: bool,
     },
 
     /// Extend a type to implement a protocol

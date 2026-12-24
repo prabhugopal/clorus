@@ -3,8 +3,8 @@
      Running `src/main.clrs`
     Checking Rust functions used as values (3)
    Compiling Rust bridge (9 adapters)
-    Checking Rust methods (14 on 8 types)
-    Checking Rust methods (14 on 12 types)
+    Checking Rust methods (15 on 8 types)
+    Checking Rust methods (15 on 12 types)
    Compiling Rust bridge (13 adapters)
 future true Hello from async world! true
 async calls [300 300 300] ran at once
