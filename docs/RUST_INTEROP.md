@@ -462,10 +462,11 @@ A plain function pointer (`fn(i64) -> i64`) cannot hold a Clorus
 function, as it holds no closure: the call is a compile error saying so,
 and Rust code written with `rust/defn` can call it with a Rust function.
 
-### Traits: `reify`
+### Traits: `reify`, `deftype`, `defrecord`, `extend-type`
 
 A Clorus value implements a Rust trait the way Clojure implements a Java
-interface: with `reify`, naming the trait an `ns` imports.
+interface: with `reify`, `deftype`, `defrecord` or `extend-type`, naming
+the trait an `ns` imports.
 
 ```clojure
 (ns app (:rust [geo::Shape] [geo::Source] [geo :as g]))
@@ -487,6 +488,17 @@ interface: with `reify`, naming the trait an `ns` imports.
   (g/count-all (reify Source (pull [this] (when (pos? @left) (swap! left dec))))))
 ```
 
+A type implements it for all its values, its fields its methods' locals:
+
+```clojure
+(deftype Rect [w h] Shape (area [this] (* w h)) (name [this] "rect"))
+(defrecord Disc [r] Shape (area [this] (* 3.0 r r)))
+(deftype Tri [b h])
+(extend-type Tri Shape (area [this] (/ (* (.-b this) (.-h this)) 2.0)))
+
+(g/total-area [(->Rect 2.0 3.0) (->Disc 1.0) (Tri. 4.0 1.0) square])   ; with reifies, too
+```
+
 - **The methods it leaves out are the trait's defaults.** `square` has no
   `name`, so Rust's default runs; a method the trait requires and the
   reify leaves out is an error at the reify, as is a method the trait does
@@ -504,15 +516,18 @@ interface: with `reify`, naming the trait an `ns` imports.
   throw reaches the Clorus caller unchanged.
 - **An associated type** (`type Item`) is a Clorus value: the trait's
   methods take and return Clorus values for it.
-- **How it is built:** for each reify, by the methods it defines, the
-  bridge holds a struct wrapping the value and an impl of the trait whose
+- **A program growing at the REPL** reifies a trait with other methods,
+  or calls Rust it did not: the bridge is rebuilt and loaded, and code
+  compiled before, calling the old library's adapters, reaches the new
+  one's, as a call through a redefined var reaches the new definition.
+- **How it is built:** for each reify (or type), by the methods it
+  defines, the bridge holds a struct wrapping the value and an impl of the trait whose
   methods call the reify's back; and for each trait, an enum of its
   reifies implementing it by calling the variant's methods, which is the
   type a reify is passed as. `rustc` says each method's signature, and
   what the trait requires, in one check.
 
-Not yet: a trait whose methods are generic, or that has constants;
-`deftype` and `extend-type` implementing a Rust trait.
+Not yet: a trait whose methods are generic, or that has constants.
 
 ### Async: Rust futures as Clojure futures
 

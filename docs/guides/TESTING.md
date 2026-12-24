@@ -90,8 +90,10 @@ Expected values come from JVM Clojure wherever behavior is Clojure's: run the
 same expressions with `clojure -M file.clj` and copy the results. Tests named
 `test-*-clojure.clrs` are written this way, and say so in their header.
 
-Failures are appended to `test_failures.log` with the file and engine;
-`CLORUS_TEST_FAILURES` names another file, for two suites run at once.
+Failures are appended to `test_failures.log` with the file, the engine
+and the last 15 lines the test printed, so a failure seen once can still be
+diagnosed; `CLORUS_TEST_FAILURES` names another file, for two suites run at
+once.
 
 ## Project tests
 

@@ -114,7 +114,7 @@ invoke_clorus() {
 }
 
 run_one() {
-    invoke_clorus "$1" "$2" /dev/null
+    invoke_clorus "$1" "$2" "${3:-/dev/null}"
 }
 
 # The engines a test file says it runs on (";; ENGINES: jit"), else all.
@@ -161,7 +161,7 @@ run_test_mode() {
             } > "${result_file}.details"
         fi
     else
-        if run_one "$mode" "$test_file"; then
+        if run_one "$mode" "$test_file" "$output_file"; then
             echo "PASS" > "$result_file"
         else
             local code=$?
@@ -173,7 +173,12 @@ run_test_mode() {
                 # 124 is the timeout's exit code: a slow test, not a wrong one.
                 local reason="exit=$code"
                 [ "$code" -eq 124 ] && reason="timed out after ${CLORUS_TEST_TIMEOUT_SECONDS}s"
-                echo "  File: $test_file (mode=$mode, $reason)" > "${result_file}.details"
+                {
+                    echo "  File: $test_file (mode=$mode, $reason)"
+                    # What it printed last, so a failure seen once (a flaky
+                    # one) can still be told apart.
+                    tail -n 15 "$output_file" | sed 's/^/    | /'
+                } > "${result_file}.details"
             fi
         fi
     fi

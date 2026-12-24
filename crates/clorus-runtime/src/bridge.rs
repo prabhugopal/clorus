@@ -368,7 +368,36 @@ static API: Api = Api {
     future_on_cancel,
     ready,
     datafy,
+    generation: &GENERATION,
+    newest,
 };
+
+/// How many bridge libraries this process has loaded (see `Api::generation`).
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Finds an adapter by name in the newest bridge library loaded.
+pub type Lookup = Box<dyn Fn(&str) -> *const std::ffi::c_void + Send + Sync>;
+
+fn newest_lookup() -> &'static std::sync::RwLock<Option<Lookup>> {
+    static NEWEST: std::sync::OnceLock<std::sync::RwLock<Option<Lookup>>> = std::sync::OnceLock::new();
+    NEWEST.get_or_init(Default::default)
+}
+
+/// A bridge library is being loaded, `lookup` finding its adapters: it is
+/// the newest, and those loaded before forward their calls to it. Called
+/// before the library's init, which records the generation it is of.
+pub fn loading_bridge(lookup: Lookup) {
+    *newest_lookup().write().unwrap_or_else(|e| e.into_inner()) = Some(lookup);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+unsafe extern "C" fn newest(symbol: *const u8, len: usize) -> *const std::ffi::c_void {
+    let symbol = std::str::from_utf8_unchecked(std::slice::from_raw_parts(symbol, len));
+    match newest_lookup().read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(lookup) => lookup(symbol),
+        None => std::ptr::null(),
+    }
+}
 
 unsafe extern "C" fn callable(f: RawValue) -> bool {
     crate::function::is_ifn(val(f))

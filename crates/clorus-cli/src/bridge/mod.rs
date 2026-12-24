@@ -637,6 +637,14 @@ fn parameters(call: &clorus::RustCall) -> String {
     (1..=call.arity).map(|i| format!("a{i}: clorus_interop::RawValue")).collect::<Vec<_>>().join(", ")
 }
 
+/// An adapter's first statement: its call forwarded to the newest bridge
+/// library's adapter of the same name, when one was loaded after this one
+/// (see `clorus_interop::newer`).
+fn forwarding(call: &clorus::RustCall) -> String {
+    let args: String = (1..=call.arity).map(|i| format!(", a{i}")).collect();
+    format!("clorus_interop::forward!(\"{}\"{args});\n    ", call.symbol)
+}
+
 /// The adapter for `call` whose `open` arguments are generic, from the
 /// probes `accepted` kept: it passes each such argument as the first type
 /// its kind of value can be that the function accepts, and refuses any
@@ -667,7 +675,8 @@ fn dispatching_adapter(
             "/// `{path}`, called with {arity} argument{s}, generic in argument{os} {opens}.\n\
              #[no_mangle]\n\
              pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
-             clorus_interop::call(|| {body})\n}}\n",
+             {forward}clorus_interop::call(|| {body})\n}}\n",
+            forward = forwarding(call),
             path = call.path,
             arity = call.arity,
             s = if call.arity == 1 { "" } else { "s" },
@@ -1157,13 +1166,21 @@ fn copy_atomically(from: &Path, to: &Path) -> Result<(), String> {
 
 /// A loaded bridge library: kept loaded for the life of the process.
 pub struct LoadedBridge {
-    _library: libloading::Library,
+    _library: std::sync::Arc<libloading::Library>,
 }
 
 /// Load `bridge`'s library into this process, its symbols visible to the
 /// JIT, and hand it the runtime's table.
 pub fn load(bridge: &Bridge) -> Result<LoadedBridge, String> {
-    let library = crate::session::load_dynamic_library(&bridge.dynamic_lib)?;
+    let library = std::sync::Arc::new(crate::session::load_dynamic_library(&bridge.dynamic_lib)?);
+    // The newest: the libraries loaded before forward their calls to it.
+    let adapters = library.clone();
+    clorus_runtime::bridge::loading_bridge(Box::new(move |symbol| unsafe {
+        adapters
+            .get::<*const std::ffi::c_void>(symbol.as_bytes())
+            .map(|adapter| *adapter)
+            .unwrap_or(std::ptr::null())
+    }));
     let accepted = unsafe {
         let init: libloading::Symbol<unsafe extern "C" fn(*const clorus_interop::Api) -> bool> = library
             .get(b"clorus_bridge_init")
@@ -1187,7 +1204,8 @@ pub fn adapter_source(call: &clorus::RustCall) -> String {
         "/// `{path}`, called with {arity} argument{s}.\n\
          #[no_mangle]\n\
          pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
-         clorus_interop::call(|| {expression})\n}}\n",
+         {forward}clorus_interop::call(|| {expression})\n}}\n",
+        forward = forwarding(call),
         path = call.path,
         arity = call.arity,
         s = if call.arity == 1 { "" } else { "s" },
@@ -1217,7 +1235,8 @@ fn typed_adapter_source(call: &clorus::RustCall, item: &interface::Item) -> Stri
         "/// `{path}`, called with {arity} argument{s}, as `{at}` types it.\n\
          #[no_mangle]\n\
          pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
-         clorus_interop::call(|| {{\n        #[allow(unused_imports)]\n        use {root}::*;\n        clorus_interop::returned!({expression})\n    }})\n}}\n",
+         {forward}clorus_interop::call(|| {{\n        #[allow(unused_imports)]\n        use {root}::*;\n        clorus_interop::returned!({expression})\n    }})\n}}\n",
+        forward = forwarding(call),
         path = call.path,
         arity = call.arity,
         s = if call.arity == 1 { "" } else { "s" },

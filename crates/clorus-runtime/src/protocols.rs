@@ -368,13 +368,25 @@ unsafe fn methods_of(info: &TypeInfo) -> Option<*mut ClorusHashMap> {
 /// (a `reify`'s, a `deftype`'s inline methods); None for a value whose type
 /// defines none.
 pub(crate) unsafe fn own_method_names(val: *mut Value, protocol: &str) -> Option<Vec<String>> {
-    let methods = own_methods(val)?;
     let prefix = format!("{protocol}/");
-    let names: Vec<String> = (*methods)
-        .entries_iter()
-        .into_iter()
-        .filter_map(|(k, _)| string_of(k)?.strip_prefix(&prefix).map(str::to_string))
-        .collect();
+    let names: Vec<String> = match own_methods(val) {
+        Some(methods) => (*methods)
+            .entries_iter()
+            .into_iter()
+            .filter_map(|(k, _)| string_of(k)?.strip_prefix(&prefix).map(str::to_string))
+            .collect(),
+        // A deftype's or record's, registered for its type by name (its
+        // inline methods, or extend-type's).
+        None => {
+            let info = type_info(val)?;
+            let registry = registry().read().unwrap_or_else(|e| e.into_inner());
+            registry
+                .iter()
+                .filter(|(_, types)| types.contains_key(&info.name))
+                .filter_map(|(key, _)| key.strip_prefix(&prefix).map(str::to_string))
+                .collect()
+        }
+    };
     (!names.is_empty()).then_some(names)
 }
 

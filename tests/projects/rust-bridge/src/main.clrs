@@ -12,8 +12,27 @@
 ;; Rust traits implemented with reify: passed as `impl Shape`, `&T`, `&dyn
 ;; Shape` and `Box<dyn Shape>`, to functions and to a method; the trait's
 ;; default methods are those a reify leaves out.
+;; Compiled before any reify defining label exists, called with one later:
+;; its call reaches the bridge rebuilt since, as a redefined var's does.
+(defn total-of [shapes] (g/total-area shapes))
+
 (def square (reify Shape (area [this] 4.0)))
 (def circle (reify Shape (area [this] 9.0) (name [this] "circle")))
+
+;; And with deftype, defrecord and extend-type, as Clojure implements an
+;; interface: the fields are the methods' locals; each value of the type is
+;; passed where Rust takes the trait, alone or with reifies.
+(deftype Rect [w h] Shape (area [this] (* w h)) (name [this] "rect"))
+(defrecord Disc [r] Shape (area [this] (* 3.0 r r)))
+(deftype Tri [b h])
+(extend-type Tri Shape (area [this] (/ (* (.-b this) (.-h this)) 2.0)) (name [this] "tri"))
+
+(defn area-sum [shapes] (reduce + (map #(.area %) shapes)))
+
+(defn typed-traits []
+  (let [r (->Rect 2.0 3.0) d (->Disc 1.0) t (Tri. 4.0 1.0)]
+    (println "typed traits" (g/area-of r) (g/describe r) (g/describe d) (g/boxed-name t)
+             (g/total-area [r d t square]) (g/names [d r circle]) (area-sum [r t]) (:r d))))
 
 (defn counting [n]
   (let [left (atom n)]
@@ -33,7 +52,7 @@
              (try (g/area-of (reify Shape (area [this] "big"))) (catch Exception e (ex-message e)))))
   ;; A collection of reifies, different ones, as a slice or Vec of them.
   (let [shapes [square circle (reify Shape (area [this] 1.0) (label [this p] (str p "dot")))]]
-    (println "trait collections" (g/total-area shapes) (g/names shapes) (g/largest shapes)
+    (println "trait collections" (g/total-area shapes) (total-of shapes) (g/names shapes) (g/largest shapes)
              (g/total-area '()) (g/describe (last shapes))
              (try (g/total-area [square 5]) (catch Exception e (ex-message e))))))
 
@@ -47,6 +66,7 @@
 
 (defn -main [& _]
   (traits)
+  (typed-traits)
   (values)
   (let [a (Point/new 3.0 4.0)
         o (Point/origin)]

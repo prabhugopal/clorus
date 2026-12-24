@@ -28,14 +28,14 @@ use std::ffi::c_void;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::cell::UnsafeCell;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 10;
+pub const ABI_VERSION: u32 = 11;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -222,6 +222,12 @@ pub struct Api {
     /// map for a struct), or the value itself when its type has none. New,
     /// owned; an exception if making the data raised.
     pub datafy: unsafe extern "C" fn(value: RawValue) -> RawValue,
+    /// How many bridge libraries this process has loaded: one loaded since
+    /// a library was is newer than it (see [`newer`]).
+    pub generation: &'static AtomicU64,
+    /// The adapter named `symbol` in the newest bridge library loaded, or
+    /// null when there is none.
+    pub newest: unsafe extern "C" fn(symbol: *const u8, len: usize) -> *const c_void,
 }
 
 /// What stops a pending future's work: `call` when it is cancelled, then
@@ -276,6 +282,9 @@ unsafe impl Send for HandleClass {}
 
 static API: AtomicPtr<Api> = AtomicPtr::new(std::ptr::null_mut());
 
+/// The generation this library was loaded at (see [`Api::generation`]).
+static LOADED_AT: AtomicU64 = AtomicU64::new(0);
+
 /// Install the runtime's table, when the bridge library is loaded. Returns
 /// false, installing nothing, when the table is of another ABI version.
 ///
@@ -286,7 +295,37 @@ pub unsafe fn install(api: *const Api) -> bool {
         return false;
     }
     API.store(api as *mut Api, Ordering::Release);
+    LOADED_AT.store((*api).generation.load(Ordering::Acquire), Ordering::Release);
     true
+}
+
+/// The adapter named `symbol` in a bridge library loaded after this one, if
+/// one was: a session rebuilds its bridge as the program grows (a new
+/// reify of a trait, say), and code compiled before calls this library's
+/// adapters by name, so each forwards to the newest's, which knows all
+/// this one does and more, as a call through a redefined var reaches the
+/// new definition. One atomic read when none was loaded since.
+#[inline]
+pub fn newer(symbol: &str) -> Option<*const c_void> {
+    let api = api();
+    if api.generation.load(Ordering::Acquire) == LOADED_AT.load(Ordering::Relaxed) {
+        return None;
+    }
+    let adapter = unsafe { (api.newest)(symbol.as_ptr(), symbol.len()) };
+    (!adapter.is_null()).then_some(adapter)
+}
+
+/// The first statement of every adapter: forwards the call, as [`newer`]
+/// says, to the newest library's adapter of the same name.
+#[macro_export]
+macro_rules! forward {
+    ($symbol:literal $(, $arg:ident)*) => {
+        if let Some(newer) = $crate::newer($symbol) {
+            let newer: unsafe extern "C" fn($($crate::forward!(@raw $arg)),*) -> $crate::RawValue = unsafe { ::std::mem::transmute(newer) };
+            return unsafe { newer($($arg),*) };
+        }
+    };
+    (@raw $arg:ident) => { $crate::RawValue };
 }
 
 /// The runtime's table.

@@ -517,12 +517,31 @@ fn method_fns(methods: &[ProtocolMethodImpl], fields: Option<Fields>) -> Vec<(St
 /// its `fields`, the type's own (a `defrecord`'s or `deftype`'s), which
 /// come before an implementation in a value's metadata; without, an
 /// extension (`extend-type`), which comes after.
+///
+/// `protocol` may be a Rust trait an `ns` imports, as for `reify`: its
+/// methods are keyed by the trait's path, and the trait is marked, for the
+/// bridge, as implemented with them (see `rust_trait`), so the type's
+/// values are passed where Rust takes the trait.
 pub fn extend(type_name: &str, protocol: &str, methods: &[ProtocolMethodImpl], fields: Option<Fields>) -> Vec<Expr> {
     let register = if fields.is_some() { "__clorus_protocol_implement" } else { "__clorus_protocol_extend" };
-    method_fns(methods, fields)
+    let rust_path = crate::classes::rust_path(protocol);
+    let mut forms: Vec<Expr> = method_fns(methods, fields)
         .into_iter()
-        .map(|(name, function)| call(register, vec![method_key(protocol, &name), type_name_expr(type_name), function]))
-        .collect()
+        .map(|(name, function)| {
+            let key = match &rust_path {
+                Some(path) => Expr::String(format!("{path}/{name}")),
+                None => method_key(protocol, &name),
+            };
+            call(register, vec![key, type_name_expr(type_name), function])
+        })
+        .collect();
+    if let Some(path) = &rust_path {
+        forms.push(match rust_trait(path, methods) {
+            Ok((path, named)) => call(RUST_REIFIED, vec![Expr::String(path), Expr::Vector(named), Expr::Nil]),
+            Err(message) => Expr::Error { message, pos: Default::default() },
+        });
+    }
+    forms
 }
 
 /// Implementations of `IFn` make instances callable: they are not
@@ -828,7 +847,8 @@ fn reified(protocols: Vec<(String, Vec<ProtocolMethodImpl>)>) -> Result<Expr, St
     }))
 }
 
-/// The compiler primitive marking a reify as implementing a Rust trait:
+/// The compiler primitive marking a reify (or, with `nil` for the
+/// instance, a type's methods) as implementing a Rust trait:
 /// `(__clorus_rust_reified "geo::Shape" [["area" 0] ["label" 1]] instance)`
 /// is the instance; the trait's path and each method's name and arity
 /// (besides the value itself) are what the bridge implements the trait
