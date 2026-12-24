@@ -85,9 +85,9 @@ Clorus.toml [rust-dependencies]          program: (Uuid/new_v4), (.to_string id)
                            ▼
           cargo build  (skipped when the cache key matches)
                            ▼
-           libclorus_bridge_<key>.{dylib,so,a}
-                           ▼
-   JIT: loaded, handed the runtime's table    AOT: linked into the executable
+   JIT: libclorus_deps (the crates, once)     AOT: libclorus_bridge_<key>.a
+        + libclorus_bridge_<key> (adapters)        (adapters and crates)
+        loaded, handed the runtime's table         linked into the executable
 ```
 
 ### What it needs
@@ -124,6 +124,20 @@ adapters live in one generated crate, `target/clorus-bridge`, whose
 `Cargo.toml` names the project's Rust dependencies. Cargo resolves and
 builds it like any crate and keeps its `Cargo.lock`, so dependency versions
 stay what they resolved to until `cargo update`.
+
+A program run by the JIT (`clorus run`, the REPL) grows its bridge as it
+meets new kinds of call, so the bridge is rebuilt and loaded again as it
+runs. The project's crates are therefore a library of their own, built once
+for its dependencies and loaded once per process, which each rebuilt bridge
+library links: every crate is in the process once, with one copy of its
+statics, its thread-locals and what it registers when it loads (a GUI
+toolkit's Objective-C classes, a logger, tokio's runtime). A bridge library
+is never unloaded. When the project's Rust dependencies change while a
+program runs (`clorus add`, or an edit to a local crate's source), the
+next rebuild is refused with "the project's Rust dependencies changed since
+this program started: restart it to use them", rather than loading a second
+copy of every crate. An executable built with `clorus build` links one
+static library holding the adapters and the crates together.
 
 `rustc` is what decides how a call is made. An adapter is ordinary Rust
 (`uuid::Uuid::parse_str(arg(s)?)`), so `rustc` resolves overloads, traits,
@@ -320,8 +334,8 @@ words:
 error: src/main.clrs:11:20: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
 ```
 
-A program built ahead of time links the bridge's static library and hands
-it the runtime's table before its first form runs.
+A program built ahead of time links the bridge as a static library, with
+its crates, and hands it the runtime's table before its first form runs.
 
 ### Inline Rust: `rust/defn`
 

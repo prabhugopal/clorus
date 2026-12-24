@@ -286,9 +286,6 @@ unsafe impl Send for HandleClass {}
 
 static API: AtomicPtr<Api> = AtomicPtr::new(std::ptr::null_mut());
 
-/// The generation this library was loaded at (see [`Api::generation`]).
-static LOADED_AT: AtomicU64 = AtomicU64::new(0);
-
 /// Install the runtime's table, when the bridge library is loaded. Returns
 /// false, installing nothing, when the table is of another ABI version.
 ///
@@ -299,8 +296,16 @@ pub unsafe fn install(api: *const Api) -> bool {
         return false;
     }
     API.store(api as *mut Api, Ordering::Release);
-    LOADED_AT.store((*api).generation.load(Ordering::Acquire), Ordering::Release);
     true
+}
+
+/// The generation a bridge library being loaded is of: the one it becomes
+/// once the runtime makes it the newest, after its init accepts the
+/// runtime (see the runtime's `loaded_bridge`). Each library keeps its own
+/// (`CLORUS_LOADED_AT`, which [`forward!`] reads), as every library of a
+/// process shares this crate.
+pub fn next_generation() -> u64 {
+    api().generation.load(Ordering::Acquire) + 1
 }
 
 /// The adapter named `symbol` in a bridge library loaded after this one, if
@@ -310,9 +315,9 @@ pub unsafe fn install(api: *const Api) -> bool {
 /// this one does and more, as a call through a redefined var reaches the
 /// new definition. One atomic read when none was loaded since.
 #[inline]
-pub fn newer(symbol: &str) -> Option<*const c_void> {
+pub fn newer(loaded_at: &AtomicU64, symbol: &str) -> Option<*const c_void> {
     let api = api();
-    if api.generation.load(Ordering::Acquire) == LOADED_AT.load(Ordering::Relaxed) {
+    if api.generation.load(Ordering::Acquire) == loaded_at.load(Ordering::Relaxed) {
         return None;
     }
     let adapter = unsafe { (api.newest)(symbol.as_ptr(), symbol.len()) };
@@ -324,7 +329,9 @@ pub fn newer(symbol: &str) -> Option<*const c_void> {
 #[macro_export]
 macro_rules! forward {
     ($symbol:literal $(, $arg:ident)*) => {
-        if let Some(newer) = $crate::newer($symbol) {
+        // `CLORUS_LOADED_AT`: the generation of the library the adapter is
+        // in, which defines it (see `next_generation`).
+        if let Some(newer) = $crate::newer(&crate::CLORUS_LOADED_AT, $symbol) {
             let newer: unsafe extern "C" fn($($crate::forward!(@raw $arg)),*) -> $crate::RawValue = unsafe { ::std::mem::transmute(newer) };
             return unsafe { newer($($arg),*) };
         }
@@ -877,18 +884,27 @@ macro_rules! tuples {
         impl<'a, $($name: FromClorus<'a>),+> FromClorus<'a> for ($($name,)+) {
             fn from_clorus(value: Value<'a>) -> Result<Self, Error> {
                 const LEN: usize = [$(stringify!($name)),+].len();
-                let mut items: Vec<Value<'a>> = Vec::with_capacity(LEN);
                 if value.kind() != Kind::Vector && value.kind() != Kind::Seq {
                     return Err(Error::expected(&format!("a vector of {LEN}"), value));
                 }
+                // Each item converted during the walk, which is as long as
+                // the items of a seq made as it is walked live (as `collect`).
+                let mut converted: ($(Option<$name>,)+) = ($(None::<$name>,)+);
+                let mut count = 0usize;
                 value.each_item(|item| {
-                    items.push(unsafe { Value::from_raw(item.raw) });
+                    let item: Value<'a> = unsafe { Value::from_raw(item.raw) };
+                    match count {
+                        $($index => converted.$index = Some($name::from_clorus(item)?),)+
+                        _ => {}
+                    }
+                    count += 1;
                     Ok(())
                 })?;
-                if items.len() != LEN {
+                if count != LEN {
                     return Err(Error::expected(&format!("a vector of {LEN}"), value));
                 }
-                Ok(($($name::from_clorus(items[$index])?,)+))
+                // As many items as the tuple has, each converted once.
+                Ok(($(converted.$index.expect("each item is converted"),)+))
             }
         }
     )*};
@@ -1592,9 +1608,10 @@ thread_local! {
     /// with panics caught: where a panic's message is kept for Clorus,
     /// not printed.
     static CATCHING: Cell<usize> = const { Cell::new(0) };
-    /// What is unwinding through Rust on this thread toward a [`call`],
-    /// until one catches it.
-    static UNWINDING: RefCell<Option<Unwinding>> = const { RefCell::new(None) };
+    /// What was last set unwinding through Rust on this thread toward a
+    /// [`call`], and whether it still is: its payload holds the `Arc`, so
+    /// once any code catches it and drops it, it is no longer unwinding.
+    static UNWINDING: RefCell<Option<(Unwinding, std::sync::Weak<()>)>> = const { RefCell::new(None) };
 }
 
 /// A Clorus exception, or a Rust panic's message, unwinding through Rust.
@@ -1636,21 +1653,44 @@ fn catching<T>(body: impl FnOnce() -> T) -> std::thread::Result<T> {
     outcome
 }
 
+/// Mark `unwinding` as unwinding on this thread, for as long as the `Arc`
+/// returned, which its payload holds, is alive.
+fn unwinding(unwinding: Unwinding) -> std::sync::Arc<()> {
+    let alive = std::sync::Arc::new(());
+    let weak = std::sync::Arc::downgrade(&alive);
+    UNWINDING.with(|u| *u.borrow_mut() = Some((unwinding, weak)));
+    alive
+}
+
 /// Unwind with `payload` again, a callback's exception or a panic, to the
 /// [`call`] below.
 fn rethrow(payload: Box<dyn std::any::Any + Send>) -> ! {
-    let unwinding = match payload.downcast_ref::<Thrown>() {
-        Some(thrown) => Unwinding::Exception(thrown.0.clone()),
-        None => Unwinding::Panic(
-            PANIC_MESSAGE
-                .with(|m| m.borrow().clone())
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "a Rust panic".to_string()),
-        ),
+    let payload = match payload.downcast::<Thrown>() {
+        Ok(thrown) => {
+            let weak = std::sync::Arc::downgrade(&thrown.1);
+            UNWINDING.with(|u| *u.borrow_mut() = Some((Unwinding::Exception(thrown.0.clone()), weak)));
+            std::panic::resume_unwind(thrown)
+        }
+        Err(payload) => payload,
     };
-    UNWINDING.with(|u| *u.borrow_mut() = Some(unwinding));
-    std::panic::resume_unwind(payload)
+    let message = match payload.downcast_ref::<Panicked>() {
+        Some(panicked) => panicked.message.clone(),
+        None => PANIC_MESSAGE
+            .with(|m| m.borrow().clone())
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a Rust panic".to_string()),
+    };
+    let alive = unwinding(Unwinding::Panic(message.clone()));
+    std::panic::resume_unwind(Box::new(Panicked { message, _alive: alive }))
+}
+
+/// A Rust panic carried through a callback to the [`call`] below, which
+/// raises its message.
+struct Panicked {
+    message: String,
+    /// Held while it unwinds (see `UNWINDING`).
+    _alive: std::sync::Arc<()>,
 }
 
 /// Run an adapter's body: its result, owned, or the exception for Clorus
@@ -1669,6 +1709,10 @@ pub fn call(body: impl FnOnce() -> Result<Owned, Error>) -> RawValue {
                 Ok(thrown) => return thrown.0.into_raw(),
                 Err(payload) => payload,
             };
+            if let Some(panicked) = payload.downcast_ref::<Panicked>() {
+                PANIC_MESSAGE.with(|m| m.borrow_mut().take());
+                return Error::new(ErrorKind::Runtime, panicked.message.clone()).into_exception();
+            }
             let message = PANIC_MESSAGE
                 .with(|m| m.borrow_mut().take())
                 .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
@@ -1682,16 +1726,16 @@ pub fn call(body: impl FnOnce() -> Result<Owned, Error>) -> RawValue {
 /// A Clorus exception unwinding through Rust: what a [`Function`] raised,
 /// carried to the [`call`] that called the Rust code calling it, which
 /// raises it again, unchanged.
-struct Thrown(Owned);
+struct Thrown(Owned, std::sync::Arc<()>);
 
 // SAFETY: a Clorus value may be used from any thread.
 unsafe impl Send for Thrown {}
 
 /// Unwind with `exception`, to the [`call`] below.
 fn throw(exception: Owned) -> ! {
-    UNWINDING.with(|u| *u.borrow_mut() = Some(Unwinding::Exception(exception.clone())));
+    let alive = unwinding(Unwinding::Exception(exception.clone()));
     // `resume_unwind`, not `panic!`: no panic hook runs, nothing is printed.
-    std::panic::resume_unwind(Box::new(Thrown(exception)))
+    std::panic::resume_unwind(Box::new(Thrown(exception, alive)))
 }
 
 /// A Clorus function passed to Rust: what a closure calls. Clojure's
@@ -2165,7 +2209,9 @@ fn quiet_panics() {
             // function that cannot unwind (a callback from C or
             // Objective-C, as GUI toolkits call). What was unwinding is
             // said, as no call will raise it.
-            if let Some(unwinding) = UNWINDING.with(|u| u.borrow_mut().take()) {
+            // Only while it unwinds: one Rust code caught and dropped (a
+            // task pool keeping its threads) ends nothing.
+            if let Some((unwinding, _)) = UNWINDING.with(|u| u.borrow_mut().take()).filter(|(_, alive)| alive.strong_count() > 0) {
                 eprintln!(
                     "{}\n\nnote: this was raised in a function Rust called back from code that cannot pass it on (C or Objective-C code, as a GUI toolkit's), so it cannot reach the Clorus code that called Rust and the program stops; catch it in the function to go on",
                     unwinding.text()
@@ -2182,7 +2228,6 @@ fn quiet_panics() {
             }
             let location = info.location().map(|l| format!(" (at {}:{})", l.file(), l.line())).unwrap_or_default();
             let kept = format!("panicked: {message}{location}");
-            UNWINDING.with(|u| *u.borrow_mut() = Some(Unwinding::Panic(kept.clone())));
             PANIC_MESSAGE.with(|m| *m.borrow_mut() = Some(kept));
         }));
     });
@@ -2462,6 +2507,33 @@ static EXECUTOR: std::sync::OnceLock<Executor> = std::sync::OnceLock::new();
 /// loaded, before any call is made: false when one is already installed.
 pub fn set_executor(executor: Executor) -> bool {
     EXECUTOR.set(executor).is_ok()
+}
+
+/// Run async calls on one tokio runtime, started when the first is made:
+/// for a bridge whose crates use tokio, whose futures need its runtime.
+/// One per process, as every bridge library of it shares this crate.
+#[cfg(feature = "tokio")]
+pub fn run_on_tokio() {
+    fn runtime() -> &'static tokio::runtime::Runtime {
+        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("clorus-tokio")
+                .build()
+                .expect("could not start tokio's runtime")
+        })
+    }
+    set_executor(Executor {
+        spawn: |task| {
+            runtime().spawn(task);
+        },
+        block_on: |task| runtime().block_on(task),
+        enter: |call| {
+            let _context = runtime().enter();
+            call()
+        },
+    });
 }
 
 fn executor() -> &'static Executor {
@@ -3226,9 +3298,10 @@ pub mod dispatch {
     }
 
     // An argument Rust passes Clorus code (`value_of!`), called on
-    // `&&&Stage`: a reference to a `Clone` value is copied (`ArgCopied`,
-    // on `&&Stage`); one to any other is lent (`ArgLent`, on `&Stage`); a
-    // value is itself (`ArgAs`, on `Stage`).
+    // `&&&Stage`: a `&` of a `Clone` value, and a `&mut` of one Clorus
+    // converts, are copied (`ArgCopied`, on `&&Stage`); any other reference
+    // is lent (`ArgLent`, on `&Stage`); a value is itself (`ArgAs`, on
+    // `Stage`).
 
     /// A reference lent to Clorus code for the call (see `Lease`).
     pub struct Lent<T> {
@@ -3248,7 +3321,10 @@ pub mod dispatch {
         }
     }
 
-    impl<T: Clone> ArgCopied for &&Stage<&mut T> {
+    /// A `&mut` of a value Clorus converts (a number, a string, a
+    /// collection) is copied, as Clojure code cannot change it; one of any
+    /// other value is lent (`ArgLent`), so its methods change Rust's value.
+    impl<T: Clone + IntoClorus> ArgCopied for &&Stage<&mut T> {
         type Out = T;
         fn stage_arg(&self) -> T {
             self.take().clone()

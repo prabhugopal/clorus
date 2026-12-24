@@ -15,9 +15,14 @@
 //! not run at all: an edit to a program that makes no new kind of Rust call
 //! never waits for `rustc`.
 //!
-//! Each build's library is kept under a name with its key, so a REPL that
-//! has one loaded can load the next beside it: a library is never
-//! unloaded while values it made may still be alive.
+//! The JIT loads the project's crates once per process, as a Rust `dylib`
+//! of their own (`clorus_deps`, built for one set of dependencies), and
+//! each build's adapters as a small Rust `dylib` linking it: a crate's
+//! statics and load-time registrations exist once however often the bridge
+//! is rebuilt. Each build's library is kept under a name with its key, so a
+//! REPL that has one loaded can load the next beside it; a library is never
+//! unloaded, as values it made may still be alive. An executable links one
+//! static library of the adapters and the crates (`build_static`).
 
 pub mod interface;
 mod methods;
@@ -53,8 +58,9 @@ pub struct BridgeSpec {
 pub struct Bridge {
     /// For the JIT to load.
     pub dynamic_lib: PathBuf,
-    /// For an executable built ahead of time to link.
-    pub static_lib: PathBuf,
+    /// The dependency library it links (see `DEPS_CRATE`): loaded first,
+    /// once per process.
+    pub deps_lib: PathBuf,
     /// Whether this call ran Cargo (false: the last build was current).
     pub built: bool,
 }
@@ -227,39 +233,69 @@ impl From<String> for BuildError {
 }
 
 /// Build `spec`'s bridge in `target` (the project's target directory), or
-/// reuse the last build when nothing it depends on changed.
+/// reuse the last build when nothing it depends on changed: the adapters'
+/// library, linking the dependency library, which is built once for the
+/// project's dependencies.
 pub fn build(spec: &BridgeSpec, target: &Path, verbose: bool) -> Result<Bridge, BuildError> {
     let dir = bridge_dir(target);
-    let (cargo_toml, lib_rs, lines) = write_crate(spec, &dir)?;
-
-    let key = cache_key(spec, &dir, &cargo_toml, &lib_rs)?;
-    let kept = kept_libraries(&dir, &key);
-    if kept.0.is_file() && kept.1.is_file() {
+    let written = write_crate(spec, &dir)?;
+    let key = cache_key(spec, &dir, &written.cargo_toml, &written.lib_rs)?;
+    let (kept, deps) = (kept_library(&dir, &key), kept_deps(&dir, &written.deps_key));
+    if kept.is_file() && deps.is_file() {
         if verbose {
             eprintln!("   Rust bridge {key}: current, Cargo not run");
         }
-        return Ok(Bridge { dynamic_lib: kept.0, static_lib: kept.1, built: false });
+        return Ok(Bridge { dynamic_lib: kept, deps_lib: deps, built: false });
     }
 
     crate::status::status("Compiling", format!("Rust bridge ({} adapters)", spec.adapters.len()));
-    let output = cargo(spec, &dir, &["build", "--release", "--lib", "--message-format=json"])?;
+    let output = cargo(spec, &dir, &["build", "--release", "--lib", "--features", "shared", "--message-format=json"])?;
     if !output.status.success() {
-        return Err(rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines));
+        return Err(rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &written.lib_rs, &written.lines));
     }
     let built_dir = dir.join("target/release");
-    let (dynamic, static_) = (built_dir.join(dynamic_name(CRATE)), built_dir.join(format!("lib{CRATE}.a")));
-    for path in [&dynamic, &static_] {
+    let (dynamic, built_deps) = (built_dir.join(dynamic_name(CRATE)), built_dir.join(dynamic_name(DEPS_CRATE)));
+    for path in [&dynamic, &built_deps] {
         if !path.is_file() {
             return Err(format!("cargo built the Rust bridge but left no {}", path.display()).into());
         }
     }
-    // The key again: a first build writes Cargo.lock, which is part of it.
-    let key = cache_key(spec, &dir, &cargo_toml, &lib_rs)?;
-    let kept = kept_libraries(&dir, &key);
-    fs::create_dir_all(kept.0.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
-    copy_atomically(&dynamic, &kept.0)?;
-    copy_atomically(&static_, &kept.1)?;
-    Ok(Bridge { dynamic_lib: kept.0, static_lib: kept.1, built: true })
+    // The dependency library under the name it was linked as, where the
+    // adapters' run path finds it; once, as a process may have it loaded.
+    if !deps.is_file() {
+        fs::create_dir_all(deps.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
+        copy_atomically(&built_deps, &deps)?;
+    }
+    let key = cache_key(spec, &dir, &written.cargo_toml, &written.lib_rs)?;
+    let kept = kept_library(&dir, &key);
+    fs::create_dir_all(kept.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
+    copy_atomically(&dynamic, &kept)?;
+    Ok(Bridge { dynamic_lib: kept, deps_lib: deps, built: true })
+}
+
+/// Build `spec`'s bridge as a static library holding the project's crates
+/// itself, for an executable to link (which has every call the program
+/// makes, so no other library), or reuse the last such build.
+pub fn build_static(spec: &BridgeSpec, target: &Path) -> Result<PathBuf, BuildError> {
+    let dir = bridge_dir(target);
+    let written = write_crate(spec, &dir)?;
+    let key = cache_key(spec, &dir, &written.cargo_toml, &written.lib_rs)?;
+    let kept = kept_static(&dir, &key);
+    if kept.is_file() {
+        return Ok(kept);
+    }
+    crate::status::status("Compiling", format!("Rust bridge for the executable ({} adapters)", spec.adapters.len()));
+    let output = cargo(spec, &dir, &["rustc", "--release", "--lib", "--crate-type", "staticlib", "--message-format=json"])?;
+    if !output.status.success() {
+        return Err(rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &written.lib_rs, &written.lines));
+    }
+    let built = dir.join("target/release").join(format!("lib{CRATE}.a"));
+    if !built.is_file() {
+        return Err(format!("cargo built the Rust bridge but left no {}", built.display()).into());
+    }
+    fs::create_dir_all(kept.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
+    copy_atomically(&built, &kept)?;
+    Ok(kept)
 }
 
 /// What `rustc` says of `probes` (Rust items, by name), built with
@@ -284,7 +320,7 @@ pub fn check(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path
     let mut adapters = spec.adapters.clone();
     adapters.extend(probes.iter().map(|(name, source)| (name.clone(), source.clone())));
     let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters, registrations: Vec::new() };
-    let (_, lib_rs, lines) = write_crate(&probing, &dir)?;
+    let Written { lib_rs, lines, .. } = write_crate(&probing, &dir)?;
     let output = cargo(spec, &dir, &["check", "--release", "--lib", "--message-format=json"])?;
     keep_probes(&lib_rs, &output.stdout);
     if output.status.success() {
@@ -901,29 +937,72 @@ fn dispatching_body(callee: &str, open: &[usize], arms: &[Arm]) -> String {
 }
 
 /// `Cargo.toml` of the bridge crate.
-/// Write the bridge crate for `spec` to `dir`: its `Cargo.toml` and
-/// `src/lib.rs`, and the lines each adapter takes. Async calls run on
-/// tokio's runtime when a crate `spec` depends on uses tokio, as tokio's
-/// futures need, which `Cargo.lock` says (made first, when there is none).
-fn write_crate(spec: &BridgeSpec, dir: &Path) -> Result<(String, String, Vec<(usize, usize, String)>), String> {
-    fs::create_dir_all(dir.join("src")).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let plain = cargo_toml(spec, Uses::default())?;
-    let lock = dir.join("Cargo.lock");
-    if !lock.is_file() {
-        write_if_changed(&dir.join("Cargo.toml"), &plain)?;
-        write_if_changed(&dir.join("src/lib.rs"), &lib_rs(spec, Uses::default()).0)?;
-        let output = cargo(spec, dir, &["generate-lockfile"])?;
-        if !output.status.success() {
-            return Err(format!("cannot resolve the Rust dependencies: {}", String::from_utf8_lossy(&output.stderr).trim()));
-        }
+/// The bridge crate as written: the text its build depends on (both
+/// manifests), its `src/lib.rs` and the lines each adapter takes, and the
+/// key of the dependency library it links.
+struct Written {
+    cargo_toml: String,
+    lib_rs: String,
+    lines: Vec<(usize, usize, String)>,
+    deps_key: String,
+}
+
+/// Write the bridge crate for `spec` to `dir`: its manifest, build script
+/// and `src/lib.rs`, and the dependency library's (`deps/`). What the
+/// project's crates use (tokio, whose futures need its runtime; `Stream`;
+/// serde) is what a resolution of them alone says (see `resolve_uses`).
+fn write_crate(spec: &BridgeSpec, dir: &Path) -> Result<Written, String> {
+    for src in [dir.join("src"), dir.join("deps/src")] {
+        fs::create_dir_all(&src).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
     }
-    let uses = fs::read_to_string(&lock).map(|text| Uses::of(&text)).unwrap_or_default();
-    let cargo_toml = if uses == Uses::default() { plain } else { cargo_toml(spec, uses)? };
+    let uses = resolve_uses(spec, dir)?;
+    let deps_toml = deps_cargo_toml(spec, uses)?;
+    write_if_changed(&dir.join("deps/Cargo.toml"), &deps_toml)?;
+    write_if_changed(&dir.join("deps/src/lib.rs"), &deps_lib_rs(spec))?;
+    let deps_key = dependencies_key(spec, dir, &deps_toml)?;
+    let libstd = toolchain_libraries(dir)?;
+    let deps_name = dynamic_name(&deps_stem(&deps_key));
+    write_if_changed(&dir.join("deps/build.rs"), &build_rs(None, std::slice::from_ref(&libstd), Some(&deps_name)))?;
+    let cargo_toml = cargo_toml(spec, uses)?;
     let (lib_rs, lines) = lib_rs(spec, uses);
     write_if_changed(&dir.join("Cargo.toml"), &cargo_toml)?;
+    write_if_changed(&dir.join("build.rs"), &build_rs(Some("shared"), &[libstd, kept_deps_dir(dir, &deps_key)], None))?;
     write_if_changed(&dir.join("src/lib.rs"), &lib_rs)?;
-    Ok((cargo_toml, lib_rs, lines))
+    Ok(Written { cargo_toml: format!("{cargo_toml}\n{deps_toml}"), lib_rs, lines, deps_key })
 }
+
+/// What the project's crates use, from `Cargo.lock` as resolving them
+/// alone writes it: before the bridge turns on what it adds for them
+/// (tokio's runtime), which would otherwise keep itself on. Resolved again
+/// when the dependencies change, else as kept.
+fn resolve_uses(spec: &BridgeSpec, dir: &Path) -> Result<Uses, String> {
+    let plain = (cargo_toml(spec, Uses::default())?, deps_cargo_toml(spec, Uses::default())?);
+    let stamp = blake3::hash(format!("{}\n{}", plain.0, plain.1).as_bytes()).to_hex()[..16].to_string();
+    let kept = dir.join(USES_FILE);
+    if dir.join("Cargo.lock").is_file() {
+        if let Some((_, uses)) = read_json::<(String, Uses)>(&kept).filter(|(at, _)| *at == stamp) {
+            return Ok(uses);
+        }
+    }
+    write_if_changed(&dir.join("Cargo.toml"), &plain.0)?;
+    write_if_changed(&dir.join("deps/Cargo.toml"), &plain.1)?;
+    write_if_changed(&dir.join("deps/src/lib.rs"), &deps_lib_rs(spec))?;
+    if !dir.join("src/lib.rs").is_file() {
+        write_if_changed(&dir.join("src/lib.rs"), &lib_rs(spec, Uses::default()).0)?;
+    }
+    // Resolves what the manifests say, keeping what the lock had of the rest.
+    let output = cargo(spec, dir, &["metadata", "--format-version", "1"])?;
+    if !output.status.success() {
+        return Err(format!("cannot resolve the Rust dependencies: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let lock = fs::read_to_string(dir.join("Cargo.lock")).map_err(|e| format!("cannot read the bridge's Cargo.lock: {e}"))?;
+    let uses = Uses::of(&lock);
+    write_json(&kept, &(stamp, uses));
+    Ok(uses)
+}
+
+/// What the project's crates use, as `resolve_uses` last found it.
+const USES_FILE: &str = "uses.json";
 
 /// Run Cargo in the bridge crate at `dir`, its output under its own
 /// directory (wherever the environment would put Cargo's: a
@@ -960,7 +1039,7 @@ fn needs_network(stderr: &str) -> bool {
 /// need to run on; `futures-core`'s `Stream`, which the bridge returns as a
 /// value Clorus walks as a seq (see `clorus_interop::streams`); serde,
 /// whose data Clorus data passes as (see `clorus_interop::data`).
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Uses {
     tokio: bool,
     streams: bool,
@@ -972,30 +1051,41 @@ impl Uses {
         Uses { tokio: depends_on(lock, "tokio"), streams: depends_on(lock, "futures-core"), serde: depends_on(lock, "serde") }
     }
 
-    /// What the crates of the bridge built in `target` use, as its
-    /// `Cargo.lock` says: nothing before its first build.
+    /// What the crates of the bridge built in `target` use, as resolving
+    /// them found (see `resolve_uses`): nothing before its first build.
     fn in_target(target: &Path) -> Uses {
-        fs::read_to_string(bridge_dir(target).join("Cargo.lock")).map(|text| Uses::of(&text)).unwrap_or_default()
+        read_json::<(String, Uses)>(&bridge_dir(target).join(USES_FILE)).map(|(_, uses)| uses).unwrap_or_default()
     }
 }
 
-/// Whether a package other than the bridge's own depends on the crate
-/// `name`, as a `Cargo.lock` says.
+/// Whether a package depends on the crate `name`, as a `Cargo.lock` says:
+/// the bridge's own (whose dependencies are the project's), or any of its
+/// crates; not the interop crate, whose dependencies are the bridge's,
+/// turned on for what the project's crates use.
 fn depends_on(lock: &str, name: &str) -> bool {
     let Ok(lock) = lock.parse::<toml::Table>() else { return false };
     let Some(packages) = lock.get("package").and_then(|p| p.as_array()) else { return false };
     let versioned = format!("{name} ");
-    packages.iter().filter(|p| p.get("name").and_then(|n| n.as_str()) != Some(CRATE)).any(|p| {
+    packages.iter().filter(|p| p.get("name").and_then(|n| n.as_str()) != Some("clorus-interop")).any(|p| {
         p.get("dependencies")
             .and_then(|d| d.as_array())
             .is_some_and(|ds| ds.iter().filter_map(|d| d.as_str()).any(|d| d == name || d.starts_with(&versioned)))
     })
 }
 
-/// The bridge's `Cargo.toml`: with tokio's multi-threaded runtime when the
-/// crates use tokio (the version they use, as Cargo unifies it), and the
-/// interop crate's streams when they use `Stream`.
-fn cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, String> {
+/// The crate of the project's Rust dependencies: a Rust `dylib` the JIT
+/// loads once per process, which each bridge library it loads links, so
+/// each crate is there once, its statics and its load-time registrations
+/// (a GUI toolkit's Objective-C classes) included, however many times the
+/// bridge is rebuilt as the program grows.
+const DEPS_CRATE: &str = "clorus_deps";
+
+/// The bridge's dependencies, as both its crates depend on them alike (so
+/// Cargo builds each once, and `rustc` links the adapters to the
+/// dependency library's copy): the project's, and the interop crate with
+/// what the project's crates use turned on (tokio's runtime, `Stream`,
+/// serde).
+fn dependencies_table(spec: &BridgeSpec, uses: Uses) -> Result<toml::Table, String> {
     let interop = clorus::toolchain::interop_crate_dir()?;
     let mut dependencies = toml::Table::new();
     for (name, dependency) in &spec.dependencies {
@@ -1003,31 +1093,108 @@ fn cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, String> {
     }
     let mut interop_spec = toml::Table::new();
     interop_spec.insert("path".into(), toml::Value::String(interop.to_string_lossy().into_owned()));
-    let features: Vec<toml::Value> =
-        [(uses.streams, "streams"), (uses.serde, "serde")].iter().filter(|(on, _)| *on).map(|(_, f)| toml::Value::String(f.to_string())).collect();
+    let features: Vec<toml::Value> = [(uses.streams, "streams"), (uses.serde, "serde"), (uses.tokio, "tokio")]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, f)| toml::Value::String(f.to_string()))
+        .collect();
     if !features.is_empty() {
         interop_spec.insert("features".into(), toml::Value::Array(features));
     }
     dependencies.insert("clorus-interop".into(), toml::Value::Table(interop_spec));
-    if uses.tokio {
-        let mut tokio_spec = toml::Table::new();
-        tokio_spec.insert("version".into(), toml::Value::String("1".into()));
-        tokio_spec.insert("features".into(), toml::Value::Array(vec![toml::Value::String("rt-multi-thread".into())]));
-        dependencies.insert("tokio".into(), toml::Value::Table(tokio_spec));
-    }
-    // A table of its own, so each dependency's keys stay under it
-    // (`[dependencies.uuid]`), however Cargo spells the spec.
+    Ok(dependencies)
+}
+
+/// `[dependencies]` as a table of its own, so each dependency's keys stay
+/// under it (`[dependencies.uuid]`), however Cargo spells the spec.
+fn dependencies_section(dependencies: toml::Table) -> Result<String, String> {
     let mut manifest = toml::Table::new();
     manifest.insert("dependencies".into(), toml::Value::Table(dependencies));
-    let dependencies = toml::to_string(&manifest).map_err(|e| format!("cannot write the bridge's dependencies: {e}"))?;
+    toml::to_string(&manifest).map_err(|e| format!("cannot write the bridge's dependencies: {e}"))
+}
+
+/// The bridge's `Cargo.toml`: a Rust `dylib` of the adapters, which, with
+/// `shared` (as the JIT builds it), links the dependency library
+/// (`DEPS_CRATE`, a member of its workspace); without, an executable's
+/// static library holding the crates itself (see `build_static`).
+fn cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, String> {
+    let mut dependencies = dependencies_table(spec, uses)?;
+    let mut deps_spec = toml::Table::new();
+    deps_spec.insert("path".into(), toml::Value::String("deps".into()));
+    deps_spec.insert("optional".into(), toml::Value::Boolean(true));
+    dependencies.insert(DEPS_CRATE.into(), toml::Value::Table(deps_spec));
+    let dependencies = dependencies_section(dependencies)?;
     Ok(format!(
         "# Generated by clorus from Clorus.toml: edit that instead.\n\
          [package]\nname = \"{CRATE}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
-         # Not part of any Cargo workspace the project sits in.\n[workspace]\n\n\
-         [lib]\ncrate-type = [\"cdylib\", \"staticlib\"]\n\n\
+         # Not part of any Cargo workspace the project sits in; the dependency\n\
+         # library (`deps`) is a member of its own.\n[workspace]\n\n\
+         [lib]\ncrate-type = [\"dylib\"]\n\n\
+         [features]\n# Linking the dependency library, as the JIT loads the bridge.\nshared = [\"dep:{DEPS_CRATE}\"]\n\n\
          [profile.release]\n# A panic is an exception Clorus catches, never an abort.\npanic = \"unwind\"\n\n\
          {dependencies}"
     ))
+}
+
+/// The dependency library's `Cargo.toml`.
+fn deps_cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, String> {
+    let dependencies = dependencies_section(dependencies_table(spec, uses)?)?;
+    Ok(format!(
+        "# Generated by clorus from Clorus.toml: edit that instead.\n\
+         [package]\nname = \"{DEPS_CRATE}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
+         [lib]\ncrate-type = [\"dylib\"]\n\n\
+         {dependencies}"
+    ))
+}
+
+/// The dependency library's `src/lib.rs`: each crate, so the library holds
+/// it whole for the adapters to link.
+fn deps_lib_rs(spec: &BridgeSpec) -> String {
+    let mut out = String::from("// Generated by clorus: the project's Rust crates, one copy per process.\n");
+    for name in spec.dependencies.keys().map(|n| n.replace('-', "_")).chain(["clorus_interop".to_string()]) {
+        out.push_str(&format!("pub extern crate {name};\n"));
+    }
+    out
+}
+
+/// A crate's `build.rs`, linking a Rust `dylib` (with `shared`, for the
+/// adapters): it finds the toolchain's `libstd`, which a Rust dylib links,
+/// and the libraries in `dirs` (the dependency library's), by these
+/// run paths; `install_name` names the library itself, as what links it
+/// looks it up by.
+fn build_rs(when: Option<&str>, dirs: &[PathBuf], install_name: Option<&str>) -> String {
+    let mut args = Vec::new();
+    if cfg!(unix) {
+        // Its calls are to its own code, never to another bridge library's
+        // of the same name loaded before (ELF; Mach-O binds so already).
+        if !cfg!(target_os = "macos") {
+            args.push("-Wl,-Bsymbolic".to_string());
+        }
+        for dir in dirs {
+            args.push(format!("-Wl,-rpath,{}", dir.display()));
+        }
+        match install_name {
+            Some(name) if cfg!(target_os = "macos") => args.push(format!("-Wl,-install_name,@rpath/{name}")),
+            Some(name) => args.push(format!("-Wl,-soname,{name}")),
+            None => {}
+        }
+    }
+    let lines: String = args.iter().map(|arg| format!("        println!(\"cargo:rustc-link-arg={}\");\n", arg.escape_default())).collect();
+    let condition = match when {
+        Some(feature) => format!("std::env::var_os(\"CARGO_FEATURE_{}\").is_some()", feature.to_uppercase()),
+        None => "true".to_string(),
+    };
+    format!("// Generated by clorus.\nfn main() {{\n    if {condition} {{\n{lines}    }}\n}}\n")
+}
+
+/// Where the toolchain keeps its `libstd` for the host, which a Rust
+/// `dylib` links.
+fn toolchain_libraries(dir: &Path) -> Result<PathBuf, String> {
+    let output = Command::new("rustc").args(["--print", "target-libdir"]).current_dir(dir).output().map_err(|e| cannot_run("rustc", &e))?;
+    if !output.status.success() {
+        return Err(format!("rustc --print target-libdir failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
 }
 
 /// `src/lib.rs` of the bridge crate: its initializer and the adapters, in
@@ -1040,37 +1207,28 @@ fn lib_rs(spec: &BridgeSpec, uses: Uses) -> (String, Vec<(usize, usize, String)>
          #![allow(unused, non_snake_case, clippy::all)]\n\n\
          // Clojure's functions on Rust values, as methods (`clorus_add`).\n\
          use clorus_interop::clojure::*;\n\n\
+         // Loaded by the JIT, the project's crates are the library holding\n\
+         // them, one per process, which every bridge library links.\n\
+         #[cfg(feature = \"shared\")]\n\
+         extern crate clorus_deps;\n\n\
+         /// The generation this library is of (see `clorus_interop::forward!`).\n\
+         static CLORUS_LOADED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n\n\
          /// Called by the runtime when it loads this library, with the table\n\
          /// every adapter converts values through; false refuses a runtime of\n\
          /// another bridge ABI.\n\
          #[no_mangle]\n\
          pub unsafe extern \"C\" fn clorus_bridge_init(api: *const clorus_interop::Api) -> bool {\n    \
-         if !clorus_interop::install(api) {\n        return false;\n    }\n",
+         if !clorus_interop::install(api) {\n        return false;\n    }\n    \
+         CLORUS_LOADED_AT.store(clorus_interop::next_generation(), std::sync::atomic::Ordering::Release);\n",
     );
     if tokio {
         // Async calls on one tokio runtime, started when the first is made.
-        out.push_str(
-            "    clorus_interop::set_executor(clorus_interop::Executor {\n        \
-             spawn: |task| {\n            tokio_runtime().spawn(task);\n        },\n        \
-             block_on: |task| tokio_runtime().block_on(task),\n        \
-             enter: |call| {\n            let _context = tokio_runtime().enter();\n            call()\n        },\n    });\n",
-        );
+        out.push_str("    clorus_interop::run_on_tokio();\n");
     }
     for registration in &spec.registrations {
         out.push_str(&format!("    {registration}\n"));
     }
     out.push_str("    true\n}\n");
-    if tokio {
-        out.push_str(
-            "\n/// The tokio runtime async calls run on.\n\
-             fn tokio_runtime() -> &'static tokio::runtime::Runtime {\n    \
-             static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();\n    \
-             RUNTIME.get_or_init(|| {\n        \
-             tokio::runtime::Builder::new_multi_thread()\n            .enable_all()\n            \
-             .thread_name(\"clorus-tokio\")\n            .build()\n            \
-             .expect(\"could not start tokio's runtime\")\n    })\n}\n",
-        );
-    }
     let mut lines = Vec::new();
     for (symbol, adapter) in &spec.adapters {
         out.push('\n');
@@ -1305,10 +1463,30 @@ fn collect_files(root: &Path, dir: &Path, files: &mut Vec<(String, u64, u128)>) 
     }
 }
 
-/// Where the build with `key` keeps its libraries.
-fn kept_libraries(dir: &Path, key: &str) -> (PathBuf, PathBuf) {
-    let lib = dir.join("lib");
-    (lib.join(dynamic_name(&format!("{CRATE}_{key}"))), lib.join(format!("lib{CRATE}_{key}.a")))
+/// Where the build with `key` keeps its library, for the JIT.
+fn kept_library(dir: &Path, key: &str) -> PathBuf {
+    dir.join("lib").join(dynamic_name(&format!("{CRATE}_{key}")))
+}
+
+/// Where the static build with `key` keeps its library, for an executable.
+fn kept_static(dir: &Path, key: &str) -> PathBuf {
+    dir.join("lib").join(format!("lib{CRATE}_{key}.a"))
+}
+
+/// The dependency library's name for dependencies of `deps_key`, which it
+/// is linked as: a library of other dependencies is another library.
+fn deps_stem(deps_key: &str) -> String {
+    format!("{DEPS_CRATE}_{deps_key}")
+}
+
+/// Where the dependency library of `deps_key` is kept, which the adapters'
+/// run path names.
+fn kept_deps_dir(dir: &Path, deps_key: &str) -> PathBuf {
+    dir.join("lib").join(format!("deps-{deps_key}"))
+}
+
+fn kept_deps(dir: &Path, deps_key: &str) -> PathBuf {
+    kept_deps_dir(dir, deps_key).join(dynamic_name(&deps_stem(deps_key)))
 }
 
 fn dynamic_name(stem: &str) -> String {
@@ -1328,23 +1506,18 @@ fn copy_atomically(from: &Path, to: &Path) -> Result<(), String> {
     fs::rename(&partial, to).map_err(|e| format!("cannot write {}: {e}", to.display()))
 }
 
-/// A loaded bridge library: kept loaded for the life of the process.
+/// A loaded bridge library: loaded for the life of the process, as values
+/// of its types, functions it made and thread-locals it registered
+/// destructors for (in code the adapters inline) outlive any one use.
 pub struct LoadedBridge {
-    _library: std::sync::Arc<libloading::Library>,
+    _library: &'static libloading::Library,
 }
 
 /// Load `bridge`'s library into this process, its symbols visible to the
 /// JIT, and hand it the runtime's table.
 pub fn load(bridge: &Bridge) -> Result<LoadedBridge, String> {
-    let library = std::sync::Arc::new(crate::session::load_dynamic_library(&bridge.dynamic_lib)?);
-    // The newest: the libraries loaded before forward their calls to it.
-    let adapters = library.clone();
-    clorus_runtime::bridge::loading_bridge(Box::new(move |symbol| unsafe {
-        adapters
-            .get::<*const std::ffi::c_void>(symbol.as_bytes())
-            .map(|adapter| *adapter)
-            .unwrap_or(std::ptr::null())
-    }));
+    load_dependencies(&bridge.deps_lib)?;
+    let library: &'static libloading::Library = Box::leak(Box::new(crate::session::load_dynamic_library(&bridge.dynamic_lib)?));
     let accepted = unsafe {
         let init: libloading::Symbol<unsafe extern "C" fn(*const clorus_interop::Api) -> bool> = library
             .get(b"clorus_bridge_init")
@@ -1357,7 +1530,32 @@ pub fn load(bridge: &Bridge) -> Result<LoadedBridge, String> {
             bridge.dynamic_lib.display()
         ));
     }
+    // The newest, once it accepted the runtime: the libraries loaded before
+    // forward their calls to it.
+    clorus_runtime::bridge::loaded_bridge(Box::new(move |symbol| unsafe {
+        library
+            .get::<*const std::ffi::c_void>(symbol.as_bytes())
+            .map(|adapter| *adapter)
+            .unwrap_or(std::ptr::null())
+    }));
     Ok(LoadedBridge { _library: library })
+}
+
+/// Load the dependency library at `path`, once per process: every bridge
+/// library loaded after links this one. Another (the project's
+/// dependencies changed as it ran) would be a second copy of each crate,
+/// its statics and registrations included, so it is refused.
+fn load_dependencies(path: &Path) -> Result<(), String> {
+    static LOADED: std::sync::Mutex<Option<(PathBuf, libloading::Library)>> = std::sync::Mutex::new(None);
+    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    match &*loaded {
+        Some((at, _)) if at == path => Ok(()),
+        Some(_) => Err("the project's Rust dependencies changed since this program started: restart it to use them".to_string()),
+        None => {
+            *loaded = Some((path.to_path_buf(), crate::session::load_dynamic_library(path)?));
+            Ok(())
+        }
+    }
 }
 
 /// The adapter for `call`: Rust source, one function exporting its symbol.
@@ -1596,9 +1794,18 @@ impl BridgeHost {
         Ok(interface::source(name, &functions, &types))
     }
 
-    /// The bridge last built, for an executable to link.
+    /// The bridge last built.
     pub fn built(&self) -> Option<&Bridge> {
         self.built.as_ref()
+    }
+
+    /// The bridge as a static library, for an executable to link: built for
+    /// the calls of the bridge last built, if one was.
+    pub fn static_library(&self) -> Result<Option<PathBuf>, String> {
+        if self.built.is_none() {
+            return Ok(None);
+        }
+        build_static(&self.spec(), &self.target).map(Some).map_err(|e| e.to_string())
     }
 
     /// The function calls the bridge builds, as it builds them (see
@@ -2279,6 +2486,25 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
 
     type Adapter = unsafe extern "C" fn(clorus_interop::RawValue, clorus_interop::RawValue) -> clorus_interop::RawValue;
 
+    /// Run the test `name`'s `body` in a process of its own, as a test
+    /// loading a bridge must: a process loads one project's dependency
+    /// library (see `load_dependencies`), and a test's project is its own.
+    /// The test binary runs again for this one test.
+    fn in_own_process(name: &str, body: impl FnOnce()) {
+        const CHILD: &str = "CLORUS_BRIDGE_TEST_PROCESS";
+        if std::env::var(CHILD).as_deref() == Ok(name) {
+            return body();
+        }
+        let test = format!("{}::{name}", module_path!().split_once("::").map_or(module_path!(), |(_, path)| path));
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, name)
+            .output()
+            .expect("the test binary runs again");
+        let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && printed.contains("1 passed"), "{test}, in a process of its own:\n{printed}");
+    }
+
     fn call(bridge: &Bridge, w: i64, h: i64) -> i64 {
         let _loaded = load(bridge).expect("the bridge loads");
         let library = unsafe { libloading::Library::new(&bridge.dynamic_lib) }.unwrap();
@@ -2296,6 +2522,10 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
 
     #[test]
     fn builds_once_then_reuses_the_library_until_a_source_changes() {
+        in_own_process("builds_once_then_reuses_the_library_until_a_source_changes", builds_once_then_reuses);
+    }
+
+    fn builds_once_then_reuses() {
         let dir = tempfile::tempdir().unwrap();
         let geometry = path_crate(&dir.path().join("geometry"), "pub fn area(w: i64, h: i64) -> i64 { w * h }\n");
         let mut spec = BridgeSpec::default();
@@ -2311,14 +2541,21 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
         assert!(!again.built, "nothing changed: Cargo is not run");
         assert_eq!(again, Bridge { built: false, ..first.clone() });
 
-        // The path dependency's source changes: rebuilt, beside the first.
+        // The adapters change: rebuilt, beside the first, on its crates.
+        spec.adapters.insert("clorus_test_other".into(), ADAPTER.replace("clorus_test_area", "clorus_test_other"));
+        let more = build(&spec, &target, false).unwrap();
+        assert!(more.built && more.dynamic_lib != first.dynamic_lib && more.deps_lib == first.deps_lib);
+        assert!(first.dynamic_lib.is_file(), "the first library is kept for whoever loaded it");
+        assert_eq!(call(&more, 6, 7), 42);
+
+        // The path dependency's source changes: its crates are another
+        // library, which a process that loaded the first one refuses.
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(dir.path().join("geometry/src/lib.rs"), "pub fn area(w: i64, h: i64) -> i64 { w * h * 2 }\n").unwrap();
         let changed = build(&spec, &target, false).unwrap();
-        assert!(changed.built);
-        assert_ne!(changed.dynamic_lib, first.dynamic_lib);
-        assert!(first.dynamic_lib.is_file(), "the first library is kept for whoever loaded it");
-        assert_eq!(call(&changed, 6, 7), 84);
+        assert!(changed.built && changed.deps_lib != first.deps_lib);
+        let refused = load(&changed).err().expect("another dependency library is refused");
+        assert!(refused.contains("restart it to use them"), "{refused}");
     }
 
     /// `value` printed as `pr-str` prints it; released.
@@ -2375,11 +2612,40 @@ pub fn shout<S: AsRef<str>>(s: S) -> String { s.as_ref().to_uppercase() }
 pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
 "#;
 
+    /// The project's crates are one Rust `dylib`, which each bridge library
+    /// the JIT loads links, so each crate is in a process once; an
+    /// executable's static library holds them itself.
+    #[test]
+    fn the_projects_crates_are_one_library_each_bridge_links() {
+        let mut dependencies = BTreeMap::new();
+        dependencies.insert("gpui-platform".to_string(), RustDependency::from_spec(toml::Value::String("0.1".to_string())).unwrap());
+        let spec = BridgeSpec { dependencies, adapters: BTreeMap::new(), registrations: Vec::new() };
+        let toml = cargo_toml(&spec, Uses::default()).unwrap();
+        assert!(toml.contains("crate-type = [\"dylib\"]") && toml.contains("shared = [\"dep:clorus_deps\"]"), "{toml}");
+        assert!(toml.contains("[dependencies.clorus_deps]\noptional = true\npath = \"deps\""), "{toml}");
+        let deps = deps_cargo_toml(&spec, Uses::default()).unwrap();
+        assert!(deps.contains("name = \"clorus_deps\"") && deps.contains("crate-type = [\"dylib\"]") && deps.contains("gpui-platform"), "{deps}");
+        assert_eq!(deps_lib_rs(&spec), "// Generated by clorus: the project's Rust crates, one copy per process.\npub extern crate gpui_platform;\npub extern crate clorus_interop;\n");
+        let (lib, _) = lib_rs(&spec, Uses::default());
+        assert!(lib.contains("#[cfg(feature = \"shared\")]\nextern crate clorus_deps;") && lib.contains("static CLORUS_LOADED_AT"), "{lib}");
+        // The adapters find libstd and the dependency library, as the JIT
+        // builds them; the dependency library is linked by its own name.
+        let adapters = build_rs(Some("shared"), &[PathBuf::from("/std"), PathBuf::from("/deps")], None);
+        assert!(adapters.contains("if std::env::var_os(\"CARGO_FEATURE_SHARED\").is_some()"), "{adapters}");
+        assert!(adapters.contains("-Wl,-rpath,/std") && adapters.contains("-Wl,-rpath,/deps"), "{adapters}");
+        let library = build_rs(None, &[PathBuf::from("/std")], Some("libclorus_deps_k.dylib"));
+        if cfg!(target_os = "macos") {
+            assert!(library.contains("-Wl,-install_name,@rpath/libclorus_deps_k.dylib"), "{library}");
+        }
+        assert_ne!(kept_deps(Path::new("/b"), "k1"), kept_deps(Path::new("/b"), "k2"));
+    }
+
     #[test]
     fn async_calls_run_on_tokio_when_a_crate_depends_on_it() {
         let lock = |deps: &str| {
             format!(
-                "version = 3\n\n[[package]]\nname = \"{CRATE}\"\nversion = \"0.0.0\"\ndependencies = [\"clorus-interop\", \"tokio\", \"web\"]\n\n\
+                "version = 3\n\n[[package]]\nname = \"{CRATE}\"\nversion = \"0.0.0\"\ndependencies = [\"clorus-interop\", \"web\"]\n\n\
+                 [[package]]\nname = \"clorus-interop\"\nversion = \"0.1.0\"\ndependencies = [\"tokio\"]\n\n\
                  [[package]]\nname = \"web\"\nversion = \"0.1.0\"\ndependencies = [{deps}]\n\n\
                  [[package]]\nname = \"tokio\"\nversion = \"1.54.2\"\n"
             )
@@ -2388,21 +2654,29 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         assert!(depends_on(&lock("\"tokio 1.54.2\""), "tokio"));
         assert_eq!(Uses::of(&lock("\"futures-core 0.3.31\"")), Uses { streams: true, ..Uses::default() });
         assert_eq!(Uses::of(&lock("\"serde 1.0.230\"")), Uses { serde: true, ..Uses::default() });
-        // The bridge's own dependency on tokio is not a reason to keep it.
+        // Not a crate of the same prefix; not the interop crate's own.
         assert!(!depends_on(&lock("\"tokio-util\""), "tokio"));
+        let interop = "version = 3\n\n[[package]]\nname = \"clorus-interop\"\nversion = \"0.1.0\"\ndependencies = [\"tokio\"]\n";
+        assert!(!depends_on(interop, "tokio"));
+        // The project's own dependency on it is one, as the bridge's lists it.
+        let direct = format!("version = 3\n\n[[package]]\nname = \"{CRATE}\"\nversion = \"0.0.0\"\ndependencies = [\"clorus-interop\", \"tokio\"]\n");
+        assert!(depends_on(&direct, "tokio"));
         assert!(!depends_on("not a lock", "tokio"));
         let spec = BridgeSpec { dependencies: BTreeMap::new(), adapters: BTreeMap::new(), registrations: Vec::new() };
         let tokio = Uses { tokio: true, ..Uses::default() };
         let (with, _) = lib_rs(&spec, tokio);
-        assert!(with.contains("clorus_interop::set_executor(") && with.contains("fn tokio_runtime()"), "{with}");
+        assert!(with.contains("clorus_interop::run_on_tokio();"), "{with}");
         assert!(!lib_rs(&spec, Uses::default()).0.contains("tokio"));
-        let toml = cargo_toml(&spec, tokio).unwrap();
-        assert!(toml.contains("[dependencies.tokio]") && toml.contains("rt-multi-thread"), "{toml}");
+        // One runtime per process: the interop crate's, which the
+        // dependency library holds once.
+        for toml in [cargo_toml(&spec, tokio).unwrap(), deps_cargo_toml(&spec, tokio).unwrap()] {
+            assert!(toml.contains("features = [\"tokio\"]"), "{toml}");
+        }
         assert!(!cargo_toml(&spec, Uses::default()).unwrap().contains("tokio"));
         let streams = cargo_toml(&spec, Uses { streams: true, ..Uses::default() }).unwrap();
         assert!(streams.contains("features = [\"streams\"]"), "{streams}");
-        let both = cargo_toml(&spec, Uses { streams: true, serde: true, ..Uses::default() }).unwrap();
-        assert!(both.contains("features = [\"streams\", \"serde\"]"), "{both}");
+        let all = cargo_toml(&spec, Uses { streams: true, serde: true, tokio: true }).unwrap();
+        assert!(all.contains("features = [\"streams\", \"serde\", \"tokio\"]"), "{all}");
         assert!(needs_network("error: no matching package named `tokio` found\nnote: offline mode (via `--offline`)"));
         assert!(!needs_network("error[E0308]: mismatched types"));
     }
@@ -2437,79 +2711,83 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
 
     #[test]
     fn a_host_builds_the_calls_a_program_makes_and_settles_generic_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let geometry = path_crate(&dir.path().join("geometry"), SHAPES);
-        let dependencies: BTreeMap<String, RustDependency> = [("geometry".to_string(), geometry)].into_iter().collect();
-        let target = dir.path().join("target");
-        let mut host = BridgeHost::new(dependencies.clone(), target.clone(), false);
+        in_own_process("a_host_builds_the_calls_a_program_makes_and_settles_generic_ones", || {
+            let dir = tempfile::tempdir().unwrap();
+            let geometry = path_crate(&dir.path().join("geometry"), SHAPES);
+            let dependencies: BTreeMap<String, RustDependency> = [("geometry".to_string(), geometry)].into_iter().collect();
+            let target = dir.path().join("target");
+            let mut host = BridgeHost::new(dependencies.clone(), target.clone(), false);
 
-        let calls: Vec<clorus::RustCall> = [("square", 1), ("area", 1), ("parse", 1), ("find", 2), ("shout", 1), ("twice", 1)]
-            .iter()
-            .map(|(name, arity)| clorus::RustCall::function(&format!("geometry::{name}"), *arity))
-            .collect();
-        host.add(&calls).expect("the calls build");
-        let by = |name: &str| calls.iter().find(|c| c.path == format!("geometry::{name}")).unwrap();
-        let long = clorus_runtime::value::Value::long;
-        let string = clorus_runtime::value::Value::string;
+            let calls: Vec<clorus::RustCall> = [("square", 1), ("area", 1), ("parse", 1), ("find", 2), ("shout", 1), ("twice", 1)]
+                .iter()
+                .map(|(name, arity)| clorus::RustCall::function(&format!("geometry::{name}"), *arity))
+                .collect();
+            host.add(&calls).expect("the calls build");
+            let by = |name: &str| calls.iter().find(|c| c.path == format!("geometry::{name}")).unwrap();
+            let long = clorus_runtime::value::Value::long;
+            let string = clorus_runtime::value::Value::string;
 
-        // A Rust value with no Clojure meaning is a handle: printed as an
-        // object, its Display as its text; passed back by reference.
-        let square = |side| {
-            let bridge = host.built().unwrap();
-            let library = unsafe { libloading::Library::new(&bridge.dynamic_lib) }.unwrap();
-            let f: libloading::Symbol<unsafe extern "C" fn(clorus_interop::RawValue) -> clorus_interop::RawValue> =
-                unsafe { library.get(by("square").symbol.as_bytes()) }.unwrap();
-            let side = long(side);
-            let result = unsafe { f(clorus_interop::RawValue(side as *mut std::ffi::c_void)) }.0 as *mut clorus_runtime::value::Value;
-            clorus_runtime::value::clorus_release(side);
-            result
-        };
-        assert!(call_through(&host, by("square"), vec![long(3)]).contains("\"square 3\""));
-        assert_eq!(call_through(&host, by("area"), vec![square(4)]), "16");
-        // Ok's value and Some's are returned as any value is; Err raises,
-        // None is nil.
-        assert!(call_through(&host, by("parse"), vec![string("7")]).contains("\"square 7\""));
-        let raised = call_through(&host, by("parse"), vec![string("x")]);
-        assert!(raised.starts_with("raised") && raised.contains("invalid digit found in string"), "{raised}");
-        let vector = |items: &[i64]| {
-            let items: Vec<_> = items.iter().map(|n| long(*n)).collect();
-            let vector = clorus_runtime::collections::clorus_vector_of(items.as_ptr(), items.len() as u32);
-            items.into_iter().for_each(|v| clorus_runtime::value::clorus_release(v));
-            vector
-        };
-        assert!(call_through(&host, by("find"), vec![vector(&[1, 2]), long(2)]).contains("square 2"));
-        assert_eq!(call_through(&host, by("find"), vec![vector(&[1, 2]), long(5)]), "nil");
-        // Generic: a value is passed as the first type its kind can be
-        // that the function accepts.
-        assert_eq!(call_through(&host, by("shout"), vec![string("hi")]), "\"HI\"");
-        let raised = call_through(&host, by("shout"), vec![long(1)]);
-        assert!(raised.starts_with("raised") && raised.contains("geometry::shout: argument 1 must be a string"), "{raised}");
-        assert_eq!(call_through(&host, by("twice"), vec![long(4)]), "8.0");
-        assert_eq!(call_through(&host, by("twice"), vec![clorus_runtime::value::Value::double(1.5)]), "3.0");
-        let raised = call_through(&host, by("area"), vec![long(4)]);
-        assert!(raised.starts_with("raised") && raised.contains("geometry::area: argument 1: expected a geometry::Square"), "{raised}");
+            // A Rust value with no Clojure meaning is a handle: printed as an
+            // object, its Display as its text; passed back by reference.
+            let square = |side| {
+                let bridge = host.built().unwrap();
+                let library = unsafe { libloading::Library::new(&bridge.dynamic_lib) }.unwrap();
+                let f: libloading::Symbol<unsafe extern "C" fn(clorus_interop::RawValue) -> clorus_interop::RawValue> =
+                    unsafe { library.get(by("square").symbol.as_bytes()) }.unwrap();
+                let side = long(side);
+                let result = unsafe { f(clorus_interop::RawValue(side as *mut std::ffi::c_void)) }.0 as *mut clorus_runtime::value::Value;
+                clorus_runtime::value::clorus_release(side);
+                result
+            };
+            assert!(call_through(&host, by("square"), vec![long(3)]).contains("\"square 3\""));
+            assert_eq!(call_through(&host, by("area"), vec![square(4)]), "16");
+            // Ok's value and Some's are returned as any value is; Err raises,
+            // None is nil.
+            assert!(call_through(&host, by("parse"), vec![string("7")]).contains("\"square 7\""));
+            let raised = call_through(&host, by("parse"), vec![string("x")]);
+            assert!(raised.starts_with("raised") && raised.contains("invalid digit found in string"), "{raised}");
+            let vector = |items: &[i64]| {
+                let items: Vec<_> = items.iter().map(|n| long(*n)).collect();
+                let vector = clorus_runtime::collections::clorus_vector_of(items.as_ptr(), items.len() as u32);
+                items.into_iter().for_each(|v| clorus_runtime::value::clorus_release(v));
+                vector
+            };
+            assert!(call_through(&host, by("find"), vec![vector(&[1, 2]), long(2)]).contains("square 2"));
+            assert_eq!(call_through(&host, by("find"), vec![vector(&[1, 2]), long(5)]), "nil");
+            // Generic: a value is passed as the first type its kind can be
+            // that the function accepts.
+            assert_eq!(call_through(&host, by("shout"), vec![string("hi")]), "\"HI\"");
+            let raised = call_through(&host, by("shout"), vec![long(1)]);
+            assert!(raised.starts_with("raised") && raised.contains("geometry::shout: argument 1 must be a string"), "{raised}");
+            assert_eq!(call_through(&host, by("twice"), vec![long(4)]), "8.0");
+            assert_eq!(call_through(&host, by("twice"), vec![clorus_runtime::value::Value::double(1.5)]), "3.0");
+            let raised = call_through(&host, by("area"), vec![long(4)]);
+            assert!(raised.starts_with("raised") && raised.contains("geometry::area: argument 1: expected a geometry::Square"), "{raised}");
 
-        // The next run starts with these calls, settled, and finds them
-        // built: Cargo does not run.
-        let mut next = BridgeHost::new(dependencies, target, false);
-        next.add(&[]).unwrap();
-        assert!(!next.built().unwrap().built, "the same calls: Cargo is not run");
-        assert_eq!(call_through(&next, by("shout"), vec![string("again")]), "\"AGAIN\"");
+            // The next run starts with these calls, settled, and finds them
+            // built: Cargo does not run.
+            let mut next = BridgeHost::new(dependencies, target, false);
+            next.add(&[]).unwrap();
+            assert!(!next.built().unwrap().built, "the same calls: Cargo is not run");
+            assert_eq!(call_through(&next, by("shout"), vec![string("again")]), "\"AGAIN\"");
+        });
     }
 
     #[test]
     fn a_call_rust_rejects_names_the_call_and_says_why() {
-        let dir = tempfile::tempdir().unwrap();
-        let geometry = path_crate(&dir.path().join("geometry"), SHAPES);
-        let mut host = BridgeHost::new([("geometry".to_string(), geometry)].into_iter().collect(), dir.path().join("target"), false);
-        let said = |errors: Vec<clorus::RustCallError>| errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n");
-        let error = said(host.add(&[clorus::RustCall::function("geometry::volume", 1)]).unwrap_err());
-        assert!(error.starts_with("geometry::volume cannot be called with 1 argument: cannot find function `volume`"), "{error}");
-        let error = said(host.add(&[clorus::RustCall::function("geometry::area", 2)]).unwrap_err());
-        assert!(error.contains("geometry::area cannot be called with 2 arguments"), "{error}");
-        assert!(error.contains("takes 1 argument"), "{error}");
-        // A rejected call is forgotten: the rest still build.
-        host.add(&[clorus::RustCall::function("geometry::square", 1)]).expect("builds");
+        in_own_process("a_call_rust_rejects_names_the_call_and_says_why", || {
+            let dir = tempfile::tempdir().unwrap();
+            let geometry = path_crate(&dir.path().join("geometry"), SHAPES);
+            let mut host = BridgeHost::new([("geometry".to_string(), geometry)].into_iter().collect(), dir.path().join("target"), false);
+            let said = |errors: Vec<clorus::RustCallError>| errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n");
+            let error = said(host.add(&[clorus::RustCall::function("geometry::volume", 1)]).unwrap_err());
+            assert!(error.starts_with("geometry::volume cannot be called with 1 argument: cannot find function `volume`"), "{error}");
+            let error = said(host.add(&[clorus::RustCall::function("geometry::area", 2)]).unwrap_err());
+            assert!(error.contains("geometry::area cannot be called with 2 arguments"), "{error}");
+            assert!(error.contains("takes 1 argument"), "{error}");
+            // A rejected call is forgotten: the rest still build.
+            host.add(&[clorus::RustCall::function("geometry::square", 1)]).expect("builds");
+        });
     }
 
     #[test]

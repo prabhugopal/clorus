@@ -122,6 +122,15 @@
                (g/with-counter (fn [c] (reset! kept c)))
                (try (.get @kept) (catch Exception e (ex-message e))))
              (try (g/peek-counter (fn [c] (.bump c 1) 0)) (catch Exception e (ex-message e))))
+    ;; The project's crates are loaded once, however many bridge libraries
+    ;; the program grew to by now.
+    (println "crates loaded" (g/loads))
+    ;; A value that can be copied is lent by &mut too, so changes reach it;
+    ;; a number is copied, as Clojure code cannot change one.
+    (println "lent copyable" (g/with-tally (fn [t] (.add t 3))) (g/with-number (fn [n] (inc n))))
+    ;; What Rust caught of a callback is over: a later panic is raised as one.
+    (println "caught by Rust" (try (g/caught-then-panics (fn [] (throw (ex-info "first" {}))))
+                                   (catch Exception e (re-find #"panicked: after catching \(\w+\)" (ex-message e)))))
     ;; In a box or behind a reference, as callback APIs keep them.
     (println "boxed closures" (g/boxed inc 1) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
              (let [seen (atom [])] (g/by-mut 3 #(swap! seen conj %)) @seen)

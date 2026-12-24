@@ -469,6 +469,8 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
         let init_fn = codegen.get_module().add_function("clorus_bridge_init", context.bool_type().fn_type(&[ptr.into()], false), None);
         let api = builder.build_call(api_fn, &[], "bridge_api").unwrap().try_as_basic_value().left().unwrap();
         builder.build_call(init_fn, &[api.into()], "bridge_init").unwrap();
+        let linked_fn = codegen.get_module().add_function("clorus_bridge_linked", context.void_type().fn_type(&[], false), None);
+        builder.build_call(linked_fn, &[], "bridge_linked").unwrap();
     }
 
     let is_exception_fn = codegen.get_module()
@@ -652,8 +654,8 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     link_cmd.args(&objects).arg(runtime_lib);
 
     // And the bridge the program calls Rust through, as loading it built it.
-    if let Some(bridge) = session.bridge.borrow().built() {
-        link_cmd.arg(&bridge.static_lib);
+    if let Some(bridge) = session.bridge.borrow().static_library()? {
+        link_cmd.arg(bridge);
     }
 
     // Add output path

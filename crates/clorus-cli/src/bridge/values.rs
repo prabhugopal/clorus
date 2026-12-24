@@ -60,8 +60,9 @@ pub(super) fn source(call: &clorus::RustCall, arity: usize) -> String {
          #[no_mangle]\n\
          pub unsafe extern \"C\" fn {symbol}() -> clorus_interop::RawValue {{\n    \
          unsafe extern \"C\" fn frame(args: *const clorus_interop::RawValue, n: i32, _: *mut std::ffi::c_void) -> clorus_interop::RawValue {{\n        \
-         // The runtime calls it with as many arguments as it takes.\n        \
-         let args = std::slice::from_raw_parts(args, n as usize);\n        \
+         // The runtime calls it with as many arguments as it takes, and\n        \
+         // with none at all (`args` null) when it takes none.\n        \
+         let args: &[clorus_interop::RawValue] = if n == 0 {{ &[] }} else {{ std::slice::from_raw_parts(args, n as usize) }};\n        \
          {called}({arguments})\n    }}\n    \
          clorus_interop::function(frame, {arity})\n}}\n",
         adapter = adapter_source(&called),

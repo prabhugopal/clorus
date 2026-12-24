@@ -278,6 +278,39 @@ impl Counter {
     }
 }
 
+/// Runs `f` catching what it raises, as a task pool keeps its threads, then
+/// panics: the panic, not what was caught, is what the call raises.
+pub fn caught_then_panics(f: impl Fn()) -> String {
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f())).is_err();
+    panic!("after catching ({caught})");
+}
+
+/// A value that can be copied, changed through `&mut`: lent all the same,
+/// so the changes reach the value Rust keeps.
+#[derive(Clone, Debug, Default)]
+pub struct Tally {
+    n: i64,
+}
+
+impl Tally {
+    pub fn add(&mut self, by: i64) {
+        self.n += by;
+    }
+}
+
+pub fn with_tally(f: impl Fn(&mut Tally)) -> i64 {
+    let mut tally = Tally::default();
+    f(&mut tally);
+    f(&mut tally);
+    tally.n
+}
+
+/// A `&mut` of a number is a copy: Clojure code cannot change a number.
+pub fn with_number(f: impl Fn(&mut i64) -> i64) -> i64 {
+    let mut n = 20;
+    f(&mut n) + n
+}
+
 pub fn with_counter(f: impl Fn(&mut Counter)) -> i64 {
     let mut counter = Counter { n: 0 };
     f(&mut counter);
@@ -456,4 +489,23 @@ pub fn names(shapes: Vec<Box<dyn Shape + Send>>) -> Vec<String> {
 
 pub fn largest<T: Shape>(shapes: &[T]) -> f64 {
     shapes.iter().map(|s| s.area()).fold(0.0, f64::max)
+}
+
+/// Runs when the library holding this crate is loaded, as a GUI toolkit
+/// registering its classes with the OS does: once per process, however
+/// many bridge libraries the program loads as it grows (each links the one
+/// library of the project's crates), so a registration of a name is never
+/// made twice. Counted where every copy would see it, the environment.
+#[used]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(target_os = "linux", link_section = ".init_array")]
+static ON_LOAD: extern "C" fn() = on_load;
+
+extern "C" fn on_load() {
+    std::env::set_var("GEO_LOADS", (loads() + 1).to_string());
+}
+
+/// How many times a copy of this crate was loaded into the process.
+pub fn loads() -> i64 {
+    std::env::var("GEO_LOADS").ok().and_then(|n| n.parse().ok()).unwrap_or(0)
 }

@@ -165,12 +165,41 @@ pub fn signature(said: &str) -> Option<(Vec<String>, Option<String>)> {
         return None;
     }
     let signature = by_prelude_names(&signature);
+    let (params, returns) = split_fn_type(&signature)?;
+    Some((split_top_level(params), returns.map(str::to_string)))
+}
+
+/// A function type's parameters and return type (None: it returns
+/// nothing), from `fn(A, B) -> R`: split at the `)` closing its own
+/// parameters, as a type among them or its return type may be a function's
+/// too (`fn(fn(i32) -> i32, u8) -> Box<dyn Fn(u8) -> u8>`).
+pub(super) fn split_fn_type(signature: &str) -> Option<(&str, Option<&str>)> {
     let inner = signature.strip_prefix("fn(")?;
-    let (params, returns) = match inner.rsplit_once(") -> ") {
-        Some((params, returns)) => (params, Some(returns.to_string())),
-        None => (inner.strip_suffix(')')?, None),
-    };
-    Some((split_top_level(params), returns))
+    let close = closing(inner)?;
+    let (params, rest) = (&inner[..close], inner[close + 1..].trim());
+    match rest.strip_prefix("->") {
+        Some(returns) => Some((params, Some(returns.trim()))),
+        None if rest.is_empty() => Some((params, None)),
+        None => None,
+    }
+}
+
+/// Where the bracket opened before `text` closes: the first `)`, `>` or
+/// `]` at depth 0, the `>` of a `->` being no bracket.
+fn closing(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if previous == '-' => {}
+            ')' | '>' | ']' if depth == 0 => return Some(at),
+            ')' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        previous = c;
+    }
+    None
 }
 
 /// The parameters (from 1) of a generic function whose types it leaves to
@@ -179,8 +208,7 @@ pub fn signature(said: &str) -> Option<(Vec<String>, Option<String>)> {
 /// in it.
 pub fn generic_parameters(said: &str) -> Vec<usize> {
     let Some((signature, _)) = witnessed(said) else { return Vec::new() };
-    let Some(inner) = signature.strip_prefix("fn(") else { return Vec::new() };
-    let params = inner.rsplit_once(") -> ").map_or(inner.strip_suffix(')').unwrap_or(inner), |(params, _)| params);
+    let Some((params, _)) = split_fn_type(&signature) else { return Vec::new() };
     split_top_level(params).iter().enumerate().filter(|(_, p)| super::uninferred(p)).map(|(i, _)| i + 1).collect()
 }
 
@@ -271,11 +299,15 @@ pub(super) fn without_lifetimes(text: &str) -> String {
 /// `a, Vec<(b, c)>, d` as its three items.
 pub(super) fn split_top_level(text: &str) -> Vec<String> {
     let mut items = Vec::new();
-    let (mut depth, mut current) = (0, String::new());
+    let (mut depth, mut current, mut previous) = (0usize, String::new(), ' ');
     for c in text.chars() {
+        let after = previous;
+        previous = c;
         match c {
             '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth -= 1,
+            // The `>` of a `->` closes nothing.
+            '>' if after == '-' => {}
+            '>' | ')' | ']' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
                 items.push(current.trim().to_string());
                 current.clear();
@@ -462,6 +494,21 @@ fn type_of(form: &Form, at: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// A function type among the parameters, or returned, is a type: its
+    /// arrow and its parentheses neither end the signature nor split it.
+    #[test]
+    fn signatures_holding_function_types_split_where_their_own_parameters_end() {
+        use super::{split_fn_type, split_top_level};
+        assert_eq!(split_top_level("fn(i32, i32) -> i32, u8"), vec!["fn(i32, i32) -> i32", "u8"]);
+        assert_eq!(split_top_level("&dyn Fn(u8) -> u8, Vec<(i32, i32)>"), vec!["&dyn Fn(u8) -> u8", "Vec<(i32, i32)>"]);
+        assert_eq!(split_fn_type("fn(fn(i32, i32) -> i32, u8) -> u8"), Some(("fn(i32, i32) -> i32, u8", Some("u8"))));
+        assert_eq!(split_fn_type("fn(&_) -> Box<dyn Fn(u8) -> u8>"), Some(("&_", Some("Box<dyn Fn(u8) -> u8>"))));
+        assert_eq!(split_fn_type("fn(&_, Box<dyn Fn(i32) -> i32>)"), Some(("&_, Box<dyn Fn(i32) -> i32>", None)));
+        assert_eq!(split_fn_type("fn()"), Some(("", None)));
+        let said = "expected `()`, found fn item\n = note: found fn item `fn(fn(i32, i32) -> i32, u8) -> u8 {geo::apply}`";
+        assert_eq!(super::signature(said), Some((vec!["fn(i32, i32) -> i32".to_string(), "u8".to_string()], Some("u8".to_string()))));
+    }
+
     #[test]
     fn lifetimes_are_left_out_wherever_they_are() {
         use super::without_lifetimes as w;

@@ -291,7 +291,20 @@ unsafe extern "C" fn handle(object: *mut c_void, class: *const HandleClass) -> R
         return raw(crate::error::raise(crate::error::Kind::IllegalState, "a Rust handle of another bridge version"));
     }
     let class = &*class;
-    let has = |name: &str, arity: usize| methods().read().unwrap_or_else(|e| e.into_inner()).contains_key(&(class.type_key, name, arity));
+    raw(crate::host::host_value(Foreign {
+        object,
+        class,
+        interfaces: std::sync::atomic::AtomicU8::new(interfaces_of(class)),
+        seen: std::sync::atomic::AtomicU64::new(GENERATION.load(std::sync::atomic::Ordering::Acquire)),
+        items: std::sync::Mutex::new(std::ptr::null_mut()),
+    }))
+}
+
+/// Which of Clojure's interfaces values of `class`'s type have: those of
+/// Clojure's functions the bridges loaded register for it.
+fn interfaces_of(class: &HandleClass) -> u8 {
+    let methods = methods().read().unwrap_or_else(|e| e.into_inner());
+    let has = |name: &str, arity: usize| methods.contains_key(&(class.type_key, name, arity));
     let mut interfaces = 0;
     if has(clojure::NEXT, 0) || has(clojure::ITEMS, 0) {
         interfaces |= SEQABLE;
@@ -302,7 +315,7 @@ unsafe extern "C" fn handle(object: *mut c_void, class: *const HandleClass) -> R
     if has(clojure::GET, 1) {
         interfaces |= LOOKUP;
     }
-    raw(crate::host::host_value(Foreign { object, class, interfaces, items: std::sync::Mutex::new(std::ptr::null_mut()) }))
+    interfaces
 }
 
 /// What a step of an iterator returns at its end: a value of its own,
@@ -388,11 +401,19 @@ fn newest_lookup() -> &'static std::sync::RwLock<Option<Lookup>> {
     NEWEST.get_or_init(Default::default)
 }
 
-/// A bridge library is being loaded, `lookup` finding its adapters: it is
-/// the newest, and those loaded before forward their calls to it. Called
-/// before the library's init, which records the generation it is of.
-pub fn loading_bridge(lookup: Lookup) {
+/// A bridge library was loaded, `lookup` finding its adapters: it is the
+/// newest, and those loaded before forward their calls to it. Called once
+/// the library's init has accepted the runtime, recording the generation
+/// it is of (the next), so a library refused is never reached.
+pub fn loaded_bridge(lookup: Lookup) {
     *newest_lookup().write().unwrap_or_else(|e| e.into_inner()) = Some(lookup);
+    clorus_bridge_linked();
+}
+
+/// The bridge an executable links was initialized: its generation begins
+/// (see `loaded_bridge`; no other library is there to forward to it).
+#[no_mangle]
+pub extern "C" fn clorus_bridge_linked() {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
@@ -497,8 +518,10 @@ struct Foreign {
     object: *mut c_void,
     class: &'static HandleClass,
     /// Which of Clojure's interfaces its type has (`SEQABLE`, ...): what
-    /// the bridge registered of Clojure's functions on it.
-    interfaces: u8,
+    /// the bridges registered of Clojure's functions on it, as of the
+    /// bridge generation `seen` (a later one may register more).
+    interfaces: std::sync::atomic::AtomicU8,
+    seen: std::sync::atomic::AtomicU64,
     /// For an iterator that cannot be copied, the seq it was moved into the
     /// first time `seq` was called on it (null before; `end_value()` for
     /// none), so every `seq` of it is the same.
@@ -634,7 +657,20 @@ static FOREIGN_TYPES: [&dyn ValueType; 8] = [
 
 /// The interfaces of `val`, when it is a Rust value.
 pub(crate) unsafe fn value_type(val: *mut Value) -> Option<&'static dyn ValueType> {
-    foreign_of(val).map(|foreign| FOREIGN_TYPES[foreign.interfaces as usize])
+    foreign_of(val).map(|foreign| FOREIGN_TYPES[foreign.interfaces() as usize])
+}
+
+impl Foreign {
+    /// Its interfaces, as the bridges loaded now register them.
+    fn interfaces(&self) -> u8 {
+        use std::sync::atomic::Ordering;
+        let now = GENERATION.load(Ordering::Acquire);
+        if self.seen.load(Ordering::Acquire) != now {
+            self.interfaces.store(interfaces_of(self.class), Ordering::Release);
+            self.seen.store(now, Ordering::Release);
+        }
+        self.interfaces.load(Ordering::Acquire)
+    }
 }
 
 impl<const INTERFACES: u8> ValueType for ForeignType<INTERFACES> {

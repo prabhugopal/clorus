@@ -261,11 +261,8 @@ fn witnessed(said: &str) -> BTreeMap<String, (bool, String)> {
 /// parameter is the value it is called on.
 fn method(name: &str, signature: &str) -> Option<Method> {
     let signature = super::interface::by_prelude_names(signature);
-    let inner = signature.strip_prefix("fn(")?;
-    let (params, returns) = match inner.rsplit_once(") -> ") {
-        Some((params, returns)) => (params, Some(returns.to_string())),
-        None => (inner.strip_suffix(')')?, None),
-    };
+    let (params, returns) = super::interface::split_fn_type(&signature)?;
+    let returns = returns.map(str::to_string);
     let mut params = super::interface::split_top_level(params);
     if params.is_empty() {
         return None;
@@ -314,8 +311,10 @@ fn method_body(method: &Method, on: &str, args: &str) -> String {
 }
 
 /// Reifies of one trait whose hints differ for a method returning `impl
-/// Trait`: the enum of them all implements the trait with one method, of
-/// one type. The first such, as an error at the later reify.
+/// Trait`, or of which one hints it and another leaves it to the trait's
+/// default (whose `impl Trait` is a type of its own): the enum of them all
+/// implements the trait with one method, of one type. The first such, as an
+/// error at the reify it is found at.
 pub(super) fn conflicts(reifies: &[(&clorus::RustCall, &Settled)]) -> Option<(String, String)> {
     let mut seen: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
     for (call, settled) in reifies {
@@ -338,6 +337,20 @@ pub(super) fn conflicts(reifies: &[(&clorus::RustCall, &Settled)]) -> Option<(St
                 None => {
                     seen.insert(&method.name, (ty, &call.symbol));
                 }
+            }
+        }
+    }
+    for (call, settled) in reifies {
+        for (name, (ty, _)) in &seen {
+            if !settled.methods.iter().any(|m| &m.name == name) {
+                return Some((
+                    call.symbol.clone(),
+                    format!(
+                        "{path}::{rust} returns {ty} in another of the program's {path} values, but this one leaves it to the trait's default, whose value is a type of its own; Rust's impl of the trait for them all returns one type, so define {name} here too, hinted ^{ty}",
+                        path = call.path,
+                        rust = rust_name(name),
+                    ),
+                ));
             }
         }
     }
@@ -594,6 +607,13 @@ mod tests {
         assert!(message.starts_with("ui::Render::render returns ui::Svg here but ui::Div in another"), "{message}");
         // Different hints are different reifies.
         assert_ne!(div.symbol, svg.symbol);
+        // One leaving the hinted method to the trait's default cannot share
+        // the impl either.
+        let plain = view(None);
+        let without = Settled { methods: Vec::new(), ..with_div.clone() };
+        let (symbol, message) = conflicts(&[(&div, &with_div), (&plain, &without)]).unwrap();
+        assert_eq!(symbol, plain.symbol);
+        assert!(message.contains("leaves it to the trait's default") && message.ends_with("hinted ^ui::Div"), "{message}");
     }
 
     #[test]

@@ -15,7 +15,11 @@ futures-core = { version = "0.3", optional = true }
 # Clorus data as serde data, for a bridge whose crates use serde (see
 # `data`): the bridge turns this on when one of them depends on serde.
 serde = { version = "1", optional = true }
+# tokio's runtime, for a bridge whose crates use tokio (see `run_on_tokio`):
+# the bridge turns this on when one of them depends on tokio.
+tokio = { version = "1", optional = true, features = ["rt-multi-thread"] }
 
 [features]
 streams = ["dep:futures-core"]
 serde = ["dep:serde"]
+tokio = ["dep:tokio"]
