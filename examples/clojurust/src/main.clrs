@@ -1,0 +1,20 @@
+;; clojurust, a Clojure written in Rust, used from Clorus as any Rust crate:
+;; its runtime is a Rust value Clorus holds, and what it evaluates comes back
+;; as its own Value, printed by its Display.
+(ns main
+  (:rust [cljrs_runtime::Runtime]
+         [cljrs::session :as s]))
+
+(defn -main [& _]
+  (let [rt (.build (Runtime/builder))
+        env (.env rt "user")]
+    (doseq [src ["(+ 1 2)"
+                 "(map inc [1 2 3])"
+                 "(reduce + (range 10))"
+                 "(str \"hello from \" \"clojurust\")"
+                 "(defn sq [x] (* x x))"
+                 "(sq 12)"
+                 "(throw (ex-info \"boom\" {:at :cljrs}))"]]
+      (println src "=>"
+               (try (str (s/eval-in env src "from-clorus.clj"))
+                    (catch Exception e (str "error: " (ex-message e))))))))
