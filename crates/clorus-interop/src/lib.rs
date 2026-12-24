@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -207,6 +207,21 @@ pub struct Api {
     /// Complete a future of `future_pending` with `value` (borrowed), or the
     /// exception it is, which its `deref` then rethrows.
     pub future_complete: unsafe extern "C" fn(future: RawValue, value: RawValue),
+    /// A Clorus function of `arity` arguments, each call of it a call of
+    /// `frame` with them (borrowed) and their count: what a Rust function
+    /// is as a value.
+    pub function_new: unsafe extern "C" fn(frame: FrameFn, arity: i32) -> RawValue,
+}
+
+/// A Rust function as a Clorus function calls it: the arguments (borrowed),
+/// how many, and an environment it does not use; the result owned.
+pub type FrameFn = unsafe extern "C" fn(args: *const RawValue, n: i32, env: *mut c_void) -> RawValue;
+
+/// A Clorus function of `arity` arguments calling `frame`: a Rust function
+/// as a value.
+pub fn function(frame: FrameFn, arity: usize) -> RawValue {
+    // SAFETY: the runtime makes a new function, owned by the caller.
+    unsafe { (api().function_new)(frame, arity as i32) }
 }
 
 /// A Rust type whose values Clorus holds as handles: how the runtime

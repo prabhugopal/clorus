@@ -1,6 +1,7 @@
    Compiling rust-async-tokio v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
+    Checking Rust functions used as values (1)
    Compiling Rust bridge (3 adapters)
     Checking Rust methods (10 on 3 types)
 naps [300 300 300 300] at once

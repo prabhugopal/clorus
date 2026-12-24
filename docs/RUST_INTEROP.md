@@ -190,6 +190,21 @@ stages: an `Err` is raised as an exception saying its `Display`, `None` is
 nil, and what they hold is converted (`IntoClorus`) when it has a Clojure
 meaning, or else returned as a handle.
 
+A Rust function is also a value, as Clojure's `str/join` is: mapped,
+applied, composed or held, a type's functions too.
+
+```clojure
+(mapv g/words ["a b" "c"])         ; [["a" "b"] ["c"]]
+(map Point/new [1.0 2.0] [3.0 4.0])
+(apply g/checked-div [7 2])
+((comp count g/words) "x y z")
+```
+
+Its arity is the Rust function's, as `rustc` says it; a call with
+another number of arguments is Clojure's arity error. A generic function
+cannot be a value, since Clorus finds its argument types at a call: the
+error says to wrap it, as `#(rust/geo::shout %)`.
+
 ### What an import calls: `:only` and `:rename`
 
 A Rust import takes Clojure's `require` options for choosing names:

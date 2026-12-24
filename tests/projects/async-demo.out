@@ -1,10 +1,11 @@
    Compiling async-demo v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (6 adapters)
+    Checking Rust functions used as values (1)
+   Compiling Rust bridge (7 adapters)
     Checking Rust methods (14 on 6 types)
     Checking Rust methods (14 on 10 types)
-   Compiling Rust bridge (10 adapters)
+   Compiling Rust bridge (11 adapters)
 future true Hello from async world! true
 async calls [300 300 300] ran at once
 smol tasks [300 100 200] ran at once

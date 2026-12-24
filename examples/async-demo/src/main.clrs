@@ -19,7 +19,7 @@
     (println "future" (future? hello) @hello (realized? hello)))
 
   ;; Three async calls at once: about 300 ms, not 900.
-  (let [[delays ms] (elapsed-ms #(mapv deref (mapv (fn [d] (demo/sleep-ms d)) [300 300 300])))]
+  (let [[delays ms] (elapsed-ms #(mapv deref (mapv demo/sleep-ms [300 300 300])))]
     (println "async calls" delays (at-once ms)))
 
   ;; Smol tasks inside one async call.

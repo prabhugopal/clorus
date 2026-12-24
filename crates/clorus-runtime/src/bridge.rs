@@ -364,6 +364,7 @@ static API: Api = Api {
     invoke,
     future_pending,
     future_complete,
+    function_new,
 };
 
 unsafe extern "C" fn callable(f: RawValue) -> bool {
@@ -383,6 +384,10 @@ unsafe extern "C" fn own_methods(value: RawValue, protocol: *const u8, len: usiz
         }
         None => raw(Value::nil()),
     }
+}
+
+unsafe extern "C" fn function_new(frame: clorus_interop::FrameFn, arity: i32) -> RawValue {
+    raw(crate::function::clorus_function_new_call_frame(frame as *const u8, arity, std::ptr::null(), 0))
 }
 
 unsafe extern "C" fn future_pending() -> RawValue {

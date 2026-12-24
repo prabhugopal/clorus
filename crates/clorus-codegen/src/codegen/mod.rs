@@ -1895,6 +1895,10 @@ impl<'ctx> CodeGen<'ctx> {
                         // Clojure: its value is the class's name, as
                         // `String` is `'String`.
                         self.quoted_symbol(&class)
+                    } else if let Some(path) = name.split_once('/').and_then(|(ns, n)| self.rust_call_path(ns, n)) {
+                        // A Rust function as a value, as Clojure's
+                        // `str/join` is one.
+                        self.compile_rust_value(&path?)
                     } else {
                         Err(self.unresolved(name))
                     }

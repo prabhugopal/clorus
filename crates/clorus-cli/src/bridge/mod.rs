@@ -22,6 +22,7 @@
 pub mod interface;
 mod methods;
 mod traits;
+mod values;
 
 use crate::manifest::RustDependency;
 use std::collections::{BTreeMap, BTreeSet};
@@ -989,6 +990,9 @@ struct Resolved {
     /// probed again.
     #[serde(default)]
     reified: Vec<String>,
+    /// For a function used as a value, how many arguments it takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value_arity: Option<usize>,
 }
 
 /// What a program calls Rust through, for the length of a session: the
@@ -1207,6 +1211,48 @@ impl BridgeHost {
         }
     }
 
+    /// The program's Rust functions used as values, settled: how many
+    /// arguments each takes, which `rustc` says, makes its adapter (see
+    /// `values`), held as a settled function's is.
+    fn settle_values(&mut self) -> Result<(), Vec<clorus::RustCallError>> {
+        let unsettled: Vec<clorus::RustCall> = self
+            .calls
+            .values()
+            .filter(|call| call.value && !self.resolved.contains_key(&call.symbol))
+            .cloned()
+            .collect();
+        if unsettled.is_empty() {
+            return Ok(());
+        }
+        let bare = BridgeSpec { dependencies: self.dependencies.clone(), adapters: BTreeMap::new(), registrations: Vec::new() };
+        let probes: BTreeMap<String, String> = unsettled.iter().map(values::probe_source).collect();
+        crate::status::status("Checking", format!("Rust functions used as values ({})", unsettled.len()));
+        let said = check(&bare, &probes, &self.target).map_err(|e| vec![e.into()])?;
+        let ways = self.reified_ways();
+        let mut errors = Vec::new();
+        for call in &unsettled {
+            let (name, _) = values::probe_source(call);
+            let said = said.get(&name).map(|r| r.said.as_str()).unwrap_or_default();
+            match values::settle(call, said) {
+                Ok(arity) => {
+                    let source = values::source(call, arity);
+                    let resolved = Resolved { source, open: Vec::new(), types: vec![Vec::new()], reified: ways.clone(), value_arity: Some(arity) };
+                    self.resolved.insert(call.symbol.clone(), resolved);
+                }
+                Err(message) => {
+                    self.calls.remove(&call.symbol);
+                    errors.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message });
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            self.remember();
+            Err(errors)
+        }
+    }
+
     /// Build `new` calls, with every one known, into a bridge, and load it.
     /// An earlier run's adapter that no longer compiles (its crate changed
     /// or went) is dropped; one this session calls is an error, naming the
@@ -1234,7 +1280,7 @@ impl BridgeHost {
                 let message = match self.contracts.function(&call.path) {
                     interface::Lookup::Unlisted(message) => message,
                     interface::Lookup::Listed(item) => match &item.params {
-                        Some(params) if params.len() != call.arity => format!(
+                        Some(params) if params.len() != call.arity && !call.value => format!(
                             "{} takes {} argument{}, as {} says, not {}",
                             call.path,
                             params.len(),
@@ -1271,6 +1317,7 @@ impl BridgeHost {
         self.settle_traits()?;
         let ways = self.reified_ways();
         self.resolved.retain(|_, resolved| resolved.reified == ways);
+        self.settle_values()?;
         let bridge = loop {
             let bridge = self.build_functions()?;
             let before = lib_rs(&self.spec(), false).0;
@@ -1474,6 +1521,8 @@ impl BridgeHost {
     fn function_calls(&self) -> Vec<(clorus::RustCall, Vec<usize>, Vec<Vec<String>>)> {
         self.functions()
             .map(|call| match (self.resolved.get(&call.symbol), self.typed(&call.symbol).and_then(|item| item.params.clone())) {
+                // A function used as a value returns what a call of it does.
+                (Some(Resolved { value_arity: Some(arity), .. }), _) => (clorus::RustCall::function(&call.path, *arity), Vec::new(), vec![Vec::new()]),
                 (Some(resolved), _) => (call.clone(), resolved.open.clone(), resolved.types.clone()),
                 // As its contract types it.
                 (None, Some(params)) => (call.clone(), (1..=call.arity).collect(), vec![params]),
@@ -1510,7 +1559,7 @@ impl BridgeHost {
             let open = rejected.passed();
             match dispatching_adapter(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified, &accepted) {
                 Some((source, types)) => {
-                    self.resolved.insert(call.symbol.clone(), Resolved { source, open, types, reified: reified.clone() });
+                    self.resolved.insert(call.symbol.clone(), Resolved { source, open, types, reified: reified.clone(), value_arity: None });
                 }
                 None => {
                     self.calls.remove(&call.symbol);

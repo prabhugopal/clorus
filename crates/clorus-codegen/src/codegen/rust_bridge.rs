@@ -52,6 +52,11 @@ pub struct RustCall {
     /// itself. The bridge implements the trait for such values with them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reified: Vec<(String, usize)>,
+    /// Whether this is the function at `path` as a value (`(map g/f xs)`),
+    /// not a call of it: its adapter returns a Clorus function, of the
+    /// arity `rustc` says it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub value: bool,
 }
 
 impl RustCall {
@@ -74,6 +79,7 @@ impl RustCall {
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
+            value: false,
         }
     }
 
@@ -136,6 +142,7 @@ impl RustCall {
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
+            value: false,
         }
     }
 
@@ -157,7 +164,17 @@ impl RustCall {
             generics_on_function: false,
             source: None,
             reified: methods,
+            value: false,
         }
+    }
+
+    /// The function at `path` as a value: what the bridge makes a Clorus
+    /// function of, once `rustc` says how many arguments it takes.
+    pub fn value(path: &str) -> Self {
+        let mut call = Self::function(path, 0);
+        call.symbol = format!("clorus_rv_{:016x}", fnv1a(&format!("value {path}")));
+        call.value = true;
+        call
     }
 
     /// Whether this is a `reify` of a Rust trait rather than a call.
@@ -180,6 +197,7 @@ impl RustCall {
                 generics_on_function: false,
                 source: None,
                 reified: Vec::new(),
+                value: false,
             })
             .collect()
     }
@@ -383,6 +401,12 @@ impl<'ctx> CodeGen<'ctx> {
         let (args, types) = self.rust_generic_arguments(path, args)?;
         let call = RustCall::generic(path, args.len(), &types);
         self.compile_rust_adapter_call(call, args)
+    }
+
+    /// `g/f` naming a Rust function, as a value: a Clorus function calling
+    /// it, as Clojure's `str/join` is one.
+    pub(super) fn compile_rust_value(&mut self, path: &str) -> Result<PointerValue<'ctx>, String> {
+        self.compile_rust_adapter_call(RustCall::value(path), &[])
     }
 
     /// `(rust/inline* name item args...)`: a call of `name`, a function the

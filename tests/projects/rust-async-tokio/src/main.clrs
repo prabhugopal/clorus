@@ -4,7 +4,7 @@
 
 (defn -main [& _]
   (let [start (System/nanoTime)
-        naps (mapv (fn [ms] (t/nap ms)) [300 300 300 300])]
+        naps (mapv t/nap [300 300 300 300])]
     (println "naps" (mapv deref naps)
              (if (< (quot (- (System/nanoTime) start) 1000000) 550) "at once" "one by one")))
   (println "tasks" @(t/fan-out 10))
