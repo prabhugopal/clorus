@@ -12,6 +12,10 @@ crate-type = ["rlib"]
 # `Stream`, for a bridge whose crates use it (see `streams`): the bridge
 # turns this on when one of them depends on futures-core.
 futures-core = { version = "0.3", optional = true }
+# Clorus data as serde data, for a bridge whose crates use serde (see
+# `data`): the bridge turns this on when one of them depends on serde.
+serde = { version = "1", optional = true }
 
 [features]
 streams = ["dep:futures-core"]
+serde = ["dep:serde"]

@@ -191,7 +191,7 @@ impl Methods {
         for (call, open, all_types) in functions {
             for types in all_types {
                 let types: Vec<&str> = types.iter().map(String::as_str).collect();
-                exprs.push(format!("{}({})", call.target(), typed_arguments(call.arity, open, &types).join(", ")));
+                exprs.push(settled_call(open, &types, format!("{}({})", call.target(), typed_arguments(call.arity, open, &types).join(", "))));
             }
         }
         for call in methods {
@@ -203,7 +203,7 @@ impl Methods {
                 let of = receiver.typed(&returned_of(&self.candidates[*candidate].expr));
                 for types in all_types {
                     let types: Vec<&str> = types.iter().map(String::as_str).collect();
-                    exprs.push(format!("{of}.{}({})", call.path, typed_arguments(call.arity, open, &types).join(", ")));
+                    exprs.push(settled_call(open, &types, format!("{of}.{}({})", call.path, typed_arguments(call.arity, open, &types).join(", "))));
                 }
             }
         }
@@ -318,18 +318,18 @@ fn entry_source(
     };
     let invoke = |types: &[String]| {
         let args = arguments(&label, call.arity, open, types);
-        format!("clorus_interop::returned!({}.{}({}))", receiver.from_slot(), call.path, args.join(", "))
+        format!("clorus_interop::returned!({})", settled_call(open, types, format!("{}.{}({})", receiver.from_slot(), call.path, args.join(", "))))
     };
     let body = if open.is_empty() {
         invoke(&[] as &[String])
     } else {
         // Accepted types say which arguments are copies.
         let copied: BTreeSet<usize> =
-            open.iter().enumerate().filter(|(at, _)| types.iter().any(|t| t[*at] == BY_COPY)).map(|(_, i)| *i).collect();
+            open.iter().enumerate().filter(|(at, _)| types.iter().any(|t| t[*at] == BY_COPY || t[*at] == READ)).map(|(_, i)| *i).collect();
         // The reifies passed, as accepted types name them.
         let mut reified: Vec<String> = types.iter().flatten().filter(|t| traits::is_way(t)).cloned().collect();
         reified.dedup();
-        let arms: Vec<Arm> = combinations(open, &copied, &named_among(types), &reified)
+        let arms: Vec<Arm> = combinations(open, &copied, &named_among(types), &reified, uses_data(types))
             .into_iter()
             .filter(|(_, t)| types.iter().any(|accepted| accepted == t))
             .map(|(kinds, t)| Arm { kinds, expression: invoke(&t), types: t })
@@ -529,6 +529,7 @@ impl BridgeHost {
     /// types it accepts; the first way any is accepted for is the entry.
     fn probe_methods(&mut self, spec: &BridgeSpec, methods: &[(clorus::RustCall, usize, Vec<Rejected>)]) -> Result<(), String> {
         let reified = self.reified_ways();
+        let data = Uses::in_target(&self.target).serde;
         let mut probes = BTreeMap::new();
         for (call, k, said) in methods {
             let expr = &self.methods.candidates[*k].expr;
@@ -537,7 +538,7 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                for (i, (_, types)) in combinations(&open, &rejected.copies(), &named_types(&rejected.said), &reified).into_iter().enumerate() {
+                for (i, (_, types)) in combinations(&open, &rejected.copies(), &named_types(&rejected.said), &reified, data).into_iter().enumerate() {
                     let name = format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag());
                     let types: Vec<Vec<String>> = vec![types];
                     probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &open, &types, false));
@@ -553,7 +554,7 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                let types: Vec<Vec<String>> = combinations(&open, &rejected.copies(), &named_types(&rejected.said), &reified)
+                let types: Vec<Vec<String>> = combinations(&open, &rejected.copies(), &named_types(&rejected.said), &reified, data)
                     .into_iter()
                     .enumerate()
                     .filter(|(i, _)| !refused.contains_key(&format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag())))

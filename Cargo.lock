@@ -461,6 +461,7 @@ name = "clorus-interop"
 version = "0.1.0"
 dependencies = [
  "futures-core",
+ "serde",
 ]
 
 [[package]]

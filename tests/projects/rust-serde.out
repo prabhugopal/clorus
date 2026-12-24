@@ -1,0 +1,61 @@
+   Compiling rust-serde v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (7 adapters)
+    Checking Rust calls generic in their arguments (7)
+   Compiling Rust bridge (7 adapters)
+    Checking Rust methods (10 on 9 types)
+json {"a":1,"b":[1,2.5,"x",null,true],"c":"active"}
+pretty [
+  1,
+  [
+    2
+  ]
+]
+parsed {"a" [1 2 {"b" nil}], "big" 18446744073709551615N}
+parse [1 {"k" true}]
+greet Ann (41) is Admin with 2 tags
+enum Ann (41) aka A is Custom("ops") with 2 tags
+oldest Ann
+describe {"name":"Ann","age":41,"tags":["x","y"],"role":"admin"} [1,"a","b",2.5]
+missing people::greet: argument 1: missing field `age`
+wrong people::greet: argument 1: invalid type: string "old", expected u32
+bad json EOF while parsing an object at line 1 column 1
+exit 0
+   Compiling rust-serde v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+json {"a":1,"b":[1,2.5,"x",null,true],"c":"active"}
+pretty [
+  1,
+  [
+    2
+  ]
+]
+parsed {"a" [1 2 {"b" nil}], "big" 18446744073709551615N}
+parse [1 {"k" true}]
+greet Ann (41) is Admin with 2 tags
+enum Ann (41) aka A is Custom("ops") with 2 tags
+oldest Ann
+describe {"name":"Ann","age":41,"tags":["x","y"],"role":"admin"} [1,"a","b",2.5]
+missing people::greet: argument 1: missing field `age`
+wrong people::greet: argument 1: invalid type: string "old", expected u32
+bad json EOF while parsing an object at line 1 column 1
+exit 0
+json {"a":1,"b":[1,2.5,"x",null,true],"c":"active"}
+pretty [
+  1,
+  [
+    2
+  ]
+]
+parsed {"a" [1 2 {"b" nil}], "big" 18446744073709551615N}
+parse [1 {"k" true}]
+greet Ann (41) is Admin with 2 tags
+enum Ann (41) aka A is Custom("ops") with 2 tags
+oldest Ann
+describe {"name":"Ann","age":41,"tags":["x","y"],"role":"admin"} [1,"a","b",2.5]
+missing people::greet: argument 1: missing field `age`
+wrong people::greet: argument 1: invalid type: string "old", expected u32
+bad json EOF while parsing an object at line 1 column 1
+exit 0

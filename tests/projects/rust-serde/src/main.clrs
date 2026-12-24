@@ -1,0 +1,24 @@
+(ns main
+  (:rust [people :as p] [serde-json :as json]))
+
+(def ann {:name "Ann" :age 41 :tags ["x" "y"] :role :admin})
+
+(defn -main [& _]
+  ;; Clorus data where Rust takes `T: Serialize`: nil is null, a keyword
+  ;; its name.
+  (println "json" (json/to-string {:a 1 :b [1 2.5 "x" nil true] :c :active}))
+  (println "pretty" (json/to-string-pretty [1 #{2}]))
+  ;; A `T: Deserialize` its caller chooses, back as Clorus data: string
+  ;; keys, as clojure.data.json reads them.
+  (println "parsed" (pr-str (json/from-str "{\"a\": [1, 2, {\"b\": null}], \"big\": 18446744073709551615}")))
+  (println "parse" (pr-str (p/parse "[1, {\"k\": true}]")))
+  ;; A map where Rust takes a struct; an enum's variant a keyword, or a map
+  ;; of one entry.
+  (println "greet" (p/greet ann))
+  (println "enum" (p/greet (assoc ann :role {:custom "ops"} :nick-name "A")))
+  (println "oldest" (p/oldest [ann {:name "Bo" :age 7 :role "guest"}]))
+  (println "describe" (p/describe ann) (p/describe [1 :a "b" 2.5]))
+  ;; What is not the struct's data says why.
+  (println "missing" (try (p/greet {:name "Cy"}) (catch Exception e (ex-message e))))
+  (println "wrong" (try (p/greet (assoc ann :age "old")) (catch Exception e (ex-message e))))
+  (println "bad json" (try (json/from-str "{") (catch Exception e (ex-message e)))))

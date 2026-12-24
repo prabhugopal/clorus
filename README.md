@@ -95,7 +95,7 @@ never waits for `rustc`. Calling Rust needs Cargo and rustc
 ([rustup](https://rustup.rs)); nothing else in Clorus does, and an
 executable built with `clorus build` runs without them. Methods, Rust's
 borrowing rules, generics, closures, Rust traits implemented with `reify`,
-async functions as Clojure futures, streams as seqs, `rust/try`, inline Rust (`rust/defn`)
+async functions as Clojure futures, streams as seqs, Clorus data as serde data, `rust/try`, inline Rust (`rust/defn`)
 and typed crate contracts (`.clri`) are in
 [`docs/RUST_INTEROP.md`](docs/RUST_INTEROP.md).
 

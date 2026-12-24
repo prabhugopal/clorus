@@ -311,7 +311,9 @@ as Rust's `as` does, Clojure's `unchecked-byte` and `bit-and` say so.
 The adapters a project has called are kept in `target/clorus-bridge`
 (`calls.json`, and `adapters.json` for the generic ones as probing settled
 them), so the next run starts with the same bridge and finds it in the
-cache. A call `rustc` rejects is a compile error at the call, in `rustc`'s
+cache. What probing settled holds while what settled it does: the same
+Clorus, `Cargo.lock` and local crates' sources (`settled-by` keeps their
+key). A newer Clorus, or a changed crate, settles each call again. A call `rustc` rejects is a compile error at the call, in `rustc`'s
 words:
 
 ```
@@ -582,6 +584,43 @@ The bridge supports streams when a crate the program uses depends on
 Not yet: a `Sink` (writing into a stream), and streams that are not
 `Send`.
 
+### Serde: Clorus data as Rust data
+
+When the crates use serde, Clorus data passes where Rust takes serde data,
+and comes back from where Rust gives it, with the mapping Clojure's JSON
+libraries use:
+
+```clojure
+(json/to-string {:a 1 :tags ["x" nil] :role :admin})  ; {"a":1,"tags":["x",null],"role":"admin"}
+(json/from-str "{\"a\": [1, {\"b\": null}]}")        ; {"a" [1 {"b" nil}]}
+(people/greet {:name "Ann" :age 41 :role :admin})     ; fn greet(p: Person), Person: Deserialize
+(people/oldest [ann bo])                              ; fn oldest(ps: Vec<Person>)
+```
+
+- **Where Rust takes `T: Serialize`** (`to_string(&T)`), any value passes
+  as its data, after every other way of passing it: `nil` is serde's none,
+  a keyword or symbol its name, vectors, lists, sets and seqs sequences,
+  maps maps. A BigInt is the integer it is; a ratio a double.
+- **Where Rust takes a type that is `Deserialize`** (a `Person`, a
+  `Vec<Person>`), a value is read into it: a map for a struct, its keys
+  keywords or strings; an enum's unit variant a keyword (`:admin`), another
+  a map of one entry (`{:custom "ops"}`). What does not fit says why:
+  `people::greet: argument 1: missing field `age``. A handle of the type
+  is passed as before, its value copied.
+- **Where Rust gives a type its caller chooses** (`from_str::<T>`), the
+  value is Clorus data. A map's keys are what the format says (a JSON
+  object's are strings), as `clojure.data.json` reads them;
+  `clojure.walk/keywordize-keys` makes them keywords.
+- **Keys are not renamed.** Clojure's `:nick-name` matches a Rust field
+  `nick_name` when the type says `#[serde(rename_all = "kebab-case")]`, as
+  serde types written for Clojure-style data do.
+
+The bridge supports serde when a crate the program uses depends on it, as
+`Cargo.lock` says.
+
+Not yet: a handle passed where Rust takes `T: Serialize`, and a Rust value
+given back as Clorus data (Clojure's `datafy`).
+
 ### Borrowing
 
 A handle's value follows Rust's borrowing rules, checked as it is used:
@@ -611,7 +650,8 @@ and dropping it from another leaks it rather than drop it unsoundly.
 | **M3** Results and contracts | `rust/try`, and an `Err`'s value in its exception's data; `:only` and `:rename` in Rust imports; inline Rust (`rust/defn`), whose body is where Rust's macros are used; a crate's typed contract (`.clri`), and `clorus interface` writing one | Done |
 | After M3 | Closures: a Clorus function where Rust takes one, its shape settled by `rustc` | Done |
 | After M3 | Rust traits implemented with `reify`: passed by value, `&`, `&mut` or boxed, to generic parameters and trait objects, and in collections of them; default methods kept; associated types as Clorus values | Done |
-| After M3 | Async: an `async fn` returns a Clojure future, run at once on a thread or, when the crates use tokio, on tokio's runtime; `deref` waits and rethrows its error | Done |
+| After M3 | Async: an `async fn` returns a Clojure future, run at once on a thread or, when the crates use tokio, on tokio's runtime; `deref` waits and rethrows its error; `future-cancel` drops the Rust future; Clorus functions where Rust awaits a callback; streams walked as seqs | Done |
+| After M3 | Serde: Clorus data where Rust takes `T: Serialize` or a `Deserialize` type, and back where Rust gives a type its caller chooses | Done |
 
 ## Candidate sugar
 
@@ -631,12 +671,3 @@ first source is the crate's own source and `rustc` probes, on the stable
 toolchain. A source reading rustdoc's JSON (nightly today) can be added
 beside it, for REPL completion and "did you mean" errors, without changing
 adapters or the compiler.
-
-## Async Rust
-
-An `async fn` is called through a function of the crate's that runs it to
-completion on the crate's runtime (`smol::block_on`, `tokio`'s
-`Runtime::block_on`), as `examples/async-demo` does: there one function
-runs smol tasks at once, Clorus futures call it from their own threads,
-and eight threads add to one Rust value. Calling futures
-directly, with Clorus's own scheduling, comes after M3.

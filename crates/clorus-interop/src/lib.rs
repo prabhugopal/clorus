@@ -1867,6 +1867,8 @@ fn owned_for_reference<T: 'static>(value: Value<'_>) -> Option<Result<Box<T>, Er
         )*};
     }
     owned!(String, Vec<String>, Vec<i64>, Vec<f64>, Vec<bool>, i64, f64, bool, char);
+    #[cfg(feature = "serde")]
+    owned!(data::Data);
     None
 }
 
@@ -2097,6 +2099,9 @@ where
 /// handle on the one stream, as a reader is: each `seq` of it goes on from
 /// where the last stopped, as `line-seq` of a reader does. Read it from one
 /// place at a time: a stream wakes only the last reader that polled it.
+#[cfg(feature = "serde")]
+pub mod data;
+
 #[cfg(feature = "streams")]
 pub mod streams {
     use futures_core::Stream;

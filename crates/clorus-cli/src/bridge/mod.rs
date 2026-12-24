@@ -252,6 +252,46 @@ const CLOSURE: &str = "<closure>:";
 /// The most parameters a closure is tried with.
 const MOST_CLOSURE_PARAMETERS: usize = 3;
 
+/// The "type" a value is passed as to a parameter taking a type that is
+/// `Deserialize` (a `Person`), when the crates use serde: one read from
+/// the value's Clorus data (see `clorus_interop::data::read`).
+const READ: &str = "<read>";
+
+/// The types any value is passed as, its Clorus data, to a generic
+/// parameter (`T: Serialize`), when the crates use serde: tried after
+/// every other way.
+const AS_DATA: &[&str] = &["clorus_interop::data::Data", "&clorus_interop::data::Data"];
+
+/// What ends a combination's types when the call's value is settled as
+/// Clorus data, when the crates use serde: for a function whose caller
+/// chooses the type it returns (`from_str::<T>`), the call wrapped in
+/// `clorus_interop::data::settled`.
+const SETTLED: &str = "<settled>";
+
+/// Whether a combination's `types` settle the call's value as data.
+fn settles<S: AsRef<str>>(open: &[usize], types: &[S]) -> bool {
+    types.len() > open.len() && types.last().is_some_and(|ty| ty.as_ref() == SETTLED)
+}
+
+/// Whether accepted `types` pass a value as data: what their combinations
+/// were made with.
+fn uses_data(types: &[Vec<String>]) -> bool {
+    types.iter().flatten().any(|ty| is_data_way(ty))
+}
+
+fn is_data_way(ty: &str) -> bool {
+    ty == READ || ty == SETTLED || AS_DATA.contains(&ty)
+}
+
+/// `expr`, a call, settled as data when a combination's `types` say so.
+fn settled_call<S: AsRef<str>>(open: &[usize], types: &[S], expr: String) -> String {
+    if settles(open, types) {
+        format!("clorus_interop::data::settled({expr})")
+    } else {
+        expr
+    }
+}
+
 /// What follows a closure's number of parameters when it returns the
 /// Clorus function's value itself: for a function whose bound leaves the
 /// closure's return type open (`impl FnOnce() -> T`).
@@ -331,6 +371,7 @@ fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
     for ty in accepted.iter().flatten() {
         let ty = ty.strip_prefix(BY_COPY_OF).unwrap_or(ty);
         let known = ty == BY_COPY
+            || is_data_way(ty)
             || ty.starts_with(CLOSURE)
             || traits::is_way(ty)
             || PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
@@ -345,14 +386,25 @@ fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
 /// as, those in `copied` as copies and the rest as `PASSED_AS` says, then
 /// as the program's reifies (`reified`, the ways `traits::ways` gives),
 /// the types `named` and closures: the kinds of value, and the types they
-/// are passed as.
-fn combinations(open: &[usize], copied: &BTreeSet<usize>, named: &[String], reified: &[String]) -> Vec<(Vec<&'static str>, Vec<String>)> {
+/// are passed as. With `data` (the crates use serde), a value is also
+/// passed as its data, and each combination is tried again with the
+/// call's value settled as data (see `SETTLED`).
+fn combinations(
+    open: &[usize],
+    copied: &BTreeSet<usize>,
+    named: &[String],
+    reified: &[String],
+    data: bool,
+) -> Vec<(Vec<&'static str>, Vec<String>)> {
     // Each combination: the kinds, and the types the open arguments get.
     let mut combinations: Vec<(Vec<&str>, Vec<String>)> = vec![(Vec::new(), Vec::new())];
     for i in open {
         let mut ways: Vec<(&'static str, String)> = Vec::new();
         if copied.contains(i) {
             ways.push((COPIED.0, BY_COPY.to_string()));
+            if data {
+                ways.push((ANY_KIND, READ.to_string()));
+            }
         } else {
             for (kind, _, candidates) in PASSED_AS {
                 ways.extend(candidates.iter().map(|ty| (*kind, ty.to_string())));
@@ -370,6 +422,9 @@ fn combinations(open: &[usize], copied: &BTreeSet<usize>, named: &[String], reif
             ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
             ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
             ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
+            if data {
+                ways.extend(AS_DATA.iter().map(|ty| (ANY_KIND, ty.to_string())));
+            }
         }
         let mut next = Vec::new();
         for (kinds, types) in &combinations {
@@ -381,6 +436,13 @@ fn combinations(open: &[usize], copied: &BTreeSet<usize>, named: &[String], reif
             }
         }
         combinations = next;
+    }
+    if data {
+        let settled: Vec<_> = combinations
+            .iter()
+            .map(|(kinds, types)| (kinds.clone(), types.iter().cloned().chain([SETTLED.to_string()]).collect()))
+            .collect();
+        combinations.extend(settled);
     }
     combinations
 }
@@ -394,8 +456,9 @@ fn probes_for(
     copied: &BTreeSet<usize>,
     named: &[String],
     reified: &[String],
+    data: bool,
 ) -> Vec<(String, Vec<&'static str>, Vec<String>)> {
-    combinations(open, copied, named, reified)
+    combinations(open, copied, named, reified, data)
         .into_iter()
         .enumerate()
         .map(|(i, (kinds, types))| (format!("{}_probe_{i}", call.symbol), kinds, types))
@@ -411,6 +474,7 @@ fn arguments<S: AsRef<str>>(callee: &str, arity: usize, open: &[usize], types: &
             let arg = format!("&{ARG_NEW}{i}, {i}, {callee:?})");
             match open.iter().position(|o| *o == i).map(|at| types[at].as_ref()) {
                 Some(BY_COPY) => format!("clorus_interop::cloned({arg})?"),
+                Some(READ) => format!("clorus_interop::data::read({arg})?"),
                 Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::cloned::<{}>({arg})?", &ty[BY_COPY_OF.len()..]),
                 Some(ty) if ty.starts_with(CLOSURE) => closure(&format!("clorus_interop::arg_at({arg})?"), ty),
                 Some(ty) if traits::is_way(ty) => traits::argument(ty, &arg).expect("a reify's way"),
@@ -429,7 +493,7 @@ fn typed_arguments<S: AsRef<str>>(arity: usize, open: &[usize], types: &[S]) -> 
             Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::never::<{}>()", &ty[BY_COPY_OF.len()..]),
             Some(ty) if ty.starts_with(CLOSURE) => closure("clorus_interop::never()", ty),
             Some(ty) if traits::is_way(ty) => traits::never(ty).expect("a reify's way"),
-            Some(ty) if ty != BY_COPY => format!("clorus_interop::never::<{ty}>()"),
+            Some(ty) if ty != BY_COPY && ty != READ => format!("clorus_interop::never::<{ty}>()"),
             _ => "clorus_interop::never()".to_string(),
         })
         .collect()
@@ -438,7 +502,7 @@ fn typed_arguments<S: AsRef<str>>(arity: usize, open: &[usize], types: &[S]) -> 
 /// The call expression an adapter makes, arguments in `open` given `types`.
 fn call_expression<S: AsRef<str>>(call: &clorus::RustCall, open: &[usize], types: &[S]) -> String {
     let args = arguments(&call.path, call.arity, open, types);
-    format!("clorus_interop::returned!({}({}))", call.target(), args.join(", "))
+    format!("clorus_interop::returned!({})", settled_call(open, types, format!("{}({})", call.target(), args.join(", "))))
 }
 
 fn parameters(call: &clorus::RustCall) -> String {
@@ -455,11 +519,12 @@ fn dispatching_adapter(
     copied: &BTreeSet<usize>,
     named: &[String],
     reified: &[String],
+    data: bool,
     accepted: &BTreeSet<String>,
 ) -> Option<(String, Vec<Vec<String>>)> {
     let mut arms: Vec<Arm> = Vec::new();
     let mut accepted_types = Vec::new();
-    for (name, kinds, types) in probes_for(call, open, copied, named, reified) {
+    for (name, kinds, types) in probes_for(call, open, copied, named, reified, data) {
         // One arm for each kind of value, but one for each reify (its
         // guard tells it).
         let same = |arm: &Arm| arm.kinds == kinds && (!kinds.contains(&traits::REIFIED.0) || reifies_of(&arm.types) == reifies_of(&types));
@@ -507,6 +572,10 @@ fn reifies_of(types: &[String]) -> Vec<&String> {
 /// kind of value can be that the callee accepts (`arms`), and refuses any
 /// other kind of value, naming `callee`.
 fn dispatching_body(callee: &str, open: &[usize], arms: &[Arm]) -> String {
+    // No argument to tell apart: the one way the call is made.
+    if open.is_empty() {
+        return arms.first().map(|arm| arm.expression.clone()).unwrap_or_default();
+    }
     let scrutinee: Vec<String> =
         open.iter().map(|i| format!("clorus_interop::Value::from_raw(a{i}).kind()")).collect();
     let mut body = String::new();
@@ -607,16 +676,24 @@ fn needs_network(stderr: &str) -> bool {
 /// What the crates a program uses use, as their `Cargo.lock` says, which
 /// the bridge supports when they do: tokio's runtime, which tokio's futures
 /// need to run on; `futures-core`'s `Stream`, which the bridge returns as a
-/// value Clorus walks as a seq (see `clorus_interop::streams`).
+/// value Clorus walks as a seq (see `clorus_interop::streams`); serde,
+/// whose data Clorus data passes as (see `clorus_interop::data`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Uses {
     tokio: bool,
     streams: bool,
+    serde: bool,
 }
 
 impl Uses {
     fn of(lock: &str) -> Uses {
-        Uses { tokio: depends_on(lock, "tokio"), streams: depends_on(lock, "futures-core") }
+        Uses { tokio: depends_on(lock, "tokio"), streams: depends_on(lock, "futures-core"), serde: depends_on(lock, "serde") }
+    }
+
+    /// What the crates of the bridge built in `target` use, as its
+    /// `Cargo.lock` says: nothing before its first build.
+    fn in_target(target: &Path) -> Uses {
+        fs::read_to_string(bridge_dir(target).join("Cargo.lock")).map(|text| Uses::of(&text)).unwrap_or_default()
     }
 }
 
@@ -644,8 +721,10 @@ fn cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, String> {
     }
     let mut interop_spec = toml::Table::new();
     interop_spec.insert("path".into(), toml::Value::String(interop.to_string_lossy().into_owned()));
-    if uses.streams {
-        interop_spec.insert("features".into(), toml::Value::Array(vec![toml::Value::String("streams".into())]));
+    let features: Vec<toml::Value> =
+        [(uses.streams, "streams"), (uses.serde, "serde")].iter().filter(|(on, _)| *on).map(|(_, f)| toml::Value::String(f.to_string())).collect();
+    if !features.is_empty() {
+        interop_spec.insert("features".into(), toml::Value::Array(features));
     }
     dependencies.insert("clorus-interop".into(), toml::Value::Table(interop_spec));
     if uses.tokio {
@@ -790,12 +869,13 @@ fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, Stri
                     entry.said_with_code.push_str(notes);
                 }
                 // A parameter of a type Clorus does not convert to (`rustc`
-                // names it, unsatisfied by `FromArg`) takes a copy of a
-                // handle's value; one of a type it cannot tell is probed for.
+                // names it, unsatisfied by `FromArg`, or its items by
+                // `FromClorus`: a `Vec<Person>`) takes a copy of a handle's
+                // value; one of a type it cannot tell is probed for.
                 // A trait object (`&dyn Shape`) is probed for too: a reify
                 // is passed as one.
                 let unconvertible = code.as_deref() == Some("E0277")
-                    && diagnostic["message"].as_str().is_some_and(|m| m.contains("FromArg<"))
+                    && diagnostic["message"].as_str().is_some_and(|m| m.contains("FromArg<") || m.contains("FromClorus<"))
                     && unsatisfied_type(&text).is_some_and(|ty| !uninferred(ty) && !ty.contains("dyn "));
                 match (argument, unconvertible) {
                     (Some(argument), true) => {
@@ -1122,9 +1202,17 @@ impl BridgeHost {
             .into_iter()
             .map(|call| (call.symbol.clone(), call))
             .collect();
-        let resolved = read_json(&resolved_file(&target)).unwrap_or_default();
-        let methods = read_json(&methods::file(&target)).unwrap_or_default();
-        let traits = read_json(&traits::file(&target)).unwrap_or_default();
+        // What `rustc` settled, while what settled it is the same.
+        let current = fs::read_to_string(settling_file(&target)).is_ok_and(|key| key == settling_key(&dependencies, &target));
+        let (resolved, methods, traits) = if current {
+            (
+                read_json(&resolved_file(&target)).unwrap_or_default(),
+                read_json(&methods::file(&target)).unwrap_or_default(),
+                read_json(&traits::file(&target)).unwrap_or_default(),
+            )
+        } else {
+            Default::default()
+        };
         BridgeHost {
             dependencies,
             target,
@@ -1420,6 +1508,9 @@ impl BridgeHost {
             let mut ours = Vec::new();
             let mut to_probe = Vec::new();
             let generic = self.generic_parameters(&error.adapters);
+            // With serde, a call whose caller chooses the type it returns
+            // (`from_str::<T>`) is probed with its value as Clorus data.
+            let data = Uses::in_target(&self.target).serde;
             for (symbol, rejected) in &error.adapters {
                 // A call whose types `rustc` cannot tell, without saying of
                 // which argument (a closure's return type, say): its
@@ -1456,7 +1547,7 @@ impl BridgeHost {
                     continue;
                 }
                 let typed = self.typed(symbol).cloned();
-                if mine && call.source.is_none() && typed.is_none() && !rejected.passed().is_empty() && !self.resolved.contains_key(symbol) {
+                if mine && call.source.is_none() && typed.is_none() && (data || !rejected.passed().is_empty()) && !self.resolved.contains_key(symbol) {
                     let Some(call) = self.effective(&call) else { continue };
                     to_probe.push((call, rejected.clone()));
                     continue;
@@ -1586,13 +1677,14 @@ impl BridgeHost {
     fn probe(&mut self, spec: &BridgeSpec, calls: &[(clorus::RustCall, Rejected)]) -> Result<(), Vec<clorus::RustCallError>> {
         const MOST_OPEN: usize = 2;
         let reified = self.reified_ways();
+        let data = Uses::in_target(&self.target).serde;
         let mut probes = BTreeMap::new();
         for (call, rejected) in calls {
             let open = rejected.passed();
             if rejected.open.len() > MOST_OPEN {
                 return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said) }]);
             }
-            for (name, _, types) in probes_for(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified) {
+            for (name, _, types) in probes_for(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified, data) {
                 probes.insert(name.clone(), probe_source(&name, call, &open, &types));
             }
         }
@@ -1605,7 +1697,7 @@ impl BridgeHost {
         let accepted: BTreeSet<String> = probes.keys().filter(|name| !rejected.contains_key(*name)).cloned().collect();
         for (call, rejected) in calls {
             let open = rejected.passed();
-            match dispatching_adapter(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified, &accepted) {
+            match dispatching_adapter(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified, data, &accepted) {
                 Some((source, types)) => {
                     self.resolved.insert(call.symbol.clone(), Resolved { source, open, types, reified: reified.clone(), value_arity: None });
                 }
@@ -1627,7 +1719,34 @@ impl BridgeHost {
         write_json(&resolved_file(&self.target), &self.resolved);
         write_json(&methods::file(&self.target), &self.methods);
         write_json(&traits::file(&self.target), &self.traits);
+        let _ = fs::write(settling_file(&self.target), settling_key(&self.dependencies, &self.target));
     }
+}
+
+/// What the saved settling was made by: this Clorus (its executable,
+/// which a build or install replaces), the crates (`Cargo.lock`) and local
+/// crates' sources. Another settles again: a newer Clorus may pass a value
+/// another way, a changed crate may take other types.
+fn settling_key(dependencies: &BTreeMap<String, RustDependency>, target: &Path) -> String {
+    let mut hasher = blake3::Hasher::new();
+    let executable = std::env::current_exe().and_then(fs::metadata);
+    if let Ok(executable) = executable {
+        hasher.update(format!("clorus {} {:?}\n", executable.len(), executable.modified().ok()).as_bytes());
+    }
+    if let Ok(lock) = fs::read(bridge_dir(target).join("Cargo.lock")) {
+        hasher.update(&lock);
+    }
+    for (name, dependency) in dependencies {
+        if let Some(path) = dependency.get_path() {
+            hasher.update(name.as_bytes());
+            source_fingerprint(Path::new(path), &mut hasher);
+        }
+    }
+    hasher.finalize().to_hex()[..16].to_string()
+}
+
+fn settling_file(target: &Path) -> PathBuf {
+    bridge_dir(target).join("settled-by")
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -1690,7 +1809,7 @@ mod tests {
             format!("{{ let function: clorus_interop::Function = f; async move |x1| {callback}.await }}")
         );
         // An open argument is tried as each shape, beside the values it can be.
-        let ways: Vec<String> = combinations(&[1], &BTreeSet::new(), &[], &[]).into_iter().map(|(_, t)| t[0].clone()).collect();
+        let ways: Vec<String> = combinations(&[1], &BTreeSet::new(), &[], &[], false).into_iter().map(|(_, t)| t[0].clone()).collect();
         assert!(ways.contains(&"i64".to_string()) && ways.contains(&format!("{CLOSURE}3")) && ways.contains(&format!("{CLOSURE}1{RETURNING_VALUE}")));
         assert!(ways.contains(&format!("{CLOSURE}2{RETURNING_FUTURE}")) && ways.contains(&format!("{CLOSURE}0{ASYNC}")));
         // As an argument: the function the value is, then the closure.
@@ -1707,7 +1826,7 @@ mod tests {
         // Not `!` or `_`, not one `PASSED_AS` tries anyway, not a reference.
         assert_eq!(named_types(said), vec!["(f64, f64)".to_string()]);
         let open = [1];
-        let ways = combinations(&open, &BTreeSet::new(), &named_types(said), &[]);
+        let ways = combinations(&open, &BTreeSet::new(), &named_types(said), &[], false);
         let named: Vec<(&str, &str)> =
             ways.iter().filter(|(k, _)| !["String", "Long", "Double", "Bool", CALLABLE.0].contains(&k[0])).map(|(k, t)| (k[0], t[0].as_str())).collect();
         assert_eq!(named, vec![(ANY_KIND, "(f64, f64)"), ("Handle", "<copy>:(f64, f64)")]);
@@ -1848,22 +1967,52 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         };
         assert!(depends_on(&lock("\"tokio\""), "tokio"));
         assert!(depends_on(&lock("\"tokio 1.54.2\""), "tokio"));
-        assert_eq!(Uses::of(&lock("\"futures-core 0.3.31\"")), Uses { tokio: false, streams: true });
+        assert_eq!(Uses::of(&lock("\"futures-core 0.3.31\"")), Uses { streams: true, ..Uses::default() });
+        assert_eq!(Uses::of(&lock("\"serde 1.0.230\"")), Uses { serde: true, ..Uses::default() });
         // The bridge's own dependency on tokio is not a reason to keep it.
         assert!(!depends_on(&lock("\"tokio-util\""), "tokio"));
         assert!(!depends_on("not a lock", "tokio"));
         let spec = BridgeSpec { dependencies: BTreeMap::new(), adapters: BTreeMap::new(), registrations: Vec::new() };
-        let tokio = Uses { tokio: true, streams: false };
+        let tokio = Uses { tokio: true, ..Uses::default() };
         let (with, _) = lib_rs(&spec, tokio);
         assert!(with.contains("clorus_interop::set_executor(") && with.contains("fn tokio_runtime()"), "{with}");
         assert!(!lib_rs(&spec, Uses::default()).0.contains("tokio"));
         let toml = cargo_toml(&spec, tokio).unwrap();
         assert!(toml.contains("[dependencies.tokio]") && toml.contains("rt-multi-thread"), "{toml}");
         assert!(!cargo_toml(&spec, Uses::default()).unwrap().contains("tokio"));
-        let streams = cargo_toml(&spec, Uses { tokio: false, streams: true }).unwrap();
+        let streams = cargo_toml(&spec, Uses { streams: true, ..Uses::default() }).unwrap();
         assert!(streams.contains("features = [\"streams\"]"), "{streams}");
+        let both = cargo_toml(&spec, Uses { streams: true, serde: true, ..Uses::default() }).unwrap();
+        assert!(both.contains("features = [\"streams\", \"serde\"]"), "{both}");
         assert!(needs_network("error: no matching package named `tokio` found\nnote: offline mode (via `--offline`)"));
         assert!(!needs_network("error[E0308]: mismatched types"));
+    }
+
+    #[test]
+    fn with_serde_values_pass_as_their_data_and_values_return_as_data() {
+        // A generic argument takes any value as its data, after every
+        // other way; a struct's, read from the data; each combination is
+        // tried again with the call's value settled as data.
+        let plain = combinations(&[1], &BTreeSet::new(), &[], &[], false);
+        let data = combinations(&[1], &BTreeSet::new(), &[], &[], true);
+        assert!(plain.iter().all(|(_, t)| !uses_data(&[t.clone()])));
+        assert_eq!(data.len(), (plain.len() + AS_DATA.len()) * 2);
+        let ways: Vec<&Vec<String>> = data.iter().map(|(_, t)| t).collect();
+        assert_eq!(ways[plain.len()], &vec![AS_DATA[0].to_string()]);
+        assert!(ways.iter().any(|t| t == &&vec![AS_DATA[1].to_string(), SETTLED.to_string()]));
+        let copied = combinations(&[1], &BTreeSet::from([1]), &[], &[], true);
+        let copied: Vec<Vec<String>> = copied.into_iter().map(|(_, t)| t).collect();
+        assert_eq!(copied[..2], [vec![BY_COPY.to_string()], vec![READ.to_string()]]);
+        assert_eq!(arguments("people::greet", 1, &[1], &[READ])[0], "clorus_interop::data::read(&clorus_interop::Arg::new(a1, 1, \"people::greet\"))?");
+        // A settled call is wrapped, an unsettled one is not; nor are any
+        // types beyond the arguments' named types.
+        let call = clorus::RustCall::function("serde_json::from_str", 1);
+        assert_eq!(call_expression::<&str>(&call, &[], &[SETTLED]), "clorus_interop::returned!(clorus_interop::data::settled(serde_json::from_str(clorus_interop::arg_at(&clorus_interop::Arg::new(a1, 1, \"serde_json::from_str\"))?)))");
+        assert!(!call_expression::<&str>(&call, &[], &[]).contains("settled"));
+        assert!(named_among(&[vec![READ.to_string(), SETTLED.to_string()], vec![AS_DATA[1].to_string()]]).is_empty());
+        // With no argument to tell apart, the one way is the body.
+        let arm = Arm { kinds: Vec::new(), types: vec![SETTLED.into()], expression: "call()".into() };
+        assert_eq!(dispatching_body("f", &[], &[arm]), "call()");
     }
 
     #[test]
