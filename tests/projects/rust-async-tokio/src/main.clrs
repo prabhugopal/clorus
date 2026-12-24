@@ -16,6 +16,19 @@
              (if (< (quot (- (System/nanoTime) start) 1000000) 1000) "at once" "late")
              (try @job (catch Exception e (ex-message e))))))
 
+;; Clorus functions Rust awaits: each runs on a Clorus thread, never tokio's,
+;; so sixteen slow ones at once take one's time; a Clorus future one returns
+;; is awaited; what one throws reaches the deref.
+(defn callbacks []
+  (println "callbacks" @(t/then-inc (fn [x] (* x 10)) 4) @(t/then-double (fn [x] (+ x 1)) 4)
+           @(t/then-inc (fn [x] (t/nap x)) 20))
+  (let [start (System/nanoTime)
+        slow @(t/spawn-each (fn [x] (Thread/sleep 300) x) (vec (range 16)))]
+    (println "slow callbacks" (count slow) (reduce + slow)
+             (if (< (quot (- (System/nanoTime) start) 1000000) 550) "at once" "one by one")))
+  (println "thrown" (try @(t/then-inc (fn [_] (throw (ex-info "no" {:why :test}))) 1)
+                         (catch Exception e [(ex-message (ex-cause e)) (ex-data (ex-cause e))]))))
+
 (defn -main [& _]
   (let [start (System/nanoTime)
         naps (mapv t/nap [300 300 300 300])]
@@ -24,4 +37,5 @@
   (println "tasks" @(t/fan-out 10))
   (let [f (t/local 7)]
     (println "local" (realized? f) @f))
-  (cancelled t/guarded-sleep t/dropped))
+  (cancelled t/guarded-sleep t/dropped)
+  (callbacks))

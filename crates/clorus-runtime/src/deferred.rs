@@ -241,6 +241,22 @@ pub(crate) unsafe fn complete_future(future: *mut Value, value: *mut Value) {
     }
 }
 
+/// The value `v` stands for once ready: a future's or promise's, waited
+/// for (the exception its deref throws), anything else itself. Owned.
+pub(crate) unsafe fn ready(v: *mut Value) -> *mut Value {
+    match deferred_of(v) {
+        Some(d @ (Deferred::Future(..) | Deferred::Promise(_))) => match deref(d, None) {
+            Ok(Some(value)) => value,
+            Ok(None) => Value::nil(),
+            Err(exception) => exception,
+        },
+        _ => {
+            clorus_retain(v);
+            v
+        }
+    }
+}
+
 /// Register what stops a pending future's work when it is cancelled; one
 /// already cancelled or done stops it, or releases it, at once.
 pub(crate) unsafe fn on_cancel(future: *mut Value, hook: clorus_interop::CancelHook) {

@@ -122,11 +122,12 @@ fn unsatisfied_type(message: &str) -> Option<&str> {
 }
 
 /// Whether a type as `rustc` prints it is one it could not infer: one
-/// holding a `_` that is not part of a name (`Result<_, _>`), or the type
-/// inference falls back to (`!`, or `()` in older editions), which no
-/// parameter a value is passed to has.
+/// holding a `_` that is not part of a name (`Result<_, _>`), an `impl
+/// Trait` parameter's (`impl AsyncFn(i64) -> i64`), which is generic too,
+/// or the type inference falls back to (`!`, or `()` in older editions),
+/// which no parameter a value is passed to has.
 fn uninferred(ty: &str) -> bool {
-    if ty == "!" || ty == "()" {
+    if ty == "!" || ty == "()" || ty.starts_with("impl ") {
         return true;
     }
     let bytes = ty.as_bytes();
@@ -256,6 +257,16 @@ const MOST_CLOSURE_PARAMETERS: usize = 3;
 /// closure's return type open (`impl FnOnce() -> T`).
 const RETURNING_VALUE: &str = ":value";
 
+/// What follows it when the closure returns a future of the function's
+/// value (`F: Fn(T) -> Fut, Fut: Future<Output = U>`): see
+/// `clorus_interop::CallbackFuture`.
+const RETURNING_FUTURE: &str = ":future";
+
+/// What follows it when the closure is an async one, for `AsyncFn(T) -> U`
+/// (whose parameter types `rustc` gives an async closure, not one
+/// returning a future), awaiting the same future.
+const ASYNC: &str = ":async";
+
 /// A closure calling the Clorus function `function` (an expression giving
 /// a `clorus_interop::Function`), as `ty` (`CLOSURE` and the rest) says:
 /// its number of parameters, whose types are what the function it is
@@ -263,6 +274,18 @@ const RETURNING_VALUE: &str = ":value";
 /// returns the Clorus value.
 fn closure(function: &str, ty: &str) -> String {
     let shape = &ty[CLOSURE.len()..];
+    let future = shape.strip_suffix(RETURNING_FUTURE).map(|n| (n, "move |", ""));
+    let awaited = shape.strip_suffix(ASYNC).map(|n| (n, "async move |", ".await"));
+    if let Some((n, opening, awaits)) = future.or(awaited) {
+        let params: Vec<String> = (1..=n.parse().unwrap_or(0)).map(|i| format!("x{i}")).collect();
+        let passed: Vec<String> =
+            params.iter().map(|p| format!("clorus_interop::callback_arg(clorus_interop::value_of!({p}))")).collect();
+        return format!(
+            "{{ let function: clorus_interop::Function = {function}; {opening}{}| clorus_interop::callback_future(function.clone(), vec![{}]){awaits} }}",
+            params.join(", "),
+            passed.join(", ")
+        );
+    }
     let (n, returns) = match shape.strip_suffix(RETURNING_VALUE) {
         Some(n) => (n, " -> clorus_interop::Owned"),
         None => (shape, ""),
@@ -345,6 +368,8 @@ fn combinations(open: &[usize], copied: &BTreeSet<usize>, named: &[String], reif
             // A function, as a closure: of each number of parameters.
             ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
             ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
+            ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
+            ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
         }
         let mut next = Vec::new();
         for (kinds, types) in &combinations {
@@ -1631,9 +1656,20 @@ mod tests {
             closure("f", &format!("{CLOSURE}0{RETURNING_VALUE}")),
             "{ let function: clorus_interop::Function = f; move || -> clorus_interop::Owned { clorus_interop::called!(function) } }"
         );
+        // Returning a future for `Fn(T) -> Fut`; async, for `AsyncFn(T) -> U`.
+        let callback = "clorus_interop::callback_future(function.clone(), vec![clorus_interop::callback_arg(clorus_interop::value_of!(x1))])";
+        assert_eq!(
+            closure("f", &format!("{CLOSURE}1{RETURNING_FUTURE}")),
+            format!("{{ let function: clorus_interop::Function = f; move |x1| {callback} }}")
+        );
+        assert_eq!(
+            closure("f", &format!("{CLOSURE}1{ASYNC}")),
+            format!("{{ let function: clorus_interop::Function = f; async move |x1| {callback}.await }}")
+        );
         // An open argument is tried as each shape, beside the values it can be.
         let ways: Vec<String> = combinations(&[1], &BTreeSet::new(), &[], &[]).into_iter().map(|(_, t)| t[0].clone()).collect();
         assert!(ways.contains(&"i64".to_string()) && ways.contains(&format!("{CLOSURE}3")) && ways.contains(&format!("{CLOSURE}1{RETURNING_VALUE}")));
+        assert!(ways.contains(&format!("{CLOSURE}2{RETURNING_FUTURE}")) && ways.contains(&format!("{CLOSURE}0{ASYNC}")));
         // As an argument: the function the value is, then the closure.
         let args = arguments("geo::twice", 2, &[1], &[format!("{CLOSURE}1")]);
         assert!(args[0].starts_with("{ let function: clorus_interop::Function = clorus_interop::arg_at(&clorus_interop::Arg::new(a1, 1, \"geo::twice\"))?;"), "{}", args[0]);

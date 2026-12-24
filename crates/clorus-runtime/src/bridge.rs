@@ -366,6 +366,7 @@ static API: Api = Api {
     future_complete,
     function_new,
     future_on_cancel,
+    ready,
 };
 
 unsafe extern "C" fn callable(f: RawValue) -> bool {
@@ -389,6 +390,10 @@ unsafe extern "C" fn own_methods(value: RawValue, protocol: *const u8, len: usiz
 
 unsafe extern "C" fn function_new(frame: clorus_interop::FrameFn, arity: i32) -> RawValue {
     raw(crate::function::clorus_function_new_call_frame(frame as *const u8, arity, std::ptr::null(), 0))
+}
+
+unsafe extern "C" fn ready(value: RawValue) -> RawValue {
+    raw(crate::deferred::ready(val(value)))
 }
 
 unsafe extern "C" fn future_on_cancel(future: RawValue, hook: clorus_interop::CancelHook) {

@@ -535,8 +535,18 @@ future, the way Clojure's Java interop gives a `CompletableFuture` to
   then throws, one already waiting too, as on Clojure's cancelled future.
   Code that blocks without awaiting (a long computation in the `async fn`)
   stops only at its next `.await`, as in Rust.
+- **A Clorus function where Rust awaits one,** a parameter `F: Fn(T) -> Fut`
+  with `Fut: Future<Output = U>`, or `AsyncFn(T) -> U`, is passed as a
+  closure returning a future, or an async closure, as the bound says:
+  `@(t/then-inc (fn [x] (* x 10)) 4)`. Each call runs the function on a
+  Clorus thread, never the executor's, so a slow one, or one waiting on
+  other async calls, holds up no tokio worker; a Clorus future it returns
+  (another async call's) is waited for, Rust getting its value. What it
+  throws reaches the outer `deref`, data and all. Rust futures are lazy:
+  the function runs when the future is first polled; dropped, the future
+  leaves a running function to its end, as Clojure's future does.
 
-Not yet: async closures and streams.
+Not yet: streams.
 
 ### Borrowing
 

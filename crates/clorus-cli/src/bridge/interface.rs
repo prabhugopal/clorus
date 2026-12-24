@@ -511,6 +511,7 @@ mod tests {
         assert_eq!(generic_parameters(&said("fn(_) -> _ {once::<_, _>}")), vec![1]);
         assert_eq!(generic_parameters(&said("fn(Vec<_>, _) {f::<_, _>}")), vec![1, 2]);
         assert_eq!(generic_parameters(&said("fn(&[_], i64) -> f64 {largest::<_>}")), vec![1]);
+        assert_eq!(generic_parameters(&said("fn(impl AsyncFn(i64) -> i64, i64) -> impl Future<Output = i64> {twice::<_>}")), vec![1]);
         assert_eq!(generic_parameters(&said("fn(Vec<i64>, Point_) {f}")), Vec::<usize>::new());
     }
 

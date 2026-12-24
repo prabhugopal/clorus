@@ -49,3 +49,32 @@ pub fn guarded_sleep(ms: u64) -> impl std::future::Future<Output = u64> {
 pub fn dropped() -> u64 {
     DROPPED.load(std::sync::atomic::Ordering::SeqCst)
 }
+
+/// One more than what `f` gives for `x`, awaited: a callback returning a
+/// future.
+pub async fn then_inc<F, Fut>(f: F, x: i64) -> i64
+where
+    F: Fn(i64) -> Fut,
+    Fut: std::future::Future<Output = i64>,
+{
+    f(x).await + 1
+}
+
+/// The same, taking an async closure.
+pub async fn then_double(f: impl AsyncFn(i64) -> i64, x: i64) -> i64 {
+    f(x).await * 2
+}
+
+/// `f` of each of `xs`, each on a tokio task of its own, all at once.
+pub async fn spawn_each<F, Fut>(f: F, xs: Vec<i64>) -> Vec<i64>
+where
+    F: Fn(i64) -> Fut,
+    Fut: std::future::Future<Output = i64> + Send + 'static,
+{
+    let tasks: Vec<_> = xs.into_iter().map(|x| tokio::spawn(f(x))).collect();
+    let mut out = Vec::new();
+    for task in tasks {
+        out.push(task.await.expect("a task panicked"));
+    }
+    out
+}

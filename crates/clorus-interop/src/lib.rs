@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -214,6 +214,10 @@ pub struct Api {
     /// Register what stops a pending future's work when `future-cancel`
     /// cancels it; the runtime releases it however the future ends.
     pub future_on_cancel: unsafe extern "C" fn(future: RawValue, hook: CancelHook),
+    /// The value `value` stands for once it is ready: a Clorus future's or
+    /// promise's, waited for (an exception if it threw or was cancelled),
+    /// anything else itself. New, owned.
+    pub ready: unsafe extern "C" fn(value: RawValue) -> RawValue,
 }
 
 /// What stops a pending future's work: `call` when it is cancelled, then
@@ -1366,11 +1370,21 @@ impl Function {
     /// raises, or a value that is not an `R`, unwinds to the Clorus code
     /// that called into Rust, which gets the exception.
     pub fn call_back<R: FromCallback>(&self, args: &[Owned]) -> R {
+        self.converted(self.value_of(args))
+    }
+
+    /// Its value called with `args`; what it raises unwinds.
+    fn value_of(&self, args: &[Owned]) -> Owned {
         let raw: Vec<RawValue> = args.iter().map(|a| a.borrow().raw()).collect();
         let result = unsafe { Owned::from_raw((api().call)(self.value.borrow().raw(), raw.as_ptr(), raw.len())) };
         if result.borrow().kind() == Kind::Exception {
             throw(result);
         }
+        result
+    }
+
+    /// A value it returned, as `R`; one that is not an `R` unwinds.
+    fn converted<R: FromCallback>(&self, result: Owned) -> R {
         match R::from_callback(result) {
             Ok(value) => value,
             Err(Error::New { kind, message }) => {
@@ -1378,6 +1392,77 @@ impl Function {
                 throw(unsafe { Owned::from_raw(Error::new(kind, message).into_exception()) })
             }
             Err(error) => throw(unsafe { Owned::from_raw(error.into_exception()) }),
+        }
+    }
+}
+
+/// What a closure returns for a Rust function taking one that returns a
+/// future (`F: Fn(T) -> Fut, Fut: Future<Output = U>`, or `AsyncFn(T) -> U`):
+/// a future whose first poll runs the Clorus function on a thread of its
+/// own, never the executor's, so a slow function, or one waiting on other
+/// async calls, does not hold up the executor's threads. A Clorus future
+/// the function returns is waited for there too: Rust gets its value.
+/// What the function throws comes out of the future, unwinding to the
+/// Clorus code that called into Rust. Dropped before it is done, the
+/// future leaves the function to run to its end, as Clojure's future does.
+pub struct CallbackFuture<R> {
+    call: Option<(Function, Vec<Owned>)>,
+    state: std::sync::Arc<CallbackState<R>>,
+}
+
+struct CallbackState<R> {
+    outcome: std::sync::Mutex<Option<std::thread::Result<R>>>,
+    waker: std::sync::Mutex<Option<std::task::Waker>>,
+}
+
+/// The future a closure returns calling `function` with `args`.
+pub fn callback_future<R: FromCallback + Send + 'static>(function: Function, args: Vec<Owned>) -> CallbackFuture<R> {
+    let state = std::sync::Arc::new(CallbackState { outcome: std::sync::Mutex::new(None), waker: std::sync::Mutex::new(None) });
+    CallbackFuture { call: Some((function, args)), state }
+}
+
+// SAFETY: the arguments are Clorus values, which may move to any thread.
+unsafe impl<R: Send> Send for CallbackFuture<R> {}
+
+impl<R> Unpin for CallbackFuture<R> {}
+
+impl<R: FromCallback + Send + 'static> std::future::Future for CallbackFuture<R> {
+    type Output = R;
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<R> {
+        *self.state.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
+        if let Some((function, args)) = self.call.take() {
+            struct Call(Function, Vec<Owned>);
+            // SAFETY: as for the future.
+            unsafe impl Send for Call {}
+            let call = Call(function, args);
+            let state = self.state.clone();
+            std::thread::Builder::new()
+                .name("clorus-callback".to_string())
+                .spawn(move || {
+                    // The whole wrapper, not its fields, moves here.
+                    let call = call;
+                    let Call(function, args) = call;
+                    quiet_panics();
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        let value = function.value_of(&args);
+                        let ready = unsafe { Owned::from_raw((api().ready)(value.borrow().raw())) };
+                        if ready.borrow().kind() == Kind::Exception {
+                            throw(ready);
+                        }
+                        function.converted::<R>(ready)
+                    }));
+                    *state.outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
+                    if let Some(waker) = state.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        waker.wake();
+                    }
+                })
+                .expect("could not start a thread for a callback");
+        }
+        match self.state.outcome.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            Some(Ok(value)) => std::task::Poll::Ready(value),
+            // Unwind in the task, as a callback's exception does.
+            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            None => std::task::Poll::Pending,
         }
     }
 }
