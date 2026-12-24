@@ -1533,6 +1533,17 @@ impl BridgeHost {
                 }
             }
         }
+        // Reifies of one trait hinting a method's `impl Trait` differently.
+        let mut by_trait: BTreeMap<&str, Vec<(&clorus::RustCall, &traits::Settled)>> = BTreeMap::new();
+        for (call, settled) in self.settled_reifies() {
+            by_trait.entry(&call.path).or_default().push((call, settled));
+        }
+        let conflicting: Vec<(String, String)> = by_trait.values().filter_map(|reifies| traits::conflicts(reifies)).collect();
+        for (symbol, message) in conflicting {
+            self.calls.remove(&symbol);
+            self.traits.settled.remove(&symbol);
+            errors.push(clorus::RustCallError { symbol: Some(symbol), message });
+        }
         if errors.is_empty() {
             Ok(())
         } else {

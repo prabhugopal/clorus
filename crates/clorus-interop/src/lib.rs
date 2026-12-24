@@ -1778,6 +1778,12 @@ impl Reified {
     /// itself first, then `args`. What the method raises, or a value that is
     /// not an `R`, unwinds to the Clorus code that called into Rust.
     pub fn invoke<R: FromCallback>(&self, name: &str, args: &[Owned]) -> R {
+        self.taken(name, R::from_callback(self.invoke_value(name, args)))
+    }
+
+    /// The value its method `name` returns called with `args`, as Clorus
+    /// made it; what the method raises unwinds.
+    pub fn invoke_value(&self, name: &str, args: &[Owned]) -> Owned {
         let key = format!("{}/{name}", self.protocol);
         let mut raw: Vec<RawValue> = vec![self.value.borrow().raw()];
         raw.extend(args.iter().map(|a| a.borrow().raw()));
@@ -1785,7 +1791,13 @@ impl Reified {
         if result.borrow().kind() == Kind::Exception {
             throw(result);
         }
-        match R::from_callback(result) {
+        result
+    }
+
+    /// The value of its method `name` as Rust takes it; one Rust cannot
+    /// take unwinds, saying so.
+    pub fn taken<R>(&self, name: &str, value: Result<R, Error>) -> R {
+        match value {
             Ok(value) => value,
             Err(Error::New { kind, message }) => {
                 let message = format!("{}::{name}: the reify's method returned a value Rust cannot take: {message}", self.protocol);
@@ -1794,6 +1806,67 @@ impl Reified {
             Err(error) => throw(unsafe { Owned::from_raw(error.into_exception()) }),
         }
     }
+}
+
+/// A value a reify's method returned, wanted as the `T` a hint on the
+/// method names (where the trait's method returns `impl Trait`): a type
+/// with a Clojure meaning converted, else a handle of a `T`, its value
+/// copied, as a parameter taking a `T` by value gets one. Which, the type
+/// settles where `T` is known (see [`invoked_as!`]).
+pub struct Want<T>(std::cell::Cell<Option<Owned>>, std::marker::PhantomData<T>);
+
+impl<T> Want<T> {
+    pub fn new(value: Owned) -> Self {
+        Want(std::cell::Cell::new(Some(value)), std::marker::PhantomData)
+    }
+
+    fn value(&self) -> Owned {
+        self.0.take().expect("a wanted value is taken once")
+    }
+}
+
+/// A [`Want`] of a type Clorus converts.
+pub trait WantConverted<T> {
+    fn want(&self) -> Result<T, Error>;
+}
+
+impl<T: FromCallback> WantConverted<T> for &Want<T> {
+    fn want(&self) -> Result<T, Error> {
+        T::from_callback(self.value())
+    }
+}
+
+/// A [`Want`] of any other type: a copy of a handle's value.
+pub trait WantCopied<T> {
+    fn want(&self) -> Result<T, Error>;
+}
+
+impl<T: Clone + 'static> WantCopied<T> for Want<T> {
+    fn want(&self) -> Result<T, Error> {
+        let value = self.value();
+        match slot_of::<T>(value.borrow()) {
+            Some(slot) => Ok(slot.read()?.clone()),
+            None => Err(Error::expected(&format!("a {}", std::any::type_name::<T>()), value.borrow())),
+        }
+    }
+}
+
+/// A method of a bridge struct implementing a trait whose method returns
+/// `impl Trait`, a hint naming its type `$ty`: as [`invoked!`], its value
+/// wanted as a `$ty` (see [`Want`]).
+#[macro_export]
+macro_rules! invoked_as {
+    ($ty:ty; $reified:expr, $name:expr $(, $arg:expr)* $(,)?) => {
+        {
+            #[allow(unused_imports)]
+            use $crate::{WantConverted as _, WantCopied as _};
+            let _lease = $crate::Lease::open();
+            let reified = &$reified;
+            let value = reified.invoke_value($name, &[$($crate::callback_arg($crate::arg_of!($arg))),*]);
+            let wanted: $ty = reified.taken($name, (&&$crate::Want::<$ty>::new(value)).want());
+            wanted
+        }
+    };
 }
 
 /// A method of a bridge struct implementing a trait: call the reify's

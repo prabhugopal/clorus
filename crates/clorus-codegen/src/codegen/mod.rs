@@ -129,6 +129,9 @@ pub struct CodeGen<'ctx> {
     recur_barriers: usize,
     /// The position of the innermost call being compiled that has one.
     position: Pos,
+    /// Where the top-level form being compiled starts (see
+    /// `set_form_position`).
+    form_position: Pos,
     /// The function being compiled, as an exception's trace names it
     /// (`user/parse`, `user/parse/fn`); empty at the top level of a file.
     frame: String,
@@ -235,6 +238,7 @@ impl<'ctx> CodeGen<'ctx> {
             last_uses: Default::default(),
             recur_barriers: 0,
             position: Pos::NONE,
+            form_position: Pos::NONE,
             frame: String::new(),
             source_file: String::new(),
             thrown: None,
@@ -1235,6 +1239,13 @@ impl<'ctx> CodeGen<'ctx> {
     /// The source file of the forms compiled next, as errors show it.
     pub fn set_source_file(&mut self, file: &str) {
         self.source_file = file.to_string();
+    }
+
+    /// Where the top-level form about to be compiled starts: where a Rust
+    /// call it makes with no position of its own (what a type definition
+    /// expands to) is, for an error the bridge raises of it.
+    pub fn set_form_position(&mut self, pos: Pos) {
+        self.form_position = pos;
     }
 
     /// Compile what `f` compiles as the body of the function `name`, for

@@ -9,6 +9,9 @@
          [geo::Source]
          [geo::Tool]
          [geo::Gauge]
+         [geo::View]
+         [geo::Badge]
+         [geo::Seal]
          [geo::Scene]))
 
 ;; Rust traits implemented with reify: passed as `impl Shape`, `&T`, `&dyn
@@ -30,6 +33,16 @@
 (extend-type Tri Shape (area [this] (/ (* (.-b this) (.-h this)) 2.0)) (name [this] "tri"))
 
 (defn area-sum [shapes] (reduce + (map #(.area %) shapes)))
+
+;; Methods returning impl Trait, their type said by a hint.
+(deftype Card [t]
+  View
+  (^String title [this] t)
+  (^Badge body [this depth] (Badge/new (str t depth))))
+
+(defn views []
+  (let [plain (reify View (^String title [this] "r") (^Badge body [this d] (Badge/new "rb")))]
+    (println "views" (g/show (Card. "card")) (g/show plain) (g/show-all [(Card. "a") plain]))))
 
 (defn typed-traits []
   (let [r (->Rect 2.0 3.0) d (->Disc 1.0) t (Tri. 4.0 1.0)]
@@ -69,6 +82,7 @@
 (defn -main [& _]
   (traits)
   (typed-traits)
+  (views)
   (values)
   (let [a (Point/new 3.0 4.0)
         o (Point/origin)]

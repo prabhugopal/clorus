@@ -693,6 +693,11 @@ pub fn defmethod(name: &str, dispatch_value: Expr, method: Expr) -> Expr {
 /// list per arity, inside `extend-protocol` or `reify`: one implementation
 /// per arity.
 pub(crate) fn method_impls(form: &Expr) -> Result<Vec<ProtocolMethodImpl>, String> {
+    // `(^Div render [this] ...)`: the hint is the type of the method's value.
+    let (form, returns) = match form {
+        Expr::Hinted { tag, expr } => (expr.as_ref(), Some(tag.clone())),
+        form => (form, None),
+    };
     let (name, rest): (String, Vec<Expr>) = match form {
         Expr::Call { func, args, .. } => (func.clone(), args.clone()),
         Expr::List(items, ..) => match items.split_first() {
@@ -709,7 +714,7 @@ pub(crate) fn method_impls(form: &Expr) -> Result<Vec<ProtocolMethodImpl>, Strin
             [single] => single.clone(),
             many => Expr::Do { exprs: many.to_vec() },
         };
-        Ok(ProtocolMethodImpl { name: name.clone(), params, body: Box::new(body) })
+        Ok(ProtocolMethodImpl { name: name.clone(), params, body: Box::new(body), returns: returns.clone() })
     };
     if let Some((Expr::Vector(params), body)) = rest.split_first() {
         return Ok(vec![arity(params, body)?]);
@@ -851,8 +856,9 @@ fn reified(protocols: Vec<(String, Vec<ProtocolMethodImpl>)>) -> Result<Expr, St
 /// instance, a type's methods) as implementing a Rust trait:
 /// `(__clorus_rust_reified "geo::Shape" [["area" 0] ["label" 1]] instance)`
 /// is the instance; the trait's path and each method's name and arity
-/// (besides the value itself) are what the bridge implements the trait
-/// with.
+/// (besides the value itself), and the Rust type of its value when a hint
+/// gives one (`["render" 2 "gpui::Div"]`), are what the bridge implements
+/// the trait with.
 pub const RUST_REIFIED: &str = "__clorus_rust_reified";
 
 /// The trait at `path` and its methods' names and arities, as
@@ -869,7 +875,12 @@ fn rust_trait(path: &str, methods: &[ProtocolMethodImpl]) -> Result<(String, Vec
             return Err(format!("{path}/{}: a method takes the value it is called on first, as [this ...]", method.name));
         };
         seen.push(&method.name);
-        named.push(Expr::Vector(vec![Expr::String(method.name.clone()), Expr::Long(arity as i64)]));
+        let mut parts = vec![Expr::String(method.name.clone()), Expr::Long(arity as i64)];
+        // A hint naming an imported Rust type, by its path.
+        if let Some(hint) = &method.returns {
+            parts.push(Expr::String(crate::classes::rust_path(hint).unwrap_or_else(|| hint.clone())));
+        }
+        named.push(Expr::Vector(parts));
     }
     Ok((path.to_string(), named))
 }
@@ -1014,6 +1025,24 @@ mod tests {
     }
 
     #[test]
+    fn a_hint_on_a_methods_name_is_the_type_of_its_value() {
+        crate::classes::import_rust("test.reify-hint", "Render", "ui::Render");
+        crate::classes::import_rust("test.reify-hint", "Div", "ui::Div");
+        let forms = lowered("test.reify-hint", "(def v (reify Render (^Div render [this cx] 1) (^\"Vec<u8>\" bytes [this] [])))");
+        let mut marks = Vec::new();
+        calls(&forms[0], RUST_REIFIED, &mut marks);
+        let [mark] = marks.as_slice() else { panic!("one mark: {forms:?}") };
+        let hinted = |name: &str, arity: i64, hint: &str| {
+            Expr::Vector(vec![Expr::String(name.into()), Expr::Long(arity), Expr::String(hint.into())])
+        };
+        // An imported type by its path; any other as written.
+        assert_eq!(mark[1], Expr::Vector(vec![hinted("render", 1, "ui::Div"), hinted("bytes", 0, "Vec<u8>")]));
+        // On a call, the hint is the form's and changes nothing of the call.
+        let call = crate::parse_and_expand("(^String str 1)").unwrap();
+        assert!(matches!(&call[0], Expr::Hinted { tag, expr } if tag == "String" && matches!(expr.as_ref(), Expr::Call { func, .. } if func == "str")), "{call:?}");
+    }
+
+        #[test]
     fn a_rust_traits_method_has_one_arity() {
         crate::classes::import_rust("test.reify-arity", "Shape", "geo::Shape");
         let forms = lowered("test.reify-arity", "(reify Shape (area [this] 1.0) (area [this x] x))");

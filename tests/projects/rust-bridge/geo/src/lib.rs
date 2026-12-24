@@ -295,6 +295,59 @@ pub fn use_tool(tool: impl Tool) -> i64 {
     tool.apply(&mut counter) * 100 + counter.n
 }
 
+/// Parts of a view, of types only Rust makes.
+#[derive(Clone)]
+pub struct Badge {
+    text: String,
+}
+
+impl Badge {
+    pub fn new(text: &str) -> Badge {
+        Badge { text: text.to_string() }
+    }
+}
+
+#[derive(Clone)]
+pub struct Seal;
+
+impl Seal {
+    pub fn new() -> Seal {
+        Seal
+    }
+}
+
+pub trait Widget {
+    fn draw(&self) -> String;
+}
+
+impl Widget for Badge {
+    fn draw(&self) -> String {
+        format!("[{}]", self.text)
+    }
+}
+
+impl Widget for Seal {
+    fn draw(&self) -> String {
+        "(seal)".to_string()
+    }
+}
+
+/// A view whose parts' types its implementor chooses, as a UI toolkit's
+/// `render(&mut self, ...) -> impl IntoElement` does.
+pub trait View {
+    fn title(&self) -> impl std::fmt::Display;
+    fn body(&mut self, depth: usize) -> impl Widget;
+}
+
+pub fn show(mut view: impl View) -> String {
+    let title = view.title().to_string();
+    format!("{title}: {}", view.body(1).draw())
+}
+
+pub fn show_all<V: View>(views: Vec<V>) -> Vec<String> {
+    views.into_iter().map(show).collect()
+}
+
 /// A value lent only to a trait's method, never to a closure.
 pub struct Meter {
     reading: f64,

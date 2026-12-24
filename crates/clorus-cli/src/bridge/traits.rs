@@ -69,6 +69,10 @@ pub(super) struct Method {
     pub params: Vec<String>,
     /// None when it returns nothing.
     pub returns: Option<String>,
+    /// Where it returns `impl Trait`, the type its value is, as a hint on
+    /// the method gives it: what the impl's body makes of the Clorus value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concrete: Option<String>,
 }
 
 /// What `rustc` settled of a reify: the impl's methods, and the trait's
@@ -202,7 +206,18 @@ pub(super) fn settle(call: &clorus::RustCall, said: &str) -> Result<Settled, Str
         if *generic {
             return Err(format!("{}::{rust} is generic, which a reify's method cannot be (Clorus functions are not monomorphized)", call.path));
         }
-        let method = method(name, signature).ok_or_else(|| format!("{}::{rust} takes its value as {signature}, which a reify cannot", call.path))?;
+        let mut method = method(name, signature).ok_or_else(|| format!("{}::{rust} takes its value as {signature}, which a reify cannot", call.path))?;
+        // `-> impl IntoElement`: which type, Rust cannot infer from a
+        // Clorus value, so a hint on the method says it.
+        if let Some(opaque) = method.returns.as_deref().filter(|r| r.starts_with("impl ")) {
+            let Some((_, hint)) = call.hints.iter().find(|(hinted, _)| hinted == name) else {
+                return Err(format!(
+                    "{}::{rust} returns {opaque}, so which type its value is must be said: hint the method, as (^Type {name} [this ...] ...)",
+                    call.path
+                ));
+            };
+            method.concrete = Some(hint.clone());
+        }
         if method.params.len() != *arity {
             return Err(format!(
                 "{}::{rust} takes {} argument{} besides the value, not {arity}",
@@ -261,13 +276,72 @@ fn method(name: &str, signature: &str) -> Option<Method> {
         "_" => "self",
         _ => return None,
     };
-    let in_impl = |ty: &str| ty.replace("<_ as ", "<Self as ");
     Some(Method {
         name: name.to_string(),
         receiver: receiver.to_string(),
         params: params.iter().map(|p| in_impl(p)).collect(),
         returns: returns.map(|r| in_impl(&r)),
+        concrete: None,
     })
+}
+
+/// A type `rustc` wrote of the probed method, as the impl writes it: the
+/// implementing type, which `rustc` writes `_` (`&mut Context<_>`,
+/// `<_ as Iterator>::Item`), is `Self`.
+fn in_impl(ty: &str) -> String {
+    let chars: Vec<char> = ty.chars().collect();
+    let in_name = |at: Option<&char>| at.is_some_and(|c| c.is_alphanumeric() || *c == '_');
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        let alone = *c == '_' && !in_name(i.checked_sub(1).and_then(|j| chars.get(j))) && !in_name(chars.get(i + 1));
+        if alone {
+            out.push_str("Self");
+        } else {
+            out.push(*c);
+        }
+    }
+    out
+}
+
+/// The body of a method of the impl: the Clorus method called on the
+/// value `on` (`self.0`), its value wanted as the hinted type where the
+/// method returns `impl Trait`.
+fn method_body(method: &Method, on: &str, args: &str) -> String {
+    match &method.concrete {
+        Some(ty) => format!("clorus_interop::invoked_as!({ty}; {on}, {:?}{args})", method.name),
+        None => format!("clorus_interop::invoked!({on}, {:?}{args})", method.name),
+    }
+}
+
+/// Reifies of one trait whose hints differ for a method returning `impl
+/// Trait`: the enum of them all implements the trait with one method, of
+/// one type. The first such, as an error at the later reify.
+pub(super) fn conflicts(reifies: &[(&clorus::RustCall, &Settled)]) -> Option<(String, String)> {
+    let mut seen: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    for (call, settled) in reifies {
+        for method in &settled.methods {
+            let Some(ty) = &method.concrete else { continue };
+            match seen.get(method.name.as_str()) {
+                Some((first, _)) if first != ty => {
+                    return Some((
+                        call.symbol.clone(),
+                        format!(
+                            "{}::{} returns {} here but {first} in another of the program's {} values; Rust's impl of the trait for them all returns one type, so hint them alike",
+                            call.path,
+                            rust_name(&method.name),
+                            ty,
+                            call.path
+                        ),
+                    ))
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(&method.name, (ty, &call.symbol));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// What an empty impl of a trait lacks, as `rustc` said: the methods it
@@ -307,9 +381,9 @@ pub(super) fn impl_source(call: &clorus::RustCall, settled: &Settled) -> String 
         let returns = method.returns.as_ref().map(|r| format!(" -> {r}")).unwrap_or_default();
         let args: String = (1..=method.params.len()).map(|i| format!(", x{i}")).collect();
         items.push_str(&format!(
-            "        fn {rust}({receiver}){returns} {{\n            clorus_interop::invoked!(self.0, {name:?}{args})\n        }}\n",
+            "        fn {rust}({receiver}){returns} {{\n            {body}\n        }}\n",
             rust = rust_name(&method.name),
-            name = method.name,
+            body = method_body(method, "self.0", &args),
         ));
     }
     format!(
@@ -362,9 +436,14 @@ pub(super) fn trait_source(path: &str, reifies: &[(&clorus::RustCall, &Settled)]
         let receiver = std::iter::once(method.receiver.clone()).chain(params).collect::<Vec<_>>().join(", ");
         let returns = method.returns.as_ref().map(|r| format!(" -> {r}")).unwrap_or_default();
         let args: String = (1..=method.params.len()).map(|i| format!(", x{i}")).collect();
+        // Each impl's `impl Trait` is a type of its own, so where the
+        // method returns one, each arm makes the hinted type itself.
         let arms: String = reifies
             .iter()
-            .map(|(call, _)| format!("                Any::{0}(r) => <crate::{0}::Reified as ::{path}>::{rust}(r{args}),\n", call.symbol))
+            .map(|(call, _)| match method.concrete {
+                Some(_) => format!("                Any::{0}(r) => {1},\n", call.symbol, method_body(method, "r.0", &args)),
+                None => format!("                Any::{0}(r) => <crate::{0}::Reified as ::{path}>::{rust}(r{args}),\n", call.symbol),
+            })
             .collect();
         items.push_str(&format!("        fn {rust}({receiver}){returns} {{\n            match self {{\n{arms}            }}\n        }}\n"));
     }
@@ -429,7 +508,7 @@ mod tests {
     use super::*;
 
     fn shape() -> clorus::RustCall {
-        clorus::RustCall::reified("geo::Shape", &[("area".to_string(), 0), ("label".to_string(), 1)])
+        clorus::RustCall::reified("geo::Shape", &[("area".to_string(), 0), ("label".to_string(), 1)], &[])
     }
 
     /// What `rustc` says of `shape`'s probe, as `rejected` words it.
@@ -450,6 +529,66 @@ mod tests {
         assert!(source.contains("impl ::geo::Shape for Probe {}"), "{source}");
     }
 
+    /// A view whose `render` returns `impl IntoElement`, as `rustc` says of
+    /// its probe, and the reify of it with (or without) a hint saying which.
+    const VIEW: &str = "mismatched types\n  note: expected unit type `()`\n\
+        found fn item `for<'a, 'b> fn(&'a mut _, &'b mut Context<_>) -> impl IntoElement {<_ as Render>::render}`";
+
+    fn view(hint: Option<&str>) -> clorus::RustCall {
+        let hints: Vec<(String, String)> = hint.map(|h| ("render".to_string(), h.to_string())).into_iter().collect();
+        clorus::RustCall::reified("ui::Render", &[("render".to_string(), 1)], &hints)
+    }
+
+    #[test]
+    fn the_implementing_type_rustc_writes_as_an_underscore_is_self() {
+        assert_eq!(in_impl("&mut Context<_>"), "&mut Context<Self>");
+        assert_eq!(in_impl("<_ as Iterator>::Item"), "<Self as Iterator>::Item");
+        assert_eq!(in_impl("&_"), "&Self");
+        assert_eq!(in_impl("Vec<my_type>"), "Vec<my_type>");
+        assert_eq!(in_impl("(_, u8_)"), "(Self, u8_)");
+    }
+
+    #[test]
+    fn a_method_returning_impl_trait_takes_its_type_from_a_hint() {
+        assert_eq!(
+            settle(&view(None), VIEW),
+            Err("ui::Render::render returns impl IntoElement, so which type its value is must be said: hint the method, as (^Type render [this ...] ...)".to_string())
+        );
+        let settled = settle(&view(Some("ui::Div")), VIEW).unwrap();
+        assert_eq!(
+            settled.methods,
+            vec![Method {
+                name: "render".into(),
+                receiver: "&mut self".into(),
+                params: vec!["&mut Context<Self>".into()],
+                returns: Some("impl IntoElement".into()),
+                concrete: Some("ui::Div".into()),
+            }]
+        );
+        let source = impl_source(&view(Some("ui::Div")), &settled);
+        assert!(
+            source.contains("fn render(&mut self, x1: &mut Context<Self>) -> impl IntoElement {\n            clorus_interop::invoked_as!(ui::Div; self.0, \"render\", x1)"),
+            "{source}"
+        );
+        // The enum of the trait's values makes the hinted type in each arm,
+        // each impl's `impl Trait` being a type of its own.
+        let call = view(Some("ui::Div"));
+        let source = trait_source("ui::Render", &[(&call, &settled)]);
+        assert!(source.contains(&format!("Any::{}(r) => clorus_interop::invoked_as!(ui::Div; r.0, \"render\", x1),", call.symbol)), "{source}");
+    }
+
+    #[test]
+    fn values_of_one_trait_hinting_a_method_alike_are_one_impl() {
+        let (div, svg) = (view(Some("ui::Div")), view(Some("ui::Svg")));
+        let (with_div, with_svg) = (settle(&div, VIEW).unwrap(), settle(&svg, VIEW).unwrap());
+        assert_eq!(conflicts(&[(&div, &with_div), (&div, &with_div)]), None);
+        let (symbol, message) = conflicts(&[(&div, &with_div), (&svg, &with_svg)]).unwrap();
+        assert_eq!(symbol, svg.symbol);
+        assert!(message.starts_with("ui::Render::render returns ui::Svg here but ui::Div in another"), "{message}");
+        // Different hints are different reifies.
+        assert_ne!(div.symbol, svg.symbol);
+    }
+
     #[test]
     fn a_reify_must_define_the_methods_its_trait_requires() {
         assert_eq!(settle(&shape(), SAID), Err("a reify of geo::Shape must define scale, which the trait requires".to_string()));
@@ -463,8 +602,8 @@ mod tests {
         assert_eq!(
             settled.methods,
             vec![
-                Method { name: "area".into(), receiver: "&self".into(), params: vec![], returns: Some("f64".into()) },
-                Method { name: "label".into(), receiver: "&self".into(), params: vec!["&str".into()], returns: Some("String".into()) },
+                Method { name: "area".into(), receiver: "&self".into(), params: vec![], returns: Some("f64".into()), concrete: None },
+                Method { name: "label".into(), receiver: "&self".into(), params: vec!["&str".into()], returns: Some("String".into()), concrete: None },
             ]
         );
         assert!(settled.types.is_empty());
@@ -477,11 +616,11 @@ mod tests {
         assert!(source.contains("const METHODS: &[&str] = &[\"area\", \"label\"];"), "{source}");
         // The trait's enum calls each variant's methods: those any reify
         // of it defines.
-        let named = clorus::RustCall::reified("geo::Shape", &[("area".to_string(), 0), ("name".to_string(), 0)]);
+        let named = clorus::RustCall::reified("geo::Shape", &[("area".to_string(), 0), ("name".to_string(), 0)], &[]);
         let name = Settled {
             methods: vec![
                 settled.methods[0].clone(),
-                Method { name: "name".into(), receiver: "&self".into(), params: vec![], returns: Some("String".into()) },
+                Method { name: "name".into(), receiver: "&self".into(), params: vec![], returns: Some("String".into()), concrete: None },
             ],
             types: vec![],
         };
@@ -498,7 +637,7 @@ mod tests {
 
     #[test]
     fn an_associated_type_is_a_clorus_value_and_self_its_struct() {
-        let next = clorus::RustCall::reified("std::iter::Iterator", &[("next".to_string(), 0)]);
+        let next = clorus::RustCall::reified("std::iter::Iterator", &[("next".to_string(), 0)], &[]);
         let said = "found fn item `for<'a> fn(&'a mut _) -> std::option::Option<<_ as std::iter::Iterator>::Item> {<_ as std::iter::Iterator>::next}`\n\
             help: implement the missing item: `type Item = /* Type */;`\n\
             help: implement the missing item: `fn next(&mut self) -> Option<<Self as Iterator>::Item> { todo!() }`";
@@ -513,12 +652,12 @@ mod tests {
 
     #[test]
     fn what_a_reify_cannot_implement_is_said() {
-        let generic = clorus::RustCall::reified("geo::Visitor", &[("visit".to_string(), 1)]);
+        let generic = clorus::RustCall::reified("geo::Visitor", &[("visit".to_string(), 1)], &[]);
         let said = "found fn item `for<'a> fn(&'a _, _) {<_ as Visitor>::visit::<_>}`";
         assert!(settle(&generic, said).unwrap_err().contains("is generic"));
-        let wrong = clorus::RustCall::reified("geo::Shape", &[("areaa".to_string(), 0)]);
+        let wrong = clorus::RustCall::reified("geo::Shape", &[("areaa".to_string(), 0)], &[]);
         assert_eq!(settle(&wrong, "cannot find method or associated constant `areaa`"), Err("geo::Shape has no method areaa".to_string()));
-        let arity = clorus::RustCall::reified("geo::Shape", &[("area".to_string(), 2)]);
+        let arity = clorus::RustCall::reified("geo::Shape", &[("area".to_string(), 2)], &[]);
         assert_eq!(
             settle(&arity, "found fn item `for<'a> fn(&'a _) -> f64 {<_ as Shape>::area}`"),
             Err("geo::Shape::area takes 0 arguments besides the value, not 2".to_string())

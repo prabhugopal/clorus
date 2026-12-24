@@ -452,6 +452,9 @@ impl Parser {
 
         // Check if this is a function call or operator call
         let mut elements = Vec::new();
+        // A hint on the head symbol is the form's, as Clojure reads
+        // `(^String f x)`: the type of its value (a method's, in a reify).
+        let head_tag = if matches!(self.current_token(), Token::Meta(_)) { self.parse_tag()? } else { None };
         while !matches!(self.current_token(), Token::RParen(_)) {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed list".to_string());
@@ -463,11 +466,18 @@ impl Parser {
 
         // A list headed by a symbol is a call, operators included.
         if let Some(Expr::Symbol(func_name)) = elements.first() {
-            return Ok(Expr::Call {
+            let call = Expr::Call {
                 func: func_name.clone(),
                 args: elements[1..].to_vec(),
                 pos: at,
+            };
+            return Ok(match head_tag {
+                Some(tag) => Expr::Hinted { tag, expr: Box::new(call) },
+                None => call,
             });
+        }
+        if let Some(head) = elements.first_mut() {
+            *head = Self::hinted(head_tag, head.clone());
         }
 
         Ok(Expr::List(elements, at))

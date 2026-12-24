@@ -1,34 +1,35 @@
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-    Checking Rust traits the program reifies (2)
-   Compiling Rust bridge (8 adapters)
-    Checking Rust calls generic in their arguments (5)
-   Compiling Rust bridge (8 adapters)
-    Checking Rust methods (12 on 6 types)
-    Checking Rust traits the program reifies (2)
-    Checking Rust functions used as values (3)
-   Compiling Rust bridge (18 adapters)
-    Checking Rust calls generic in their arguments (8)
-   Compiling Rust bridge (18 adapters)
-    Checking Rust methods (14 on 15 types)
-    Checking Rust methods (14 on 22 types)
-   Compiling Rust bridge (24 adapters)
+    Checking Rust traits the program reifies (3)
+   Compiling Rust bridge (13 adapters)
+    Checking Rust calls generic in their arguments (7)
+   Compiling Rust bridge (13 adapters)
+    Checking Rust methods (12 on 9 types)
     Checking Rust traits the program reifies (2)
     Checking Rust functions used as values (3)
-   Compiling Rust bridge (63 adapters)
-    Checking Rust calls generic in their arguments (27)
-   Compiling Rust bridge (63 adapters)
-    Checking Rust methods (35 on 64 types)
-    Checking Rust methods (35 on 93 types)
-    Checking Rust methods (35 on 101 types)
-    Checking Rust methods (35 on 105 types)
-    Checking Rust methods (35 on 109 types)
-   Compiling Rust bridge (108 adapters)
+   Compiling Rust bridge (23 adapters)
+    Checking Rust calls generic in their arguments (10)
+   Compiling Rust bridge (23 adapters)
+    Checking Rust methods (14 on 18 types)
+    Checking Rust methods (14 on 25 types)
+   Compiling Rust bridge (29 adapters)
+    Checking Rust traits the program reifies (2)
+    Checking Rust functions used as values (3)
+   Compiling Rust bridge (68 adapters)
+    Checking Rust calls generic in their arguments (29)
+   Compiling Rust bridge (68 adapters)
+    Checking Rust methods (35 on 67 types)
+    Checking Rust methods (35 on 96 types)
+    Checking Rust methods (35 on 104 types)
+    Checking Rust methods (35 on 108 types)
+    Checking Rust methods (35 on 112 types)
+   Compiling Rust bridge (113 adapters)
 traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
 trait collections 14.0 14.0 [shape circle shape] 9.0 -0.0 a dot of area 1 geo::total_area: argument 1 must be a collection of reifies of geo::Shape
 typed traits 6.0 a rect of area 6 a shape of area 3 tri 15.0 [shape rect circle] 8.0 1.0
+views card: [card1] r: [rb] [a: [a1] r: [rb]]
 values [[a b] [c]] [(1, 3) (2, 4)] 3 3 3 true Wrong number of args (1) passed to function
 point (3, 4) (6, 8)
 distance 5.0
@@ -65,6 +66,7 @@ traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
 trait collections 14.0 14.0 [shape circle shape] 9.0 -0.0 a dot of area 1 geo::total_area: argument 1 must be a collection of reifies of geo::Shape
 typed traits 6.0 a rect of area 6 a shape of area 3 tri 15.0 [shape rect circle] 8.0 1.0
+views card: [card1] r: [rb] [a: [a1] r: [rb]]
 values [[a b] [c]] [(1, 3) (2, 4)] 3 3 3 true Wrong number of args (1) passed to function
 point (3, 4) (6, 8)
 distance 5.0
@@ -98,6 +100,7 @@ traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
 trait collections 14.0 14.0 [shape circle shape] 9.0 -0.0 a dot of area 1 geo::total_area: argument 1 must be a collection of reifies of geo::Shape
 typed traits 6.0 a rect of area 6 a shape of area 3 tri 15.0 [shape rect circle] 8.0 1.0
+views card: [card1] r: [rb] [a: [a1] r: [rb]]
 values [[a b] [c]] [(1, 3) (2, 4)] 3 3 3 true Wrong number of args (1) passed to function
 point (3, 4) (6, 8)
 distance 5.0
@@ -132,38 +135,60 @@ exit 0
      Running `src/main.clrs`
     Checking Rust traits the program reifies (1)
 error: a reify of geo::Shape must define area, which the trait requires
-  --> src/main.clrs:21:13
+  --> src/main.clrs:24:13
    |
-21 | (def square (reify Shape (name [this] "x")))
+24 | (def square (reify Shape (name [this] "x")))
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
+    Checking Rust traits the program reifies (1)
+error: geo::View::title returns impl std::fmt::Display, so which type its value is must be said: hint the method, as (^Type title [this ...] ...)
+  --> src/main.clrs:38:1
+   |
+38 | (deftype Card [t]
+   | ^^^^^^^^^^^^^^^^^
+exit 1
+   Compiling rust-bridge v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+    Checking Rust traits the program reifies (1)
+error: geo::View::body returns geo::Seal here but geo::Badge in another of the program's geo::View values; Rust's impl of the trait for them all returns one type, so hint them alike
+  --> src/main.clrs:44:15
+   |
+44 |   (let [plain (reify View (^String title [this] "r") (^Seal body [this d] (Seal/new)))]
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+exit 1
+   Compiling rust-bridge v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (114 adapters)
+    Checking Rust methods (35 on 113 types)
     Checking Rust functions used as values (1)
 error: geo::shout is generic, so it cannot be a value: Clorus finds its argument types at a call; call it in a function, as #(rust/geo::shout %)
-  --> src/main.clrs:65:23
+  --> src/main.clrs:78:23
    |
-65 |     (println "values" (mapv g/shout ["a"]) (mapv str (map Point/new [1.0 2.0] [3.0 4.0]))
+78 |     (println "values" (mapv g/shout ["a"]) (mapv str (map Point/new [1.0 2.0] [3.0 4.0]))
    |                       ^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (109 adapters)
+   Compiling Rust bridge (115 adapters)
 error: geo::by_pointer: argument 1 is a Rust function pointer (`fn(i64) -> i64`), which cannot hold a Clorus function; call it from Rust code written with rust/defn
-   --> src/main.clrs:111:31
+   --> src/main.clrs:125:31
     |
-111 |     (println "boxed closures" (g/by-pointer inc) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
+125 |     (println "boxed closures" (g/by-pointer inc) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
     |                               ^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (109 adapters)
+   Compiling Rust bridge (115 adapters)
 error: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
-  --> src/main.clrs:78:20
+  --> src/main.clrs:92:20
    |
-78 |     (println "sum" (g/volume 1) (g/sum '(5 6)) (g/sum (range 5)))
+92 |     (println "sum" (g/volume 1) (g/sum '(5 6)) (g/sum (range 5)))
    |                    ^^^^^^^^^^^^
 exit 1

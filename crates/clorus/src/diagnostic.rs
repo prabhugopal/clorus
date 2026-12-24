@@ -118,6 +118,11 @@ pub fn file_of(location: &str) -> &str {
     }
 }
 
+/// Where `path:line:column` is in its file.
+pub fn position_of(location: &str) -> Pos {
+    split_location(location).1
+}
+
 /// `path:line:column` as the path and the position.
 fn split_location(location: &str) -> (String, Pos) {
     let mut parts = location.rsplitn(3, ':');

@@ -891,6 +891,9 @@ impl<'ctx> Program<'ctx> {
             }
             return Ok(());
         }
+        // Code compiled with no position of its own (what a type definition
+        // expands to) is at the form, for errors placed where it is.
+        self.codegen.borrow_mut().set_form_position(crate::diagnostic::position_of(at));
         // Class names resolve in the namespace the form compiles in.
         clorus_syntax::classes::set_namespace(&self.codegen.borrow().get_namespace().current);
         let mut host = MacroHost { program: self, file };

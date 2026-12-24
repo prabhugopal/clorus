@@ -439,6 +439,10 @@ pub struct ProtocolMethodImpl {
     pub name: String,              // Method name, e.g., "draw"
     pub params: Vec<Pattern>,      // Parameters with destructuring support
     pub body: Box<Expr>,           // Implementation body
+    /// The type of its value, when a hint on its name says it:
+    /// `(^Div render [this] ...)`.
+    #[serde(default)]
+    pub returns: Option<String>,
 }
 
 /// Destructuring patterns for let bindings and function parameters.

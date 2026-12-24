@@ -517,6 +517,23 @@ A type implements it for all its values, its fields its methods' locals:
   throw reaches the Clorus caller unchanged.
 - **An associated type** (`type Item`) is a Clorus value: the trait's
   methods take and return Clorus values for it.
+- **A method returning `impl Trait`** (a UI toolkit's `render(&mut self,
+  ...) -> impl IntoElement`) says which type with a hint on its name, as
+  Clojure hints a method's return type:
+
+  ```clojure
+  (deftype Card [title]
+    View
+    (^String title [this] title)                       ; fn title(&self) -> impl Display
+    (^Badge body [this depth] (Badge/new title)))      ; fn body(&mut self, depth: usize) -> impl Widget
+  ```
+
+  A type with a Clojure meaning (`String`, numbers, collections) is
+  converted to; any other is a Rust value the method returns, a copy of
+  its value. `rustc` checks the type implements the trait. Leaving the
+  hint out is an error at the method saying so; and since one Rust impl
+  serves all of a trait's values, two of them hinting one method
+  differently is an error too.
 - **A program growing at the REPL** reifies a trait with other methods,
   or calls Rust it did not: the bridge is rebuilt and loaded, and code
   compiled before, calling the old library's adapters, reaches the new

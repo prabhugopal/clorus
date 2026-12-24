@@ -52,6 +52,11 @@ pub struct RustCall {
     /// itself. The bridge implements the trait for such values with them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reified: Vec<(String, usize)>,
+    /// For such a `reify`, the Rust type of a method's value where a hint
+    /// gives it (`(^Div render [this ...] ...)`), by the method's name: what
+    /// a method returning `impl Trait` returns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<(String, String)>,
     /// Whether this is the function at `path` as a value (`(map g/f xs)`),
     /// not a call of it: its adapter returns a Clorus function, of the
     /// arity `rustc` says it has.
@@ -79,6 +84,7 @@ impl RustCall {
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
+            hints: Vec::new(),
             value: false,
         }
     }
@@ -142,6 +148,7 @@ impl RustCall {
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
+            hints: Vec::new(),
             value: false,
         }
     }
@@ -150,10 +157,18 @@ impl RustCall {
     /// name and arity besides the value): what the bridge implements the
     /// trait with, for values of that `reify`. Two of the same trait
     /// defining the same methods are one.
-    pub fn reified(path: &str, methods: &[(String, usize)]) -> Self {
+    pub fn reified(path: &str, methods: &[(String, usize)], hints: &[(String, String)]) -> Self {
         let mut methods = methods.to_vec();
         methods.sort();
-        let named: Vec<String> = methods.iter().map(|(name, arity)| format!("{name}/{arity}")).collect();
+        let mut hints = hints.to_vec();
+        hints.sort();
+        let named: Vec<String> = methods
+            .iter()
+            .map(|(name, arity)| match hints.iter().find(|(hinted, _)| hinted == name) {
+                Some((_, hint)) => format!("{name}/{arity}^{hint}"),
+                None => format!("{name}/{arity}"),
+            })
+            .collect();
         let symbol = format!("clorus_rt_{:016x}", fnv1a(&format!("reify {path} {}", named.join(" "))));
         RustCall {
             symbol,
@@ -164,6 +179,7 @@ impl RustCall {
             generics_on_function: false,
             source: None,
             reified: methods,
+            hints,
             value: false,
         }
     }
@@ -197,6 +213,7 @@ impl RustCall {
                 generics_on_function: false,
                 source: None,
                 reified: Vec::new(),
+            hints: Vec::new(),
                 value: false,
             })
             .collect()
@@ -313,19 +330,24 @@ impl<'ctx> CodeGen<'ctx> {
         let [Expr::String(path), Expr::Vector(methods), instance] = args else {
             return Err(format!("{} takes a trait's path, its methods and an instance", clorus_syntax::protocols::RUST_REIFIED));
         };
+        let mut hints = Vec::new();
         let methods = methods
             .iter()
             .map(|method| match method {
                 Expr::Vector(parts) => match parts.as_slice() {
                     [Expr::String(name), Expr::Long(arity)] => Ok((name.clone(), *arity as usize)),
-                    _ => Err(format!("{path}: a reified method is its name and arity")),
+                    [Expr::String(name), Expr::Long(arity), Expr::String(hint)] => {
+                        hints.push((name.clone(), hint.clone()));
+                        Ok((name.clone(), *arity as usize))
+                    }
+                    _ => Err(format!("{path}: a reified method is its name, arity and hint")),
                 },
-                _ => Err(format!("{path}: a reified method is its name and arity")),
+                _ => Err(format!("{path}: a reified method is its name, arity and hint")),
             })
             .collect::<Result<Vec<_>, String>>()?;
         // Only with a bridge to build it, as a method is recorded.
         if self.rust_bridge.is_some() {
-            self.record_rust_call(&RustCall::reified(path, &methods));
+            self.record_rust_call(&RustCall::reified(path, &methods, &hints));
         }
         self.compile_expr(instance)
     }
@@ -371,8 +393,10 @@ impl<'ctx> CodeGen<'ctx> {
             self.rust_calls.insert(call.symbol.clone(), call.clone());
             self.rust_calls_new.push(call.clone());
         }
-        if self.position.is_known() && !self.source_file.is_empty() && !self.rust_call_sites.contains_key(&call.symbol) {
-            self.rust_call_sites.insert(call.symbol.clone(), (self.source_file.clone(), self.position));
+        // At the code making it; else at its top-level form.
+        let pos = if self.position.is_known() { self.position } else { self.form_position };
+        if pos.is_known() && !self.source_file.is_empty() && !self.rust_call_sites.contains_key(&call.symbol) {
+            self.rust_call_sites.insert(call.symbol.clone(), (self.source_file.clone(), pos));
         }
     }
 
