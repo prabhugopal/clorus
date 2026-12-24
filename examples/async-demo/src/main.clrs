@@ -14,6 +14,20 @@
 (defn at-once [ms]
   (if (< ms 550) "ran at once" (str "ran one by one: " ms " ms")))
 
+;; Cancelling drops the Rust future at once: its timer and what it holds
+;; go, and deref throws, as Clojure's cancelled future does.
+(defn cancelled [guarded-sleep dropped]
+  (let [job (guarded-sleep 10000)
+        before (dropped)
+        start (System/nanoTime)]
+    (future-cancel job)
+    (while (and (= before (dropped)) (< (- (System/nanoTime) start) 5000000000))
+      (Thread/sleep 5))
+    (println "cancel" (future-cancelled? job) (future-done? job)
+             (- (dropped) before)
+             (if (< (quot (- (System/nanoTime) start) 1000000) 1000) "at once" "late")
+             (try @job (catch Exception e (ex-message e))))))
+
 (defn -main [& _]
   (let [hello (demo/async-hello)]
     (println "future" (future? hello) @hello (realized? hello)))
@@ -32,6 +46,7 @@
            (try @(demo/checked-double -1)
                 (catch Exception e (ex-message (ex-cause e)))))
   (println "method" @(.greet (Greeter/new "clorus")))
+  (cancelled demo/guarded-sleep demo/dropped)
 
   ;; One Rust value, changed by &mut self from 8 threads, 1000 times each.
   (let [tally (Tally/new)

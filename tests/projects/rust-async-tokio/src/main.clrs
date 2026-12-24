@@ -2,6 +2,20 @@
 ;; runtime, as tokio's futures need.
 (ns main (:rust [tok :as t]))
 
+;; Cancelling drops the Rust future at once: its timer and what it holds
+;; go, and deref throws, as Clojure's cancelled future does.
+(defn cancelled [guarded-sleep dropped]
+  (let [job (guarded-sleep 10000)
+        before (dropped)
+        start (System/nanoTime)]
+    (future-cancel job)
+    (while (and (= before (dropped)) (< (- (System/nanoTime) start) 5000000000))
+      (Thread/sleep 5))
+    (println "cancel" (future-cancelled? job) (future-done? job)
+             (- (dropped) before)
+             (if (< (quot (- (System/nanoTime) start) 1000000) 1000) "at once" "late")
+             (try @job (catch Exception e (ex-message e))))))
+
 (defn -main [& _]
   (let [start (System/nanoTime)
         naps (mapv t/nap [300 300 300 300])]
@@ -9,4 +23,5 @@
              (if (< (quot (- (System/nanoTime) start) 1000000) 550) "at once" "one by one")))
   (println "tasks" @(t/fan-out 10))
   (let [f (t/local 7)]
-    (println "local" (realized? f) @f)))
+    (println "local" (realized? f) @f))
+  (cancelled t/guarded-sleep t/dropped))

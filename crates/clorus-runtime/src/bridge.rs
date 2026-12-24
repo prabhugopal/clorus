@@ -365,6 +365,7 @@ static API: Api = Api {
     future_pending,
     future_complete,
     function_new,
+    future_on_cancel,
 };
 
 unsafe extern "C" fn callable(f: RawValue) -> bool {
@@ -388,6 +389,10 @@ unsafe extern "C" fn own_methods(value: RawValue, protocol: *const u8, len: usiz
 
 unsafe extern "C" fn function_new(frame: clorus_interop::FrameFn, arity: i32) -> RawValue {
     raw(crate::function::clorus_function_new_call_frame(frame as *const u8, arity, std::ptr::null(), 0))
+}
+
+unsafe extern "C" fn future_on_cancel(future: RawValue, hook: clorus_interop::CancelHook) {
+    crate::deferred::on_cancel(val(future), hook);
 }
 
 unsafe extern "C" fn future_pending() -> RawValue {
@@ -850,6 +855,60 @@ mod tests {
         }
         let local = clorus_interop::call(|| clorus_interop::returned!(not_send()));
         assert_eq!(deref_future(local), (true, Ok(5)));
+    }
+
+    #[test]
+    fn cancelling_an_async_value_drops_its_rust_future() {
+        installed();
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        // Records that it was dropped: what Rust does to cancel a future.
+        struct Guard(Arc<AtomicBool>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = Guard(dropped.clone());
+        // Never done by itself: only cancelling ends it.
+        let f = clorus_interop::call(move || {
+            clorus_interop::returned!(async move {
+                let _guard = guard;
+                std::future::pending::<()>().await;
+                1i64
+            })
+        });
+        // A deref already waiting is woken, and throws.
+        // The waiter's own reference, which deref_future releases.
+        clorus_retain(val(f));
+        let waiting = val(f) as usize;
+        let waiter = std::thread::spawn(move || deref_future(raw(waiting as *mut Value)).1);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        unsafe {
+            assert!(truthy(raw(crate::deferred::clorus_future_cancel(val(f)))));
+            // Cancelled once: a second cancel says it did nothing.
+            assert!(!truthy(raw(crate::deferred::clorus_future_cancel(val(f)))));
+            assert!(truthy(raw(crate::deferred::clorus_future_cancelled(val(f)))));
+        }
+        assert!(waiter.join().unwrap().unwrap_err().contains("cancelled"));
+        let start = std::time::Instant::now();
+        while !dropped.load(Ordering::SeqCst) && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(dropped.load(Ordering::SeqCst), "the Rust future was not dropped");
+        clorus_release(val(f));
+        // A done future cannot be cancelled, and keeps its result.
+        let done = clorus_interop::call(|| clorus_interop::returned!(async { 7i64 }));
+        unsafe {
+            let d = crate::deferred::deferred_of(val(done)).unwrap();
+            let start = std::time::Instant::now();
+            while !d.is_realized() && start.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!truthy(raw(crate::deferred::clorus_future_cancel(val(done)))));
+        }
+        assert_eq!(deref_future(done), (true, Ok(7)));
     }
 
     #[derive(PartialEq, Hash, PartialOrd, Debug)]

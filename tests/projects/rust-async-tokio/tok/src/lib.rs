@@ -23,3 +23,29 @@ pub async fn local(n: u64) -> String {
     tokio::time::sleep(Duration::from_millis(10)).await;
     format!("local {shared}")
 }
+
+/// How many `guarded_sleep` futures were dropped, done or not.
+static DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct Guard;
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        DROPPED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Waits `ms` milliseconds holding a guard from the call on: cancelling it
+/// drops the guard at once, as Rust cancels a future.
+pub fn guarded_sleep(ms: u64) -> impl std::future::Future<Output = u64> {
+    let guard = Guard;
+    async move {
+        let _guard = guard;
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        ms
+    }
+}
+
+pub fn dropped() -> u64 {
+    DROPPED.load(std::sync::atomic::Ordering::SeqCst)
+}

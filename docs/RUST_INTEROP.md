@@ -509,7 +509,7 @@ future, the way Clojure's Java interop gives a `CompletableFuture` to
 (future? hello)                     ; true
 @hello                              ; "Hello from async world!"
 
-(mapv deref (mapv (fn [ms] (demo/sleep-ms ms)) [300 300 300]))
+(mapv deref (mapv demo/sleep-ms [300 300 300]))
                                     ; about 300 ms: the three run at once
 (deref (demo/sleep-ms 2000) 50 :still-waiting)
 @(.greet (Greeter/new "clorus"))    ; an async method's, too
@@ -529,9 +529,14 @@ future, the way Clojure's Java interop gives a `CompletableFuture` to
   threads. The bridge reads which from `Cargo.lock`.
 - **A future that is not `Send`** (one holding an `Rc`) runs to its end on
   the calling thread, and the call returns a future already done.
+- **`future-cancel` stops the Rust work,** as Rust cancels: the future is
+  dropped at once, waking it if it waits on a timer or a socket, so what
+  it holds (a connection, a timer, tasks it owns) goes with it. `deref`
+  then throws, one already waiting too, as on Clojure's cancelled future.
+  Code that blocks without awaiting (a long computation in the `async fn`)
+  stops only at its next `.await`, as in Rust.
 
-Not yet: `future-cancel` marks the future cancelled but does not stop the
-Rust work, which runs to its end; async closures and streams.
+Not yet: async closures and streams.
 
 ### Borrowing
 

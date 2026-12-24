@@ -67,11 +67,38 @@ impl Drop for Slot {
     }
 }
 
+/// Whether a future was cancelled, and what stops its work when it is: a
+/// hook the bridge registers for an async Rust call (dropping the Rust
+/// future), none for `(future ...)`, whose thread runs to its end.
+#[derive(Default)]
+pub(crate) struct Cancel {
+    cancelled: bool,
+    hook: Option<CancelHook>,
+}
+
+/// A bridge's hook, released (its `drop` called) however it ends.
+struct CancelHook(clorus_interop::CancelHook);
+
+// SAFETY: the bridge's hook is callable and droppable from any thread.
+unsafe impl Send for CancelHook {}
+
+impl Drop for CancelHook {
+    fn drop(&mut self) {
+        unsafe { (self.0.drop)(self.0.data) }
+    }
+}
+
+impl Cancel {
+    fn cancelled(cancel: &Mutex<Cancel>) -> bool {
+        cancel.lock().unwrap_or_else(|e| e.into_inner()).cancelled
+    }
+}
+
 pub(crate) enum Deferred {
     Delay(OnceCell),
     Promise(Slot),
     /// The result, and whether the future was cancelled before it finished.
-    Future(Slot, Mutex<bool>),
+    Future(Slot, Mutex<Cancel>),
     Volatile(crate::lock::ValueSlot),
 }
 
@@ -174,7 +201,7 @@ pub extern "C" fn clorus_promise_deliver(promise: *mut Value, v: *mut Value) -> 
 #[no_mangle]
 pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
     unsafe {
-        let future = deferred_value(Deferred::Future(Slot::new(), Mutex::new(false)));
+        let future = deferred_value(Deferred::Future(Slot::new(), Mutex::new(Cancel::default())));
         clorus_retain(future);
         clorus_retain(thunk);
         let (future_addr, thunk_addr) = (future as usize, thunk as usize);
@@ -200,31 +227,59 @@ pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
 /// A future whose result comes from elsewhere (an async Rust call): not
 /// done until `complete_future` gives it one.
 pub(crate) fn pending_future() -> *mut Value {
-    deferred_value(Deferred::Future(Slot::new(), Mutex::new(false)))
+    deferred_value(Deferred::Future(Slot::new(), Mutex::new(Cancel::default())))
 }
 
 /// Give a pending future its result (borrowed), or the exception its
 /// `deref` rethrows; a future already done keeps what it had.
 pub(crate) unsafe fn complete_future(future: *mut Value, value: *mut Value) {
-    if let Some(Deferred::Future(slot, _)) = deferred_of(future) {
+    if let Some(Deferred::Future(slot, cancel)) = deferred_of(future) {
         slot.fill(value);
+        // Its work is done: nothing left to stop.
+        let hook = cancel.lock().unwrap_or_else(|e| e.into_inner()).hook.take();
+        drop(hook);
+    }
+}
+
+/// Register what stops a pending future's work when it is cancelled; one
+/// already cancelled or done stops it, or releases it, at once.
+pub(crate) unsafe fn on_cancel(future: *mut Value, hook: clorus_interop::CancelHook) {
+    let hook = CancelHook(hook);
+    let Some(Deferred::Future(slot, cancel)) = deferred_of(future) else {
+        return;
+    };
+    let mut state = cancel.lock().unwrap_or_else(|e| e.into_inner());
+    if state.cancelled {
+        drop(state);
+        (hook.0.call)(hook.0.data);
+    } else if !slot.is_set() {
+        state.hook = Some(hook);
     }
 }
 
 /// `(future-cancel f)`: true when `f` had not finished; its deref then
-/// throws. (The thread is not interrupted: it runs to completion and its
-/// result is discarded.)
+/// throws, a deref already waiting too. An async Rust call's work stops:
+/// its Rust future is dropped at once, as Rust cancels. A `(future ...)`'s
+/// thread is not interrupted: it runs to its end and its result is
+/// discarded.
 #[no_mangle]
 pub extern "C" fn clorus_future_cancel(future: *mut Value) -> *mut Value {
     unsafe {
-        let Some(Deferred::Future(slot, cancelled)) = deferred_of(future) else {
+        let Some(Deferred::Future(slot, cancel)) = deferred_of(future) else {
             return raise(Kind::IllegalArgument, "future-cancel expects a future");
         };
-        let mut cancelled = cancelled.lock().unwrap_or_else(|e| e.into_inner());
-        if *cancelled || slot.is_set() {
+        let mut state = cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if state.cancelled || slot.is_set() {
             return Value::boolean(false);
         }
-        *cancelled = true;
+        state.cancelled = true;
+        let hook = state.hook.take();
+        drop(state);
+        // Wake whoever waits: their deref sees it cancelled.
+        slot.fill(Value::nil());
+        if let Some(hook) = hook {
+            (hook.0.call)(hook.0.data);
+        }
         Value::boolean(true)
     }
 }
@@ -234,8 +289,8 @@ pub extern "C" fn clorus_future_cancel(future: *mut Value) -> *mut Value {
 pub extern "C" fn clorus_future_cancelled(future: *mut Value) -> *mut Value {
     unsafe {
         match deferred_of(future) {
-            Some(Deferred::Future(_, cancelled)) => {
-                Value::boolean(*cancelled.lock().unwrap_or_else(|e| e.into_inner()))
+            Some(Deferred::Future(_, cancel)) => {
+                Value::boolean(Cancel::cancelled(cancel))
             }
             _ => raise(Kind::IllegalArgument, "future-cancelled? expects a future"),
         }
@@ -279,11 +334,18 @@ pub(crate) unsafe fn deref(d: &Deferred, timeout: Option<Duration>) -> Result<Op
             Err(()) => Err(raise(Kind::IllegalState, "recursive delay realization")),
         },
         Deferred::Promise(slot) => Ok(slot.wait(timeout)),
-        Deferred::Future(slot, cancelled) => {
-            if *cancelled.lock().unwrap_or_else(|e| e.into_inner()) {
+        Deferred::Future(slot, cancel) => {
+            if Cancel::cancelled(cancel) {
                 return Err(raise(Kind::IllegalState, "the future was cancelled"));
             }
-            match slot.wait(timeout) {
+            let result = slot.wait(timeout);
+            if Cancel::cancelled(cancel) {
+                if let Some(v) = result {
+                    clorus_release(v);
+                }
+                return Err(raise(Kind::IllegalState, "the future was cancelled"));
+            }
+            match result {
                 // Its code threw: as Java's Future, an ExecutionException
                 // caused by what it threw.
                 Some(v) if crate::error::is_exception(v) => Err(crate::error::wrapping(Kind::Execution, v)),

@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -211,6 +211,18 @@ pub struct Api {
     /// `frame` with them (borrowed) and their count: what a Rust function
     /// is as a value.
     pub function_new: unsafe extern "C" fn(frame: FrameFn, arity: i32) -> RawValue,
+    /// Register what stops a pending future's work when `future-cancel`
+    /// cancels it; the runtime releases it however the future ends.
+    pub future_on_cancel: unsafe extern "C" fn(future: RawValue, hook: CancelHook),
+}
+
+/// What stops a pending future's work: `call` when it is cancelled, then
+/// `drop` (only `drop` when it is not), each given `data`.
+#[repr(C)]
+pub struct CancelHook {
+    pub call: unsafe extern "C" fn(data: *mut c_void),
+    pub drop: unsafe extern "C" fn(data: *mut c_void),
+    pub data: *mut c_void,
 }
 
 /// A Rust function as a Clorus function calls it: the arguments (borrowed),
@@ -1906,8 +1918,60 @@ fn outcome<T>(output: std::thread::Result<T>, convert: dispatch::Convert<T>) -> 
     })
 }
 
+/// Whether a future's Clorus side cancelled it, and the waker of the task
+/// running it, to wake when it is.
+#[derive(Default)]
+struct Cancelled {
+    cancelled: std::sync::atomic::AtomicBool,
+    waker: std::sync::Mutex<Option<std::task::Waker>>,
+}
+
+impl Cancelled {
+    /// The hook the runtime calls on `future-cancel`: it sets the flag and
+    /// wakes the task, whose next poll ends it.
+    fn hook(this: &std::sync::Arc<Self>) -> CancelHook {
+        unsafe extern "C" fn call(data: *mut c_void) {
+            let this = &*(data as *const Cancelled);
+            this.cancelled.store(true, Ordering::SeqCst);
+            if let Some(waker) = this.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                waker.wake();
+            }
+        }
+        unsafe extern "C" fn release(data: *mut c_void) {
+            drop(std::sync::Arc::from_raw(data as *const Cancelled));
+        }
+        CancelHook { call, drop: release, data: std::sync::Arc::into_raw(this.clone()) as *mut c_void }
+    }
+}
+
+/// A future that ends, unfinished (None), once it is cancelled: dropping
+/// what it runs, as Rust cancels a future.
+struct Cancellable<F> {
+    future: F,
+    cancelled: std::sync::Arc<Cancelled>,
+}
+
+impl<F: std::future::Future> std::future::Future for Cancellable<F> {
+    type Output = Option<F::Output>;
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        // SAFETY: the future is never moved out of its pin.
+        let this = unsafe { self.get_unchecked_mut() };
+        let cancelled = || this.cancelled.cancelled.load(Ordering::SeqCst);
+        if cancelled() {
+            return std::task::Poll::Ready(None);
+        }
+        *this.cancelled.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
+        // Cancelled while the waker was stored: the hook found none to wake.
+        if cancelled() {
+            return std::task::Poll::Ready(None);
+        }
+        let future = unsafe { std::pin::Pin::new_unchecked(&mut this.future) };
+        future.poll(cx).map(Some)
+    }
+}
+
 /// A pending Clorus future, completed with `future`'s outcome once it is
-/// done, as the executor runs it.
+/// done, as the executor runs it; `future-cancel` drops `future`.
 pub fn spawn_future<F>(future: F, convert: dispatch::Convert<F::Output>) -> Owned
 where
     F: std::future::Future + Send + 'static,
@@ -1915,9 +1979,16 @@ where
 {
     // SAFETY: the runtime returns a new future, owned.
     let pending = unsafe { Owned::from_raw((api().future_pending)()) };
+    let cancelled = std::sync::Arc::new(Cancelled::default());
+    unsafe { (api().future_on_cancel)(pending.borrow().raw(), Cancelled::hook(&cancelled)) };
     let completion = Completion(pending.clone());
+    let future = Cancellable { future: CatchPanic(future), cancelled };
     (executor().spawn)(Box::pin(async move {
-        completion.complete(outcome(CatchPanic(future).await, convert));
+        match future.await {
+            Some(output) => completion.complete(outcome(output, convert)),
+            // Cancelled: the Clorus future says so already.
+            None => drop(completion),
+        }
     }));
     pending
 }

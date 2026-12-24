@@ -189,7 +189,7 @@ run_job() {
 
 # Parallel workers are separate shells: they need these.
 export -f invoke_clorus run_one expected_compile_error run_test_mode run_job
-export CLORUS_BIN CLORUS_BIN_ABS TEST_DIR TIMEOUT_CMD CLORUS_TEST_ISOLATE CLORUS_TEST_ISOLATION_ROOT
+export CLORUS_BIN CLORUS_BIN_ABS TEST_DIR TIMEOUT_CMD CLORUS_TEST_TIMEOUT_SECONDS CLORUS_TEST_ISOLATE CLORUS_TEST_ISOLATION_ROOT
 
 # Run every test in a category, all engines, CLORUS_TEST_JOBS at a time;
 # results are reported in the same order as a sequential run.
