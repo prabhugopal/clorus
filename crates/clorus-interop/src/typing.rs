@@ -1,0 +1,67 @@
+//! What adapters use to name a value's type for `rustc` without naming it:
+//! slots a lent value's type is read from, and types of expressions.
+
+use crate::*;
+
+pub fn never<T>() -> T {
+    unreachable!("names a type; never called")
+}
+
+/// A reference a closure is passed: a `&T` or `&mut T`, lent to Clorus
+/// code as a handle of `T` (see [`Lease`]).
+pub trait LentArg {
+    type Of;
+}
+
+impl<T> LentArg for &T {
+    type Of = T;
+}
+
+impl<T> LentArg for &mut T {
+    type Of = T;
+}
+
+/// Where code that is type-checked and never run records the type of a
+/// reference a closure is passed (see [`lend_type`]). It holds nothing and
+/// is `Copy`, `Send` and `Sync`, so the closure that records the type is
+/// moved it and keeps any bound its callee sets (`'static`, `Send`).
+pub struct LentSlot<T>(PhantomData<fn() -> T>);
+
+impl<T> Clone for LentSlot<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for LentSlot<T> {}
+
+/// A slot for [`lend_type`] to record a type in.
+pub fn lent_slot<T>() -> LentSlot<T> {
+    LentSlot(PhantomData)
+}
+
+/// Record in `slot` the type `arg` refers to: inside a closure passed to a
+/// Rust function, never run, so [`lent_type`] names it.
+pub fn lend_type<A: LentArg>(_slot: LentSlot<A::Of>, _arg: A) {}
+
+/// Make `a` and `b` of one type, for code that is type-checked and never
+/// run.
+pub fn same_type<T>(_a: &T, _b: &T) {}
+
+/// The type a closure's reference argument refers to, as [`lend_type`]
+/// recorded it: for code that is type-checked and never run.
+pub fn lent_type<T>(_slot: LentSlot<T>) -> T {
+    unreachable!("names a type; never called")
+}
+
+/// The value `f` returns, for code that is type-checked and never run.
+pub fn type_of<T>(_f: impl FnOnce() -> T) -> T {
+    unreachable!("names a type; never called")
+}
+
+/// The full name of the type of the value `f` returns (`counters::Counter`),
+/// for code that is never run: what a project's contracts are checked
+/// against (see the bridge's `clorus_contract_refuses`).
+pub fn type_name_of<T>(_f: impl FnOnce() -> T) -> &'static str {
+    std::any::type_name::<T>()
+}

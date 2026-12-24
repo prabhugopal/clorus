@@ -19,7 +19,8 @@
 //! `clojure.data.json` reads them; `keywordize-keys` makes them keywords.
 //! A struct's fields are read from keyword or string keys alike.
 
-use crate::{api, integer_text, long_of, Arg, Error, ErrorKind, FromArg, FromClorus, IntoClorus, Kind, Owned, RawValue, Value};
+use crate::numbers::{integer_text, long_of};
+use crate::{api, Arg, Error, ErrorKind, FromArg, FromClorus, IntoClorus, Kind, Owned, RawValue, Value};
 use serde::de::{self, DeserializeOwned, IntoDeserializer, Visitor};
 use serde::ser::{self, SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
