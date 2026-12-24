@@ -71,19 +71,4 @@ impl<'ctx> Session<'ctx> {
     }
 }
 
-/// Load a native library with its symbols visible to the JIT.
-pub fn load_dynamic_library(path: &Path) -> Result<libloading::Library, String> {
-    unsafe {
-        #[cfg(unix)]
-        {
-            use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
-            Library::open(Some(path), RTLD_NOW | RTLD_GLOBAL)
-                .map(|library| library.into())
-                .map_err(|e| format!("Failed to load library {}: {e}", path.display()))
-        }
-        #[cfg(not(unix))]
-        {
-            libloading::Library::new(path).map_err(|e| format!("Failed to load library {}: {e}", path.display()))
-        }
-    }
-}
+pub use clorus_bridge::load_dynamic_library;

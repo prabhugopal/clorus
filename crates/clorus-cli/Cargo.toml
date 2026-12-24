@@ -15,6 +15,7 @@ clorus-syntax = { path = "../clorus-syntax" }
 clorus-codegen = { path = "../clorus-codegen" }
 clorus-runtime = { path = "../clorus-runtime" }
 clorus-interop = { path = "../clorus-interop" }
+clorus-bridge = { path = "../clorus-bridge" }
 clorus-repl = { path = "../clorus-repl" }
 inkwell = { workspace = true }
 blake3 = "1.8"

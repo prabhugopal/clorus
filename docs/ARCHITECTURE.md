@@ -29,7 +29,8 @@ flowchart LR
 | `clorus` | Loading programs: macro expansion, the JIT session (`load.rs`), the startup standard library cache, the JIT's and the AOT build's machine-code caches, locating the runtime archive. |
 | `clorus-runtime` | Everything a compiled program calls: values and reference counting, persistent collections, seqs and laziness, numbers, strings, printing and reading, vars and namespaces, protocols and multimethods, atoms, agents, refs and STM, futures, core.async channels, exceptions. Linked into executables as `libclorus_runtime.a`. |
 | `clorus-interop` | The boundary between Clorus values and Rust: what generated adapters convert values through, reaching the runtime only through a versioned table. |
-| `clorus-cli` | The `clorus` command: projects and `Clorus.toml`, `run`, `build`, `test`, `add`, `interface`, packages, and the Rust bridge each project builds. |
+| `clorus-bridge` | A project's Rust bridge: generates an adapter for each kind of Rust call, settles each call by asking `rustc`, builds the project's crates once and the adapters beside them with Cargo, and loads them (or links them into an executable). |
+| `clorus-cli` | The `clorus` command: projects and `Clorus.toml`, `run`, `build`, `test`, `add`, `interface`, and packages. |
 | `clorus-repl` | The REPL: read, evaluate in the JIT session, print. |
 
 The standard library is Clorus code, in `stdlib/`: `clojure.core` and the

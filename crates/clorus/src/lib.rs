@@ -12,6 +12,7 @@ pub mod load;
 pub mod macroexpand;
 mod object_cache;
 pub mod program;
+pub mod status;
 mod stdlib_cache;
 
 pub mod toolchain;

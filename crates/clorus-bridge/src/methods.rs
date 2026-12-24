@@ -552,7 +552,7 @@ impl BridgeHost {
             }
             let checking = format!("Rust methods ({} on {} types)", methods.len(), self.methods.candidates.len());
             if announced.as_ref() != Some(&checking) {
-                crate::status::status("Checking", &checking);
+                clorus::status::status("Checking", &checking);
                 announced = Some(checking);
             }
             let mut probes = BTreeMap::new();

@@ -1,0 +1,20 @@
+[package]
+name = "clorus-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "A Clorus project's Rust bridge: the adapters a program calls Rust through, generated, settled by asking rustc, built by Cargo and loaded"
+license = "MIT"
+
+[dependencies]
+clorus = { path = "../clorus" }
+clorus-syntax = { path = "../clorus-syntax" }
+clorus-runtime = { path = "../clorus-runtime" }
+clorus-interop = { path = "../clorus-interop" }
+blake3 = "1.8"
+toml = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+libloading = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

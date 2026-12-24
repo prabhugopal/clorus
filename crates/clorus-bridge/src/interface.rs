@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::manifest::{InterfaceSpec, RustDependency};
+use crate::{InterfaceSpec, RustDependency};
 use clorus_syntax::reader::{read_all, FileNamespace, Form};
 
 /// One item a contract lists.

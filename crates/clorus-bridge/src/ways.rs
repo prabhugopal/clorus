@@ -1,0 +1,503 @@
+//! The ways an argument can be passed to Rust (copied, as data, taken,
+//! lent, as a closure or a reify), as one table, and the probes that ask
+//! `rustc` which one a call takes.
+
+use crate::*;
+
+/// How a call's open arguments may be passed: those in `copied` as copies,
+/// the rest as `PASSED_AS` says, as the program's reifies (`reified`, the
+/// ways `traits::ways` gives), as the types `rustc` named (`named`) and as
+/// closures, wrapped as `wrapped` says; with `data` (the crates use serde),
+/// also as their Clorus data.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Passing {
+    pub(crate) copied: BTreeSet<usize>,
+    pub(crate) named: Vec<String>,
+    pub(crate) reified: Vec<String>,
+    pub(crate) data: bool,
+    pub(crate) wrapped: BTreeMap<usize, &'static str>,
+    /// The program's handle types, by an expression of each (see `LIKE`).
+    pub(crate) likes: Vec<String>,
+    /// For closures whose code says what they return, by argument: the
+    /// ways of passing each returning that (see `returns`), tried before
+    /// the others.
+    pub(crate) returns: BTreeMap<usize, Vec<String>>,
+}
+
+/// The Rust types a Clorus value of each kind can be passed as, to a
+/// parameter whose type is generic, in the order they are tried: the
+/// first that the parameter accepts is the one passed.
+pub(crate) const PASSED_AS: &[(&str, &str, &[&str])] = &[
+    ("String", "a string", &["&str", "String"]),
+    ("Long", "an integer", &["i64", "u64", "i32", "u32", "usize"]),
+    ("Double", "a double", &["f64", "f32"]),
+    ("Bool", "a boolean", &["bool"]),
+];
+
+/// The kind of value passed to a parameter taking a Rust type by value:
+/// a handle, whose value is copied.
+pub(crate) const COPIED: (&str, &str, &[&str]) = ("Handle", "a Rust value", &[BY_COPY]);
+
+/// The "type" a handle is passed as to a parameter taking a value: a copy
+/// of the value it holds (see `clorus_interop::cloned`).
+pub(crate) const BY_COPY: &str = "<copy>";
+
+/// The "type" a handle is passed as to a parameter taking a value that
+/// cannot be copied (nor read from its data): the value itself, taken from
+/// the handle, as a method taking `self` takes it (see
+/// `clorus_interop::taken`).
+pub(crate) const BY_TAKING: &str = "<taken>";
+
+/// The "type" a handle is passed as to a generic parameter `rustc` named
+/// a type for: a copy of the value, of that type (`<copy>:Point`).
+pub(crate) const BY_COPY_OF: &str = "<copy>:";
+
+/// The "type" a handle is passed as to a generic parameter for the types
+/// the program's values have: a copy of the value, of the type of the
+/// expression that follows (a candidate's: see `methods`), so an `Rgba`
+/// is given where Rust takes `impl Into<Fill>`.
+pub(crate) const LIKE: &str = "<like>:";
+
+/// The argument made from a handle passed `LIKE` an expression: its arm
+/// takes handles of that type alone (see `like_guard`).
+pub(crate) fn like_argument(ty: &str, arg: &str) -> Option<String> {
+    ty.strip_prefix(LIKE).map(|expr| format!("clorus_interop::cloned_like({arg}, || clorus_interop::returned_type!({expr}))?"))
+}
+
+/// Whether argument `i` is a handle of the type a `LIKE` way names.
+pub(crate) fn like_guard(ty: &str, i: usize) -> Option<String> {
+    ty.strip_prefix(LIKE).map(|expr| format!("clorus_interop::holds_like(a{i}, || clorus_interop::returned_type!({expr}))"))
+}
+
+/// The `LIKE` ways among accepted types: the expressions they name.
+pub(crate) fn likes_among(accepted: &[Vec<String>]) -> Vec<String> {
+    let mut likes: Vec<String> = Vec::new();
+    for expr in accepted.iter().flatten().filter_map(|ty| ty.strip_prefix(LIKE)) {
+        if !likes.iter().any(|l| l == expr) {
+            likes.push(expr.to_string());
+        }
+    }
+    likes
+}
+
+/// How an adapter makes an argument: `ARG_NEW` followed by its number.
+pub(crate) const ARG_NEW: &str = "clorus_interop::Arg::new(a";
+
+/// The kind of value passed to a generic parameter taking a closure (`F:
+/// Fn(i64) -> i64`): a function, or what Clojure calls as one. Its "types"
+/// are closures of each number of parameters, `CLOSURE` and the number;
+/// `rustc` keeps the one the function's bound takes.
+pub(crate) const CALLABLE: (&str, &str) = ("Callable", "a function");
+
+/// The "type" a function is passed as: a closure calling it, of the
+/// number of parameters that follows.
+pub(crate) const CLOSURE: &str = "<closure>:";
+
+/// The most parameters a closure is tried with.
+pub(crate) const MOST_CLOSURE_PARAMETERS: usize = 3;
+
+/// The "type" a value is passed as to a parameter taking a type that is
+/// `Deserialize` (a `Person`), when the crates use serde: one read from
+/// the value's Clorus data (see `clorus_interop::data::read`).
+pub(crate) const READ: &str = "<read>";
+
+/// The types any value is passed as, its Clorus data, to a generic
+/// parameter (`T: Serialize`), when the crates use serde: tried after
+/// every other way.
+pub(crate) const AS_DATA: &[&str] = &["clorus_interop::data::Data", "&clorus_interop::data::Data"];
+
+/// What ends a combination's types when the call's value is settled as
+/// Clorus data, when the crates use serde: for a function whose caller
+/// chooses the type it returns (`from_str::<T>`), the call wrapped in
+/// `clorus_interop::data::settled`.
+pub(crate) const SETTLED: &str = "<settled>";
+
+/// Whether a combination's `types` settle the call's value as data.
+pub(crate) fn settles<S: AsRef<str>>(open: &[usize], types: &[S]) -> bool {
+    types.len() > open.len() && types.last().is_some_and(|ty| ty.as_ref() == SETTLED)
+}
+
+/// Whether accepted `types` pass a value as data: what their combinations
+/// were made with.
+pub(crate) fn uses_data(types: &[Vec<String>]) -> bool {
+    types.iter().flatten().any(|ty| is_data_way(ty))
+}
+
+pub(crate) fn is_data_way(ty: &str) -> bool {
+    ty == READ || ty == SETTLED || AS_DATA.contains(&ty)
+}
+
+/// `expr`, a call, settled as data when a combination's `types` say so.
+pub(crate) fn settled_call<S: AsRef<str>>(open: &[usize], types: &[S], expr: String) -> String {
+    if settles(open, types) {
+        format!("clorus_interop::data::settled({expr})")
+    } else {
+        expr
+    }
+}
+
+/// What follows a closure's number of parameters when it returns the
+/// Clorus function's value itself: for a function whose bound leaves the
+/// closure's return type open (`impl FnOnce() -> T`).
+pub(crate) const RETURNING_VALUE: &str = ":value";
+
+/// What follows it when the closure returns a future of the function's
+/// value (`F: Fn(T) -> Fut, Fut: Future<Output = U>`): see
+/// `clorus_interop::CallbackFuture`.
+pub(crate) const RETURNING_FUTURE: &str = ":future";
+
+/// What follows it when the closure returns that future boxed and pinned,
+/// as async handler APIs take one (`Fn(T) -> Pin<Box<dyn Future<Output =
+/// U> + Send>>`, futures' `BoxFuture`).
+pub(crate) const RETURNING_PINNED: &str = ":pinned";
+
+/// What follows it when the closure is an async one, for `AsyncFn(T) -> U`
+/// (whose parameter types `rustc` gives an async closure, not one
+/// returning a future), awaiting the same future.
+pub(crate) const ASYNC: &str = ":async";
+
+/// How a closure is wrapped for a parameter of the type `rustc` named, a
+/// closure trait object in a box or behind a reference: `box` for
+/// `Box<dyn Fn(i64) -> i64>`, `arc` and `rc` for `Arc` and `Rc`, `ref` and
+/// `mut` for `&dyn Fn` and `&mut dyn FnMut`. None for any other type.
+pub(crate) fn closure_wrapper(ty: &str) -> Option<&'static str> {
+    const BOXES: [(&str, &str); 6] = [
+        ("Box<", "box"),
+        ("std::boxed::Box<", "box"),
+        ("Arc<", "arc"),
+        ("std::sync::Arc<", "arc"),
+        ("Rc<", "rc"),
+        ("std::rc::Rc<", "rc"),
+    ];
+    // A reference's lifetime (`&'a dyn Fn`) is no part of the trait.
+    let without_lifetime = |rest: &str| -> String {
+        match rest.strip_prefix('\'') {
+            Some(named) => named.split_once(' ').map(|(_, r)| r.to_string()).unwrap_or_default(),
+            None => rest.to_string(),
+        }
+    };
+    let (wrapper, inner) = if let Some(rest) = ty.strip_prefix('&') {
+        let rest = without_lifetime(rest);
+        match rest.strip_prefix("mut ") {
+            Some(rest) => ("mut", rest.to_string()),
+            None => ("ref", rest),
+        }
+    } else {
+        let (prefix, wrapper) = BOXES.iter().find(|(prefix, _)| ty.starts_with(prefix))?;
+        (*wrapper, ty[prefix.len()..].strip_suffix('>')?.to_string())
+    };
+    let inner = inner.trim().strip_prefix("dyn ")?.trim_start();
+    // A higher-ranked closure (`for<'a> Fn(&'a str)`) is one too.
+    let inner = match inner.strip_prefix("for<") {
+        Some(rest) => rest.split_once("> ").map(|(_, r)| r)?,
+        None => inner,
+    };
+    ["Fn(", "FnMut(", "FnOnce("].iter().any(|t| inner.starts_with(t)).then_some(wrapper)
+}
+
+/// Whether `ty` is a plain function pointer (`fn(i64) -> i64`, `unsafe
+/// extern "C" fn()`), which holds no closure.
+pub(crate) fn is_fn_pointer(ty: &str) -> bool {
+    let mut ty = ty.trim();
+    if let Some(rest) = ty.strip_prefix("for<") {
+        ty = rest.split_once("> ").map(|(_, r)| r).unwrap_or(rest);
+    }
+    ty = ty.strip_prefix("unsafe ").unwrap_or(ty);
+    if let Some(rest) = ty.strip_prefix("extern ") {
+        ty = rest.split_once(' ').map(|(_, r)| r).unwrap_or(rest);
+    }
+    ty.starts_with("fn(")
+}
+
+/// Why a call taking a function pointer cannot be made from Clorus.
+pub(crate) fn takes_pointer(call: &clorus::RustCall, argument: usize, ty: &str) -> String {
+    format!(
+        "{}: argument {argument} is a Rust function pointer (`{ty}`), which cannot hold a Clorus function; \
+         call it from Rust code written with rust/defn",
+        call.path
+    )
+}
+
+/// The closure `ty` (`CLOSURE`, an optional wrapper and its shape) names,
+/// wrapped as its wrapper says (see `closure_wrapper`).
+pub(crate) fn wrapped_closure(function: &str, ty: &str) -> String {
+    let shape = &ty[CLOSURE.len()..];
+    let Some((wrapper, rest)) = shape.split_once(':').filter(|(w, _)| w.parse::<usize>().is_err()) else {
+        return closure(function, ty);
+    };
+    let inner = closure(function, &format!("{CLOSURE}{rest}"));
+    match wrapper {
+        "box" => format!("Box::new({inner})"),
+        "arc" => format!("std::sync::Arc::new({inner})"),
+        "rc" => format!("std::rc::Rc::new({inner})"),
+        "mut" => format!("&mut {inner}"),
+        _ => format!("&{inner}"),
+    }
+}
+
+/// The wrappers of the closures in `accepted` types, by argument: what
+/// `Passing::wrapped` was when they were accepted.
+pub(crate) fn wrapped_among(open: &[usize], accepted: &[Vec<String>]) -> BTreeMap<usize, &'static str> {
+    let mut wrapped = BTreeMap::new();
+    for types in accepted {
+        for (at, ty) in types.iter().enumerate().take(open.len()) {
+            let Some(shape) = ty.strip_prefix(CLOSURE) else { continue };
+            let Some((wrapper, _)) = shape.split_once(':') else { continue };
+            if let Some(known) = ["box", "arc", "rc", "ref", "mut"].iter().find(|w| **w == wrapper) {
+                wrapped.insert(open[at], *known);
+            }
+        }
+    }
+    wrapped
+}
+
+/// A closure calling the Clorus function `function` (an expression giving
+/// a `clorus_interop::Function`), as `ty` (`CLOSURE` and the rest) says:
+/// its number of parameters, whose types are what the function it is
+/// passed to says, and its return type, that function's too, unless it
+/// returns the Clorus value.
+pub(crate) fn closure(function: &str, ty: &str) -> String {
+    let shape = &ty[CLOSURE.len()..];
+    if let Some((n, expr)) = shape.split_once(returns::RETURNING_LIKE) {
+        return returns::closure(function, n.parse().unwrap_or(0), expr);
+    }
+    let future = shape.strip_suffix(RETURNING_FUTURE).map(|n| (n, "move |", "", false));
+    let pinned = shape.strip_suffix(RETURNING_PINNED).map(|n| (n, "move |", "", true));
+    let awaited = shape.strip_suffix(ASYNC).map(|n| (n, "async move |", ".await", false));
+    if let Some((n, opening, awaits, pin)) = future.or(pinned).or(awaited) {
+        let params: Vec<String> = (1..=n.parse().unwrap_or(0)).map(|i| format!("x{i}")).collect();
+        let passed: Vec<String> =
+            params.iter().map(|p| format!("clorus_interop::callback_arg(clorus_interop::arg_of!({p}))")).collect();
+        let future = format!("clorus_interop::callback_future(function.clone(), vec![{}]){awaits}", passed.join(", "));
+        let future = if pin { format!("Box::pin({future})") } else { future };
+        return format!("{{ let function: clorus_interop::Function = {function}; {opening}{}| {future} }}", params.join(", "));
+    }
+    let (n, returns) = match shape.strip_suffix(RETURNING_VALUE) {
+        Some(n) => (n, " -> clorus_interop::Owned"),
+        None => (shape, ""),
+    };
+    let params: Vec<String> = (1..=n.parse().unwrap_or(0)).map(|i| format!("x{i}")).collect();
+    let passed: String = params.iter().map(|p| format!(", {p}")).collect();
+    format!(
+        "{{ let function: clorus_interop::Function = {function}; move |{}|{returns} {{ clorus_interop::called!(function{passed}) }} }}",
+        params.join(", ")
+    )
+}
+
+/// The kind a value has when it is passed as a type `rustc` named (see
+/// `named_types`): any kind, its conversion saying whether it fits.
+pub(crate) const ANY_KIND: &str = "_";
+
+/// The most types `rustc` names that a generic argument is tried as.
+pub(crate) const MOST_NAMED: usize = 4;
+
+/// The types `rustc` names as expected in what it `said` of a call (the
+/// `(f64, f64)` of a `From<(f64, f64)>` it found implemented), which a
+/// generic argument may be passed as beside `PASSED_AS`'s: so a value
+/// converts to whatever type the function's implementations take.
+pub(crate) fn named_types(said: &str) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    for (at, _) in said.match_indices("expected `") {
+        let rest = &said[at + "expected `".len()..];
+        let Some(end) = rest.find('`') else { continue };
+        let ty = &rest[..end];
+        let passed_as = PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
+        if !uninferred(ty) && !passed_as && !ty.contains('&') && !named.iter().any(|n| n == ty) {
+            named.push(ty.to_string());
+        }
+    }
+    named.truncate(MOST_NAMED);
+    named
+}
+
+/// The types among `accepted` that are not `PASSED_AS`'s or copies: those
+/// `rustc` named.
+pub(crate) fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    for ty in accepted.iter().flatten() {
+        let ty = ty.strip_prefix(BY_COPY_OF).unwrap_or(ty);
+        let known = ty == BY_COPY
+            || ty == BY_TAKING
+            || is_data_way(ty)
+            || ty.starts_with(CLOSURE)
+            || ty.starts_with(LIKE)
+            || traits::is_way(ty)
+            || PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
+        if !known && !named.iter().any(|n| n == ty) {
+            named.push(ty.to_string());
+        }
+    }
+    named
+}
+
+/// Each combination of types the `open` arguments of a call can be passed
+/// as, those in `copied` as copies and the rest as `PASSED_AS` says, then
+/// as the program's reifies (`reified`, the ways `traits::ways` gives),
+/// the types `named` and closures: the kinds of value, and the types they
+/// are passed as. With `data` (the crates use serde), a value is also
+/// passed as its data, and each combination is tried again with the
+/// call's value settled as data (see `SETTLED`).
+pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'static str>, Vec<String>)> {
+    let Passing { copied, named, reified, data, wrapped, likes, returns } = passing;
+    let data = *data;
+    // Each combination: the kinds, and the types the open arguments get.
+    let mut combinations: Vec<(Vec<&str>, Vec<String>)> = vec![(Vec::new(), Vec::new())];
+    for i in open {
+        let mut ways: Vec<(&'static str, String)> = Vec::new();
+        if copied.contains(i) {
+            ways.push((COPIED.0, BY_COPY.to_string()));
+            if data {
+                ways.push((ANY_KIND, READ.to_string()));
+            }
+            // A value neither copied nor read, taken: tried last, as it
+            // uses the handle up.
+            ways.push((COPIED.0, BY_TAKING.to_string()));
+        } else {
+            for (kind, _, candidates) in PASSED_AS {
+                ways.extend(candidates.iter().map(|ty| (*kind, ty.to_string())));
+            }
+            // A reify of a Rust trait, as the struct implementing it: tried
+            // before the ways that take any kind of value, as its arm
+            // takes only its reify's values.
+            ways.extend(reified.iter().map(|ty| (traits::REIFIED.0, ty.clone())));
+            // A type `rustc` named takes a value converting to it, or a
+            // copy of a handle's value of it.
+            ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
+            ways.extend(named.iter().map(|ty| (COPIED.0, format!("{BY_COPY_OF}{ty}"))));
+            // A handle, as a copy of its value of its own type: each type
+            // the program's values have.
+            ways.extend(likes.iter().map(|expr| (COPIED.0, format!("{LIKE}{expr}"))));
+            // A function whose code says what it returns, as a closure
+            // returning that.
+            ways.extend(returns.get(i).into_iter().flatten().map(|ty| (CALLABLE.0, ty.clone())));
+            // A function, as a closure: of each number of parameters; in its
+            // box, or behind its reference, for a parameter taking one so.
+            match wrapped.get(i) {
+                Some(wrapper) => {
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_VALUE}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_PINNED}"))));
+                }
+                None => {
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_PINNED}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
+                }
+            }
+            if data {
+                ways.extend(AS_DATA.iter().map(|ty| (ANY_KIND, ty.to_string())));
+            }
+        }
+        let mut next = Vec::new();
+        for (kinds, types) in &combinations {
+            for (kind, ty) in &ways {
+                let (mut k, mut t) = (kinds.clone(), types.clone());
+                k.push(*kind);
+                t.push(ty.clone());
+                next.push((k, t));
+            }
+        }
+        combinations = next;
+    }
+    if data {
+        let settled: Vec<_> = combinations
+            .iter()
+            .map(|(kinds, types)| (kinds.clone(), types.iter().cloned().chain([SETTLED.to_string()]).collect()))
+            .collect();
+        combinations.extend(settled);
+    }
+    combinations
+}
+
+/// The probes of an adapter calling `call` whose `open` arguments' types
+/// are generic: each the call with those arguments as one combination of
+/// `PASSED_AS` types, by name.
+pub(crate) fn probes_for(call: &clorus::RustCall, open: &[usize], passing: &Passing) -> Vec<(String, Vec<&'static str>, Vec<String>)> {
+    combinations(open, passing)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kinds, types))| (format!("{}_probe_{i}", call.symbol), kinds, types))
+        .collect()
+}
+
+/// An adapter's arguments, from its parameters `a1`..: each converted for
+/// the parameter it is passed to, those in `open` as `types` say. `callee`
+/// is what a conversion's error names.
+pub(crate) fn arguments<S: AsRef<str>>(callee: &str, arity: usize, open: &[usize], types: &[S]) -> Vec<String> {
+    (1..=arity)
+        .map(|i| {
+            let arg = format!("&{ARG_NEW}{i}, {i}, {callee:?})");
+            match open.iter().position(|o| *o == i).map(|at| types[at].as_ref()) {
+                Some(BY_COPY) => format!("clorus_interop::cloned({arg})?"),
+                Some(BY_TAKING) => format!("clorus_interop::taken({arg})?"),
+                Some(READ) => format!("clorus_interop::data::read({arg})?"),
+                Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::cloned::<{}>({arg})?", &ty[BY_COPY_OF.len()..]),
+                Some(ty) if ty.starts_with(LIKE) => like_argument(ty, &arg).expect("a like way"),
+                Some(ty) if ty.starts_with(CLOSURE) => wrapped_closure(&format!("clorus_interop::arg_at({arg})?"), ty),
+                Some(ty) if traits::is_way(ty) => traits::argument(ty, &arg).expect("a reify's way"),
+                Some(ty) => format!("clorus_interop::arg_at::<{ty}>({arg})?"),
+                None => format!("clorus_interop::arg_at({arg})?"),
+            }
+        })
+        .collect()
+}
+
+/// The same arguments for code that is type-checked and never run, which
+/// names the type a call returns (see `methods`).
+pub(crate) fn typed_arguments<S: AsRef<str>>(arity: usize, open: &[usize], types: &[S]) -> Vec<String> {
+    (1..=arity)
+        .map(|i| match open.iter().position(|o| *o == i).map(|at| types[at].as_ref()) {
+            Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::never::<{}>()", &ty[BY_COPY_OF.len()..]),
+            Some(ty) if ty.starts_with(LIKE) => format!("clorus_interop::never_like(|| clorus_interop::returned_type!({}))", &ty[LIKE.len()..]),
+            Some(ty) if ty.starts_with(CLOSURE) => wrapped_closure("clorus_interop::never()", ty),
+            Some(ty) if traits::is_way(ty) => traits::never(ty).expect("a reify's way"),
+            Some(ty) if ty != BY_COPY && ty != BY_TAKING && ty != READ => format!("clorus_interop::never::<{ty}>()"),
+            _ => "clorus_interop::never()".to_string(),
+        })
+        .collect()
+}
+
+/// Expressions, type-checked and never run, of the types the closures
+/// among a call's arguments are lent (`&mut Counter` gives `Counter`): the
+/// call, each such closure replaced by one recording its parameter's type
+/// (see `clorus_interop::lend_type`). A parameter that is no reference
+/// gives an expression `rustc` rejects, which names no type.
+pub(crate) fn lent_exprs<S: AsRef<str>>(target: &str, arity: usize, open: &[usize], types: &[S]) -> Vec<String> {
+    let mut exprs = Vec::new();
+    for (at, ty) in types.iter().enumerate().take(open.len()) {
+        let ty = ty.as_ref();
+        let Some(shape) = ty.strip_prefix(CLOSURE) else { continue };
+        // Its wrapper, if any, and its number of parameters, of a closure
+        // returning what it is given (one returning a future does later).
+        let (wrapper, rest) = match shape.split_once(':') {
+            Some((w, rest)) if w.parse::<usize>().is_err() => (Some(w), rest),
+            _ => (None, shape),
+        };
+        let rest = rest.split(returns::RETURNING_LIKE).next().unwrap_or(rest);
+        let Ok(n) = rest.strip_suffix(RETURNING_VALUE).unwrap_or(rest).parse::<usize>() else { continue };
+        for j in 1..=n {
+            let params: Vec<String> = (1..=n).map(|i| format!("x{i}")).collect();
+            let recording = format!(
+                "move |{}| {{ clorus_interop::lend_type(lent, x{j}); clorus_interop::never() }}",
+                params.join(", ")
+            );
+            let recording = match wrapper {
+                Some("box") => format!("Box::new({recording})"),
+                Some("arc") => format!("std::sync::Arc::new({recording})"),
+                Some("rc") => format!("std::rc::Rc::new({recording})"),
+                Some("mut") => format!("&mut {recording}"),
+                Some(_) => format!("&{recording}"),
+                None => recording,
+            };
+            let mut args = typed_arguments(arity, open, types);
+            args[open[at] - 1] = recording;
+            exprs.push(format!(
+                "{{ let lent = clorus_interop::lent_slot(); let _ = || {target}({}); clorus_interop::lent_type(lent) }}",
+                args.join(", ")
+            ));
+        }
+    }
+    exprs
+}

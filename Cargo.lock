@@ -423,12 +423,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "clorus-bridge"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "clorus",
+ "clorus-interop",
+ "clorus-runtime",
+ "clorus-syntax",
+ "libloading",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "clorus-cli"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "clap",
  "clorus",
+ "clorus-bridge",
  "clorus-codegen",
  "clorus-interop",
  "clorus-repl",

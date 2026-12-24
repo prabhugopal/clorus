@@ -2,13 +2,13 @@
 // This allows other crates to use CLI components
 
 pub mod add;
-pub mod bridge;
+pub use clorus_bridge as bridge;
 pub mod manifest;
 pub mod commands;
 pub mod pack;
 pub mod deps;
 pub mod session;
-pub mod status;
+pub use clorus::status;
 
 #[cfg(test)]
 pub mod test_support;

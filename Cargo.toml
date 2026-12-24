@@ -4,6 +4,7 @@ members = [
     "crates/clorus-codegen",
     "crates/clorus-runtime",
     "crates/clorus-interop",
+    "crates/clorus-bridge",
     "crates/clorus",
     "crates/clorus-cli",
     "crates/clorus-repl",
