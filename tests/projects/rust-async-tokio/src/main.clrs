@@ -1,6 +1,8 @@
 ;; Async calls into a crate using tokio: the bridge runs them on tokio's
 ;; runtime, as tokio's futures need.
-(ns main (:rust [tok :as t]))
+(ns main
+  (:require [clojure.core.async :as a])
+  (:rust [tok :as t]))
 
 ;; Cancelling drops the Rust future at once: its timer and what it holds
 ;; go, and deref throws, as Clojure's cancelled future does.
@@ -29,6 +31,26 @@
   (println "thrown" (try @(t/then-inc (fn [_] (throw (ex-info "no" {:why :test}))) 1)
                          (catch Exception e [(ex-message (ex-cause e)) (ex-data (ex-cause e))]))))
 
+;; A Rust Stream walked as Clojure walks a blocking channel: an item pulled
+;; only when asked for; transducers, doseq and channels take it; .next is
+;; one item as a future, nil at the end; an Err item throws; .close drops it.
+(defn streams []
+  (let [s (t/ticks 5 20)
+        before (t/pulled)
+        one (first (seq s))]
+    ;; Another seq goes on from where the first stopped, as line-seq does.
+    (println "stream" one (- (t/pulled) before) (into [] (map inc) (seq s))))
+  (let [s (t/ticks 2 10)]
+    (println "next" @(.next s) @(.next s) @(.next s)))
+  (println "chan" (let [c (a/chan 1)] (a/onto-chan!! c (t/ticks 3 10)) (a/<!! (a/into [] c)))
+           (let [c (a/chan 2 (filter odd?))] (a/onto-chan!! c (t/ticks 6 5)) (a/<!! (a/into [] c))))
+  (let [s (seq (t/parsed ["1" "x" "3"]))]
+    (println "errors" (first s) (try (second s) (catch Exception e (ex-message e)))))
+  (let [before (t/dropped)]
+    (with-open [s (t/forever)]
+      (println "forever" (vec (take 3 (seq s)))))
+    (println "closed" (- (t/dropped) before))))
+
 (defn -main [& _]
   (let [start (System/nanoTime)
         naps (mapv t/nap [300 300 300 300])]
@@ -38,4 +60,5 @@
   (let [f (t/local 7)]
     (println "local" (realized? f) @f))
   (cancelled t/guarded-sleep t/dropped)
-  (callbacks))
+  (callbacks)
+  (streams))

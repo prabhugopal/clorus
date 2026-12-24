@@ -546,7 +546,41 @@ future, the way Clojure's Java interop gives a `CompletableFuture` to
   the function runs when the future is first polled; dropped, the future
   leaves a running function to its end, as Clojure's future does.
 
-Not yet: streams.
+### Streams
+
+A Rust `Stream` (`futures_core::Stream`, which tokio, reqwest, sqlx and
+most async crates use) is walked the way Clojure walks a blocking channel
+or a reader: an item is pulled only when asked for, so nothing is read
+ahead and a slow reader slows the stream.
+
+```clojure
+(doseq [row (db/rows sql)] (process row))           ; one item at a time
+(into [] (comp (filter active?) (map :amount)) s)   ; transducers
+@(.next s)                                          ; one item, as a future; nil at the end
+(a/onto-chan!! (a/chan 32 xf) s)                    ; a channel, only when asked
+(with-open [s (ws/messages url)] ...)               ; .close drops the stream
+```
+
+- **The stream is a value, like a reader:** each `seq` of it goes on from
+  where the last stopped, as `line-seq` of a reader does. Read it from one
+  place at a time.
+- **`(.next s)`** gives the next item as a Clorus future, `nil` at the end,
+  as a closed channel gives `nil`.
+- **An `Err` item throws when it is read**; the stream may go on after it,
+  as Rust allows.
+- **`(.close s)` drops the stream,** as Rust cancels it, so what it holds
+  (a connection, a timer) goes; `with-open` calls it.
+- **Channels:** `onto-chan!!` reads it on a thread, putting each item before
+  reading the next, so at most one item is read ahead of the channel.
+- **Calls run in tokio's context** when the crates use tokio, as code under
+  `#[tokio::main]` does: a plain function that makes a timer or a socket
+  (`tokio::time::interval`) finds its runtime.
+
+The bridge supports streams when a crate the program uses depends on
+`futures-core`, as `Cargo.lock` says.
+
+Not yet: a `Sink` (writing into a stream), and streams that are not
+`Send`.
 
 ### Borrowing
 

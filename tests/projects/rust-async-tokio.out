@@ -1,11 +1,15 @@
    Compiling rust-async-tokio v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-    Checking Rust functions used as values (3)
-   Compiling Rust bridge (9 adapters)
+   Compiling Rust bridge (4 adapters)
     Checking Rust calls generic in their arguments (3)
-   Compiling Rust bridge (9 adapters)
-    Checking Rust methods (10 on 8 types)
+   Compiling Rust bridge (4 adapters)
+    Checking Rust methods (10 on 4 types)
+    Checking Rust functions used as values (3)
+   Compiling Rust bridge (14 adapters)
+    Checking Rust methods (12 on 12 types)
+    Checking Rust methods (12 on 22 types)
+   Compiling Rust bridge (24 adapters)
 naps [300 300 300 300] at once
 tasks 385
 local true local 7
@@ -13,6 +17,12 @@ cancel true true 1 at once the future was cancelled
 callbacks 41 10 21
 slow callbacks 16 120 at once
 thrown [no {:why :test}]
+stream 1 1 [3 4 5 6]
+next 1 2 nil
+chan [1 2 3] [1 3 5]
+errors 1 not a number: x
+forever [1 2 3]
+closed 1
 exit 0
 naps [300 300 300 300] at once
 tasks 385
@@ -21,4 +31,10 @@ cancel true true 1 at once the future was cancelled
 callbacks 41 10 21
 slow callbacks 16 120 at once
 thrown [no {:why :test}]
+stream 1 1 [3 4 5 6]
+next 1 2 nil
+chan [1 2 3] [1 3 5]
+errors 1 not a number: x
+forever [1 2 3]
+closed 1
 exit 0

@@ -1318,7 +1318,11 @@ thread_local! {
 /// unwinds into Clorus.
 pub fn call(body: impl FnOnce() -> Result<Owned, Error>) -> RawValue {
     quiet_panics();
-    match catch_unwind(AssertUnwindSafe(body)) {
+    // In the executor's context, as Rust code under its runtime is.
+    let mut body = Some(body);
+    let mut outcome = None;
+    (executor().enter)(&mut || outcome = Some(catch_unwind(AssertUnwindSafe(body.take().expect("called once")))));
+    match outcome.expect("enter runs its function") {
         Ok(Ok(value)) => value.into_raw(),
         Ok(Err(error)) => error.into_exception(),
         Err(payload) => {
@@ -1931,6 +1935,10 @@ pub struct Executor {
     pub spawn: fn(Task),
     /// Run a task to its end before returning.
     pub block_on: for<'a> fn(LocalTask<'a>),
+    /// Run a call in the executor's context: tokio's, so a call creating a
+    /// timer or a socket (`tokio::time::interval`) finds its runtime, as
+    /// code under `#[tokio::main]` does.
+    pub enter: fn(&mut dyn FnMut()),
 }
 
 static EXECUTOR: std::sync::OnceLock<Executor> = std::sync::OnceLock::new();
@@ -1950,6 +1958,7 @@ fn executor() -> &'static Executor {
                 .expect("could not start a thread for an async call");
         },
         block_on: |task| block_on(task),
+        enter: |call| call(),
     })
 }
 
@@ -2078,6 +2087,79 @@ where
     pending
 }
 
+/// A Rust `Stream` returned to Clorus: Clojure walks it as it walks a
+/// blocking channel, pulling an item only when asked for one, so nothing is
+/// read ahead and a slow reader slows the stream. It is an `Iterator`, each
+/// step pulling one item on the executor, so `seq`, `doseq`, `into`,
+/// transducers and `onto-chan!!` take it; `(.next s)` is the next item as a
+/// Clorus future, nil at the end, as a closed channel gives; `(.close s)`
+/// drops the stream, which cancels it, as `with-open` does. The value is a
+/// handle on the one stream, as a reader is: each `seq` of it goes on from
+/// where the last stopped, as `line-seq` of a reader does. Read it from one
+/// place at a time: a stream wakes only the last reader that polled it.
+#[cfg(feature = "streams")]
+pub mod streams {
+    use futures_core::Stream;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+
+    pub struct Streamed<S> {
+        stream: Arc<Mutex<Option<Pin<Box<S>>>>>,
+    }
+
+    /// Another handle on the same stream.
+    impl<S> Clone for Streamed<S> {
+        fn clone(&self) -> Self {
+            Streamed { stream: self.stream.clone() }
+        }
+    }
+
+    impl<S: Stream> Streamed<S> {
+        pub fn new(stream: S) -> Self {
+            Streamed { stream: Arc::new(Mutex::new(Some(Box::pin(stream)))) }
+        }
+
+        /// The next item as a future: None at the end, or once closed.
+        pub fn next(&self) -> impl std::future::Future<Output = Option<S::Item>> + Send + 'static
+        where
+            S: Send + 'static,
+            S::Item: Send,
+        {
+            let stream = self.stream.clone();
+            std::future::poll_fn(move |cx| poll_item(&stream, cx))
+        }
+
+        /// Drop the stream: what it holds goes, and it has no more items.
+        pub fn close(&self) {
+            let stream = self.stream.lock().unwrap_or_else(|e| e.into_inner()).take();
+            drop(stream);
+        }
+    }
+
+    /// Poll the stream once, holding its lock only while it is polled.
+    fn poll_item<S: Stream>(stream: &Mutex<Option<Pin<Box<S>>>>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
+        match stream.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(stream) => stream.as_mut().poll_next(cx),
+            None => Poll::Ready(None),
+        }
+    }
+
+    impl<S: Stream> Iterator for Streamed<S> {
+        type Item = S::Item;
+        /// The next item, pulled on the executor (tokio's when the crates
+        /// use tokio), the calling thread waiting for it.
+        fn next(&mut self) -> Option<S::Item> {
+            let mut item = None;
+            let stream = &self.stream;
+            (super::executor().block_on)(Box::pin(async {
+                item = std::future::poll_fn(|cx| poll_item(stream, cx)).await;
+            }));
+            item
+        }
+    }
+}
+
 /// A pending future, completed from the thread its task ends on.
 struct Completion(Owned);
 
@@ -2152,8 +2234,11 @@ macro_rules! returned_now {
                     CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _,
                     DisplayYes as _, EqNo as _, EqYes as _, HashNo as _, HashYes as _, OptionNo as _,
                     OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _, StepNo as _,
-                    StepYes as _, SyncNo as _, SyncYes as _, ViaBound as _, ViaInto as _, ViaShared as _,
+                    StepYes as _, StreamNo as _, StreamYes as _, SyncNo as _, SyncYes as _, ViaBound as _,
+                    ViaInto as _, ViaShared as _,
                 };
+                // A stream, as a value Clorus walks as a seq.
+                let value = (&$crate::dispatch::Stage::new(value)).stage_stream();
                 // The end of an iterator's items is said as such; an `Err`
                 // is raised, as an exception saying its `Display` and
                 // holding the error; `None`
@@ -2173,6 +2258,14 @@ macro_rules! returned_now {
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
                     Some(value) => value,
                     None => return $crate::IntoClorus::into_clorus(()),
+                };
+                // An `Err` an `Option` held (a stream's next item).
+                let value = match (&$crate::dispatch::Stage::new(value)).stage_result() {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let message = error.to_string();
+                        return Err($crate::Error::returned(message, $crate::value_of!(error)?));
+                    }
                 };
                 $crate::value_of!(value)
             }
@@ -2223,10 +2316,12 @@ macro_rules! returned_type {
                 #[allow(unused_imports)]
                 use $crate::dispatch::{
                     FutureOutput as _, NotFutureOutput as _, OptionNo as _, OptionYes as _, OwnedNo as _, OwnedYes as _,
-                    ResultNo as _, ResultYes as _, StepNo as _, StepYes as _,
+                    ResultNo as _, ResultYes as _, StepNo as _, StepYes as _, StreamNo as _, StreamYes as _,
                 };
                 // A future's value is its output's, as `deref` gives it.
                 let value = (&$crate::dispatch::Stage::new(value)).stage_output();
+                // A stream's is the value Clorus walks it as.
+                let value = (&$crate::dispatch::Stage::new(value)).stage_stream();
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_step() {
                     Some(value) => value,
                     None => unreachable!(),
@@ -2238,6 +2333,10 @@ macro_rules! returned_type {
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
                     Some(value) => value,
                     None => unreachable!(),
+                };
+                let value = match (&$crate::dispatch::Stage::new(value)).stage_result() {
+                    Ok(value) => value,
+                    Err(_) => unreachable!(),
                 };
                 (&$crate::dispatch::Stage::new(value)).stage_owned()
             }
@@ -2492,6 +2591,33 @@ pub mod dispatch {
     impl IntoClorus for NoError {
         fn into_clorus(self) -> Result<Owned, Error> {
             ().into_clorus()
+        }
+    }
+
+    /// A `Stream` (with the `streams` feature): returned as a
+    /// [`crate::streams::Streamed`], which Clorus walks as a seq.
+    pub trait StreamYes {
+        type Out;
+        fn stage_stream(&self) -> Self::Out;
+    }
+
+    #[cfg(feature = "streams")]
+    impl<S: futures_core::Stream + Send + 'static> StreamYes for Stage<S> {
+        type Out = crate::streams::Streamed<S>;
+        fn stage_stream(&self) -> Self::Out {
+            crate::streams::Streamed::new(self.take())
+        }
+    }
+
+    pub trait StreamNo {
+        type Out;
+        fn stage_stream(&self) -> Self::Out;
+    }
+
+    impl<T> StreamNo for &Stage<T> {
+        type Out = T;
+        fn stage_stream(&self) -> T {
+            self.take()
         }
     }
 

@@ -78,3 +78,67 @@ where
     }
     out
 }
+
+/// How many items the streams below have produced.
+static PULLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn pulled() -> u64 {
+    PULLED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// 1 to `n`, one every `ms` milliseconds, on tokio's timer.
+pub struct Ticks {
+    next: u64,
+    n: u64,
+    ms: u64,
+    sleep: std::pin::Pin<Box<tokio::time::Sleep>>,
+    _guard: Option<Guard>,
+}
+
+impl futures_core::Stream for Ticks {
+    type Item = u64;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<u64>> {
+        if self.next > self.n {
+            return std::task::Poll::Ready(None);
+        }
+        if self.sleep.as_mut().poll(cx).is_pending() {
+            return std::task::Poll::Pending;
+        }
+        let item = self.next;
+        self.next += 1;
+        let ms = self.ms;
+        self.sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(ms));
+        PULLED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::task::Poll::Ready(Some(item))
+    }
+}
+
+use std::future::Future as _;
+
+fn ticking(n: u64, ms: u64, guard: Option<Guard>) -> Ticks {
+    Ticks { next: 1, n, ms, sleep: Box::pin(tokio::time::sleep(Duration::from_millis(ms))), _guard: guard }
+}
+
+pub fn ticks(n: u64, ms: u64) -> Ticks {
+    ticking(n, ms, None)
+}
+
+/// Endless, holding a guard: closing it drops the guard.
+pub fn forever() -> Ticks {
+    ticking(u64::MAX, 5, Some(Guard))
+}
+
+/// Each string parsed as a number, one an item: an `Err` for one that is
+/// not, the stream going on after it.
+pub struct Parsed(std::vec::IntoIter<String>);
+
+impl futures_core::Stream for Parsed {
+    type Item = Result<i64, String>;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Ready(self.0.next().map(|s| s.parse::<i64>().map_err(|_| format!("not a number: {s}"))))
+    }
+}
+
+pub fn parsed(items: Vec<String>) -> Parsed {
+    Parsed(items.into_iter())
+}

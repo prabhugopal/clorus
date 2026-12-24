@@ -556,19 +556,19 @@ fn dispatching_body(callee: &str, open: &[usize], arms: &[Arm]) -> String {
 /// futures need, which `Cargo.lock` says (made first, when there is none).
 fn write_crate(spec: &BridgeSpec, dir: &Path) -> Result<(String, String, Vec<(usize, usize, String)>), String> {
     fs::create_dir_all(dir.join("src")).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let plain = cargo_toml(spec, false)?;
+    let plain = cargo_toml(spec, Uses::default())?;
     let lock = dir.join("Cargo.lock");
     if !lock.is_file() {
         write_if_changed(&dir.join("Cargo.toml"), &plain)?;
-        write_if_changed(&dir.join("src/lib.rs"), &lib_rs(spec, false).0)?;
+        write_if_changed(&dir.join("src/lib.rs"), &lib_rs(spec, Uses::default()).0)?;
         let output = cargo(spec, dir, &["generate-lockfile"])?;
         if !output.status.success() {
             return Err(format!("cannot resolve the Rust dependencies: {}", String::from_utf8_lossy(&output.stderr).trim()));
         }
     }
-    let tokio = fs::read_to_string(&lock).is_ok_and(|text| depends_on_tokio(&text));
-    let cargo_toml = if tokio { cargo_toml(spec, true)? } else { plain };
-    let (lib_rs, lines) = lib_rs(spec, tokio);
+    let uses = fs::read_to_string(&lock).map(|text| Uses::of(&text)).unwrap_or_default();
+    let cargo_toml = if uses == Uses::default() { plain } else { cargo_toml(spec, uses)? };
+    let (lib_rs, lines) = lib_rs(spec, uses);
     write_if_changed(&dir.join("Cargo.toml"), &cargo_toml)?;
     write_if_changed(&dir.join("src/lib.rs"), &lib_rs)?;
     Ok((cargo_toml, lib_rs, lines))
@@ -604,21 +604,39 @@ fn needs_network(stderr: &str) -> bool {
     stderr.contains("--offline") || stderr.contains("offline mode")
 }
 
-/// Whether a package other than the bridge's own depends on tokio, as a
-/// `Cargo.lock` says.
-fn depends_on_tokio(lock: &str) -> bool {
+/// What the crates a program uses use, as their `Cargo.lock` says, which
+/// the bridge supports when they do: tokio's runtime, which tokio's futures
+/// need to run on; `futures-core`'s `Stream`, which the bridge returns as a
+/// value Clorus walks as a seq (see `clorus_interop::streams`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Uses {
+    tokio: bool,
+    streams: bool,
+}
+
+impl Uses {
+    fn of(lock: &str) -> Uses {
+        Uses { tokio: depends_on(lock, "tokio"), streams: depends_on(lock, "futures-core") }
+    }
+}
+
+/// Whether a package other than the bridge's own depends on the crate
+/// `name`, as a `Cargo.lock` says.
+fn depends_on(lock: &str, name: &str) -> bool {
     let Ok(lock) = lock.parse::<toml::Table>() else { return false };
     let Some(packages) = lock.get("package").and_then(|p| p.as_array()) else { return false };
+    let versioned = format!("{name} ");
     packages.iter().filter(|p| p.get("name").and_then(|n| n.as_str()) != Some(CRATE)).any(|p| {
         p.get("dependencies")
             .and_then(|d| d.as_array())
-            .is_some_and(|ds| ds.iter().filter_map(|d| d.as_str()).any(|d| d == "tokio" || d.starts_with("tokio ")))
+            .is_some_and(|ds| ds.iter().filter_map(|d| d.as_str()).any(|d| d == name || d.starts_with(&versioned)))
     })
 }
 
-/// The bridge's `Cargo.toml`: with tokio's multi-threaded runtime when
-/// `tokio` (the version the crates use, as Cargo unifies it).
-fn cargo_toml(spec: &BridgeSpec, tokio: bool) -> Result<String, String> {
+/// The bridge's `Cargo.toml`: with tokio's multi-threaded runtime when the
+/// crates use tokio (the version they use, as Cargo unifies it), and the
+/// interop crate's streams when they use `Stream`.
+fn cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, String> {
     let interop = clorus::toolchain::interop_crate_dir()?;
     let mut dependencies = toml::Table::new();
     for (name, dependency) in &spec.dependencies {
@@ -626,8 +644,11 @@ fn cargo_toml(spec: &BridgeSpec, tokio: bool) -> Result<String, String> {
     }
     let mut interop_spec = toml::Table::new();
     interop_spec.insert("path".into(), toml::Value::String(interop.to_string_lossy().into_owned()));
+    if uses.streams {
+        interop_spec.insert("features".into(), toml::Value::Array(vec![toml::Value::String("streams".into())]));
+    }
     dependencies.insert("clorus-interop".into(), toml::Value::Table(interop_spec));
-    if tokio {
+    if uses.tokio {
         let mut tokio_spec = toml::Table::new();
         tokio_spec.insert("version".into(), toml::Value::String("1".into()));
         tokio_spec.insert("features".into(), toml::Value::Array(vec![toml::Value::String("rt-multi-thread".into())]));
@@ -651,7 +672,8 @@ fn cargo_toml(spec: &BridgeSpec, tokio: bool) -> Result<String, String> {
 /// `src/lib.rs` of the bridge crate: its initializer and the adapters, in
 /// symbol order so the same adapters always make the same source; and the
 /// lines each adapter takes (from 1), to tell which one `rustc` rejects.
-fn lib_rs(spec: &BridgeSpec, tokio: bool) -> (String, Vec<(usize, usize, String)>) {
+fn lib_rs(spec: &BridgeSpec, uses: Uses) -> (String, Vec<(usize, usize, String)>) {
+    let tokio = uses.tokio;
     let mut out = String::from(
         "// Generated by clorus: the adapters this program calls Rust through.\n\
          #![allow(unused, non_snake_case, clippy::all)]\n\n\
@@ -669,7 +691,8 @@ fn lib_rs(spec: &BridgeSpec, tokio: bool) -> (String, Vec<(usize, usize, String)
         out.push_str(
             "    clorus_interop::set_executor(clorus_interop::Executor {\n        \
              spawn: |task| {\n            tokio_runtime().spawn(task);\n        },\n        \
-             block_on: |task| tokio_runtime().block_on(task),\n    });\n",
+             block_on: |task| tokio_runtime().block_on(task),\n        \
+             enter: |call| {\n            let _context = tokio_runtime().enter();\n            call()\n        },\n    });\n",
         );
     }
     for registration in &spec.registrations {
@@ -1345,9 +1368,9 @@ impl BridgeHost {
         self.settle_values()?;
         let bridge = loop {
             let bridge = self.build_functions()?;
-            let before = lib_rs(&self.spec(), false).0;
+            let before = lib_rs(&self.spec(), Uses::default()).0;
             self.settle_methods().map_err(|e| vec![e.into()])?;
-            if lib_rs(&self.spec(), false).0 == before {
+            if lib_rs(&self.spec(), Uses::default()).0 == before {
                 break bridge;
             }
         };
@@ -1823,18 +1846,22 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
                  [[package]]\nname = \"tokio\"\nversion = \"1.54.2\"\n"
             )
         };
-        assert!(depends_on_tokio(&lock("\"tokio\"")));
-        assert!(depends_on_tokio(&lock("\"tokio 1.54.2\"")));
+        assert!(depends_on(&lock("\"tokio\""), "tokio"));
+        assert!(depends_on(&lock("\"tokio 1.54.2\""), "tokio"));
+        assert_eq!(Uses::of(&lock("\"futures-core 0.3.31\"")), Uses { tokio: false, streams: true });
         // The bridge's own dependency on tokio is not a reason to keep it.
-        assert!(!depends_on_tokio(&lock("\"tokio-util\"")));
-        assert!(!depends_on_tokio("not a lock"));
+        assert!(!depends_on(&lock("\"tokio-util\""), "tokio"));
+        assert!(!depends_on("not a lock", "tokio"));
         let spec = BridgeSpec { dependencies: BTreeMap::new(), adapters: BTreeMap::new(), registrations: Vec::new() };
-        let (with, _) = lib_rs(&spec, true);
+        let tokio = Uses { tokio: true, streams: false };
+        let (with, _) = lib_rs(&spec, tokio);
         assert!(with.contains("clorus_interop::set_executor(") && with.contains("fn tokio_runtime()"), "{with}");
-        assert!(!lib_rs(&spec, false).0.contains("tokio"));
-        let toml = cargo_toml(&spec, true).unwrap();
+        assert!(!lib_rs(&spec, Uses::default()).0.contains("tokio"));
+        let toml = cargo_toml(&spec, tokio).unwrap();
         assert!(toml.contains("[dependencies.tokio]") && toml.contains("rt-multi-thread"), "{toml}");
-        assert!(!cargo_toml(&spec, false).unwrap().contains("tokio"));
+        assert!(!cargo_toml(&spec, Uses::default()).unwrap().contains("tokio"));
+        let streams = cargo_toml(&spec, Uses { tokio: false, streams: true }).unwrap();
+        assert!(streams.contains("features = [\"streams\"]"), "{streams}");
         assert!(needs_network("error: no matching package named `tokio` found\nnote: offline mode (via `--offline`)"));
         assert!(!needs_network("error[E0308]: mismatched types"));
     }

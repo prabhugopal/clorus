@@ -459,6 +459,9 @@ dependencies = [
 [[package]]
 name = "clorus-interop"
 version = "0.1.0"
+dependencies = [
+ "futures-core",
+]
 
 [[package]]
 name = "clorus-repl"
