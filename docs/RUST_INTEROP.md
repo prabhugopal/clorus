@@ -625,9 +625,10 @@ future, the way Clojure's Java interop gives a `CompletableFuture` to
   as on any Clojure future.
 - **Where it runs:** each async call on a thread of its own by default, as
   Clorus's `future` runs; when a crate the program uses depends on tokio
-  (directly, or through a crate such as reqwest), on one tokio runtime the
-  bridge starts, as tokio's futures need, its tasks sharing tokio's
-  threads. The bridge reads which from `Cargo.lock`.
+  (directly, or through a crate such as reqwest), on one tokio runtime per
+  process, as tokio's futures need, its tasks sharing tokio's threads,
+  however often the bridge is rebuilt. The bridge reads which from the
+  resolution of the project's crates (`Cargo.lock`).
 - **A future that is not `Send`** (one holding an `Rc`) runs to its end on
   the calling thread, and the call returns a future already done.
 - **`future-cancel` stops the Rust work,** as Rust cancels: the future is
