@@ -225,7 +225,9 @@ pub(super) fn by_prelude_names(text: &str) -> String {
     text
 }
 
-/// `&'a str` as `&str`.
+/// A type with its lifetimes left out, as the bridge writes it: `&'a str`
+/// as `&str`, `Context<'_, T>` as `Context<T>`, `Ref<'a>` as `Ref`,
+/// `Box<dyn Fn() + 'a>` as `Box<dyn Fn()>`.
 pub(super) fn without_lifetimes(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
@@ -234,8 +236,30 @@ pub(super) fn without_lifetimes(text: &str) -> String {
             while chars.peek().is_some_and(|n| n.is_alphanumeric() || *n == '_') {
                 chars.next();
             }
-            if chars.peek() == Some(&' ') {
-                chars.next();
+            match chars.peek() {
+                // A reference's: `&'a T`.
+                Some(' ') => {
+                    chars.next();
+                }
+                // A generic argument before others: `<'a, T>`.
+                Some(',') if out.ends_with('<') || out.ends_with(", ") => {
+                    chars.next();
+                    if chars.peek() == Some(&' ') {
+                        chars.next();
+                    }
+                }
+                _ => {
+                    // The only generic argument, or the last: `<'a>`, `<T, 'a>`.
+                    if out.ends_with('<') && chars.peek() == Some(&'>') {
+                        out.pop();
+                        chars.next();
+                    } else if out.ends_with(", ") && chars.peek() == Some(&'>') {
+                        out.truncate(out.len() - 2);
+                    } else if out.ends_with(" + ") {
+                        // A bound: `dyn Fn() + 'a`.
+                        out.truncate(out.len() - 3);
+                    }
+                }
             }
         } else {
             out.push(c);
@@ -438,6 +462,19 @@ fn type_of(form: &Form, at: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lifetimes_are_left_out_wherever_they_are() {
+        use super::without_lifetimes as w;
+        assert_eq!(w("&'a str"), "&str");
+        assert_eq!(w("&'a mut Context<'_, Self>"), "&mut Context<Self>");
+        assert_eq!(w("Ref<'a>"), "Ref");
+        assert_eq!(w("Pair<T, 'a>"), "Pair<T>");
+        assert_eq!(w("Map<'a, 'b, K>"), "Map<K>");
+        assert_eq!(w("Box<dyn Fn(&str) + 'a>"), "Box<dyn Fn(&str)>");
+        assert_eq!(w("Cow<'static, str>"), "Cow<str>");
+        assert_eq!(w("&'static [u8]"), "&[u8]");
+    }
+
     use super::*;
 
     const COUNTERS: &str = r#"(interface counters

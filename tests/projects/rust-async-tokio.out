@@ -1,15 +1,15 @@
    Compiling rust-async-tokio v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (6 adapters)
-    Checking Rust calls generic in their arguments (5)
-   Compiling Rust bridge (6 adapters)
+   Compiling Rust bridge (7 adapters)
+    Checking Rust calls generic in their arguments (6)
+   Compiling Rust bridge (7 adapters)
     Checking Rust methods (11 on 6 types)
     Checking Rust functions used as values (3)
-   Compiling Rust bridge (16 adapters)
+   Compiling Rust bridge (17 adapters)
     Checking Rust methods (13 on 14 types)
     Checking Rust methods (13 on 24 types)
-   Compiling Rust bridge (26 adapters)
+   Compiling Rust bridge (27 adapters)
 naps [300 300 300 300] at once
 tasks 385
 local true local 7

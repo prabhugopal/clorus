@@ -278,6 +278,10 @@ unsafe extern "C" fn exception(kind: u32, message: *const u8, len: usize, data: 
     raw(crate::error::raise_with(kind, text(message, len), val(data)))
 }
 
+unsafe extern "C" fn report(v: RawValue) -> RawValue {
+    raw(Value::string(&crate::trace::report(val(v))))
+}
+
 unsafe extern "C" fn describe(v: RawValue) -> RawValue {
     raw(Value::string(&crate::error::described(val(v))))
 }
@@ -370,6 +374,7 @@ static API: Api = Api {
     datafy,
     generation: &GENERATION,
     newest,
+    report,
 };
 
 /// How many bridge libraries this process has loaded (see `Api::generation`).

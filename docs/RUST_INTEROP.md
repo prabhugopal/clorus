@@ -378,12 +378,20 @@ settled:
   change the handle's value, and a `Clone` value is never used up by a
   method taking `self`, as a Clojure value is never consumed; a builder
   that cannot be copied is taken by `.build`, and using it again says so.
+- **A trait's methods need no import.** `(.bg div color)` calls gpui's
+  `Styled::bg` though the program never names `Styled`: when `rustc` says
+  a method is a trait's that is not in scope, the bridge brings that trait
+  into scope for the call, as `rustc` suggests.
 - **What cannot be called** is said when it is called: a type without the
   method (or not taking that many arguments) is the runtime's "no method"
   error naming the type, and a method that is there but returns a value
   borrowing what it was called on (`.iter`) raises why.
 
-Generic method arguments are settled as a function's are. Settling is
+Generic method arguments are settled as a function's are. An error at one
+argument may hide another's (gpui's `open_window`, whose options must be
+passed before `rustc` says anything of its closure): the bridge probes
+again with each argument the probes find, until no new one appears.
+Settling is
 cached with the bridge (`methods.json`) until a dependency changes. The
 methods a bridge registers are those the program's own code calls,
 macros expanded in it included (`with-open`'s `.close`).
@@ -458,6 +466,30 @@ store their handlers:
 
 `rustc` names the parameter's type (`Box`, `Arc`, `Rc`, `&` or `&mut` of
 a `dyn Fn`, `FnMut` or `FnOnce`), and the closure is wrapped so.
+
+#### What a closure returns
+
+Where the bound fixes the return type (`-> bool`, `-> i64`) or leaves it
+open, nothing is needed. Where a generic call's type comes from its
+closure (gpui's `cx.new(|cx| view)` returns an `Entity<V>` of whatever
+the closure returns), the bridge reads the type from the function's last
+expression:
+
+```clojure
+(.open-window cx (WindowOptions/default)
+  (fn [window cx] (.new cx (fn [_] (->Hello "World")))))   ; V is Hello's Rust type
+```
+
+- **A constructor** of a type implementing Rust traits (`(->Hello ..)`,
+  `(Hello. ..)`) returns that type, as Rust sees it.
+- **A Rust call** returns what it returns: `(.new cx ..)` above is an
+  `Entity<Hello>`, so `open_window`'s closure returns one too. A call whose
+  closure returns another call's value is settled after it.
+- **A hint** says it when the body says nothing: `(fn ^Hello [_] (make))`,
+  or a Rust type, `(fn ^"Vec<u8>" [] ...)`.
+
+Each such call is settled on its own, so two calls of `.new` returning
+different views are each typed by their closure.
 
 A plain function pointer (`fn(i64) -> i64`) cannot hold a Clorus
 function, as it holds no closure: the call is a compile error saying so,
@@ -693,7 +725,9 @@ holds is waited for; one the same call holds that conflicts (passing a
 handle both as `&mut self` and as an argument) is an `:illegal-state`
 error, never a deadlock. A parameter `&T` borrows a handle's value for the
 call; a parameter `T` of a type Clorus does not convert to gets a copy of
-it.
+it, or, when it cannot be copied (nor read from data), the value itself:
+the handle is used up, as by a method taking `self`, and using it again
+says it was taken.
 
 ### Values Rust lends
 
@@ -717,6 +751,11 @@ value itself, for as long as the call into Clorus runs.
   future) and used later, it is an `:illegal-state` error saying so,
   never a use of memory Rust has freed; the same for one passed to a
   callback that runs later (an async one's). It is never taken by value.
+
+A function Rust calls back from C or Objective-C code (a GUI toolkit's
+event loop) cannot unwind through it: an exception it does not catch is
+printed, with a note saying so, and the program exits with status 1,
+rather than aborting with no message.
 
 ### Threads
 
@@ -750,6 +789,13 @@ each a macro over what exists, with no new reader syntax:
 - **A body from a file:** `(rust/defn mean ^f64 [^"Vec<f64>" xs]
   (rust/include "native/mean.rs"))`, with no quotes to escape and an
   editor's Rust support for the code.
+
+## Seeing what `rustc` was asked
+
+`CLORUS_BRIDGE_PROBES=<dir>` keeps each check the bridge runs: the probe
+source (`NNN.rs`) and `rustc`'s messages (`NNN.json`), numbered in the
+order they ran. It is for working on the bridge, when a call is refused
+and the error does not say why.
 
 ## Building against the API source
 

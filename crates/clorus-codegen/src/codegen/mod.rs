@@ -16,7 +16,7 @@ mod patterns;
 mod primitives;
 mod quotes;
 mod rust_bridge;
-pub use rust_bridge::{RustBridgeHook, RustCall, RustCallError};
+pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, RETURNING_MARK};
 mod symbols;
 #[cfg(test)]
 mod tests;
@@ -108,6 +108,10 @@ pub struct CodeGen<'ctx> {
     rust_calls_new: Vec<RustCall>,
     /// Where each adapter is first called (`file:line:column`), for its errors.
     rust_call_sites: HashMap<String, (String, Pos)>,
+    /// The adapters of the reifies of the program's types implementing
+    /// Rust traits, by the type's name (`Hello`): what a closure returning
+    /// such a value returns (see `RustCall::returning`).
+    rust_trait_types: HashMap<String, Vec<String>>,
     /// Builds called adapters into the bridge; set by the host.
     rust_bridge: Option<RustBridgeHook<'ctx>>,
     /// Namespace context for symbol resolution
@@ -229,6 +233,7 @@ impl<'ctx> CodeGen<'ctx> {
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
             rust_call_sites: HashMap::new(),
+            rust_trait_types: HashMap::new(),
             rust_bridge: None,
             namespace: NamespaceContext::default_namespace(),
             generated_symbol_prefix: Self::sanitize_symbol_fragment(module_name),

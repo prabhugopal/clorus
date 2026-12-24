@@ -144,6 +144,11 @@ pub(super) struct Methods {
     candidates: Vec<Candidate>,
     /// By method call (its symbol), then candidate.
     settled: BTreeMap<String, BTreeMap<usize, Settled>>,
+    /// The traits a method comes from that its call needs in scope (`rustc`
+    /// said to import them), by method call and candidate: `bg` of gpui's
+    /// `Styled` on a `Div`.
+    #[serde(default)]
+    traits: BTreeMap<String, BTreeMap<usize, Vec<String>>>,
 }
 
 /// How deep a chain of types reached through methods is followed: each
@@ -176,7 +181,60 @@ fn plural(n: usize) -> &'static str {
     }
 }
 
+/// A way a method is settled on a type, as code type-checked and never run:
+/// `target` the method on a value of the type (`(&mut app).new`), called
+/// with its open arguments passed as `types`, `uses` the traits it needs in
+/// scope.
+struct SettledWay {
+    target: String,
+    uses: String,
+    arity: usize,
+    open: Vec<usize>,
+    types: Vec<String>,
+}
+
+impl SettledWay {
+    /// The call's value.
+    fn value(&self) -> String {
+        settled_call(&self.open, &self.types, format!("{}({})", self.target, typed_arguments(self.arity, &self.open, &self.types).join(", ")))
+    }
+
+    /// `expr` with the traits in scope.
+    fn scoped(&self, expr: String) -> String {
+        if self.uses.is_empty() { expr } else { format!("{{ {}{expr} }}", self.uses) }
+    }
+}
+
 impl Methods {
+    /// Each way `call` is settled on a type a handle names.
+    fn settled_ways(&self, call: &clorus::RustCall) -> Vec<SettledWay> {
+        let mut ways = Vec::new();
+        for (candidate, settled) in self.settled.get(&call.symbol).into_iter().flatten() {
+            let Settled::Entry { receiver, open, types: all_types } = settled else { continue };
+            if self.handle_name(*candidate).is_none() {
+                continue;
+            }
+            let of = receiver.typed(&returned_of(&self.candidates[*candidate].expr));
+            // A method of a trait is typed with the trait in scope.
+            let uses: String = self.traits_of(&call.symbol, *candidate).iter().map(|t| format!("#[allow(unused_imports)] use {t} as _; ")).collect();
+            for types in all_types {
+                ways.push(SettledWay { target: format!("{of}.{}", call.path), uses: uses.clone(), arity: call.arity, open: open.clone(), types: types.clone() });
+            }
+        }
+        ways
+    }
+
+    /// Expressions of the values `call` returns, one per way it is settled
+    /// (never run): what a closure returning its value returns.
+    pub(super) fn value_exprs(&self, call: &clorus::RustCall) -> Vec<String> {
+        self.settled_ways(call).iter().map(|way| way.scoped(way.value())).collect()
+    }
+
+    /// The traits `call`'s method on candidate `k` needs in scope.
+    fn traits_of(&self, call: &str, k: usize) -> &[String] {
+        self.traits.get(call).and_then(|t| t.get(&k)).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     fn handle_name(&self, candidate: usize) -> Option<&str> {
         match &self.candidates[candidate].name {
             Some(Named::Handle(name)) => Some(name),
@@ -198,23 +256,17 @@ impl Methods {
                 let types: Vec<&str> = types.iter().map(String::as_str).collect();
                 exprs.push(settled_call(open, &types, format!("{}({})", call.target(), typed_arguments(call.arity, open, &types).join(", "))));
                 // And the values its closures are lent.
-                exprs.extend(lent_exprs(call, open, &types));
+                exprs.extend(lent_exprs(&call.target(), call.arity, open, &types));
             }
         }
         let giving_data = |call: &clorus::RustCall| {
             call.method.as_deref().is_some_and(|name| clorus_interop::clojure::GIVING_DATA.contains(&name))
         };
         for call in methods.iter().filter(|call| !giving_data(call)) {
-            for (candidate, settled) in self.settled.get(&call.symbol).into_iter().flatten() {
-                let Settled::Entry { receiver, open, types: all_types } = settled else { continue };
-                if self.handle_name(*candidate).is_none() {
-                    continue;
-                }
-                let of = receiver.typed(&returned_of(&self.candidates[*candidate].expr));
-                for types in all_types {
-                    let types: Vec<&str> = types.iter().map(String::as_str).collect();
-                    exprs.push(settled_call(open, &types, format!("{of}.{}({})", call.path, typed_arguments(call.arity, open, &types).join(", "))));
-                }
+            for way in self.settled_ways(call) {
+                exprs.push(way.scoped(way.value()));
+                // And the values its closures are lent (`run`'s `&mut App`).
+                exprs.extend(lent_exprs(&way.target, call.arity, &way.open, &way.types).into_iter().map(|e| way.scoped(e)));
             }
         }
         for expr in exprs {
@@ -253,8 +305,17 @@ impl Methods {
                 let guarded = !contracts.is_empty() && !call.is_clojure_function();
                 let source = match settled {
                     Settled::Absent => continue,
+                    // A type with lifetimes (`Context<'_, V>`) is one Rust
+                    // lends for a call: its methods are reached only through
+                    // a closure no lifetime escapes, which is not yet.
+                    Settled::Entry { .. } if has_lifetimes(type_name) => refused_source(
+                        &name,
+                        call,
+                        type_name,
+                        &format!("{}.{}: the value borrows from the call that lent it, and calling its methods from Clorus is not supported yet", type_name, call.path),
+                    ),
                     Settled::Entry { receiver, open, types } => {
-                        entry_source(&name, call, type_name, expr, *receiver, open, types, guarded)
+                        entry_source(&name, call, type_name, expr, *receiver, open, types, guarded, self.traits_of(&call.symbol, *candidate))
                     }
                     Settled::Refused { message } => refused_source(&name, call, type_name, message),
                 };
@@ -285,7 +346,7 @@ impl Methods {
                 }
                 let plain = type_name.split('<').next().unwrap_or(type_name);
                 let short = plain.rsplit("::").next().unwrap_or(plain).to_string();
-                by_type.entry(short).or_default().insert(call.method.clone().unwrap_or_else(|| call.path.clone()));
+                by_type.entry(short).or_default().insert(call.method_name().unwrap_or(&call.path).to_string());
             }
         }
         by_type
@@ -294,7 +355,7 @@ impl Methods {
 
 /// What a method call is called in errors: `.dist`, as the program writes it.
 fn label(call: &clorus::RustCall) -> String {
-    format!(".{}", call.method.as_deref().unwrap_or(&call.path))
+    format!(".{}", call.method_name().unwrap_or(&call.path))
 }
 
 /// An entry: `call`'s method on the type `expr` names, the value passed as
@@ -309,6 +370,7 @@ fn entry_source(
     open: &[usize],
     types: &[Vec<String>],
     guarded: bool,
+    traits: &[String],
 ) -> String {
     // A contract the method's type's crate has may not list it.
     let guard = if guarded {
@@ -335,11 +397,19 @@ fn entry_source(
     } else {
         // Accepted types say which arguments are copies.
         let copied: BTreeSet<usize> =
-            open.iter().enumerate().filter(|(at, _)| types.iter().any(|t| t[*at] == BY_COPY || t[*at] == READ)).map(|(_, i)| *i).collect();
+            open.iter().enumerate().filter(|(at, _)| types.iter().any(|t| t[*at] == BY_COPY || t[*at] == BY_TAKING || t[*at] == READ)).map(|(_, i)| *i).collect();
         // The reifies passed, as accepted types name them.
         let mut reified: Vec<String> = types.iter().flatten().filter(|t| traits::is_way(t)).cloned().collect();
         reified.dedup();
-        let passing = Passing { copied, named: named_among(types), reified, data: uses_data(types), wrapped: wrapped_among(open, types) };
+        let passing = Passing {
+            copied,
+            named: named_among(types),
+            reified,
+            data: uses_data(types),
+            wrapped: wrapped_among(open, types),
+            likes: likes_among(types),
+            returns: returns::among(open, types),
+        };
         let arms: Vec<Arm> = combinations(open, &passing)
             .into_iter()
             .filter(|(_, t)| types.iter().any(|accepted| accepted == t))
@@ -352,13 +422,25 @@ fn entry_source(
         "/// `{written}` with {arity} argument{s} on `{type_name}`, passing it as {how}.\n\
          unsafe extern \"C\" fn {name}(receiver: clorus_interop::RawValue, args: *const clorus_interop::RawValue) -> clorus_interop::RawValue {{\n\
          {args}    clorus_interop::call(|| {{\n        \
-         {guard}let receiver = clorus_interop::receiver(receiver, || clorus_interop::returned_type!({expr}))?;\n        \
+         {in_scope}{guard}let receiver = clorus_interop::lent_receiver(receiver, || clorus_interop::returned_type!({expr}))?;\n        \
          {body}\n    }})\n}}\n",
         written = self::label(call),
         arity = call.arity,
         s = plural(call.arity),
         how = receiver.describe(),
+        in_scope = in_scope(traits),
     )
+}
+
+/// The imports a method of `traits` needs, at the start of a function
+/// body: each trait in scope under no name, as nothing else uses it.
+fn in_scope(traits: &[String]) -> String {
+    traits.iter().map(|t| format!("#[allow(unused_imports)]\n        use {t} as _;\n        ")).collect()
+}
+
+/// Whether `rustc` names a type with lifetimes (`Context<'_, V>`).
+fn has_lifetimes(type_name: &str) -> bool {
+    type_name.contains('\'')
 }
 
 /// An entry raising why a method that is there cannot be called.
@@ -374,11 +456,12 @@ fn refused_source(name: &str, call: &clorus::RustCall, type_name: &str, message:
 /// Whether the type `expr` returns has `call` at all, taking its value
 /// however the method does (method calls borrow as they need): `rustc`
 /// rejects it with `ABSENT`'s errors when not.
-fn exists_source(name: &str, call: &clorus::RustCall, expr: &str) -> String {
+fn exists_source(name: &str, call: &clorus::RustCall, expr: &str, traits: &[String]) -> String {
     let args: Vec<&str> = (0..call.arity).map(|_| "clorus_interop::never()").collect();
     format!(
         "#[allow(unreachable_code, unused)]\nfn {name}() {{\n    \
-         let _ = {of}.{method}({args});\n}}\n",
+         {in_scope}let _ = {of}.{method}({args});\n}}\n",
+        in_scope = in_scope(traits),
         of = returned_of(expr),
         method = call.path,
         args = args.join(", "),
@@ -393,13 +476,15 @@ fn witness_source(name: &str, expr: &str) -> String {
     )
 }
 
-/// What a witness's error says the type is.
+/// What a witness's error says the type is: none while `rustc` has some
+/// of it to infer (`Context<'_, _>`), which names no one type.
 fn named(found: Option<&str>) -> Named {
     let Some(found) = found else { return Named::Not };
     match found.find("Handle<") {
         Some(at) => {
             let inner = &found[at + "Handle<".len()..];
-            Named::Handle(inner.strip_suffix('>').unwrap_or(inner).to_string())
+            let inner = inner.strip_suffix('>').unwrap_or(inner);
+            if uninferred(inner) { Named::Not } else { Named::Handle(inner.to_string()) }
         }
         None => Named::Not,
     }
@@ -456,6 +541,10 @@ impl BridgeHost {
                         && !self.methods.settled.get(&call.symbol).is_some_and(|s| s.contains_key(k))
                 })
                 .collect();
+            // A call whose closure returns another's value is settled after
+            // it, its closure's type known then.
+            let settling: BTreeSet<String> = unsettled.iter().map(|(call, _)| call.symbol.clone()).collect();
+            let unsettled: Vec<_> = unsettled.into_iter().filter(|(call, _)| !returns::awaits(call, &settling)).collect();
             let (pending, unknown): (Vec<_>, Vec<_>) =
                 unsettled.into_iter().partition(|(call, k)| present.contains(&(call.symbol.clone(), *k)));
             if unnamed.is_empty() && unknown.is_empty() && pending.is_empty() {
@@ -472,22 +561,26 @@ impl BridgeHost {
             }
             for (call, k) in &unknown {
                 let name = format!("{}_t{k}_exists", call.symbol);
-                probes.insert(name.clone(), exists_source(&name, call, &self.methods.candidates[*k].expr));
+                probes.insert(name.clone(), exists_source(&name, call, &self.methods.candidates[*k].expr, self.methods.traits_of(&call.symbol, *k)));
             }
             for (call, k) in &pending {
                 for receiver in receivers(call) {
                     let name = format!("{}_t{k}_{}", call.symbol, receiver.tag());
                     let expr = &self.methods.candidates[*k].expr;
-                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &[], &[], false));
+                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &[], &[], false, self.methods.traits_of(&call.symbol, *k)));
                 }
             }
             let rejected = check(&spec, &probes, &self.target)?;
             self.name_candidates(&unnamed, &rejected);
             for (call, k) in unknown {
-                let absent = rejected
-                    .get(&format!("{}_t{k}_exists", call.symbol))
-                    .is_some_and(|r| !r.codes.is_empty() && r.codes.iter().all(|c| ABSENT.contains(&c.as_str())));
-                if absent {
+                let said = rejected.get(&format!("{}_t{k}_exists", call.symbol));
+                let absent = said.is_some_and(|r| !r.codes.is_empty() && r.codes.iter().all(|c| ABSENT.contains(&c.as_str())));
+                // A method of a trait not in scope: probed again, the trait
+                // `rustc` names imported.
+                let imports = said.map(|r| r.imports.clone()).unwrap_or_default();
+                if absent && !imports.is_empty() && self.methods.traits_of(&call.symbol, k).is_empty() {
+                    self.methods.traits.entry(call.symbol.clone()).or_default().insert(k, imports);
+                } else if absent {
                     self.methods.settled.entry(call.symbol.clone()).or_default().insert(k, Settled::Absent);
                 } else {
                     present.insert((call.symbol.clone(), k));
@@ -543,39 +636,73 @@ impl BridgeHost {
     fn probe_methods(&mut self, spec: &BridgeSpec, methods: &[(clorus::RustCall, usize, Vec<Rejected>)]) -> Result<(), String> {
         let reified = self.reified_ways();
         let data = Uses::in_target(&self.target).serde;
+        // The program's handle types, each a way of passing a handle.
+        let likes: Vec<String> = self
+            .methods
+            .candidates
+            .iter()
+            .filter(|c| matches!(&c.name, Some(Named::Handle(name)) if !has_lifetimes(name)))
+            .map(|c| c.expr.clone())
+            .collect();
+        // How each method's arguments may be passed, by each way of passing
+        // the value it is called on.
+        let passings: Vec<Vec<Passing>> = methods
+            .iter()
+            .map(|(call, _, said)| {
+                said.iter().map(|rejected| Passing { likes: likes.clone(), ..self.passing_for(call, rejected, &reified, data) }).collect()
+            })
+            .collect();
         let mut probes = BTreeMap::new();
-        for (call, k, said) in methods {
+        for ((call, k, said), passing) in methods.iter().zip(&passings) {
             let expr = &self.methods.candidates[*k].expr;
-            for (receiver, rejected) in receivers(call).iter().zip(said) {
+            for ((receiver, rejected), passing) in receivers(call).iter().zip(said).zip(passing) {
                 let open = rejected.passed();
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                for (i, (_, types)) in combinations(&open, &rejected.passing(&reified, data)).into_iter().enumerate() {
+                for (i, (_, types)) in combinations(&open, passing).into_iter().enumerate() {
                     let name = format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag());
                     let types: Vec<Vec<String>> = vec![types];
-                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &open, &types, false));
+                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &open, &types, false, self.methods.traits_of(&call.symbol, *k)));
                 }
             }
         }
         let refused = check(spec, &probes, &self.target)?;
-        for (call, k, said) in methods {
+        // Those no way settles whose probes found more arguments to settle.
+        let mut wider = Vec::new();
+        for ((call, k, said), passing) in methods.iter().zip(&passings) {
             let type_name = self.methods.handle_name(*k).unwrap_or("?").to_string();
             let mut settled = None;
-            for (receiver, rejected) in receivers(call).iter().zip(said) {
+            for ((receiver, rejected), passing) in receivers(call).iter().zip(said).zip(passing) {
                 let open = rejected.passed();
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                let types: Vec<Vec<String>> = combinations(&open, &rejected.passing(&reified, data))
+                let tried: Vec<(Option<&Rejected>, Vec<String>)> = combinations(&open, passing)
                     .into_iter()
                     .enumerate()
-                    .filter(|(i, _)| !refused.contains_key(&format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag())))
-                    .map(|(_, (_, types))| types)
+                    .map(|(i, (_, types))| (refused.get(&format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag())), types))
                     .collect();
+                let types: Vec<Vec<String>> = tried.iter().filter(|(refusal, _)| refusal.is_none()).map(|(_, types)| types.clone()).collect();
                 if !types.is_empty() {
                     settled = Some(Settled::Entry { receiver: *receiver, open, types });
                     break;
+                }
+            }
+            if settled.is_none() {
+                // Probed again with the arguments the probes found.
+                let widened: Vec<Option<Rejected>> = receivers(call)
+                    .iter()
+                    .zip(said)
+                    .map(|(receiver, rejected)| {
+                        let tag = format!("{}_t{k}_{}_c", call.symbol, receiver.tag());
+                        rejected.widened(refused.iter().filter(|(name, _)| name.strip_prefix(&tag).is_some_and(|i| i.parse::<usize>().is_ok())).map(|(_, r)| r))
+                    })
+                    .collect();
+                if widened.iter().any(Option::is_some) {
+                    let said: Vec<Rejected> = widened.into_iter().zip(said).map(|(wider, rejected)| wider.unwrap_or_else(|| rejected.clone())).collect();
+                    wider.push((call.clone(), *k, said));
+                    continue;
                 }
             }
             let settled = settled.unwrap_or_else(|| {
@@ -590,6 +717,11 @@ impl BridgeHost {
                 )
             });
             self.methods.settled.entry(call.symbol.clone()).or_default().insert(*k, settled);
+        }
+        // Each time with more arguments, at most as many times as a call
+        // has arguments.
+        if !wider.is_empty() {
+            return self.probe_methods(spec, &wider);
         }
         Ok(())
     }
@@ -617,7 +749,7 @@ mod tests {
     #[test]
     fn whether_a_type_has_a_call_is_one_line_letting_rust_borrow_as_it_needs() {
         let call = clorus::RustCall::method("dist", 1);
-        let source = exists_source("p", &call, "geo::Point::new(clorus_interop::never())");
+        let source = exists_source("p", &call, "geo::Point::new(clorus_interop::never())", &[]);
         assert!(source.contains("returned_type!(geo::Point::new(clorus_interop::never()))).dist(clorus_interop::never());"), "{source}");
         assert!(!source.contains("receiver"), "{source}");
     }
@@ -628,18 +760,20 @@ mod tests {
         assert_eq!(named(Some("clorus_interop::dispatch::Handle<HashMap<String, i64>>")), Named::Handle("HashMap<String, i64>".into()));
         assert_eq!(named(Some("Converted")), Named::Not);
         assert_eq!(named(None), Named::Not);
+        assert_eq!(named(Some("Handle<Context<'_, Reified>>")), Named::Handle("Context<'_, Reified>".to_string()));
+        assert_eq!(named(Some("Handle<Context<'_, _>>")), Named::Not);
     }
 
     #[test]
     fn an_entry_passes_the_value_as_its_receiver_says() {
         let call = clorus::RustCall::method("scale-by", 1);
-        let source = entry_source("e", &call, "Point", "geo::origin()", Receiver::Exclusive, &[], &[], false);
+        let source = entry_source("e", &call, "Point", "geo::origin()", Receiver::Exclusive, &[], &[], false, &[]);
         assert!(source.contains("(&mut *receiver.write()?).scale_by("), "{source}");
         assert!(source.contains("let a1 = *args.add(0);"), "{source}");
         assert!(source.contains("clorus_interop::Arg::new(a1, 1, \"Point.scale_by\")"), "{source}");
         assert!(!source.contains("clorus_contract_refuses"), "{source}");
         // With contracts, the method is checked against them as it is called.
-        let guarded = entry_source("e", &call, "Point", "geo::origin()", Receiver::Exclusive, &[], &[], true);
+        let guarded = entry_source("e", &call, "Point", "geo::origin()", Receiver::Exclusive, &[], &[], true, &[]);
         assert!(
             guarded.contains("crate::clorus_contract_refuses(clorus_interop::type_name_of(|| clorus_interop::returned_type!(geo::origin())), \"scale_by\")"),
             "{guarded}"

@@ -62,9 +62,80 @@ pub struct RustCall {
     /// arity `rustc` says it has.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub value: bool,
+    /// What the closures among its arguments return, where the program's
+    /// code says: a call with such closures is one of its own, with its own
+    /// adapter, as the types it settles on depend on them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returns: Vec<ClosureReturn>,
 }
 
+/// What a closure literal the program passes to Rust returns, where its
+/// code says: the Rust type the bridge gives the closure's value, for a
+/// generic type only that value settles (`V` of gpui's `open_window`,
+/// whose closure returns an `Entity<V>`), which `rustc` then infers as it
+/// does from a Rust closure's body.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct ClosureReturn {
+    /// Which argument the closure is, from 1.
+    pub arg: usize,
+    /// How many parameters it has.
+    pub params: usize,
+    pub returned: Returned,
+}
+
+/// The value a closure returns, as its last form, or its hint, says.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Returned {
+    /// A value of a type of the program's that implements Rust traits
+    /// (`(Hello. "x")`, of a `deftype` implementing `gpui::Render`): the
+    /// adapters of its reifies (`clorus_rt_...`), one per trait.
+    Reified(Vec<String>),
+    /// The value of a Rust call: its adapter.
+    Call(String),
+    /// A Rust type a hint on the closure names (`(fn ^Div [cx] ...)`).
+    Type(String),
+}
+
+impl ClosureReturn {
+    /// What tells it apart in the call's name.
+    fn key(&self) -> String {
+        let returned = match &self.returned {
+            Returned::Reified(symbols) => format!("reify {}", symbols.join(" ")),
+            Returned::Call(symbol) => format!("call {symbol}"),
+            Returned::Type(ty) => format!("type {ty}"),
+        };
+        format!("{}/{} {returned}", self.arg, self.params)
+    }
+}
+
+/// What follows a method's name for a call of its own (see
+/// `RustCall::returning`): the runtime finds `new#…` on a Rust value, and
+/// `new` on any other.
+pub const RETURNING_MARK: char = '#';
+
 impl RustCall {
+    /// The call with closures returning as `returns` says: its own adapter
+    /// and, for a method, its own name in the runtime (`new#…`).
+    pub fn returning(mut self, returns: Vec<ClosureReturn>) -> Self {
+        if returns.is_empty() {
+            return self;
+        }
+        let shape: Vec<String> = returns.iter().map(ClosureReturn::key).collect();
+        let id = fnv1a(&format!("{} returning {}", self.symbol, shape.join(", "))) as u32;
+        self.symbol = format!("{}_r{id:08x}", self.symbol);
+        if let Some(name) = &self.method {
+            self.method = Some(format!("{name}{RETURNING_MARK}{id:08x}"));
+        }
+        self.returns = returns;
+        self
+    }
+
+    /// For a method call, the name the program calls it by (without what
+    /// a call of its own adds).
+    pub fn method_name(&self) -> Option<&str> {
+        self.method.as_deref().map(|m| m.split(RETURNING_MARK).next().unwrap_or(m))
+    }
+
     /// A call of the function at `path` with `arity` arguments.
     pub fn function(path: &str, arity: usize) -> Self {
         Self::generic(path, arity, &[])
@@ -86,6 +157,7 @@ impl RustCall {
             reified: Vec::new(),
             hints: Vec::new(),
             value: false,
+            returns: Vec::new(),
         }
     }
 
@@ -150,6 +222,7 @@ impl RustCall {
             reified: Vec::new(),
             hints: Vec::new(),
             value: false,
+            returns: Vec::new(),
         }
     }
 
@@ -181,6 +254,7 @@ impl RustCall {
             reified: methods,
             hints,
             value: false,
+            returns: Vec::new(),
         }
     }
 
@@ -215,6 +289,7 @@ impl RustCall {
                 reified: Vec::new(),
             hints: Vec::new(),
                 value: false,
+                returns: Vec::new(),
             })
             .collect()
     }
@@ -262,6 +337,12 @@ impl From<String> for RustCallError {
 /// Builds the adapters a program calls into the bridge and loads it, so
 /// their symbols resolve: given the adapters not given before.
 pub type RustBridgeHook<'ctx> = Box<dyn FnMut(&[RustCall]) -> Result<(), Vec<RustCallError>> + 'ctx>;
+
+/// A type's name without its namespace (`Hello` of `my.app.Hello` or
+/// `my.app/Hello`): how a closure's last form constructs it.
+fn simple_type_name(name: &str) -> &str {
+    name.rsplit(['/', '.']).next().unwrap_or(name)
+}
 
 /// A Rust name from a Clorus one: Rust names cannot hold a `-`, so a
 /// Clojure-style `new-v4` is `new_v4`.
@@ -327,8 +408,11 @@ impl<'ctx> CodeGen<'ctx> {
     /// `reify` of a Rust trait: the instance, recorded for the bridge to
     /// implement the trait for (see `RustCall::reified`).
     pub(super) fn compile_rust_reified(&mut self, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
-        let [Expr::String(path), Expr::Vector(methods), instance] = args else {
-            return Err(format!("{} takes a trait's path, its methods and an instance", clorus_syntax::protocols::RUST_REIFIED));
+        // A type's (`deftype`, `defrecord`, `extend-type`) names the type.
+        let (path, methods, instance, type_name) = match args {
+            [Expr::String(path), Expr::Vector(methods), instance] => (path, methods, instance, None),
+            [Expr::String(path), Expr::Vector(methods), instance, Expr::String(type_name)] => (path, methods, instance, Some(type_name)),
+            _ => return Err(format!("{} takes a trait's path, its methods and an instance", clorus_syntax::protocols::RUST_REIFIED)),
         };
         let mut hints = Vec::new();
         let methods = methods
@@ -347,7 +431,14 @@ impl<'ctx> CodeGen<'ctx> {
             .collect::<Result<Vec<_>, String>>()?;
         // Only with a bridge to build it, as a method is recorded.
         if self.rust_bridge.is_some() {
-            self.record_rust_call(&RustCall::reified(path, &methods, &hints));
+            let call = RustCall::reified(path, &methods, &hints);
+            if let Some(type_name) = type_name {
+                let symbols = self.rust_trait_types.entry(simple_type_name(type_name).to_string()).or_default();
+                if !symbols.contains(&call.symbol) {
+                    symbols.push(call.symbol.clone());
+                }
+            }
+            self.record_rust_call(&call);
         }
         self.compile_expr(instance)
     }
@@ -379,13 +470,72 @@ impl<'ctx> CodeGen<'ctx> {
     /// Record `(.name target args…)`, a call of `__clorus_method_call` with
     /// its name and arguments as written, for the bridge to register on the
     /// Rust types that have the method. Only with a bridge to build it.
-    pub(super) fn record_rust_method(&mut self, args: &[Expr]) {
+    /// When the call's closures make it one of its own (see
+    /// `RustCall::returning`), the arguments calling it by its own name.
+    pub(super) fn record_rust_method(&mut self, args: &[Expr]) -> Option<Vec<Expr>> {
         if self.rust_bridge.is_none() {
-            return;
+            return None;
         }
-        let [_, Expr::String(name), Expr::Vector(arguments)] = args else { return };
-        let call = RustCall::method(name, arguments.len());
+        let [target, Expr::String(name), Expr::Vector(arguments)] = args else { return None };
+        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments));
         self.record_rust_call(&call);
+        let own = call.method.filter(|method| method != name)?;
+        Some(vec![target.clone(), Expr::String(own), Expr::Vector(arguments.clone())])
+    }
+
+    /// What the closure literals among `args` return, where their code says
+    /// (see `ClosureReturn`).
+    fn closure_returns(&self, args: &[Expr]) -> Vec<ClosureReturn> {
+        args.iter()
+            .enumerate()
+            .filter_map(|(at, arg)| {
+                let Expr::Fn { params, rest_param: None, body, hints } = arg else { return None };
+                let returned = match hints.ret.as_deref() {
+                    Some(hint) => self.hinted_return(hint),
+                    None => self.returned_by(body),
+                }?;
+                Some(ClosureReturn { arg: at + 1, params: params.len(), returned })
+            })
+            .collect()
+    }
+
+    /// What a closure's hint says it returns: a value of a type of the
+    /// program's that implements Rust traits, or of a Rust type.
+    fn hinted_return(&self, hint: &str) -> Option<Returned> {
+        if let Some(symbols) = self.rust_trait_types.get(simple_type_name(hint)) {
+            return Some(Returned::Reified(symbols.clone()));
+        }
+        match self.namespace.aliases.get(hint).and_then(|t| t.strip_prefix(RUST_PATH_PREFIX)) {
+            Some(path) => Some(Returned::Type(path.to_string())),
+            None if hint.contains("::") || hint.contains('<') => Some(Returned::Type(hint.to_string())),
+            None => None,
+        }
+    }
+
+    /// What `expr` evaluates to, where its form says: a value constructed
+    /// of a type implementing Rust traits, or the value of a Rust call.
+    /// The last form of a `do` or `let` is what it evaluates to.
+    fn returned_by(&self, expr: &Expr) -> Option<Returned> {
+        match expr {
+            Expr::Do { exprs } => self.returned_by(exprs.last()?),
+            Expr::Let { body, .. } => self.returned_by(body),
+            Expr::Call { func, args, .. } if func == "__clorus_method_call" => {
+                let [_, Expr::String(name), Expr::Vector(arguments)] = args.as_slice() else { return None };
+                Some(Returned::Call(RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).symbol))
+            }
+            Expr::Call { func, args, .. } => {
+                // `(Hello. "x")`, which is `(->Hello "x")`.
+                let constructed = func.rsplit('/').next().and_then(|f| f.strip_prefix("->"));
+                if let Some(symbols) = constructed.and_then(|ty| self.rust_trait_types.get(ty)) {
+                    return Some(Returned::Reified(symbols.clone()));
+                }
+                let (namespace, name) = func.split_once('/')?;
+                let path = self.rust_call_path(namespace, name)?.ok()?;
+                let (args, types) = self.rust_generic_arguments(&path, args).ok()?;
+                Some(Returned::Call(RustCall::generic(&path, args.len(), &types).returning(self.closure_returns(args)).symbol))
+            }
+            _ => None,
+        }
     }
 
     fn record_rust_call(&mut self, call: &RustCall) {
@@ -423,7 +573,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// adapter.
     pub(super) fn compile_rust_bridge_call(&mut self, path: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
         let (args, types) = self.rust_generic_arguments(path, args)?;
-        let call = RustCall::generic(path, args.len(), &types);
+        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args));
         self.compile_rust_adapter_call(call, args)
     }
 
@@ -564,6 +714,33 @@ mod tests {
         assert!(methods.contains(&("to-string", "to_string", 0)));
         assert!(methods.contains(&("dist", "dist", 1)));
         assert!(!codegen.calls_rust(), "methods alone link no bridge");
+    }
+
+    /// A closure whose last form says what it returns makes its call one of
+    /// its own: `(.new cx (fn [_] (.flex d)))` returns what `.flex` does.
+    #[test]
+    fn a_closure_saying_what_it_returns_makes_a_call_of_its_own() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(
+            &mut codegen,
+            "(defn f [cx d] [(__clorus_method_call cx \"new\" [(fn [_] (let [x 1] (__clorus_method_call d \"flex\" [])))])
+                             (__clorus_method_call cx \"new\" [(fn [_] 1)])
+                             (__clorus_method_call cx \"new\" [(fn ^\"Vec<u8>\" [_] [])])])",
+        )
+        .unwrap();
+        let calls = codegen.rust_calls();
+        let flex = calls.iter().find(|c| c.method.as_deref() == Some("flex")).unwrap();
+        let news: Vec<&RustCall> = calls.iter().filter(|c| c.method_name() == Some("new")).collect();
+        assert_eq!(news.len(), 3, "{news:?}");
+        let returned: Vec<Option<&Returned>> = news.iter().map(|c| c.returns.first().map(|r| &r.returned)).collect();
+        assert!(returned.contains(&Some(&Returned::Call(flex.symbol.clone()))), "{returned:?}");
+        assert!(returned.contains(&Some(&Returned::Type("Vec<u8>".to_string()))), "{returned:?}");
+        // One whose value is not known is the plain call, by the name the
+        // program calls it by.
+        assert!(news.iter().any(|c| c.returns.is_empty() && c.method.as_deref() == Some("new")));
+        assert!(news.iter().filter(|c| !c.returns.is_empty()).all(|c| c.method.as_deref().is_some_and(|m| m.starts_with("new#"))));
     }
 
     #[test]

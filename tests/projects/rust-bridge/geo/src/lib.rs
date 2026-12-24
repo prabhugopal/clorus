@@ -125,6 +125,11 @@ pub fn countdown(n: u32) -> Countdown {
     Countdown(n)
 }
 
+/// The path a builder builds, taking it, as it cannot be copied.
+pub fn path_of(builder: PathBuilder) -> Path {
+    builder.build()
+}
+
 /// Built step by step; `build` takes it, as it cannot be copied.
 pub struct PathBuilder {
     points: Vec<Point>,

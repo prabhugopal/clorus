@@ -42,7 +42,8 @@
 
 (defn views []
   (let [plain (reify View (^String title [this] "r") (^Badge body [this d] (Badge/new "rb")))]
-    (println "views" (g/show (Card. "card")) (g/show plain) (g/show-all [(Card. "a") plain]))))
+    ;; `draw` is a method of `geo::Widget`, which the program never imports.
+    (println "views" (g/show (Card. "card")) (g/show plain) (g/show-all [(Card. "a") plain]) (.draw (Badge/new "w")))))
 
 (defn typed-traits []
   (let [r (->Rect 2.0 3.0) d (->Disc 1.0) t (Tri. 4.0 1.0)]
@@ -144,7 +145,10 @@
         (doseq [x (range 4)] (.push b (Point/new x 0.0)))
         (let [path (.build b)]
           (println "path" (.len path) (.length path))
-          (println "taken" (try (.push b p) (catch Exception e (ex-message e))))))
+          (println "taken" (try (.push b p) (catch Exception e (ex-message e)))))
+        ;; A function taking a value that cannot be copied takes it too.
+        (let [b2 (doto (PathBuilder/new) (.push p))]
+          (println "taken argument" (.len (g/path-of b2)) (try (.push b2 p) (catch Exception e (ex-message e))))))
       ;; Generic arguments, on the type or on the function.
       ;; A Rust collection with a Clojure meaning is Clojure data.
       (println "map" (HashMap/new :types [String i64]))

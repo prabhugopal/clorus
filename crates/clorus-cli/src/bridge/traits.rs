@@ -394,7 +394,14 @@ pub(super) fn impl_source(call: &clorus::RustCall, settled: &Settled) -> String 
          const METHODS: &[&str] = &[{names}];\n    \
          pub fn reifies(value: clorus_interop::Value<'_>) -> bool {{\n        \
          clorus_interop::reifies(value, {path:?}, METHODS)\n    }}\n    \
+         impl clorus_interop::FromCallback for Reified {{\n        \
+         fn from_callback(value: clorus_interop::Owned) -> Result<Self, clorus_interop::Error> {{\n            \
+         if reifies(value.borrow()) {{\n                \
+         Ok(Reified(clorus_interop::Reified::new(value.borrow(), {path:?})))\n            \
+         }} else {{\n                \
+         Err(clorus_interop::Error::expected({expected:?}, value.borrow()))\n            }}\n        }}\n    }}\n    \
          impl ::{path} for Reified {{\n{items}    }}\n}}\n",
+        expected = format!("a value of one of the program's types implementing {path}"),
         defined = call.reified.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "),
         symbol = call.symbol,
         names = names.join(", "),
@@ -492,7 +499,7 @@ pub(super) fn lent_exprs(reifies: &[(&clorus::RustCall, &Settled)]) -> Vec<Strin
                     "{{ let lent = clorus_interop::lent_slot(); let _ = || {{ let a = clorus_interop::never(); \
                      let b = clorus_interop::never(); clorus_interop::same_type(&a, &b); \
                      <crate::{symbol}::Reified as ::{path}>::{rust}(clorus_interop::never(){args}); \
-                     clorus_interop::lend_type(&lent, b); }}; clorus_interop::lent_type(lent) }}",
+                     clorus_interop::lend_type(lent, b); }}; clorus_interop::lent_type(lent) }}",
                     symbol = call.symbol,
                     path = call.path,
                     rust = rust_name(&method.name),

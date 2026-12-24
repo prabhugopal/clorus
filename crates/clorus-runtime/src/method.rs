@@ -23,10 +23,22 @@ pub extern "C" fn clorus_method_call(target: *mut Value, name: *mut Value, args:
     }
 }
 
+/// What follows a method's name in a Rust method call of its own (`new#…`,
+/// whose closures' values the bridge gives Rust types): the call's own
+/// adapter on a Rust value, the method `new` on any other.
+const OWN_CALL: char = '#';
+
 /// `(.name target args…)`, the arguments borrowed; the result owned.
-pub(crate) unsafe fn call(target: *mut Value, name: &str, args: &[*mut Value]) -> *mut Value {
+pub(crate) unsafe fn call(target: *mut Value, own: &str, args: &[*mut Value]) -> *mut Value {
+    let name = own.split(OWN_CALL).next().unwrap_or(own);
     if target.is_null() || crate::value::tag_of(target) == ValueTag::Nil {
         return error::raise(Kind::Nil, &format!("can't call .{name} on nil"));
+    }
+    // A Rust value's, by the call's own name first.
+    if own != name {
+        if let Some(result) = crate::host::host_of(target).and_then(|object| object.method(target, own, args)) {
+            return result;
+        }
     }
     if let Some(method) = crate::protocols::method_named(target, name) {
         let all: Vec<*mut Value> = std::iter::once(target).chain(args.iter().copied()).collect();

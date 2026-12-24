@@ -537,7 +537,8 @@ pub fn extend(type_name: &str, protocol: &str, methods: &[ProtocolMethodImpl], f
         .collect();
     if let Some(path) = &rust_path {
         forms.push(match rust_trait(path, methods) {
-            Ok((path, named)) => call(RUST_REIFIED, vec![Expr::String(path), Expr::Vector(named), Expr::Nil]),
+            // With the type's name: a closure constructing one returns it.
+            Ok((path, named)) => call(RUST_REIFIED, vec![Expr::String(path), Expr::Vector(named), Expr::Nil, Expr::String(type_name.to_string())]),
             Err(message) => Expr::Error { message, pos: Default::default() },
         });
     }

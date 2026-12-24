@@ -22,7 +22,7 @@
 //! a value it owns, as the runtime's own functions do.
 
 use std::any::TypeId;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::c_void;
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -35,7 +35,7 @@ use std::thread::ThreadId;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 11;
+pub const ABI_VERSION: u32 = 12;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -228,6 +228,10 @@ pub struct Api {
     /// The adapter named `symbol` in the newest bridge library loaded, or
     /// null when there is none.
     pub newest: unsafe extern "C" fn(symbol: *const u8, len: usize) -> *const c_void,
+    /// What Clorus prints for an exception no code catches: its message,
+    /// where it was raised and the functions it passed through. A new
+    /// string.
+    pub report: unsafe extern "C" fn(exception: RawValue) -> RawValue,
 }
 
 /// What stops a pending future's work: `call` when it is cancelled, then
@@ -907,10 +911,37 @@ impl IntoClorus for Owned {
 // --- Handles -----------------------------------------------------------------
 
 /// The key [`HandleClass::type_key`] holds for `T`.
-pub fn type_key<T: 'static>() -> u64 {
+pub fn type_key<T: ?Sized>() -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    TypeId::of::<T>().hash(&mut hasher);
+    erased_type_id::<T>().hash(&mut hasher);
     hasher.finish()
+}
+
+/// The `TypeId` of `T` with its lifetimes made `'static`: one for
+/// `Context<'a, V>` and `Context<'static, V>`, so a value Rust lends with a
+/// lifetime has the class its type has (as dtolnay's `typeid` finds it).
+/// What a lifetime allows is kept apart by how such a value is reached: see
+/// [`slot_of`].
+fn erased_type_id<T: ?Sized>() -> TypeId {
+    trait NonStaticAny {
+        fn type_id(&self) -> TypeId
+        where
+            Self: 'static;
+    }
+    impl<T: ?Sized> NonStaticAny for PhantomData<T> {
+        fn type_id(&self) -> TypeId
+        where
+            Self: 'static,
+        {
+            TypeId::of::<T>()
+        }
+    }
+    let phantom = PhantomData::<T>;
+    let erased: &dyn NonStaticAny = &phantom;
+    // SAFETY: only the type's identity is read, never a value of it; types
+    // differing in lifetimes alone are one type here, by intent.
+    let erased: &(dyn NonStaticAny + 'static) = unsafe { std::mem::transmute(erased) };
+    erased.type_id()
 }
 
 /// What a handle holds: a Rust value, and who has it borrowed. Borrows
@@ -1063,7 +1094,7 @@ impl<T> Slot<T> {
     fn taken(&self) -> Error {
         Error::new(
             ErrorKind::IllegalState,
-            format!("the {} was taken by a method that takes it by value", std::any::type_name::<T>()),
+            format!("the {} was taken by a call that takes it by value", std::any::type_name::<T>()),
         )
     }
 
@@ -1199,16 +1230,39 @@ impl<T> Drop for SlotMut<'_, T> {
 ///
 /// # Safety
 /// `class` describes `T`: its `drop` is [`drop_slot::<T>`].
-pub unsafe fn handle<T: 'static>(slot: Slot<T>, class: &'static HandleClass) -> Owned {
+pub unsafe fn handle<T>(slot: Slot<T>, class: &'static HandleClass) -> Owned {
     let object = Box::into_raw(Box::new(slot)) as *mut c_void;
     Owned::from_raw((api().handle)(object, class))
 }
 
-/// The slot of a `T` a handle holds, when it holds one.
+/// The slot of a `T` a handle holds, when it holds one: never one Rust
+/// lends Clorus code for a call (see [`Slot::lent`]). Its type's key is the
+/// same whatever its lifetimes, so a `T` found by type here, where `T` may
+/// be chosen `'static`, could be one that borrows for less: what such a
+/// value is reached by is [`lent_receiver`].
 pub fn slot_of<'a, T: 'static>(value: Value<'a>) -> Option<&'a Slot<T>> {
+    any_slot_of::<T>(value).filter(|slot| slot.loan.is_none())
+}
+
+fn any_slot_of<'a, T>(value: Value<'a>) -> Option<&'a Slot<T>> {
     let object = unsafe { (api().handle_of)(value.raw, type_key::<T>()) };
     // SAFETY: a handle of `T`'s type key holds a `Slot<T>` (see `handle`).
     (!object.is_null()).then(|| unsafe { &*(object as *const Slot<T>) })
+}
+
+/// Why `value` cannot be passed where Rust takes a `T` (or a reference to
+/// one): it is a `T` Rust lent Clorus code for a call, which is reached as
+/// the receiver of its methods only.
+fn lent_refused<T>(value: Value<'_>) -> Option<Error> {
+    any_slot_of::<T>(value).filter(|slot| slot.loan.is_some()).map(|_| {
+        Error::new(
+            ErrorKind::IllegalState,
+            format!(
+                "the {} is lent to Clorus code by the call running, so only its methods can be called on it, not passed to Rust",
+                std::any::type_name::<T>()
+            ),
+        )
+    })
 }
 
 /// The `drop` of a [`HandleClass`] for `T`.
@@ -1239,7 +1293,19 @@ pub unsafe fn add_method<T: 'static>(_ty: impl FnOnce() -> T, name: &'static str
 /// `receiver` is live for the call.
 pub unsafe fn receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() -> T) -> Result<&'a Slot<T>, Error> {
     let value = Value::from_raw(receiver);
-    slot_of::<T>(value).ok_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))
+    slot_of::<T>(value).ok_or_else(|| lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value)))
+}
+
+/// The receiver of a method of a type with no lifetimes (`rustc` names it
+/// with none: the bridge calls this only then), whether a handle of it or
+/// one Rust lent Clorus code: a `T` that is `'static` borrows nothing a
+/// call's end frees.
+///
+/// # Safety
+/// `receiver` is a live value for the call; `T` has no lifetimes.
+pub unsafe fn lent_receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() -> T) -> Result<&'a Slot<T>, Error> {
+    let value = Value::from_raw(receiver);
+    any_slot_of::<T>(value).ok_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))
 }
 
 /// A value of any type, for code that is type-checked and never run: it
@@ -1395,14 +1461,27 @@ impl<T> LentArg for &mut T {
 }
 
 /// Where code that is type-checked and never run records the type of a
-/// reference a closure is passed (see [`lend_type`]).
-pub fn lent_slot<T>() -> std::cell::Cell<Option<*const T>> {
-    std::cell::Cell::new(None)
+/// reference a closure is passed (see [`lend_type`]). It holds nothing and
+/// is `Copy`, `Send` and `Sync`, so the closure that records the type is
+/// moved it and keeps any bound its callee sets (`'static`, `Send`).
+pub struct LentSlot<T>(PhantomData<fn() -> T>);
+
+impl<T> Clone for LentSlot<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for LentSlot<T> {}
+
+/// A slot for [`lend_type`] to record a type in.
+pub fn lent_slot<T>() -> LentSlot<T> {
+    LentSlot(PhantomData)
 }
 
 /// Record in `slot` the type `arg` refers to: inside a closure passed to a
 /// Rust function, never run, so [`lent_type`] names it.
-pub fn lend_type<A: LentArg>(_slot: &std::cell::Cell<Option<*const A::Of>>, _arg: A) {}
+pub fn lend_type<A: LentArg>(_slot: LentSlot<A::Of>, _arg: A) {}
 
 /// Make `a` and `b` of one type, for code that is type-checked and never
 /// run.
@@ -1410,7 +1489,7 @@ pub fn same_type<T>(_a: &T, _b: &T) {}
 
 /// The type a closure's reference argument refers to, as [`lend_type`]
 /// recorded it: for code that is type-checked and never run.
-pub fn lent_type<T>(_slot: std::cell::Cell<Option<*const T>>) -> T {
+pub fn lent_type<T>(_slot: LentSlot<T>) -> T {
     unreachable!("names a type; never called")
 }
 
@@ -1509,17 +1588,79 @@ pub unsafe extern "C" fn compare_of<T: PartialOrd>(a: *mut c_void, b: *mut c_voi
 
 thread_local! {
     static PANIC_MESSAGE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// How many [`call`]s, callbacks and futures this thread is running
+    /// with panics caught: where a panic's message is kept for Clorus,
+    /// not printed.
+    static CATCHING: Cell<usize> = const { Cell::new(0) };
+    /// What is unwinding through Rust on this thread toward a [`call`],
+    /// until one catches it.
+    static UNWINDING: RefCell<Option<Unwinding>> = const { RefCell::new(None) };
+}
+
+/// A Clorus exception, or a Rust panic's message, unwinding through Rust.
+enum Unwinding {
+    Exception(Owned),
+    Panic(String),
+}
+
+impl Unwinding {
+    fn text(self) -> String {
+        match self {
+            Unwinding::Exception(exception) => {
+                let report = unsafe { Owned::from_raw((api().report)(exception.borrow().raw())) };
+                report.borrow().as_str().unwrap_or("an exception").to_string()
+            }
+            Unwinding::Panic(message) => message,
+        }
+    }
+}
+
+/// `body`, run with panics caught: one that panics keeps its message for
+/// Clorus to raise, and nothing it was unwinding is left in flight.
+fn catching<T>(body: impl FnOnce() -> T) -> std::thread::Result<T> {
+    quiet_panics();
+    struct Depth;
+    impl Drop for Depth {
+        fn drop(&mut self) {
+            CATCHING.with(|c| c.set(c.get() - 1));
+        }
+    }
+    // Nothing of a call unwinds as another starts: what is left was caught
+    // by Rust code (a task runtime catching its tasks' panics).
+    UNWINDING.with(|u| u.borrow_mut().take());
+    CATCHING.with(|c| c.set(c.get() + 1));
+    let depth = Depth;
+    let outcome = catch_unwind(AssertUnwindSafe(body));
+    drop(depth);
+    UNWINDING.with(|u| u.borrow_mut().take());
+    outcome
+}
+
+/// Unwind with `payload` again, a callback's exception or a panic, to the
+/// [`call`] below.
+fn rethrow(payload: Box<dyn std::any::Any + Send>) -> ! {
+    let unwinding = match payload.downcast_ref::<Thrown>() {
+        Some(thrown) => Unwinding::Exception(thrown.0.clone()),
+        None => Unwinding::Panic(
+            PANIC_MESSAGE
+                .with(|m| m.borrow().clone())
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a Rust panic".to_string()),
+        ),
+    };
+    UNWINDING.with(|u| *u.borrow_mut() = Some(unwinding));
+    std::panic::resume_unwind(payload)
 }
 
 /// Run an adapter's body: its result, owned, or the exception for Clorus
 /// to throw: the `Error` it returned, or a panic's message. A panic never
 /// unwinds into Clorus.
 pub fn call(body: impl FnOnce() -> Result<Owned, Error>) -> RawValue {
-    quiet_panics();
     // In the executor's context, as Rust code under its runtime is.
     let mut body = Some(body);
     let mut outcome = None;
-    (executor().enter)(&mut || outcome = Some(catch_unwind(AssertUnwindSafe(body.take().expect("called once")))));
+    (executor().enter)(&mut || outcome = Some(catching(body.take().expect("called once"))));
     match outcome.expect("enter runs its function") {
         Ok(Ok(value)) => value.into_raw(),
         Ok(Err(error)) => error.into_exception(),
@@ -1548,6 +1689,7 @@ unsafe impl Send for Thrown {}
 
 /// Unwind with `exception`, to the [`call`] below.
 fn throw(exception: Owned) -> ! {
+    UNWINDING.with(|u| *u.borrow_mut() = Some(Unwinding::Exception(exception.clone())));
     // `resume_unwind`, not `panic!`: no panic hook runs, nothing is printed.
     std::panic::resume_unwind(Box::new(Thrown(exception)))
 }
@@ -1576,7 +1718,7 @@ impl Function {
     }
 
     /// Its value called with `args`; what it raises unwinds.
-    fn value_of(&self, args: &[Owned]) -> Owned {
+    pub fn value_of(&self, args: &[Owned]) -> Owned {
         let raw: Vec<RawValue> = args.iter().map(|a| a.borrow().raw()).collect();
         let result = unsafe { Owned::from_raw((api().call)(self.value.borrow().raw(), raw.as_ptr(), raw.len())) };
         if result.borrow().kind() == Kind::Exception {
@@ -1587,7 +1729,13 @@ impl Function {
 
     /// A value it returned, as `R`; one that is not an `R` unwinds.
     fn converted<R: FromCallback>(&self, result: Owned) -> R {
-        match R::from_callback(result) {
+        self.taken(R::from_callback(result))
+    }
+
+    /// A value it returned as Rust takes it, or the error making it one
+    /// raised, as a function's value Rust cannot take is.
+    pub fn taken<R>(&self, value: Result<R, Error>) -> R {
+        match value {
             Ok(value) => value,
             Err(Error::New { kind, message }) => {
                 let message = format!("{}: argument {}, a function, returned a value Rust cannot take: {message}", self.callee, self.position);
@@ -1644,15 +1792,14 @@ impl<R: FromCallback + Send + 'static> std::future::Future for CallbackFuture<R>
                     // The whole wrapper, not its fields, moves here.
                     let call = call;
                     let Call(function, args) = call;
-                    quiet_panics();
-                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    let outcome = catching(|| {
                         let value = function.value_of(&args);
                         let ready = unsafe { Owned::from_raw((api().ready)(value.borrow().raw())) };
                         if ready.borrow().kind() == Kind::Exception {
                             throw(ready);
                         }
                         function.converted::<R>(ready)
-                    }));
+                    });
                     *state.outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
                     if let Some(waker) = state.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
                         waker.wake();
@@ -1663,7 +1810,7 @@ impl<R: FromCallback + Send + 'static> std::future::Future for CallbackFuture<R>
         match self.state.outcome.lock().unwrap_or_else(|e| e.into_inner()).take() {
             Some(Ok(value)) => std::task::Poll::Ready(value),
             // Unwind in the task, as a callback's exception does.
-            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            Some(Err(payload)) => rethrow(payload),
             None => std::task::Poll::Pending,
         }
     }
@@ -1808,16 +1955,24 @@ impl Reified {
     }
 }
 
-/// A value a reify's method returned, wanted as the `T` a hint on the
-/// method names (where the trait's method returns `impl Trait`): a type
-/// with a Clojure meaning converted, else a handle of a `T`, its value
-/// copied, as a parameter taking a `T` by value gets one. Which, the type
-/// settles where `T` is known (see [`invoked_as!`]).
+/// A value Clorus code returned, wanted as a `T` Rust names: a reify's
+/// method's under a hint (where the trait's method returns `impl Trait`),
+/// or a closure's whose type a generic call takes from it (see
+/// [`called_like!`]). A type with a Clojure meaning is converted; else a
+/// handle of a `T` gives its value, copied when it can be, taken when it
+/// cannot (a UI toolkit's view). Which, the type settles where `T` is known
+/// (see [`invoked_as!`]).
 pub struct Want<T>(std::cell::Cell<Option<Owned>>, std::marker::PhantomData<T>);
 
 impl<T> Want<T> {
     pub fn new(value: Owned) -> Self {
         Want(std::cell::Cell::new(Some(value)), std::marker::PhantomData)
+    }
+
+    /// A want of the type `ty` returns (never run): for a closure whose
+    /// value is of a type the bridge names by an expression of it.
+    pub fn like(value: Owned, _ty: impl FnOnce() -> T) -> Self {
+        Self::new(value)
     }
 
     fn value(&self) -> Owned {
@@ -1830,22 +1985,40 @@ pub trait WantConverted<T> {
     fn want(&self) -> Result<T, Error>;
 }
 
-impl<T: FromCallback> WantConverted<T> for &Want<T> {
+impl<T: FromCallback> WantConverted<T> for &&Want<T> {
     fn want(&self) -> Result<T, Error> {
         T::from_callback(self.value())
     }
 }
 
-/// A [`Want`] of any other type: a copy of a handle's value.
+/// A [`Want`] of a type that can be copied: a copy of a handle's value, as
+/// a Clojure value is never consumed.
 pub trait WantCopied<T> {
     fn want(&self) -> Result<T, Error>;
 }
 
-impl<T: Clone + 'static> WantCopied<T> for Want<T> {
+impl<T: Clone + 'static> WantCopied<T> for &Want<T> {
     fn want(&self) -> Result<T, Error> {
         let value = self.value();
         match slot_of::<T>(value.borrow()) {
             Some(slot) => Ok(slot.read()?.clone()),
+            None => Err(Error::expected(&format!("a {}", std::any::type_name::<T>()), value.borrow())),
+        }
+    }
+}
+
+/// A [`Want`] of a type that cannot be copied (a UI toolkit's element
+/// builder): the handle's value taken, as a method taking it by value takes
+/// it.
+pub trait WantTaken<T> {
+    fn want(&self) -> Result<T, Error>;
+}
+
+impl<T: 'static> WantTaken<T> for Want<T> {
+    fn want(&self) -> Result<T, Error> {
+        let value = self.value();
+        match slot_of::<T>(value.borrow()) {
+            Some(slot) => slot.take(),
             None => Err(Error::expected(&format!("a {}", std::any::type_name::<T>()), value.borrow())),
         }
     }
@@ -1859,14 +2032,32 @@ macro_rules! invoked_as {
     ($ty:ty; $reified:expr, $name:expr $(, $arg:expr)* $(,)?) => {
         {
             #[allow(unused_imports)]
-            use $crate::{WantConverted as _, WantCopied as _};
+            use $crate::{WantConverted as _, WantCopied as _, WantTaken as _};
             let _lease = $crate::Lease::open();
             let reified = &$reified;
             let value = reified.invoke_value($name, &[$($crate::callback_arg($crate::arg_of!($arg))),*]);
-            let wanted: $ty = reified.taken($name, (&&$crate::Want::<$ty>::new(value)).want());
+            let wanted: $ty = reified.taken($name, (&&&$crate::Want::<$ty>::new(value)).want());
             wanted
         }
     };
+}
+
+/// A closure's value as a value of the type `ty` returns (never run): the
+/// Clorus function `f` called with the closure's arguments, its value
+/// converted, copied or taken (see [`Want`]). A closure returning such a
+/// value lets `rustc` infer a type parameter its value settles (`V` of
+/// `Entity<V>`), as a Rust closure's body does.
+#[macro_export]
+macro_rules! called_like {
+    ($ty:expr; $f:expr $(, $arg:expr)* $(,)?) => {{
+        #[allow(unused_imports)]
+        use $crate::{WantConverted as _, WantCopied as _, WantTaken as _};
+        let _lease = $crate::Lease::open();
+        let function = &$f;
+        let value = function.value_of(&[$($crate::callback_arg($crate::arg_of!($arg))),*]);
+        let want = $crate::Want::like(value, $ty);
+        function.taken((&&&want).want())
+    }};
 }
 
 /// A method of a bridge struct implementing a trait: call the reify's
@@ -1969,15 +2160,30 @@ fn quiet_panics() {
                 (_, Some(s)) => s.clone(),
                 _ => "a Rust panic".to_string(),
             };
-            let location = info.location().map(|l| format!(" (at {}:{})", l.file(), l.line())).unwrap_or_default();
-            let kept = PANIC_MESSAGE.with(|m| {
-                let mut m = m.borrow_mut();
-                *m = Some(format!("panicked: {message}{location}"));
-                true
-            });
-            if !kept {
-                previous(info);
+            // A panic while an exception or a panic of a call unwinds:
+            // Rust stops the program, as it does when unwinding reaches a
+            // function that cannot unwind (a callback from C or
+            // Objective-C, as GUI toolkits call). What was unwinding is
+            // said, as no call will raise it.
+            if let Some(unwinding) = UNWINDING.with(|u| u.borrow_mut().take()) {
+                eprintln!(
+                    "{}\n\nnote: this was raised in a function Rust called back from code that cannot pass it on (C or Objective-C code, as a GUI toolkit's), so it cannot reach the Clorus code that called Rust and the program stops; catch it in the function to go on",
+                    unwinding.text()
+                );
+                // Ended as an uncaught exception ends a program, not by
+                // the abort that follows, which the system reports as a
+                // crash.
+                std::process::exit(1);
             }
+            // Outside a call, Clorus raises nothing: printed, as Rust does.
+            if CATCHING.with(|c| c.get()) == 0 {
+                previous(info);
+                return;
+            }
+            let location = info.location().map(|l| format!(" (at {}:{})", l.file(), l.line())).unwrap_or_default();
+            let kept = format!("panicked: {message}{location}");
+            UNWINDING.with(|u| *u.borrow_mut() = Some(Unwinding::Panic(kept.clone())));
+            PANIC_MESSAGE.with(|m| *m.borrow_mut() = Some(kept));
         }));
     });
 }
@@ -2158,7 +2364,7 @@ impl<'b, T: 'static> FromArg<'b> for &'b T {
         }
         match owned_for_reference::<T>(value) {
             Some(made) => Ok(arg.hold(made?, |made| &**made)),
-            None => Err(Error::expected(&format!("a {}", std::any::type_name::<T>()), value)),
+            None => Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))),
         }
     }
 }
@@ -2169,7 +2375,7 @@ impl<'b, T: 'static> FromArg<'b> for &'b mut T {
     fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
         let value = arg.value();
         let Some(slot) = slot_of::<T>(value) else {
-            return Err(Error::expected(&format!("a {}", std::any::type_name::<T>()), value));
+            return Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value)));
         };
         let borrow = slot.write()?;
         Ok(arg.hold_mut(borrow, |borrow| &mut **borrow))
@@ -2183,9 +2389,41 @@ pub fn arg_at<'b, T: FromArg<'b>>(arg: &'b Arg) -> Result<T, Error> {
 }
 
 /// An argument for a parameter taking a `T` by value, given a handle of a
+/// `T` that cannot be copied: the value itself, as a method taking `self`
+/// takes it, so the handle holds it no more and using it again says so.
+pub fn taken<T: 'static>(arg: &Arg) -> Result<T, Error> {
+    let value = arg.value();
+    let taken = match slot_of::<T>(value) {
+        Some(slot) => slot.take(),
+        None => Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))),
+    };
+    taken.map_err(|error| arg.named(error))
+}
+
+/// An argument for a parameter taking a `T` by value, given a handle of a
 /// `T`: a copy of its value, as a Clojure value is never consumed.
 pub fn cloned<'b, T: Clone + 'static>(arg: &'b Arg) -> Result<T, Error> {
     arg_at::<&T>(arg).map(T::clone)
+}
+
+/// A copy of the value a handle holds, of the type `ty` returns (never
+/// run): a value of a type the program has passed where Rust takes any
+/// type it converts from (`impl Into<Fill>` given an `Rgba`).
+pub fn cloned_like<'b, T: Clone + 'static>(arg: &'b Arg, _ty: impl FnOnce() -> T) -> Result<T, Error> {
+    cloned::<T>(arg)
+}
+
+/// Whether `raw` is a handle of the type `ty` returns (never run).
+///
+/// # Safety
+/// `raw` is a live value for the call.
+pub unsafe fn holds_like<T: 'static>(raw: RawValue, _ty: impl FnOnce() -> T) -> bool {
+    slot_of::<T>(Value::from_raw(raw)).is_some()
+}
+
+/// A value of the type `ty` returns, for code type-checked and never run.
+pub fn never_like<T>(_ty: impl FnOnce() -> T) -> T {
+    unreachable!("names a type; never called")
 }
 
 /// An argument, converted for the parameter it is passed to.
@@ -2271,8 +2509,7 @@ impl<F: std::future::Future> std::future::Future for CatchPanic<F> {
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
         // SAFETY: the future is never moved out of its pin.
         let future = unsafe { self.map_unchecked_mut(|s| &mut s.0) };
-        quiet_panics();
-        match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+        match catching(|| future.poll(cx)) {
             Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
             Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
             Err(payload) => std::task::Poll::Ready(Err(payload)),
@@ -2285,7 +2522,7 @@ impl<F: std::future::Future> std::future::Future for CatchPanic<F> {
 fn outcome<T>(output: std::thread::Result<T>, convert: dispatch::Convert<T>) -> RawValue {
     call(move || match output {
         Ok(output) => convert(output),
-        Err(payload) => std::panic::resume_unwind(payload),
+        Err(payload) => rethrow(payload),
     })
 }
 
@@ -3023,14 +3260,14 @@ pub mod dispatch {
         fn stage_arg(&self) -> Self::Out;
     }
 
-    impl<T: 'static> ArgLent for &Stage<&T> {
+    impl<T> ArgLent for &Stage<&T> {
         type Out = Lent<T>;
         fn stage_arg(&self) -> Lent<T> {
             Lent { value: self.take() as *const T as *mut T, mutable: false }
         }
     }
 
-    impl<T: 'static> ArgLent for &Stage<&mut T> {
+    impl<T> ArgLent for &Stage<&mut T> {
         type Out = Lent<T>;
         fn stage_arg(&self) -> Lent<T> {
             Lent { value: self.take() as *mut T, mutable: true }
@@ -3129,7 +3366,7 @@ pub mod dispatch {
         type Of;
     }
 
-    impl<T: 'static> ViaLent for &Ret<Lent<T>> {
+    impl<T> ViaLent for &Ret<Lent<T>> {
         type Of = T;
         fn witness(&self) -> Handle<T> {
             Handle(PhantomData)
@@ -3176,7 +3413,7 @@ pub mod dispatch {
     }
 
     /// The one class of `T` in this library, made on first use.
-    pub fn class_of<T: 'static>(parts: ClassParts) -> &'static HandleClass {
+    pub fn class_of<T>(parts: ClassParts) -> &'static HandleClass {
         static CLASSES: Mutex<Vec<(u64, &'static HandleClass)>> = Mutex::new(Vec::new());
         let key = type_key::<T>();
         let mut classes = CLASSES.lock().unwrap_or_else(|e| e.into_inner());
