@@ -186,12 +186,19 @@ impl Methods {
 
     /// Add the types the program's calls return: each function call's, in
     /// each way it is called, and each settled method's on a type found.
-    fn add_candidates(&mut self, functions: &[(clorus::RustCall, Vec<usize>, Vec<Vec<String>>)], methods: &[clorus::RustCall]) {
-        let mut exprs = Vec::new();
+    fn add_candidates(
+        &mut self,
+        functions: &[(clorus::RustCall, Vec<usize>, Vec<Vec<String>>)],
+        methods: &[clorus::RustCall],
+        lent: &[String],
+    ) {
+        let mut exprs = lent.to_vec();
         for (call, open, all_types) in functions {
             for types in all_types {
                 let types: Vec<&str> = types.iter().map(String::as_str).collect();
                 exprs.push(settled_call(open, &types, format!("{}({})", call.target(), typed_arguments(call.arity, open, &types).join(", "))));
+                // And the values its closures are lent.
+                exprs.extend(lent_exprs(call, open, &types));
             }
         }
         let giving_data = |call: &clorus::RustCall| {
@@ -429,6 +436,8 @@ impl BridgeHost {
             self.methods = Methods { key, ..Methods::default() };
         }
         let functions = self.function_calls();
+        // The types reifies' methods are lent.
+        let lent = traits::lent_exprs(&self.settled_reifies());
         // The calls each type is known to have, by one probe each, whose
         // ways of passing the value are probed next: most types have few of
         // the calls, so few are.
@@ -437,7 +446,7 @@ impl BridgeHost {
         // a type has a call and then how it is passed.
         let mut announced = None;
         for _ in 0..MOST_ROUNDS * 2 {
-            self.methods.add_candidates(&functions, &methods);
+            self.methods.add_candidates(&functions, &methods, &lent);
             let unnamed: Vec<usize> = (0..self.methods.candidates.len()).filter(|k| self.methods.candidates[*k].name.is_none()).collect();
             let unsettled: Vec<(&clorus::RustCall, usize)> = methods
                 .iter()

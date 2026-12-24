@@ -449,7 +449,7 @@ fn closure(function: &str, ty: &str) -> String {
     if let Some((n, opening, awaits, pin)) = future.or(pinned).or(awaited) {
         let params: Vec<String> = (1..=n.parse().unwrap_or(0)).map(|i| format!("x{i}")).collect();
         let passed: Vec<String> =
-            params.iter().map(|p| format!("clorus_interop::callback_arg(clorus_interop::value_of!({p}))")).collect();
+            params.iter().map(|p| format!("clorus_interop::callback_arg(clorus_interop::arg_of!({p}))")).collect();
         let future = format!("clorus_interop::callback_future(function.clone(), vec![{}]){awaits}", passed.join(", "));
         let future = if pin { format!("Box::pin({future})") } else { future };
         return format!("{{ let function: clorus_interop::Function = {function}; {opening}{}| {future} }}", params.join(", "));
@@ -625,6 +625,49 @@ fn typed_arguments<S: AsRef<str>>(arity: usize, open: &[usize], types: &[S]) -> 
             _ => "clorus_interop::never()".to_string(),
         })
         .collect()
+}
+
+/// Expressions, type-checked and never run, of the types the closures
+/// among a call's arguments are lent (`&mut Counter` gives `Counter`): the
+/// call, each such closure replaced by one recording its parameter's type
+/// (see `clorus_interop::lend_type`). A parameter that is no reference
+/// gives an expression `rustc` rejects, which names no type.
+fn lent_exprs<S: AsRef<str>>(call: &clorus::RustCall, open: &[usize], types: &[S]) -> Vec<String> {
+    let mut exprs = Vec::new();
+    for (at, ty) in types.iter().enumerate().take(open.len()) {
+        let ty = ty.as_ref();
+        let Some(shape) = ty.strip_prefix(CLOSURE) else { continue };
+        // Its wrapper, if any, and its number of parameters, of a closure
+        // returning what it is given (one returning a future does later).
+        let (wrapper, rest) = match shape.split_once(':') {
+            Some((w, rest)) if w.parse::<usize>().is_err() => (Some(w), rest),
+            _ => (None, shape),
+        };
+        let Ok(n) = rest.strip_suffix(RETURNING_VALUE).unwrap_or(rest).parse::<usize>() else { continue };
+        for j in 1..=n {
+            let params: Vec<String> = (1..=n).map(|i| format!("x{i}")).collect();
+            let recording = format!(
+                "|{}| {{ clorus_interop::lend_type(&lent, x{j}); clorus_interop::never() }}",
+                params.join(", ")
+            );
+            let recording = match wrapper {
+                Some("box") => format!("Box::new({recording})"),
+                Some("arc") => format!("std::sync::Arc::new({recording})"),
+                Some("rc") => format!("std::rc::Rc::new({recording})"),
+                Some("mut") => format!("&mut {recording}"),
+                Some(_) => format!("&{recording}"),
+                None => recording,
+            };
+            let mut args = typed_arguments(call.arity, open, types);
+            args[open[at] - 1] = recording;
+            exprs.push(format!(
+                "{{ let lent = clorus_interop::lent_slot(); let _ = || {}({}); clorus_interop::lent_type(lent) }}",
+                call.target(),
+                args.join(", ")
+            ));
+        }
+    }
+    exprs
 }
 
 /// The call expression an adapter makes, arguments in `open` given `types`.
@@ -1955,7 +1998,7 @@ mod tests {
             "{ let function: clorus_interop::Function = f; move || -> clorus_interop::Owned { clorus_interop::called!(function) } }"
         );
         // Returning a future for `Fn(T) -> Fut`; async, for `AsyncFn(T) -> U`.
-        let callback = "clorus_interop::callback_future(function.clone(), vec![clorus_interop::callback_arg(clorus_interop::value_of!(x1))])";
+        let callback = "clorus_interop::callback_future(function.clone(), vec![clorus_interop::callback_arg(clorus_interop::arg_of!(x1))])";
         assert_eq!(
             closure("f", &format!("{CLOSURE}1{RETURNING_FUTURE}")),
             format!("{{ let function: clorus_interop::Function = f; move |x1| {callback} }}")

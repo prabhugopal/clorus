@@ -929,8 +929,60 @@ pub struct Slot<T> {
     owner: Option<ThreadId>,
     /// Whether threads may hold `&` borrows at once (the type is `Sync`).
     sync: bool,
-    /// None once a method taking `self` has taken it.
+    /// None once a method taking `self` has taken it, and for a loan.
     value: UnsafeCell<Option<T>>,
+    /// What a lent handle points at, borrowed from a call (see `Lease`).
+    loan: Option<Loan<T>>,
+}
+
+/// A value a call lends Clorus code (`&mut Window`): reached through the
+/// pointer while the call runs, dead once it returns.
+struct Loan<T> {
+    value: *mut T,
+    mutable: bool,
+    live: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+thread_local! {
+    /// The loans of each call into Clorus running on this thread, innermost
+    /// last (see `Lease`).
+    static LEASES: std::cell::RefCell<Vec<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The span of a call into Clorus (a closure's, a reify's method's) in
+/// which the references Rust passed it are lent: the handles made of them
+/// die when it ends, however it ends, so Clorus code cannot use one after
+/// the Rust value it points at is gone. A reference converted outside any
+/// lease (an async callback's, whose function runs later) is dead at once.
+pub struct Lease(());
+
+impl Lease {
+    pub fn open() -> Lease {
+        LEASES.with(|leases| leases.borrow_mut().push(Vec::new()));
+        Lease(())
+    }
+
+    /// Whether a loan made now lives, registered to end with the lease.
+    fn register() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        LEASES.with(|leases| match leases.borrow_mut().last_mut() {
+            Some(loans) => {
+                let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                loans.push(live.clone());
+                live
+            }
+            None => std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        })
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let loans = LEASES.with(|leases| leases.borrow_mut().pop()).unwrap_or_default();
+        for live in loans {
+            live.store(false, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -953,13 +1005,48 @@ impl<T> Slot<T> {
     where
         T: Send,
     {
-        Slot { borrows: Mutex::default(), released: Condvar::new(), owner: None, sync, value: UnsafeCell::new(Some(value)) }
+        Slot { borrows: Mutex::default(), released: Condvar::new(), owner: None, sync, value: UnsafeCell::new(Some(value)), loan: None }
     }
 
     /// A value that stays on this thread.
     pub fn bound(value: T) -> Self {
         let owner = Some(std::thread::current().id());
-        Slot { borrows: Mutex::default(), released: Condvar::new(), owner, sync: false, value: UnsafeCell::new(Some(value)) }
+        Slot { borrows: Mutex::default(), released: Condvar::new(), owner, sync: false, value: UnsafeCell::new(Some(value)), loan: None }
+    }
+
+    /// A value lent by the call running on this thread, mutably or not:
+    /// it stays on this thread, and lives as long as the call's lease.
+    pub fn lent(value: *mut T, mutable: bool) -> Self {
+        let owner = Some(std::thread::current().id());
+        let loan = Some(Loan { value, mutable, live: Lease::register() });
+        Slot { borrows: Mutex::default(), released: Condvar::new(), owner, sync: false, value: UnsafeCell::new(None), loan }
+    }
+
+    /// Why its value cannot be reached, if it cannot: taken, or a loan
+    /// whose call has returned.
+    fn unavailable(&self) -> Option<Error> {
+        match &self.loan {
+            Some(loan) if !loan.live.load(Ordering::Acquire) => Some(Error::new(
+                ErrorKind::IllegalState,
+                format!(
+                    "the {} was lent to Clorus code by a call that has returned, so it is gone",
+                    std::any::type_name::<T>()
+                ),
+            )),
+            Some(_) => None,
+            None => self.is_taken().then(|| self.taken()),
+        }
+    }
+
+    /// Its value, borrowed or lent.
+    ///
+    /// # Safety
+    /// A borrow is registered (see `read` and `write`).
+    unsafe fn get(&self) -> *mut T {
+        match &self.loan {
+            Some(loan) => loan.value,
+            None => (*self.value.get()).as_mut().expect("a borrow is only of a value there"),
+        }
     }
 
     fn on_its_thread(&self) -> Result<ThreadId, Error> {
@@ -1003,8 +1090,8 @@ impl<T> Slot<T> {
             }
             let alongside = self.sync || borrows.shared.iter().all(|t| *t == me);
             if borrows.exclusive.is_none() && alongside {
-                if self.is_taken() {
-                    return Err(self.taken());
+                if let Some(error) = self.unavailable() {
+                    return Err(error);
                 }
                 borrows.shared.push(me);
                 return Ok(SlotRef { slot: self });
@@ -1022,8 +1109,14 @@ impl<T> Slot<T> {
                 return Err(self.already_borrowed(""));
             }
             if borrows.exclusive.is_none() && borrows.shared.is_empty() {
-                if self.is_taken() {
-                    return Err(self.taken());
+                if let Some(error) = self.unavailable() {
+                    return Err(error);
+                }
+                if self.loan.as_ref().is_some_and(|loan| !loan.mutable) {
+                    return Err(Error::new(
+                        ErrorKind::IllegalState,
+                        format!("the {} is lent as & by the call, so it cannot be changed", std::any::type_name::<T>()),
+                    ));
                 }
                 borrows.exclusive = Some(me);
                 return Ok(SlotMut { slot: self });
@@ -1035,6 +1128,12 @@ impl<T> Slot<T> {
     /// The value itself, for a method taking `self`: the handle holds
     /// nothing after.
     pub fn take(&self) -> Result<T, Error> {
+        if self.loan.is_some() {
+            return Err(Error::new(
+                ErrorKind::IllegalState,
+                format!("the {} is lent by a call, so a method cannot take it by value", std::any::type_name::<T>()),
+            ));
+        }
         let borrowed = self.write()?;
         // SAFETY: the one borrow there is, which `borrowed` holds.
         let value = unsafe { (*self.value.get()).take() };
@@ -1052,7 +1151,7 @@ impl<T> std::ops::Deref for SlotRef<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
         // SAFETY: a `&` borrow is registered (see `Slot`).
-        unsafe { (*self.slot.value.get()).as_ref().expect("a borrow is only of a value there") }
+        unsafe { &*self.slot.get() }
     }
 }
 
@@ -1077,14 +1176,15 @@ impl<T> std::ops::Deref for SlotMut<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
         // SAFETY: the one borrow there is (see `Slot`).
-        unsafe { (*self.slot.value.get()).as_ref().expect("a borrow is only of a value there") }
+        unsafe { &*self.slot.get() }
     }
 }
 
 impl<T> std::ops::DerefMut for SlotMut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: the one borrow there is (see `Slot`).
-        unsafe { (*self.slot.value.get()).as_mut().expect("a borrow is only of a value there") }
+        // SAFETY: the one borrow there is (see `Slot`); a loan's is `&mut`
+        // (`write` refuses one lent as `&`).
+        unsafe { &mut *self.slot.get() }
     }
 }
 
@@ -1277,6 +1377,40 @@ pub mod clojure {
 }
 
 pub fn never<T>() -> T {
+    unreachable!("names a type; never called")
+}
+
+/// A reference a closure is passed: a `&T` or `&mut T`, lent to Clorus
+/// code as a handle of `T` (see [`Lease`]).
+pub trait LentArg {
+    type Of;
+}
+
+impl<T> LentArg for &T {
+    type Of = T;
+}
+
+impl<T> LentArg for &mut T {
+    type Of = T;
+}
+
+/// Where code that is type-checked and never run records the type of a
+/// reference a closure is passed (see [`lend_type`]).
+pub fn lent_slot<T>() -> std::cell::Cell<Option<*const T>> {
+    std::cell::Cell::new(None)
+}
+
+/// Record in `slot` the type `arg` refers to: inside a closure passed to a
+/// Rust function, never run, so [`lent_type`] names it.
+pub fn lend_type<A: LentArg>(_slot: &std::cell::Cell<Option<*const A::Of>>, _arg: A) {}
+
+/// Make `a` and `b` of one type, for code that is type-checked and never
+/// run.
+pub fn same_type<T>(_a: &T, _b: &T) {}
+
+/// The type a closure's reference argument refers to, as [`lend_type`]
+/// recorded it: for code that is type-checked and never run.
+pub fn lent_type<T>(_slot: std::cell::Cell<Option<*const T>>) -> T {
     unreachable!("names a type; never called")
 }
 
@@ -1669,7 +1803,10 @@ impl Reified {
 #[macro_export]
 macro_rules! invoked {
     ($reified:expr, $name:expr $(, $arg:expr)* $(,)?) => {
-        $reified.invoke($name, &[$($crate::callback_arg($crate::value_of!($arg))),*])
+        {
+            let _lease = $crate::Lease::open();
+            $reified.invoke($name, &[$($crate::callback_arg($crate::arg_of!($arg))),*])
+        }
     };
 }
 
@@ -1741,9 +1878,10 @@ impl<T: for<'a> FromClorus<'a>> FromCallback for Vec<T> {
 /// back its value as the closure returns it.
 #[macro_export]
 macro_rules! called {
-    ($f:expr $(, $arg:expr)* $(,)?) => {
-        $f.call_back(&[$($crate::callback_arg($crate::value_of!($arg))),*])
-    };
+    ($f:expr $(, $arg:expr)* $(,)?) => {{
+        let _lease = $crate::Lease::open();
+        $f.call_back(&[$($crate::callback_arg($crate::arg_of!($arg))),*])
+    }};
 }
 
 /// Keep a panic's message for [`call`] to raise, instead of printing it:
@@ -2374,6 +2512,38 @@ macro_rules! value_of {
     };
 }
 
+/// A value Rust passes Clorus code (a closure's argument, a reify's
+/// method's), as [`value_of!`] makes one, except that a reference to a
+/// value that cannot be copied is lent: a handle reaching it only while
+/// the call into Clorus runs (see [`Lease`]).
+#[macro_export]
+macro_rules! arg_of {
+    ($value:expr) => {
+        match $value {
+            value => {
+                #[allow(unused_imports)]
+                use $crate::dispatch::{
+                    ArgAs as _, ArgCopied as _, ArgLent as _, CompareNo as _, CompareYes as _, DebugNo as _,
+                    DebugYes as _, DisplayNo as _, DisplayYes as _, EqNo as _, EqYes as _, HashNo as _,
+                    HashYes as _, ProbeAs as _, ProbeLent as _, SyncNo as _, SyncYes as _, ViaBound as _,
+                    ViaInto as _, ViaLent as _, ViaShared as _,
+                };
+                let value = (&&&$crate::dispatch::Stage::new(value)).stage_arg();
+                let probe = (&value).probe();
+                let parts = $crate::dispatch::ClassParts {
+                    display: (&probe).display_fn(),
+                    debug: (&probe).debug_fn(),
+                    eq: (&probe).eq_fn(),
+                    hash: (&probe).hash_fn(),
+                    compare: (&probe).compare_fn(),
+                    sync: (&probe).is_sync(),
+                };
+                (&&$crate::dispatch::Ret::new(value)).into_clorus_value(parts)
+            }
+        }
+    };
+}
+
 /// The value [`returned!`] makes a Clorus value of, for code that is
 /// type-checked and never run: what is left once an `Err` is raised, `None`
 /// is nil and a reference is copied.
@@ -2745,6 +2915,93 @@ pub mod dispatch {
         }
     }
 
+    // An argument Rust passes Clorus code (`value_of!`), called on
+    // `&&&Stage`: a reference to a `Clone` value is copied (`ArgCopied`,
+    // on `&&Stage`); one to any other is lent (`ArgLent`, on `&Stage`); a
+    // value is itself (`ArgAs`, on `Stage`).
+
+    /// A reference lent to Clorus code for the call (see `Lease`).
+    pub struct Lent<T> {
+        value: *mut T,
+        mutable: bool,
+    }
+
+    pub trait ArgCopied {
+        type Out;
+        fn stage_arg(&self) -> Self::Out;
+    }
+
+    impl<T: Clone> ArgCopied for &&Stage<&T> {
+        type Out = T;
+        fn stage_arg(&self) -> T {
+            self.take().clone()
+        }
+    }
+
+    impl<T: Clone> ArgCopied for &&Stage<&mut T> {
+        type Out = T;
+        fn stage_arg(&self) -> T {
+            self.take().clone()
+        }
+    }
+
+    pub trait ArgLent {
+        type Out;
+        fn stage_arg(&self) -> Self::Out;
+    }
+
+    impl<T: 'static> ArgLent for &Stage<&T> {
+        type Out = Lent<T>;
+        fn stage_arg(&self) -> Lent<T> {
+            Lent { value: self.take() as *const T as *mut T, mutable: false }
+        }
+    }
+
+    impl<T: 'static> ArgLent for &Stage<&mut T> {
+        type Out = Lent<T>;
+        fn stage_arg(&self) -> Lent<T> {
+            Lent { value: self.take() as *mut T, mutable: true }
+        }
+    }
+
+    pub trait ArgAs {
+        type Out;
+        fn stage_arg(&self) -> Self::Out;
+    }
+
+    impl<T> ArgAs for Stage<T> {
+        type Out = T;
+        fn stage_arg(&self) -> T {
+            self.take()
+        }
+    }
+
+    /// What a staged argument's class is probed as: a lent value's type,
+    /// else the argument's (called on `&value`).
+    pub trait ProbeLent {
+        type Of;
+        fn probe(&self) -> Probe<Self::Of>;
+    }
+
+    impl<T> ProbeLent for Lent<T> {
+        type Of = T;
+        fn probe(&self) -> Probe<T> {
+            Probe(PhantomData)
+        }
+    }
+
+    pub trait ProbeAs {
+        type Of;
+        fn probe(&self) -> Probe<Self::Of>;
+    }
+
+    impl<V> ProbeAs for &V {
+        type Of = V;
+        fn probe(&self) -> Probe<V> {
+            Probe(PhantomData)
+        }
+    }
+
     /// What a handle's class says of its type beyond how to drop it.
     pub struct ClassParts {
         pub display: Option<TextFn>,
@@ -2788,6 +3045,25 @@ pub mod dispatch {
         }
         fn witness(&self) -> Converted {
             Converted
+        }
+    }
+
+    /// A handle of a lent reference (on `&Ret`, beside `ViaInto`, which
+    /// `Lent` is not).
+    pub trait ViaLent {
+        fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
+        fn witness(&self) -> Handle<Self::Of>;
+        type Of;
+    }
+
+    impl<T: 'static> ViaLent for &Ret<Lent<T>> {
+        type Of = T;
+        fn witness(&self) -> Handle<T> {
+            Handle(PhantomData)
+        }
+        fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error> {
+            let lent = self.take();
+            Ok(unsafe { handle(Slot::lent(lent.value, lent.mutable), class_of::<T>(parts)) })
         }
     }
 
@@ -2849,5 +3125,56 @@ pub mod dispatch {
         }));
         classes.push((key, class));
         class
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What reaching it failed with.
+    fn refused<R>(result: Result<R, Error>) -> String {
+        match result {
+            Err(Error::New { message, .. }) => message,
+            _ => "reached".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_lent_value_is_reached_while_its_call_runs_and_gone_after() {
+        let mut n = 41_i64;
+        let lease = Lease::open();
+        let slot = Slot::lent(&mut n as *mut i64, true);
+        *slot.write().unwrap() += 1;
+        assert_eq!(*slot.read().unwrap(), 42);
+        assert!(refused(slot.take()).contains("cannot take it by value"));
+        drop(lease);
+        assert!(refused(slot.read()).contains("by a call that has returned"));
+        assert_eq!(n, 42);
+    }
+
+    #[test]
+    fn a_value_lent_by_shared_reference_cannot_be_changed() {
+        let n = 7_i64;
+        let _lease = Lease::open();
+        let slot = Slot::lent(&n as *const i64 as *mut i64, false);
+        assert_eq!(*slot.read().unwrap(), 7);
+        assert!(refused(slot.write()).contains("lent as &"));
+    }
+
+    #[test]
+    fn leases_nest_and_one_lent_outside_any_is_gone_at_once() {
+        let (mut a, mut b) = (1_i64, 2_i64);
+        let outer = Lease::open();
+        let first = Slot::lent(&mut a as *mut i64, true);
+        let inner = Lease::open();
+        let second = Slot::lent(&mut b as *mut i64, true);
+        drop(inner);
+        assert!(refused(second.read()).contains("returned"));
+        assert_eq!(*first.read().unwrap(), 1);
+        drop(outer);
+        assert!(refused(first.read()).contains("returned"));
+        let mut c = 3_i64;
+        assert!(refused(Slot::lent(&mut c as *mut i64, true).read()).contains("returned"));
     }
 }

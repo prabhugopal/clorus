@@ -7,6 +7,8 @@
          [std::collections::BinaryHeap]
          [geo::Shape]
          [geo::Source]
+         [geo::Tool]
+         [geo::Gauge]
          [geo::Scene]))
 
 ;; Rust traits implemented with reify: passed as `impl Shape`, `&T`, `&dyn
@@ -96,6 +98,15 @@
              (try (g/twice (fn [x] (throw (ex-info "inside" {:x x}))) 1) (catch Exception e [(ex-message e) (ex-data e)]))
              (try (g/twice (fn [_] "no") 1) (catch Exception e (ex-message e)))
              (try (g/twice 5 1) (catch Exception e (ex-message e))))
+    ;; A value that is not Clone, lent for the call: by &mut, its methods
+    ;; change it; by &, they read it; kept past the call, it is gone.
+    (println "lent" (g/with-counter (fn [c] (.bump c 5))) (g/peek-counter (fn [c] (.get c)))
+             (g/use-tool (reify Tool (apply [this c] (.bump c 2) (.get c))))
+             (g/gauge (reify Gauge (show [this m] (str "at " (.read m)))))
+             (let [kept (atom nil)]
+               (g/with-counter (fn [c] (reset! kept c)))
+               (try (.get @kept) (catch Exception e (ex-message e))))
+             (try (g/peek-counter (fn [c] (.bump c 1) 0)) (catch Exception e (ex-message e))))
     ;; In a box or behind a reference, as callback APIs keep them.
     (println "boxed closures" (g/boxed inc 1) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
              (let [seen (atom [])] (g/by-mut 3 #(swap! seen conj %)) @seen)

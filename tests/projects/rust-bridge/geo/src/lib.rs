@@ -258,6 +258,62 @@ impl Handlers {
     }
 }
 
+/// A value that is not `Clone`: lent to Clorus code for a call, by `&mut`
+/// or by `&`, as a UI framework lends its window and context.
+pub struct Counter {
+    n: i64,
+}
+
+impl Counter {
+    pub fn bump(&mut self, by: i64) {
+        self.n += by;
+    }
+    pub fn get(&self) -> i64 {
+        self.n
+    }
+}
+
+pub fn with_counter(f: impl Fn(&mut Counter)) -> i64 {
+    let mut counter = Counter { n: 0 };
+    f(&mut counter);
+    f(&mut counter);
+    counter.n
+}
+
+pub fn peek_counter(f: impl Fn(&Counter) -> i64) -> i64 {
+    let counter = Counter { n: 41 };
+    f(&counter) + 1
+}
+
+/// A trait whose method is lent a value.
+pub trait Tool {
+    fn apply(&self, counter: &mut Counter) -> i64;
+}
+
+pub fn use_tool(tool: impl Tool) -> i64 {
+    let mut counter = Counter { n: 1 };
+    tool.apply(&mut counter) * 100 + counter.n
+}
+
+/// A value lent only to a trait's method, never to a closure.
+pub struct Meter {
+    reading: f64,
+}
+
+impl Meter {
+    pub fn read(&self) -> f64 {
+        self.reading
+    }
+}
+
+pub trait Gauge {
+    fn show(&self, meter: &Meter) -> String;
+}
+
+pub fn gauge(g: impl Gauge) -> String {
+    g.show(&Meter { reading: 2.5 })
+}
+
 /// A plain function pointer, which holds no Clorus function.
 pub fn by_pointer(f: fn(i64) -> i64) -> i64 {
     f(1)

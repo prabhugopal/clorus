@@ -432,7 +432,8 @@ as a function: a keyword, a map, a set.
 - **Its shape is Rust's.** `rustc` settles how many parameters the closure
   takes and their types from the function's bound, as it settles any
   generic argument; each argument reaches the Clorus function as a Clorus
-  value (converted, or a handle).
+  value (converted, or a handle). A reference to a value that cannot be
+  copied (`&mut Window`) is lent: see [Values Rust lends](#values-rust-lends).
 - **Its value is read as Clojure reads one.** A predicate's (`-> bool`) by
   truthiness, so `nil` is false; a comparator's (`-> Ordering`) by its
   sign, as `compare` returns it; `()` ignores it; other types convert, and
@@ -676,6 +677,29 @@ handle both as `&mut self` and as an argument) is an `:illegal-state`
 error, never a deadlock. A parameter `&T` borrows a handle's value for the
 call; a parameter `T` of a type Clorus does not convert to gets a copy of
 it.
+
+### Values Rust lends
+
+A closure, or a reify's or type's method, may be passed a reference to a
+value Rust keeps (`f(&mut counter)`, a UI framework's `&mut Window`). One
+to a value that can be copied (`&i64`, `&String`) arrives as a copy, as
+before; one to a value that cannot is **lent**: a handle reaching Rust's
+value itself, for as long as the call into Clorus runs.
+
+```clojure
+(g/with-counter (fn [c] (.bump c 5)))              ; f: impl Fn(&mut Counter): changes Rust's counter
+(g/peek-counter (fn [c] (.get c)))                 ; f: impl Fn(&Counter) -> i64
+(g/use-tool (reify Tool (apply [this c] (.bump c 2) (.get c))))   ; fn apply(&self, c: &mut Counter)
+```
+
+- **Its methods are found** as for any handle: the bridge learns the
+  types the program is lent from the functions and traits it uses.
+- **Lent by `&mut`, its methods may change it;** by `&`, only those taking
+  `&self` run, and one taking `&mut self` is an `:illegal-state` error.
+- **It is gone once the call returns.** Kept (in an atom, a closure, a
+  future) and used later, it is an `:illegal-state` error saying so,
+  never a use of memory Rust has freed; the same for one passed to a
+  callback that runs later (an async one's). It is never taken by value.
 
 ### Threads
 

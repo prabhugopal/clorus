@@ -664,9 +664,11 @@
         mode (atom :mute)
         change (chan (sliding-buffer 1))
         m (MixImpl. out cs mode change)]
+    ;; A change is taken before any value ready with it, so a toggle,
+    ;; admix or solo-mode made before a put applies to the value put.
     (go-loop []
       (let [[reads dropped] (mix-ports @cs @mode)
-            [v c] (alts! (conj reads change) :priority true)]
+            [v c] (alts! (clojure.core/into [change] reads) :priority true)]
         (cond
           (= c change) (recur)
           (nil? v) (do (swap! cs dissoc c) (recur))

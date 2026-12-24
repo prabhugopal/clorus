@@ -11,18 +11,20 @@
    Compiling Rust bridge (18 adapters)
     Checking Rust calls generic in their arguments (8)
    Compiling Rust bridge (18 adapters)
-    Checking Rust methods (14 on 14 types)
-    Checking Rust methods (14 on 21 types)
+    Checking Rust methods (14 on 15 types)
+    Checking Rust methods (14 on 22 types)
    Compiling Rust bridge (24 adapters)
-   Compiling Rust bridge (55 adapters)
-    Checking Rust calls generic in their arguments (15)
-   Compiling Rust bridge (55 adapters)
-    Checking Rust methods (32 on 51 types)
-    Checking Rust methods (32 on 71 types)
-    Checking Rust methods (32 on 78 types)
-    Checking Rust methods (32 on 82 types)
-    Checking Rust methods (32 on 86 types)
-   Compiling Rust bridge (97 adapters)
+    Checking Rust traits the program reifies (2)
+    Checking Rust functions used as values (3)
+   Compiling Rust bridge (63 adapters)
+    Checking Rust calls generic in their arguments (27)
+   Compiling Rust bridge (63 adapters)
+    Checking Rust methods (35 on 64 types)
+    Checking Rust methods (35 on 93 types)
+    Checking Rust methods (35 on 101 types)
+    Checking Rust methods (35 on 105 types)
+    Checking Rust methods (35 on 109 types)
+   Compiling Rust bridge (108 adapters)
 traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
 trait collections 14.0 14.0 [shape circle shape] 9.0 -0.0 a dot of area 1 geo::total_area: argument 1 must be a collection of reifies of geo::Shape
@@ -41,6 +43,7 @@ std 9 b environment variable not found
 bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
 closures 7 [2 4] [2 3] [fig pear banana] [0 1 2] {:made 1} 40
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
+lent 10 42 303 at 2.5 the geo::Counter was lent to Clorus code by a call that has returned, so it is gone the geo::Counter is lent as & by the call, so it cannot be changed
 boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
@@ -76,6 +79,7 @@ std 9 b environment variable not found
 bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
 closures 7 [2 4] [2 3] [fig pear banana] [0 1 2] {:made 1} 40
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
+lent 10 42 303 at 2.5 the geo::Counter was lent to Clorus code by a call that has returned, so it is gone the geo::Counter is lent as & by the call, so it cannot be changed
 boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
@@ -108,6 +112,7 @@ std 9 b environment variable not found
 bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
 closures 7 [2 4] [2 3] [fig pear banana] [0 1 2] {:made 1} 40
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
+lent 10 42 303 at 2.5 the geo::Counter was lent to Clorus code by a call that has returned, so it is gone the geo::Counter is lent as & by the call, so it cannot be changed
 boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
@@ -127,9 +132,9 @@ exit 0
      Running `src/main.clrs`
     Checking Rust traits the program reifies (1)
 error: a reify of geo::Shape must define area, which the trait requires
-  --> src/main.clrs:19:13
+  --> src/main.clrs:21:13
    |
-19 | (def square (reify Shape (name [this] "x")))
+21 | (def square (reify Shape (name [this] "x")))
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
@@ -137,28 +142,28 @@ exit 1
      Running `src/main.clrs`
     Checking Rust functions used as values (1)
 error: geo::shout is generic, so it cannot be a value: Clorus finds its argument types at a call; call it in a function, as #(rust/geo::shout %)
-  --> src/main.clrs:63:23
+  --> src/main.clrs:65:23
    |
-63 |     (println "values" (mapv g/shout ["a"]) (mapv str (map Point/new [1.0 2.0] [3.0 4.0]))
+65 |     (println "values" (mapv g/shout ["a"]) (mapv str (map Point/new [1.0 2.0] [3.0 4.0]))
    |                       ^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (98 adapters)
+   Compiling Rust bridge (109 adapters)
 error: geo::by_pointer: argument 1 is a Rust function pointer (`fn(i64) -> i64`), which cannot hold a Clorus function; call it from Rust code written with rust/defn
-   --> src/main.clrs:100:31
+   --> src/main.clrs:111:31
     |
-100 |     (println "boxed closures" (g/by-pointer inc) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
+111 |     (println "boxed closures" (g/by-pointer inc) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
     |                               ^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (98 adapters)
+   Compiling Rust bridge (109 adapters)
 error: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
-  --> src/main.clrs:76:20
+  --> src/main.clrs:78:20
    |
-76 |     (println "sum" (g/volume 1) (g/sum '(5 6)) (g/sum (range 5)))
+78 |     (println "sum" (g/volume 1) (g/sum '(5 6)) (g/sum (range 5)))
    |                    ^^^^^^^^^^^^
 exit 1
