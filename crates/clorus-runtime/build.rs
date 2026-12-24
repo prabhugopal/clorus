@@ -47,6 +47,19 @@ fn main() {
         out.push_str(&format!("    acc ^= {} as *const () as usize;\n", path));
     }
     out.push_str("    acc\n");
+    out.push_str("}\n\n");
+    // Each function by its symbol (its name: `#[no_mangle]`) and address,
+    // for a JIT to map without searching the process for it, which Linux
+    // only allows in an executable linked to export its symbols.
+    out.push_str("/// Every `#[no_mangle] pub extern \"C\" fn` in this crate: its symbol and\n");
+    out.push_str("/// its address. See build.rs.\n");
+    out.push_str("pub fn runtime_symbols() -> Vec<(&'static str, *const ())> {\n");
+    out.push_str("    vec![\n");
+    for path in &paths {
+        let symbol = path.rsplit("::").next().unwrap_or(path);
+        out.push_str(&format!("        (\"{}\", {} as *const ()),\n", symbol, path));
+    }
+    out.push_str("    ]\n");
     out.push_str("}\n");
 
     let out_dir = std::env::var("OUT_DIR").unwrap();

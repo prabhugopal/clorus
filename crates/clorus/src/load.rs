@@ -47,6 +47,7 @@ impl<'ctx> Loader<'ctx> {
     /// Start a session from what `codegen` has compiled so far: the runtime
     /// declarations, and any linked library bitcode.
     pub fn new(codegen: &mut CodeGen<'ctx>) -> Result<Self, String> {
+        register_runtime_symbols();
         let first = codegen.take_module("clorus_load_0");
         verify(&first)?;
         let engine = first.create_jit_execution_engine(CODE_GENERATION).map_err(|e| format!("JIT error: {e}"))?;
@@ -260,3 +261,19 @@ fn verify(module: &Module) -> Result<(), String> {
     CodeGen::verify_module(module)
 }
 
+/// Map every runtime function the JIT's code calls to its address, once per
+/// process, as LLVM looks a symbol up there before searching the process.
+/// The process search finds an executable's own functions on macOS, but on
+/// Linux only in one linked to export them (`-rdynamic`); mapped, they
+/// resolve alike in any binary embedding the JIT, its tests included.
+fn register_runtime_symbols() {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        for (symbol, address) in clorus_runtime::keep_alive::runtime_symbols() {
+            let name = std::ffi::CString::new(symbol).expect("a runtime symbol has no NUL");
+            // SAFETY: LLVM copies the name; the address is a function of
+            // this process, live for as long as it runs.
+            unsafe { llvm_sys::support::LLVMAddSymbol(name.as_ptr(), address as *mut std::ffi::c_void) };
+        }
+    });
+}
