@@ -83,6 +83,13 @@ pub struct Rejected {
     /// The type `rustc` found where it expected another, when it said so:
     /// how a witness names a type (see `methods`).
     pub found: Option<String>,
+    /// The arguments whose parameter is a closure in a box or behind a
+    /// reference (`Box<dyn Fn(i64) -> i64>`): how a closure is wrapped for
+    /// it (see `closure_wrapper`).
+    pub wrapped: BTreeMap<usize, &'static str>,
+    /// The arguments whose parameter is a plain function pointer (`fn(i64)
+    /// -> i64`), by its type: no Clorus function can be one.
+    pub pointers: BTreeMap<usize, String>,
 }
 
 /// Why a bridge did not build.
@@ -108,11 +115,13 @@ impl std::fmt::Display for BuildError {
 /// The type an "the trait bound `T: Trait` is not satisfied" error names.
 fn unsatisfied_type(message: &str) -> Option<&str> {
     let rest = message.strip_prefix("the trait bound `")?;
-    // The type ends at the `: ` before the trait, outside any brackets.
+    // The type ends at the `: ` before the trait, outside any brackets (a
+    // closure's `->` closes none).
     let mut depth = 0i32;
     for (at, c) in rest.char_indices() {
         match c {
             '<' | '(' | '[' => depth += 1,
+            '>' if rest[..at].ends_with('-') => {}
             '>' | ')' | ']' => depth -= 1,
             ':' if depth == 0 && rest[at..].starts_with(": ") => return Some(&rest[..at]),
             _ => {}
@@ -149,6 +158,26 @@ impl Rejected {
     pub fn copies(&self) -> BTreeSet<usize> {
         self.copied.difference(&self.open).copied().collect()
     }
+
+    /// How its open arguments may be passed, beside the program's reifies
+    /// (`reified`) and, when the crates use serde, as data.
+    fn passing(&self, reified: &[String], data: bool) -> Passing {
+        Passing { copied: self.copies(), named: named_types(&self.said), reified: reified.to_vec(), data, wrapped: self.wrapped.clone() }
+    }
+}
+
+/// How a call's open arguments may be passed: those in `copied` as copies,
+/// the rest as `PASSED_AS` says, as the program's reifies (`reified`, the
+/// ways `traits::ways` gives), as the types `rustc` named (`named`) and as
+/// closures, wrapped as `wrapped` says; with `data` (the crates use serde),
+/// also as their Clorus data.
+#[derive(Debug, Default, Clone)]
+struct Passing {
+    copied: BTreeSet<usize>,
+    named: Vec<String>,
+    reified: Vec<String>,
+    data: bool,
+    wrapped: BTreeMap<usize, &'static str>,
 }
 
 impl From<String> for BuildError {
@@ -302,10 +331,110 @@ const RETURNING_VALUE: &str = ":value";
 /// `clorus_interop::CallbackFuture`.
 const RETURNING_FUTURE: &str = ":future";
 
+/// What follows it when the closure returns that future boxed and pinned,
+/// as async handler APIs take one (`Fn(T) -> Pin<Box<dyn Future<Output =
+/// U> + Send>>`, futures' `BoxFuture`).
+const RETURNING_PINNED: &str = ":pinned";
+
 /// What follows it when the closure is an async one, for `AsyncFn(T) -> U`
 /// (whose parameter types `rustc` gives an async closure, not one
 /// returning a future), awaiting the same future.
 const ASYNC: &str = ":async";
+
+/// How a closure is wrapped for a parameter of the type `rustc` named, a
+/// closure trait object in a box or behind a reference: `box` for
+/// `Box<dyn Fn(i64) -> i64>`, `arc` and `rc` for `Arc` and `Rc`, `ref` and
+/// `mut` for `&dyn Fn` and `&mut dyn FnMut`. None for any other type.
+fn closure_wrapper(ty: &str) -> Option<&'static str> {
+    const BOXES: [(&str, &str); 6] = [
+        ("Box<", "box"),
+        ("std::boxed::Box<", "box"),
+        ("Arc<", "arc"),
+        ("std::sync::Arc<", "arc"),
+        ("Rc<", "rc"),
+        ("std::rc::Rc<", "rc"),
+    ];
+    // A reference's lifetime (`&'a dyn Fn`) is no part of the trait.
+    let without_lifetime = |rest: &str| -> String {
+        match rest.strip_prefix('\'') {
+            Some(named) => named.split_once(' ').map(|(_, r)| r.to_string()).unwrap_or_default(),
+            None => rest.to_string(),
+        }
+    };
+    let (wrapper, inner) = if let Some(rest) = ty.strip_prefix('&') {
+        let rest = without_lifetime(rest);
+        match rest.strip_prefix("mut ") {
+            Some(rest) => ("mut", rest.to_string()),
+            None => ("ref", rest),
+        }
+    } else {
+        let (prefix, wrapper) = BOXES.iter().find(|(prefix, _)| ty.starts_with(prefix))?;
+        (*wrapper, ty[prefix.len()..].strip_suffix('>')?.to_string())
+    };
+    let inner = inner.trim().strip_prefix("dyn ")?.trim_start();
+    // A higher-ranked closure (`for<'a> Fn(&'a str)`) is one too.
+    let inner = match inner.strip_prefix("for<") {
+        Some(rest) => rest.split_once("> ").map(|(_, r)| r)?,
+        None => inner,
+    };
+    ["Fn(", "FnMut(", "FnOnce("].iter().any(|t| inner.starts_with(t)).then_some(wrapper)
+}
+
+/// Whether `ty` is a plain function pointer (`fn(i64) -> i64`, `unsafe
+/// extern "C" fn()`), which holds no closure.
+fn is_fn_pointer(ty: &str) -> bool {
+    let mut ty = ty.trim();
+    if let Some(rest) = ty.strip_prefix("for<") {
+        ty = rest.split_once("> ").map(|(_, r)| r).unwrap_or(rest);
+    }
+    ty = ty.strip_prefix("unsafe ").unwrap_or(ty);
+    if let Some(rest) = ty.strip_prefix("extern ") {
+        ty = rest.split_once(' ').map(|(_, r)| r).unwrap_or(rest);
+    }
+    ty.starts_with("fn(")
+}
+
+/// Why a call taking a function pointer cannot be made from Clorus.
+fn takes_pointer(call: &clorus::RustCall, argument: usize, ty: &str) -> String {
+    format!(
+        "{}: argument {argument} is a Rust function pointer (`{ty}`), which cannot hold a Clorus function; \
+         call it from Rust code written with rust/defn",
+        call.path
+    )
+}
+
+/// The closure `ty` (`CLOSURE`, an optional wrapper and its shape) names,
+/// wrapped as its wrapper says (see `closure_wrapper`).
+fn wrapped_closure(function: &str, ty: &str) -> String {
+    let shape = &ty[CLOSURE.len()..];
+    let Some((wrapper, rest)) = shape.split_once(':').filter(|(w, _)| w.parse::<usize>().is_err()) else {
+        return closure(function, ty);
+    };
+    let inner = closure(function, &format!("{CLOSURE}{rest}"));
+    match wrapper {
+        "box" => format!("Box::new({inner})"),
+        "arc" => format!("std::sync::Arc::new({inner})"),
+        "rc" => format!("std::rc::Rc::new({inner})"),
+        "mut" => format!("&mut {inner}"),
+        _ => format!("&{inner}"),
+    }
+}
+
+/// The wrappers of the closures in `accepted` types, by argument: what
+/// `Passing::wrapped` was when they were accepted.
+fn wrapped_among(open: &[usize], accepted: &[Vec<String>]) -> BTreeMap<usize, &'static str> {
+    let mut wrapped = BTreeMap::new();
+    for types in accepted {
+        for (at, ty) in types.iter().enumerate().take(open.len()) {
+            let Some(shape) = ty.strip_prefix(CLOSURE) else { continue };
+            let Some((wrapper, _)) = shape.split_once(':') else { continue };
+            if let Some(known) = ["box", "arc", "rc", "ref", "mut"].iter().find(|w| **w == wrapper) {
+                wrapped.insert(open[at], *known);
+            }
+        }
+    }
+    wrapped
+}
 
 /// A closure calling the Clorus function `function` (an expression giving
 /// a `clorus_interop::Function`), as `ty` (`CLOSURE` and the rest) says:
@@ -314,17 +443,16 @@ const ASYNC: &str = ":async";
 /// returns the Clorus value.
 fn closure(function: &str, ty: &str) -> String {
     let shape = &ty[CLOSURE.len()..];
-    let future = shape.strip_suffix(RETURNING_FUTURE).map(|n| (n, "move |", ""));
-    let awaited = shape.strip_suffix(ASYNC).map(|n| (n, "async move |", ".await"));
-    if let Some((n, opening, awaits)) = future.or(awaited) {
+    let future = shape.strip_suffix(RETURNING_FUTURE).map(|n| (n, "move |", "", false));
+    let pinned = shape.strip_suffix(RETURNING_PINNED).map(|n| (n, "move |", "", true));
+    let awaited = shape.strip_suffix(ASYNC).map(|n| (n, "async move |", ".await", false));
+    if let Some((n, opening, awaits, pin)) = future.or(pinned).or(awaited) {
         let params: Vec<String> = (1..=n.parse().unwrap_or(0)).map(|i| format!("x{i}")).collect();
         let passed: Vec<String> =
             params.iter().map(|p| format!("clorus_interop::callback_arg(clorus_interop::value_of!({p}))")).collect();
-        return format!(
-            "{{ let function: clorus_interop::Function = {function}; {opening}{}| clorus_interop::callback_future(function.clone(), vec![{}]){awaits} }}",
-            params.join(", "),
-            passed.join(", ")
-        );
+        let future = format!("clorus_interop::callback_future(function.clone(), vec![{}]){awaits}", passed.join(", "));
+        let future = if pin { format!("Box::pin({future})") } else { future };
+        return format!("{{ let function: clorus_interop::Function = {function}; {opening}{}| {future} }}", params.join(", "));
     }
     let (n, returns) = match shape.strip_suffix(RETURNING_VALUE) {
         Some(n) => (n, " -> clorus_interop::Owned"),
@@ -389,13 +517,9 @@ fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
 /// are passed as. With `data` (the crates use serde), a value is also
 /// passed as its data, and each combination is tried again with the
 /// call's value settled as data (see `SETTLED`).
-fn combinations(
-    open: &[usize],
-    copied: &BTreeSet<usize>,
-    named: &[String],
-    reified: &[String],
-    data: bool,
-) -> Vec<(Vec<&'static str>, Vec<String>)> {
+fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'static str>, Vec<String>)> {
+    let Passing { copied, named, reified, data, wrapped } = passing;
+    let data = *data;
     // Each combination: the kinds, and the types the open arguments get.
     let mut combinations: Vec<(Vec<&str>, Vec<String>)> = vec![(Vec::new(), Vec::new())];
     for i in open {
@@ -417,11 +541,22 @@ fn combinations(
             // copy of a handle's value of it.
             ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
             ways.extend(named.iter().map(|ty| (COPIED.0, format!("{BY_COPY_OF}{ty}"))));
-            // A function, as a closure: of each number of parameters.
-            ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
-            ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
-            ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
-            ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
+            // A function, as a closure: of each number of parameters; in its
+            // box, or behind its reference, for a parameter taking one so.
+            match wrapped.get(i) {
+                Some(wrapper) => {
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_VALUE}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_PINNED}"))));
+                }
+                None => {
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_PINNED}"))));
+                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
+                }
+            }
             if data {
                 ways.extend(AS_DATA.iter().map(|ty| (ANY_KIND, ty.to_string())));
             }
@@ -450,15 +585,8 @@ fn combinations(
 /// The probes of an adapter calling `call` whose `open` arguments' types
 /// are generic: each the call with those arguments as one combination of
 /// `PASSED_AS` types, by name.
-fn probes_for(
-    call: &clorus::RustCall,
-    open: &[usize],
-    copied: &BTreeSet<usize>,
-    named: &[String],
-    reified: &[String],
-    data: bool,
-) -> Vec<(String, Vec<&'static str>, Vec<String>)> {
-    combinations(open, copied, named, reified, data)
+fn probes_for(call: &clorus::RustCall, open: &[usize], passing: &Passing) -> Vec<(String, Vec<&'static str>, Vec<String>)> {
+    combinations(open, passing)
         .into_iter()
         .enumerate()
         .map(|(i, (kinds, types))| (format!("{}_probe_{i}", call.symbol), kinds, types))
@@ -476,7 +604,7 @@ fn arguments<S: AsRef<str>>(callee: &str, arity: usize, open: &[usize], types: &
                 Some(BY_COPY) => format!("clorus_interop::cloned({arg})?"),
                 Some(READ) => format!("clorus_interop::data::read({arg})?"),
                 Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::cloned::<{}>({arg})?", &ty[BY_COPY_OF.len()..]),
-                Some(ty) if ty.starts_with(CLOSURE) => closure(&format!("clorus_interop::arg_at({arg})?"), ty),
+                Some(ty) if ty.starts_with(CLOSURE) => wrapped_closure(&format!("clorus_interop::arg_at({arg})?"), ty),
                 Some(ty) if traits::is_way(ty) => traits::argument(ty, &arg).expect("a reify's way"),
                 Some(ty) => format!("clorus_interop::arg_at::<{ty}>({arg})?"),
                 None => format!("clorus_interop::arg_at({arg})?"),
@@ -491,7 +619,7 @@ fn typed_arguments<S: AsRef<str>>(arity: usize, open: &[usize], types: &[S]) -> 
     (1..=arity)
         .map(|i| match open.iter().position(|o| *o == i).map(|at| types[at].as_ref()) {
             Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::never::<{}>()", &ty[BY_COPY_OF.len()..]),
-            Some(ty) if ty.starts_with(CLOSURE) => closure("clorus_interop::never()", ty),
+            Some(ty) if ty.starts_with(CLOSURE) => wrapped_closure("clorus_interop::never()", ty),
             Some(ty) if traits::is_way(ty) => traits::never(ty).expect("a reify's way"),
             Some(ty) if ty != BY_COPY && ty != READ => format!("clorus_interop::never::<{ty}>()"),
             _ => "clorus_interop::never()".to_string(),
@@ -516,15 +644,12 @@ fn parameters(call: &clorus::RustCall) -> String {
 fn dispatching_adapter(
     call: &clorus::RustCall,
     open: &[usize],
-    copied: &BTreeSet<usize>,
-    named: &[String],
-    reified: &[String],
-    data: bool,
+    passing: &Passing,
     accepted: &BTreeSet<String>,
 ) -> Option<(String, Vec<Vec<String>>)> {
     let mut arms: Vec<Arm> = Vec::new();
     let mut accepted_types = Vec::new();
-    for (name, kinds, types) in probes_for(call, open, copied, named, reified, data) {
+    for (name, kinds, types) in probes_for(call, open, passing) {
         // One arm for each kind of value, but one for each reify (its
         // guard tells it).
         let same = |arm: &Arm| arm.kinds == kinds && (!kinds.contains(&traits::REIFIED.0) || reifies_of(&arm.types) == reifies_of(&types));
@@ -877,12 +1002,19 @@ fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, Stri
                 let unconvertible = code.as_deref() == Some("E0277")
                     && diagnostic["message"].as_str().is_some_and(|m| m.contains("FromArg<") || m.contains("FromClorus<"))
                     && unsatisfied_type(&text).is_some_and(|ty| !uninferred(ty) && !ty.contains("dyn "));
+                let pointer = unsatisfied_type(&text).filter(|ty| is_fn_pointer(ty));
+                if let (Some(argument), Some(ty), true) = (argument, pointer, code.as_deref() == Some("E0277")) {
+                    entry.pointers.insert(argument, ty.to_string());
+                }
                 match (argument, unconvertible) {
                     (Some(argument), true) => {
                         entry.copied.insert(argument);
                     }
                     (Some(argument), _) => {
                         entry.open.insert(argument);
+                        if let Some(wrapper) = unsatisfied_type(&text).and_then(closure_wrapper) {
+                            entry.wrapped.insert(argument, wrapper);
+                        }
                     }
                     _ => {}
                 }
@@ -1522,6 +1654,11 @@ impl BridgeHost {
                 let rejected = &rejected;
                 let Some(call) = self.calls.get(symbol).cloned() else { continue };
                 let mine = self.called.contains(symbol);
+                if let Some((argument, ty)) = rejected.pointers.iter().next() {
+                    self.calls.remove(symbol);
+                    ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message: takes_pointer(&call, *argument, ty) });
+                    continue;
+                }
                 // A reify's impl that does not build: settled again when it
                 // was settled before (its crate changed), else an error.
                 if call.is_reified() {
@@ -1684,7 +1821,7 @@ impl BridgeHost {
             if rejected.open.len() > MOST_OPEN {
                 return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said) }]);
             }
-            for (name, _, types) in probes_for(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified, data) {
+            for (name, _, types) in probes_for(call, &open, &rejected.passing(&reified, data)) {
                 probes.insert(name.clone(), probe_source(&name, call, &open, &types));
             }
         }
@@ -1697,7 +1834,7 @@ impl BridgeHost {
         let accepted: BTreeSet<String> = probes.keys().filter(|name| !rejected.contains_key(*name)).cloned().collect();
         for (call, rejected) in calls {
             let open = rejected.passed();
-            match dispatching_adapter(call, &open, &rejected.copies(), &named_types(&rejected.said), &reified, data, &accepted) {
+            match dispatching_adapter(call, &open, &rejected.passing(&reified, data), &accepted) {
                 Some((source, types)) => {
                     self.resolved.insert(call.symbol.clone(), Resolved { source, open, types, reified: reified.clone(), value_arity: None });
                 }
@@ -1809,13 +1946,49 @@ mod tests {
             format!("{{ let function: clorus_interop::Function = f; async move |x1| {callback}.await }}")
         );
         // An open argument is tried as each shape, beside the values it can be.
-        let ways: Vec<String> = combinations(&[1], &BTreeSet::new(), &[], &[], false).into_iter().map(|(_, t)| t[0].clone()).collect();
+        let ways: Vec<String> = combinations(&[1], &Passing::default()).into_iter().map(|(_, t)| t[0].clone()).collect();
         assert!(ways.contains(&"i64".to_string()) && ways.contains(&format!("{CLOSURE}3")) && ways.contains(&format!("{CLOSURE}1{RETURNING_VALUE}")));
         assert!(ways.contains(&format!("{CLOSURE}2{RETURNING_FUTURE}")) && ways.contains(&format!("{CLOSURE}0{ASYNC}")));
         // As an argument: the function the value is, then the closure.
         let args = arguments("geo::twice", 2, &[1], &[format!("{CLOSURE}1")]);
         assert!(args[0].starts_with("{ let function: clorus_interop::Function = clorus_interop::arg_at(&clorus_interop::Arg::new(a1, 1, \"geo::twice\"))?;"), "{}", args[0]);
         assert_eq!(args[1], "clorus_interop::arg_at(&clorus_interop::Arg::new(a2, 2, \"geo::twice\"))?");
+    }
+
+    #[test]
+    fn a_closure_in_a_box_or_behind_a_reference_is_wrapped_so() {
+        // The wrapper of each closure trait object rustc may name.
+        assert_eq!(closure_wrapper("Box<dyn Fn(i64) -> i64>"), Some("box"));
+        assert_eq!(closure_wrapper("std::boxed::Box<dyn FnMut(i64) + Send + Sync>"), Some("box"));
+        assert_eq!(closure_wrapper("Arc<dyn Fn(&str) -> bool + Send + Sync>"), Some("arc"));
+        assert_eq!(closure_wrapper("std::rc::Rc<dyn FnOnce()>"), Some("rc"));
+        assert_eq!(closure_wrapper("&dyn Fn(f64) -> f64"), Some("ref"));
+        assert_eq!(closure_wrapper("&'a dyn for<'b> Fn(&'b str)"), Some("ref"));
+        assert_eq!(closure_wrapper("&mut dyn FnMut(u8)"), Some("mut"));
+        // Any other trait object, or a closure that is not one, is not.
+        assert_eq!(closure_wrapper("Box<dyn Shape>"), None);
+        assert_eq!(closure_wrapper("&dyn Shape"), None);
+        assert_eq!(closure_wrapper("Box<i64>"), None);
+        assert_eq!(closure_wrapper("fn(i64) -> i64"), None);
+        assert!(is_fn_pointer("fn(i64) -> i64") && is_fn_pointer("unsafe extern \"C\" fn(u8)") && is_fn_pointer("for<'a> fn(&'a str)"));
+        assert!(!is_fn_pointer("Box<dyn Fn(i64)>") && !is_fn_pointer("fnord"));
+        // As rustc names one it cannot pass.
+        let said = "the trait bound `Box<dyn Fn(i64) -> i64>: FromArg<'_>` is not satisfied";
+        assert_eq!(unsatisfied_type(said).and_then(closure_wrapper), Some("box"));
+        // Its closures are wrapped, of the plain shapes only.
+        let passing = Passing { wrapped: BTreeMap::from([(1, "box")]), ..Passing::default() };
+        let ways: Vec<String> = combinations(&[1], &passing).into_iter().map(|(_, t)| t[0].clone()).collect();
+        assert!(ways.contains(&format!("{CLOSURE}box:1")) && ways.contains(&format!("{CLOSURE}box:0{RETURNING_VALUE}")));
+        assert!(!ways.iter().any(|w| w == &format!("{CLOSURE}1") || w.ends_with(ASYNC) || w.ends_with(RETURNING_FUTURE)));
+        assert!(ways.contains(&format!("{CLOSURE}box:1{RETURNING_PINNED}")));
+        let pinned = closure("f", &format!("{CLOSURE}1{RETURNING_PINNED}"));
+        assert!(pinned.contains("move |x1| Box::pin(clorus_interop::callback_future(function.clone(), vec!["), "{pinned}");
+        assert_eq!(wrapped_closure("f", &format!("{CLOSURE}box:1")), format!("Box::new({})", closure("f", &format!("{CLOSURE}1"))));
+        assert_eq!(wrapped_closure("f", &format!("{CLOSURE}mut:0")), format!("&mut {}", closure("f", &format!("{CLOSURE}0"))));
+        assert_eq!(wrapped_closure("f", &format!("{CLOSURE}2")), closure("f", &format!("{CLOSURE}2")));
+        // Read back from accepted types, as a settled method's entry is.
+        let accepted = vec![vec!["i64".to_string(), format!("{CLOSURE}arc:2")]];
+        assert_eq!(wrapped_among(&[1, 3], &accepted), BTreeMap::from([(3, "arc")]));
     }
 
     #[test]
@@ -1826,7 +1999,7 @@ mod tests {
         // Not `!` or `_`, not one `PASSED_AS` tries anyway, not a reference.
         assert_eq!(named_types(said), vec!["(f64, f64)".to_string()]);
         let open = [1];
-        let ways = combinations(&open, &BTreeSet::new(), &named_types(said), &[], false);
+        let ways = combinations(&open, &Passing { named: named_types(said), ..Passing::default() });
         let named: Vec<(&str, &str)> =
             ways.iter().filter(|(k, _)| !["String", "Long", "Double", "Bool", CALLABLE.0].contains(&k[0])).map(|(k, t)| (k[0], t[0].as_str())).collect();
         assert_eq!(named, vec![(ANY_KIND, "(f64, f64)"), ("Handle", "<copy>:(f64, f64)")]);
@@ -1993,14 +2166,14 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         // A generic argument takes any value as its data, after every
         // other way; a struct's, read from the data; each combination is
         // tried again with the call's value settled as data.
-        let plain = combinations(&[1], &BTreeSet::new(), &[], &[], false);
-        let data = combinations(&[1], &BTreeSet::new(), &[], &[], true);
+        let plain = combinations(&[1], &Passing::default());
+        let data = combinations(&[1], &Passing { data: true, ..Passing::default() });
         assert!(plain.iter().all(|(_, t)| !uses_data(&[t.clone()])));
         assert_eq!(data.len(), (plain.len() + AS_DATA.len()) * 2);
         let ways: Vec<&Vec<String>> = data.iter().map(|(_, t)| t).collect();
         assert_eq!(ways[plain.len()], &vec![AS_DATA[0].to_string()]);
         assert!(ways.iter().any(|t| t == &&vec![AS_DATA[1].to_string(), SETTLED.to_string()]));
-        let copied = combinations(&[1], &BTreeSet::from([1]), &[], &[], true);
+        let copied = combinations(&[1], &Passing { copied: BTreeSet::from([1]), data: true, ..Passing::default() });
         let copied: Vec<Vec<String>> = copied.into_iter().map(|(_, t)| t).collect();
         assert_eq!(copied[..2], [vec![BY_COPY.to_string()], vec![READ.to_string()]]);
         assert_eq!(arguments("people::greet", 1, &[1], &[READ])[0], "clorus_interop::data::read(&clorus_interop::Arg::new(a1, 1, \"people::greet\"))?");

@@ -65,6 +65,26 @@ pub async fn then_double(f: impl AsyncFn(i64) -> i64, x: i64) -> i64 {
     f(x).await * 2
 }
 
+/// A handler as async APIs keep one: boxed, returning its future boxed.
+pub type Handler = Box<dyn Fn(i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = i64> + Send>> + Send + Sync>;
+
+/// What `handle` gives for each of `xs`, awaited in turn.
+pub async fn serve(handle: Handler, xs: Vec<i64>) -> Vec<i64> {
+    let mut out = Vec::new();
+    for x in xs {
+        out.push(handle(x).await);
+    }
+    out
+}
+
+/// The same, generic over a callback returning a boxed future.
+pub async fn serve_generic<F>(handle: F, x: i64) -> i64
+where
+    F: Fn(i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = i64> + Send>>,
+{
+    handle(x).await
+}
+
 /// `f` of each of `xs`, each on a tokio task of its own, all at once.
 pub async fn spawn_each<F, Fut>(f: F, xs: Vec<i64>) -> Vec<i64>
 where

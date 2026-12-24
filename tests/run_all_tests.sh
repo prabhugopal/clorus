@@ -36,6 +36,9 @@ default_jobs() {
 CLORUS_TEST_JOBS="${CLORUS_TEST_JOBS:-$(default_jobs)}"
 CLORUS_TEST_ISOLATE="${CLORUS_TEST_ISOLATE:-1}"
 CLORUS_TEST_ISOLATION_ROOT="${CLORUS_TEST_ISOLATION_ROOT:-/tmp/clorus-test-isolation}"
+# Where failures' details are written: two suites run at once (the release
+# and debug-rc builds) each give their own.
+CLORUS_TEST_FAILURES="${CLORUS_TEST_FAILURES:-test_failures.log}"
 
 # Check if clorus binary exists
 if [ ! -f "$CLORUS_BIN" ]; then
@@ -241,12 +244,12 @@ run_category() {
             SKIP)
                 echo -e "${YELLOW}⚠ SKIP${NC}"
                 ((SKIPPED+=1))
-                [ -f "$result.details" ] && cat "$result.details" >> test_failures.log
+                [ -f "$result.details" ] && cat "$result.details" >> "$CLORUS_TEST_FAILURES"
                 ;;
             *)
                 echo -e "${RED}✗ FAIL${NC}"
                 ((FAILED+=1))
-                [ -f "$result.details" ] && cat "$result.details" >> test_failures.log
+                [ -f "$result.details" ] && cat "$result.details" >> "$CLORUS_TEST_FAILURES"
                 ;;
         esac
     done
@@ -283,7 +286,7 @@ run_repl_regressions() {
             {
                 echo "  File: repl/$name (exit $code)"
                 diff -u "$expected" "$actual" | head -40
-            } >> test_failures.log
+            } >> "$CLORUS_TEST_FAILURES"
         fi
     done
 }
@@ -315,7 +318,7 @@ run_error_snapshots() {
                 {
                     echo "  File: errors/$name ($mode)"
                     [ -f "$expected" ] && diff -u "$expected" "$actual" | head -40
-                } >> test_failures.log
+                } >> "$CLORUS_TEST_FAILURES"
             fi
             rm -f "$actual"
         done
@@ -361,7 +364,7 @@ run_runtime_noise_regressions() {
             {
                 echo "  File: runtime/no-call-noise (mode=$mode)"
                 echo "  Output: $output_file"
-            } >> test_failures.log
+            } >> "$CLORUS_TEST_FAILURES"
             return 1
         else
             echo -e "${GREEN}✓ PASS${NC}"
@@ -401,14 +404,14 @@ run_project_tests() {
             {
                 echo "  File: projects/$name"
                 [ -f "$expected" ] && diff -u "$expected" "$actual" | head -40
-            } >> test_failures.log
+            } >> "$CLORUS_TEST_FAILURES"
         fi
         rm -rf "$actual" "$work"
     done
 }
 
 # Clear previous failure log
-rm -f test_failures.log
+rm -f "$CLORUS_TEST_FAILURES"
 
 # Run tests by category - Updated for new structure
 echo -e "${BLUE}1. LANGUAGE FEATURE TESTS${NC}"
@@ -439,7 +442,7 @@ echo -e "${YELLOW}Skipped: $SKIPPED${NC}"
 
 if [ $FAILED -gt 0 ]; then
     echo ""
-    echo -e "${RED}Failed tests logged to: test_failures.log${NC}"
+    echo -e "${RED}Failed tests logged to: $CLORUS_TEST_FAILURES${NC}"
     echo ""
     exit 1
 else

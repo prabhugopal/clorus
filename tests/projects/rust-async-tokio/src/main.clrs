@@ -24,6 +24,8 @@
 (defn callbacks []
   (println "callbacks" @(t/then-inc (fn [x] (* x 10)) 4) @(t/then-double (fn [x] (+ x 1)) 4)
            @(t/then-inc (fn [x] (t/nap x)) 20))
+  ;; Boxed handlers returning boxed futures, as async APIs keep them.
+  (println "handlers" @(t/serve (fn [x] (* x 3)) [1 2 3]) @(t/serve-generic (fn [x] (t/nap x)) 30))
   (let [start (System/nanoTime)
         slow @(t/spawn-each (fn [x] (Thread/sleep 300) x) (vec (range 16)))]
     (println "slow callbacks" (count slow) (reduce + slow)

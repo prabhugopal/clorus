@@ -2,6 +2,7 @@
   (:rust [geo :as g]
          [geo::Point]
          [geo::PathBuilder]
+         [geo::Handlers]
          [std::collections::HashMap]
          [std::collections::BinaryHeap]
          [geo::Shape]
@@ -75,6 +76,14 @@
              (try (g/twice (fn [x] (throw (ex-info "inside" {:x x}))) 1) (catch Exception e [(ex-message e) (ex-data e)]))
              (try (g/twice (fn [_] "no") 1) (catch Exception e (ex-message e)))
              (try (g/twice 5 1) (catch Exception e (ex-message e))))
+    ;; In a box or behind a reference, as callback APIs keep them.
+    (println "boxed closures" (g/boxed inc 1) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
+             (let [seen (atom [])] (g/by-mut 3 #(swap! seen conj %)) @seen)
+             (g/shared #(> (count %) 3) ["pear" "fig" "banana"])
+             (let [h (Handlers/new)]
+               (.on h #(str "a:" %))
+               (.on h (fn [e] (str e "!")))
+               (.fire h "click")))
     ;; Methods, as Clojure calls Java's.
     (let [p (Point/new 1.0 2.0)
           q (.scaled p 3.0)]

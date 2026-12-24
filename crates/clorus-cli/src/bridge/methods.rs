@@ -332,7 +332,8 @@ fn entry_source(
         // The reifies passed, as accepted types name them.
         let mut reified: Vec<String> = types.iter().flatten().filter(|t| traits::is_way(t)).cloned().collect();
         reified.dedup();
-        let arms: Vec<Arm> = combinations(open, &copied, &named_among(types), &reified, uses_data(types))
+        let passing = Passing { copied, named: named_among(types), reified, data: uses_data(types), wrapped: wrapped_among(open, types) };
+        let arms: Vec<Arm> = combinations(open, &passing)
             .into_iter()
             .filter(|(_, t)| types.iter().any(|accepted| accepted == t))
             .map(|(kinds, t)| Arm { kinds, expression: invoke(&t), types: t })
@@ -541,7 +542,7 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                for (i, (_, types)) in combinations(&open, &rejected.copies(), &named_types(&rejected.said), &reified, data).into_iter().enumerate() {
+                for (i, (_, types)) in combinations(&open, &rejected.passing(&reified, data)).into_iter().enumerate() {
                     let name = format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag());
                     let types: Vec<Vec<String>> = vec![types];
                     probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, &open, &types, false));
@@ -557,7 +558,7 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > 2 {
                     continue;
                 }
-                let types: Vec<Vec<String>> = combinations(&open, &rejected.copies(), &named_types(&rejected.said), &reified, data)
+                let types: Vec<Vec<String>> = combinations(&open, &rejected.passing(&reified, data))
                     .into_iter()
                     .enumerate()
                     .filter(|(i, _)| !refused.contains_key(&format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag())))

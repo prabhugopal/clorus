@@ -216,6 +216,53 @@ pub fn on_thread(f: impl Fn(i64) -> i64 + Send + 'static) -> i64 {
     std::thread::spawn(move || f(20)).join().unwrap()
 }
 
+// Closures in a box or behind a reference, as callback APIs store them.
+
+pub fn boxed(f: Box<dyn Fn(i64) -> i64>, x: i64) -> i64 {
+    f(x)
+}
+
+pub fn boxed_on_thread(f: Box<dyn Fn(i64) -> i64 + Send + Sync>) -> i64 {
+    std::thread::spawn(move || f(4)).join().unwrap()
+}
+
+pub fn by_ref(f: &dyn Fn(f64) -> f64) -> f64 {
+    f(1.5)
+}
+
+pub fn by_mut(n: i64, f: &mut dyn FnMut(i64)) {
+    for i in 0..n {
+        f(i)
+    }
+}
+
+pub fn shared(f: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>, words: Vec<String>) -> usize {
+    words.iter().filter(|w| f(w)).count()
+}
+
+/// Handlers kept to call later, as an event API keeps them.
+#[derive(Default)]
+pub struct Handlers {
+    each: Vec<Box<dyn Fn(String) -> String + Send + Sync>>,
+}
+
+impl Handlers {
+    pub fn new() -> Handlers {
+        Handlers::default()
+    }
+    pub fn on(&mut self, f: Box<dyn Fn(String) -> String + Send + Sync>) {
+        self.each.push(f);
+    }
+    pub fn fire(&self, event: &str) -> Vec<String> {
+        self.each.iter().map(|f| f(event.to_string())).collect()
+    }
+}
+
+/// A plain function pointer, which holds no Clorus function.
+pub fn by_pointer(f: fn(i64) -> i64) -> i64 {
+    f(1)
+}
+
 impl Point {
     /// Each coordinate, as `f` changes it.
     pub fn map_coords(&mut self, f: impl Fn(f64) -> f64) {

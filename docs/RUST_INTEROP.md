@@ -445,8 +445,22 @@ as a function: a keyword, a map, a set.
 - **It may be kept and run on any thread** (`Send + Sync + 'static`), as a
   Clorus function may.
 
-A parameter of a boxed closure type (`Box<dyn Fn(i64) -> i64>`) or a plain
-function pointer (`fn(i64) -> i64`) does not take a Clorus function yet.
+A closure in a box or behind a reference takes one too, as callback APIs
+store their handlers:
+
+```clojure
+(g/boxed inc 1)                    ; f: Box<dyn Fn(i64) -> i64>
+(g/by-ref #(* % 2))                ; f: &dyn Fn(f64) -> f64
+(g/shared long-word? words)        ; f: Arc<dyn Fn(&str) -> bool + Send + Sync>
+(.on handlers #(str "a:" %))       ; kept in a Vec<Box<dyn Fn(String) -> String>>, called later
+```
+
+`rustc` names the parameter's type (`Box`, `Arc`, `Rc`, `&` or `&mut` of
+a `dyn Fn`, `FnMut` or `FnOnce`), and the closure is wrapped so.
+
+A plain function pointer (`fn(i64) -> i64`) cannot hold a Clorus
+function, as it holds no closure: the call is a compile error saying so,
+and Rust code written with `rust/defn` can call it with a Rust function.
 
 ### Traits: `reify`
 
@@ -538,9 +552,11 @@ future, the way Clojure's Java interop gives a `CompletableFuture` to
   Code that blocks without awaiting (a long computation in the `async fn`)
   stops only at its next `.await`, as in Rust.
 - **A Clorus function where Rust awaits one,** a parameter `F: Fn(T) -> Fut`
-  with `Fut: Future<Output = U>`, or `AsyncFn(T) -> U`, is passed as a
-  closure returning a future, or an async closure, as the bound says:
-  `@(t/then-inc (fn [x] (* x 10)) 4)`. Each call runs the function on a
+  with `Fut: Future<Output = U>`, `AsyncFn(T) -> U`, or a handler returning
+  a boxed future (`Box<dyn Fn(T) -> Pin<Box<dyn Future<Output = U> +
+  Send>>>`, futures' `BoxFuture`), is passed as a closure returning a
+  future, an async closure, or one returning its future boxed, as the
+  parameter says: `@(t/then-inc (fn [x] (* x 10)) 4)`. Each call runs the function on a
   Clorus thread, never the executor's, so a slow one, or one waiting on
   other async calls, holds up no tokio worker; a Clorus future it returns
   (another async call's) is waited for, Rust getting its value. What it

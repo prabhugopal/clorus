@@ -9,15 +9,15 @@
     Checking Rust methods (13 on 14 types)
     Checking Rust methods (13 on 21 types)
    Compiling Rust bridge (24 adapters)
-   Compiling Rust bridge (49 adapters)
-    Checking Rust calls generic in their arguments (10)
-   Compiling Rust bridge (49 adapters)
-    Checking Rust methods (29 on 45 types)
-    Checking Rust methods (29 on 63 types)
-    Checking Rust methods (29 on 70 types)
-    Checking Rust methods (29 on 74 types)
-    Checking Rust methods (29 on 78 types)
-   Compiling Rust bridge (89 adapters)
+   Compiling Rust bridge (55 adapters)
+    Checking Rust calls generic in their arguments (15)
+   Compiling Rust bridge (55 adapters)
+    Checking Rust methods (31 on 51 types)
+    Checking Rust methods (31 on 71 types)
+    Checking Rust methods (31 on 78 types)
+    Checking Rust methods (31 on 82 types)
+    Checking Rust methods (31 on 86 types)
+   Compiling Rust bridge (97 adapters)
 traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
 trait collections 14.0 [shape circle shape] 9.0 -0.0 a dot of area 1 geo::total_area: argument 1 must be a collection of reifies of geo::Shape
@@ -35,6 +35,7 @@ std 9 b environment variable not found
 bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
 closures 7 [2 4] [2 3] [fig pear banana] [0 1 2] {:made 1} 40
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
+boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
 borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
@@ -68,6 +69,7 @@ std 9 b environment variable not found
 bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
 closures 7 [2 4] [2 3] [fig pear banana] [0 1 2] {:made 1} 40
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
+boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
 borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
@@ -98,6 +100,7 @@ std 9 b environment variable not found
 bad arg geo::sum: argument 1: expected a vector, list or set, got the string "x"
 closures 7 [2 4] [2 3] [fig pear banana] [0 1 2] {:made 1} 40
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
+boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
 borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
@@ -116,9 +119,9 @@ exit 0
      Running `src/main.clrs`
     Checking Rust traits the program reifies (1)
 error: a reify of geo::Shape must define area, which the trait requires
-  --> src/main.clrs:14:13
+  --> src/main.clrs:15:13
    |
-14 | (def square (reify Shape (name [this] "x")))
+15 | (def square (reify Shape (name [this] "x")))
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
@@ -126,18 +129,28 @@ exit 1
      Running `src/main.clrs`
     Checking Rust functions used as values (1)
 error: geo::shout is generic, so it cannot be a value: Clorus finds its argument types at a call; call it in a function, as #(rust/geo::shout %)
-  --> src/main.clrs:43:23
+  --> src/main.clrs:44:23
    |
-43 |     (println "values" (mapv g/shout ["a"]) (mapv str (map Point/new [1.0 2.0] [3.0 4.0]))
+44 |     (println "values" (mapv g/shout ["a"]) (mapv str (map Point/new [1.0 2.0] [3.0 4.0]))
    |                       ^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (90 adapters)
-error: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
-  --> src/main.clrs:55:20
+   Compiling Rust bridge (98 adapters)
+error: geo::by_pointer: argument 1 is a Rust function pointer (`fn(i64) -> i64`), which cannot hold a Clorus function; call it from Rust code written with rust/defn
+  --> src/main.clrs:80:31
    |
-55 |     (println "sum" (g/volume 1) (g/sum '(5 6)) (g/sum (range 5)))
+80 |     (println "boxed closures" (g/by-pointer inc) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
+   |                               ^^^^^^^^^^^^^^^^^^
+exit 1
+   Compiling rust-bridge v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (98 adapters)
+error: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
+  --> src/main.clrs:56:20
+   |
+56 |     (println "sum" (g/volume 1) (g/sum '(5 6)) (g/sum (range 5)))
    |                    ^^^^^^^^^^^^
 exit 1
