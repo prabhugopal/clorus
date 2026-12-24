@@ -63,11 +63,21 @@ impl<'ctx> Session<'ctx> {
         source_dirs.extend(dependency_dirs.iter().cloned());
         let program = Program::new(codegen, project_root, source_dirs)?;
         program.load_stdlib()?;
+        let session = Self { program, bridge };
         // Installed once the standard library is loaded: the methods a
         // bridge registers are those the program's own code calls.
-        let hook = bridge.clone();
-        program.codegen.borrow_mut().set_rust_bridge(Box::new(move |calls| hook.borrow_mut().add(calls)));
-        Ok(Self { program, bridge })
+        session.program.codegen.borrow_mut().set_rust_bridge(session.bridge_hook());
+        Ok(session)
+    }
+
+    /// The hook a compiler records the program's Rust calls through, adding
+    /// them to the session's bridge. Every compiler of the program has it,
+    /// the session's and a build's ahead of time alike, so both name each
+    /// call (`open-window#7f7dea5a`, a call its closure settles) and each
+    /// type implementing a Rust trait as the bridge registers them.
+    pub fn bridge_hook<'c>(&self) -> clorus_codegen::codegen::RustBridgeHook<'c> {
+        let bridge = self.bridge.clone();
+        Box::new(move |calls| bridge.borrow_mut().add(calls))
     }
 }
 

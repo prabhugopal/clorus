@@ -388,6 +388,8 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
 
     let context = Context::create();
     let mut codegen = CodeGen::new(&context, &manifest.package.name);
+    // Recording the program's Rust calls as the session's compiler did.
+    codegen.set_rust_bridge(session.bridge_hook());
 
     // Each source file's forms are a module of their own, whose object a
     // later build reuses while the module is unchanged (clorus::aot): the

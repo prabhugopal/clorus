@@ -509,3 +509,51 @@ extern "C" fn on_load() {
 pub fn loads() -> i64 {
     std::env::var("GEO_LOADS").ok().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
+
+/// Windows as gpui opens them, headless: `open_window`'s view type `V` is
+/// known only from the `Entity<V>` its closure's `new` builds, which is
+/// known only from what that closure's own closure returns.
+pub trait Screen {
+    fn render(&mut self, frame: &mut Frame) -> String;
+}
+
+pub struct Frame {
+    width: i64,
+}
+
+impl Frame {
+    pub fn width(&self) -> i64 {
+        self.width
+    }
+}
+
+pub struct Entity<V> {
+    view: V,
+}
+
+#[derive(Default)]
+pub struct Ui {
+    windows: Vec<String>,
+}
+
+impl Ui {
+    pub fn new<V: 'static>(&mut self, build: impl FnOnce(&mut Ui) -> V) -> Entity<V> {
+        Entity { view: build(self) }
+    }
+
+    pub fn open_window<V: Screen + 'static>(
+        &mut self,
+        title: &str,
+        build: impl FnOnce(&mut Frame, &mut Ui) -> Entity<V>,
+    ) -> String {
+        let mut frame = Frame { width: 80 };
+        let mut entity = build(&mut frame, self);
+        let shown = format!("{title}: {}", entity.view.render(&mut frame));
+        self.windows.push(shown.clone());
+        shown
+    }
+
+    pub fn windows(&self) -> Vec<String> {
+        self.windows.clone()
+    }
+}

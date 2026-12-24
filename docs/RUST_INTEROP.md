@@ -505,11 +505,16 @@ expression:
 - **A Rust call** returns what it returns: `(.new cx ..)` above is an
   `Entity<Hello>`, so `open_window`'s closure returns one too. A call whose
   closure returns another call's value is settled after it.
+- **A local** returns what its value does: `(let [view (Hello. "x")] view)`
+  is Hello's type, through other locals too; an inner binding of the same
+  name hides an outer one.
+- **An `if`** returns what both its branches do, when they agree.
 - **A hint** says it when the body says nothing: `(fn ^Hello [_] (make))`,
   or a Rust type, `(fn ^"Vec<u8>" [] ...)`.
 
 Each such call is settled on its own, so two calls of `.new` returning
-different views are each typed by their closure.
+different views are each typed by their closure. An executable `clorus
+build` makes calls them as `clorus run` does.
 
 A plain function pointer (`fn(i64) -> i64`) cannot hold a Clorus
 function, as it holds no closure: the call is a compile error saying so,

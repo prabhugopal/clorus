@@ -514,11 +514,38 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// What `expr` evaluates to, where its form says: a value constructed
     /// of a type implementing Rust traits, or the value of a Rust call.
-    /// The last form of a `do` or `let` is what it evaluates to.
+    /// The last form of a `do` or `let` is what it evaluates to; a local
+    /// is what its binding's value is; an `if` is what both its branches
+    /// are, when they agree.
     fn returned_by(&self, expr: &Expr) -> Option<Returned> {
+        self.returned_in(expr, &mut Vec::new())
+    }
+
+    /// [`Self::returned_by`] with the locals in scope, innermost last: each
+    /// with what its value returns, `None` when its form does not say (a
+    /// destructured name, or one bound to anything else), so it hides an
+    /// outer binding of the same name.
+    fn returned_in(&self, expr: &Expr, locals: &mut Vec<(String, Option<Returned>)>) -> Option<Returned> {
         match expr {
-            Expr::Do { exprs } => self.returned_by(exprs.last()?),
-            Expr::Let { body, .. } => self.returned_by(body),
+            Expr::Do { exprs } => self.returned_in(exprs.last()?, locals),
+            Expr::Let { bindings, body } => {
+                let scope = locals.len();
+                for (pattern, value) in bindings {
+                    let returned = self.returned_in(value, locals);
+                    match pattern {
+                        Pattern::Symbol(name) => locals.push((name.clone(), returned)),
+                        _ => locals.extend(clorus_syntax::destructure::pattern_names(pattern).into_iter().map(|n| (n, None))),
+                    }
+                }
+                let returned = self.returned_in(body, locals);
+                locals.truncate(scope);
+                returned
+            }
+            Expr::Symbol(name) => locals.iter().rev().find(|(local, _)| local == name)?.1.clone(),
+            Expr::If { then_branch, else_branch, .. } => {
+                let then = self.returned_in(then_branch, locals)?;
+                (self.returned_in(else_branch, locals)? == then).then_some(then)
+            }
             Expr::Call { func, args, .. } if func == "__clorus_method_call" => {
                 let [_, Expr::String(name), Expr::Vector(arguments)] = args.as_slice() else { return None };
                 Some(Returned::Call(RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).symbol))
@@ -624,6 +651,7 @@ impl<'ctx> CodeGen<'ctx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn an_adapters_name_is_its_call_in_every_build() {
@@ -741,6 +769,38 @@ mod tests {
         // program calls it by.
         assert!(news.iter().any(|c| c.returns.is_empty() && c.method.as_deref() == Some("new")));
         assert!(news.iter().filter(|c| !c.returns.is_empty()).all(|c| c.method.as_deref().is_some_and(|m| m.starts_with("new#"))));
+    }
+
+    /// What a local is bound to says what the closure returns, as the
+    /// form itself would: through `let`, shadowing, and an `if` whose
+    /// branches agree.
+    #[test]
+    fn a_closure_returning_a_local_returns_what_it_is_bound_to() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        let flex = "(__clorus_method_call d \"flex\" [])";
+        let grow = "(__clorus_method_call d \"grow\" [])";
+        let closures = [
+            format!("(fn [_] (let [v {flex}] v))"),                          // flex
+            format!("(fn [_] (let [v {flex} w v] w))"),                      // flex, through w
+            format!("(fn [_] (let [v {grow}] (let [v {flex}] v)))"),         // flex: the inner v
+            format!("(fn [_] (if c {flex} {flex}))"),                        // flex: both agree
+            // unknown: an inner v bound to what says nothing hides it, as a
+            // destructured v is once destructuring is lowered.
+            format!("(fn [_] (let [v {flex}] (let [v (first [1])] v)))"),
+            format!("(fn [_] (if c {flex} {grow}))"),                        // unknown: they disagree
+            "(fn [_] (let [v 1] v))".to_string(),                            // unknown
+        ];
+        let calls: Vec<String> = closures.iter().map(|f| format!("(__clorus_method_call cx \"new\" [{f}])")).collect();
+        compile(&mut codegen, &format!("(defn f [cx d c] [{}])", calls.join(" "))).unwrap();
+        let calls = codegen.rust_calls();
+        let symbol = |m: &str| calls.iter().find(|c| c.method.as_deref() == Some(m)).unwrap().symbol.clone();
+        let (flex, grow) = (symbol("flex"), symbol("grow"));
+        let news: Vec<&RustCall> = calls.iter().filter(|c| c.method_name() == Some("new")).collect();
+        let returned: BTreeSet<Option<Returned>> = news.iter().map(|c| c.returns.first().map(|r| r.returned.clone())).collect();
+        assert_eq!(returned, BTreeSet::from([Some(Returned::Call(flex)), None]), "{news:?}");
+        assert!(!returned.contains(&Some(Returned::Call(grow))));
     }
 
     #[test]
