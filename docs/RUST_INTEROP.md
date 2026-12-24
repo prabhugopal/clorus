@@ -516,6 +516,17 @@ Each such call is settled on its own, so two calls of `.new` returning
 different views are each typed by their closure. An executable `clorus
 build` makes calls them as `clorus run` does.
 
+When Rust needs a type that a closure's body doesn't say, the compile
+error names the closure to hint:
+
+```
+error: Ui.open_window cannot be called with 2 arguments: no kind of value Clorus passes is one it takes; the function given to .new as argument 1 does not say what it returns, which Rust may need to know: return a value of a type that says it, or hint it, as (fn ^Type [...] ...)
+```
+
+A call with more than two arguments of generic type is not worked out
+(the candidates for each multiply): the error says so, and Rust code
+written with `rust/defn`, which names the types, can make the call.
+
 A plain function pointer (`fn(i64) -> i64`) cannot hold a Clorus
 function, as it holds no closure: the call is a compile error saying so,
 and Rust code written with `rust/defn` can call it with a Rust function.

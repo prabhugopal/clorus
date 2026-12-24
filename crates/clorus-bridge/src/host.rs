@@ -359,8 +359,9 @@ impl BridgeHost {
         }
         for call in new {
             self.called.insert(call.symbol.clone());
-            // Kept as settled: where its generic arguments go.
-            self.calls.entry(call.symbol.clone()).or_insert_with(|| call.clone());
+            // Kept as settled (where its generic arguments go), with what
+            // the program's code says of it now.
+            self.calls.entry(call.symbol.clone()).or_insert_with(|| call.clone()).untold = call.untold.clone();
         }
         if self.functions().next().is_none() {
             // Nothing to build, and nothing written: a program that calls
@@ -492,7 +493,7 @@ impl BridgeHost {
                             item.at,
                             rejected.said
                         ),
-                        (None, None) => cannot_call(&call, &rejected.said),
+                        (None, None) => cannot_call(&call, &rejected.said, &self.calls),
                     };
                     ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message });
                 }
@@ -603,14 +604,13 @@ impl BridgeHost {
     /// value as the type its kind can be. A call no type settles is an
     /// error.
     pub(crate) fn probe(&mut self, spec: &BridgeSpec, calls: &[(clorus::RustCall, Rejected)]) -> Result<(), Vec<clorus::RustCallError>> {
-        const MOST_OPEN: usize = 2;
         let reified = self.reified_ways();
         let data = Uses::in_target(&self.target).serde;
         let mut probes = BTreeMap::new();
         for (call, rejected) in calls {
             let open = rejected.passed();
-            if rejected.open.len() > MOST_OPEN {
-                return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said) }]);
+            if rejected.open.len() > MOST_PROBED {
+                return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: too_generic(&call.path, rejected.open.len()) }]);
             }
             for (name, _, types) in probes_for(call, &open, &self.passing_for(call, rejected, &reified, data)) {
                 probes.insert(name.clone(), probe_source(&name, call, &open, &types));
@@ -632,7 +632,7 @@ impl BridgeHost {
                 None => {
                     self.calls.remove(&call.symbol);
                     self.remember();
-                    return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said) }]);
+                    return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said, &self.calls) }]);
                 }
             }
         }
@@ -698,8 +698,52 @@ pub(crate) fn crate_of(call: &clorus::RustCall) -> Option<&str> {
     (!matches!(root, "std" | "core" | "alloc")).then_some(root)
 }
 
-pub(crate) fn cannot_call(call: &clorus::RustCall, said: &str) -> String {
-    format!("{} cannot be called with {} argument{}: {said}", call.path, call.arity, if call.arity == 1 { "" } else { "s" })
+pub(crate) fn cannot_call(call: &clorus::RustCall, said: &str, calls: &BTreeMap<String, clorus::RustCall>) -> String {
+    let plural = if call.arity == 1 { "" } else { "s" };
+    format!("{} cannot be called with {} argument{plural}: {said}{}", call.path, call.arity, untold_hint(call, calls))
+}
+
+/// The most arguments of generic type a call's types are probed for: the
+/// candidates for each multiply, so more would make one `cargo check` of
+/// thousands of probes.
+pub(crate) const MOST_PROBED: usize = 2;
+
+/// Why a call with more arguments of generic type than are probed cannot be
+/// called, and what to do: `who` is the function (`geo::mix`) or method
+/// (`Ui.mix`).
+pub(crate) fn too_generic(who: &str, open: usize) -> String {
+    format!(
+        "{who} takes {open} arguments of generic type, more than the {MOST_PROBED} Clorus works out the types of at a call: \
+         call it from Rust code written with rust/defn, which says them"
+    )
+}
+
+/// What to add to why `call` cannot be called, when a function given to it,
+/// or to a call whose value one of its functions returns, does not say what
+/// it returns (`RustCall::untold`): the type Rust cannot tell may be that.
+pub(crate) fn untold_hint(call: &clorus::RustCall, calls: &BTreeMap<String, clorus::RustCall>) -> String {
+    let mut hints = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![call];
+    while let Some(call) = todo.pop() {
+        if !seen.insert(call.symbol.as_str()) {
+            continue;
+        }
+        let name = call.method_name().map_or_else(|| call.path.clone(), |m| format!(".{m}"));
+        hints.extend(call.untold.iter().map(|arg| format!("the function given to {name} as argument {arg}")));
+        todo.extend(call.returns.iter().filter_map(|r| match &r.returned {
+            clorus::Returned::Call(inner) => calls.get(inner),
+            _ => None,
+        }));
+    }
+    if hints.is_empty() {
+        return String::new();
+    }
+    format!(
+        "; {} does not say what it returns, which Rust may need to know: return a value of a type that says it, \
+         or hint it, as (fn ^Type [...] ...)",
+        hints.join(" and ")
+    )
 }
 
 pub(crate) fn calls_file(target: &Path) -> PathBuf {
@@ -708,4 +752,43 @@ pub(crate) fn calls_file(target: &Path) -> PathBuf {
 
 pub(crate) fn resolved_file(target: &Path) -> PathBuf {
     bridge_dir(target).join("adapters.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn method(name: &str, untold: Vec<usize>, returns: Vec<clorus::ClosureReturn>) -> clorus::RustCall {
+        let mut call = clorus::RustCall::method(name, 2);
+        call.untold = untold;
+        call.returns = returns;
+        call
+    }
+
+    /// The hint names each function not saying what it returns, through
+    /// the calls whose values the functions given to a call return.
+    #[test]
+    fn the_hint_names_the_functions_that_do_not_say_what_they_return() {
+        let new = method("new", vec![1], Vec::new());
+        let open = method(
+            "open-window",
+            Vec::new(),
+            vec![clorus::ClosureReturn { arg: 2, params: 2, returned: clorus::Returned::Call(new.symbol.clone()) }],
+        );
+        let calls: BTreeMap<String, clorus::RustCall> = [(new.symbol.clone(), new), (open.symbol.clone(), open.clone())].into();
+        let hint = untold_hint(&open, &calls);
+        assert!(hint.starts_with("; the function given to .new as argument 1 does not say what it returns"), "{hint}");
+        assert!(hint.ends_with("or hint it, as (fn ^Type [...] ...)"), "{hint}");
+        // A call whose functions all say what they return gets no hint.
+        assert_eq!(untold_hint(&method("flex", Vec::new(), Vec::new()), &calls), "");
+    }
+
+    #[test]
+    fn a_call_too_generic_to_probe_says_to_write_it_in_rust() {
+        assert_eq!(
+            too_generic("Ui.mix", 3),
+            "Ui.mix takes 3 arguments of generic type, more than the 2 Clorus works out the types of at a call: \
+             call it from Rust code written with rust/defn, which says them"
+        );
+    }
 }

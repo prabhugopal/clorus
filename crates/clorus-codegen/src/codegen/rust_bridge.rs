@@ -39,6 +39,11 @@ pub struct RustCall {
     /// types.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<String>,
+    /// Its arguments (from 1) that are functions whose code does not say
+    /// what they return: what the bridge says to hint, should the call's
+    /// types be what Rust cannot tell without it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untold: Vec<usize>,
     /// Whether they go on the function rather than its type: what the
     /// bridge settles when `rustc` rejects them on the type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -130,6 +135,14 @@ impl RustCall {
         self
     }
 
+    /// The call given `args`: which are functions whose code does not say
+    /// what they return (see `untold`).
+    pub fn untold_of(mut self, args: &[Expr]) -> Self {
+        let told: HashSet<usize> = self.returns.iter().map(|r| r.arg).collect();
+        self.untold = (1..=args.len()).filter(|at| matches!(args[at - 1], Expr::Fn { .. }) && !told.contains(at)).collect();
+        self
+    }
+
     /// For a method call, the name the program calls it by (without what
     /// a call of its own adds).
     pub fn method_name(&self) -> Option<&str> {
@@ -152,6 +165,7 @@ impl RustCall {
             arity,
             method: None,
             types: types.to_vec(),
+            untold: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
@@ -217,6 +231,7 @@ impl RustCall {
             arity,
             method: Some(name.to_string()),
             types: Vec::new(),
+            untold: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
@@ -249,6 +264,7 @@ impl RustCall {
             arity: 0,
             method: None,
             types: Vec::new(),
+            untold: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: methods,
@@ -284,6 +300,7 @@ impl RustCall {
                 arity: *arity,
                 method: Some(name.to_string()),
                 types: Vec::new(),
+                untold: Vec::new(),
                 generics_on_function: false,
                 source: None,
                 reified: Vec::new(),
@@ -477,7 +494,7 @@ impl<'ctx> CodeGen<'ctx> {
             return None;
         }
         let [target, Expr::String(name), Expr::Vector(arguments)] = args else { return None };
-        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments));
+        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).untold_of(arguments);
         self.record_rust_call(&call);
         let own = call.method.filter(|method| method != name)?;
         Some(vec![target.clone(), Expr::String(own), Expr::Vector(arguments.clone())])
@@ -600,7 +617,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// adapter.
     pub(super) fn compile_rust_bridge_call(&mut self, path: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
         let (args, types) = self.rust_generic_arguments(path, args)?;
-        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args));
+        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args)).untold_of(args);
         self.compile_rust_adapter_call(call, args)
     }
 
@@ -801,6 +818,34 @@ mod tests {
         let returned: BTreeSet<Option<Returned>> = news.iter().map(|c| c.returns.first().map(|r| r.returned.clone())).collect();
         assert_eq!(returned, BTreeSet::from([Some(Returned::Call(flex)), None]), "{news:?}");
         assert!(!returned.contains(&Some(Returned::Call(grow))));
+    }
+
+    /// A call records which of its functions do not say what they return,
+    /// for the bridge to say which to hint should it not settle the call.
+    #[test]
+    fn a_call_records_the_functions_that_do_not_say_what_they_return() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(
+            &mut codegen,
+            "(defn make [] 1)
+             (defn f [cx d] (__clorus_method_call cx \"open-window\" [1 (fn [w cx] (__clorus_method_call cx \"new\" [(fn [_] (make))]))])
+                            (__clorus_method_call cx \"new\" [(fn [_] (__clorus_method_call d \"flex\" []))]))",
+        )
+        .unwrap();
+        let calls = codegen.rust_calls();
+        let untold = |m: &str| -> Vec<Vec<usize>> {
+            let mut u: Vec<Vec<usize>> = calls.iter().filter(|c| c.method_name() == Some(m)).map(|c| c.untold.clone()).collect();
+            u.sort();
+            u
+        };
+        // open-window's function says: it returns what .new does.
+        assert_eq!(untold("open-window"), vec![Vec::<usize>::new()]);
+        // One .new's function returns (make), which says nothing; the other's
+        // returns what .flex does.
+        assert_eq!(untold("new"), vec![vec![], vec![1]]);
+        assert_eq!(untold("flex"), vec![Vec::<usize>::new()]);
     }
 
     #[test]

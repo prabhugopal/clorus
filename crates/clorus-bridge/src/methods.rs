@@ -56,11 +56,14 @@ fn receivers(call: &clorus::RustCall) -> &'static [Receiver] {
 /// What a call that cannot be made on a type settles as: an entry raising
 /// why, for a method the program calls; none for Clojure's functions, so
 /// the type has no such function and Clojure's own error says so.
-fn cannot_settle(call: &clorus::RustCall, message: String) -> Settled {
+/// A method no way of calling settles: absent, for a function of Clojure's
+/// the type does not have; else refused, saying why, and what to hint when
+/// a function given to it does not say what it returns (`untold_hint`).
+fn cannot_settle(call: &clorus::RustCall, message: String, calls: &BTreeMap<String, clorus::RustCall>) -> Settled {
     if call.is_clojure_function() {
         Settled::Absent
     } else {
-        Settled::Refused { message }
+        Settled::Refused { message: format!("{message}{}", untold_hint(call, calls)) }
     }
 }
 
@@ -282,7 +285,7 @@ impl Methods {
         let (Some(call), Ok(candidate)) = (calls.get(symbol), candidate.parse::<usize>()) else { return };
         let type_name = self.handle_name(candidate).unwrap_or("?").to_string();
         let message = format!("{type_name}.{} cannot be called with {} argument{}: {said}", call.path, call.arity, plural(call.arity));
-        self.settled.entry(symbol.to_string()).or_default().insert(candidate, cannot_settle(call, message));
+        self.settled.entry(symbol.to_string()).or_default().insert(candidate, cannot_settle(call, message, calls));
     }
 
     /// The entries to build, by symbol, and the initializer's statements
@@ -500,6 +503,9 @@ fn refusal(call: &clorus::RustCall, type_name: &str, said: &[&Rejected]) -> Stri
             call.path
         );
     }
+    if let Some(open) = said.iter().map(|r| r.open.len()).max().filter(|&n| n > MOST_PROBED) {
+        return too_generic(&format!("{type_name}.{}", call.path), open);
+    }
     // The last way, the value itself, is the most any call can be given:
     // what stops it is what stops the method.
     let reason = said.iter().rev().find(|r| !r.codes.iter().all(|c| ABSENT.contains(&c.as_str()))).unwrap_or(&said[said.len() - 1]);
@@ -598,11 +604,11 @@ impl BridgeHost {
                     let said: Vec<&Rejected> = said.into_iter().flatten().collect();
                     if said.iter().all(|r| r.codes.iter().all(|c| ABSENT.contains(&c.as_str()))) {
                         Settled::Absent
-                    } else if said.iter().any(|r| !r.passed().is_empty() && r.open.len() <= 2) {
+                    } else if said.iter().any(|r| !r.passed().is_empty() && r.open.len() <= MOST_PROBED) {
                         to_probe.push((call.clone(), k, said.iter().map(|r| (*r).clone()).collect::<Vec<_>>()));
                         continue;
                     } else {
-                        cannot_settle(call, refusal(call, &type_name, &said))
+                        cannot_settle(call, refusal(call, &type_name, &said), &self.calls)
                     }
                 };
                 self.methods.settled.entry(call.symbol.clone()).or_default().insert(k, settled);
@@ -657,7 +663,7 @@ impl BridgeHost {
             let expr = &self.methods.candidates[*k].expr;
             for ((receiver, rejected), passing) in receivers(call).iter().zip(said).zip(passing) {
                 let open = rejected.passed();
-                if open.is_empty() || rejected.open.len() > 2 {
+                if open.is_empty() || rejected.open.len() > MOST_PROBED {
                     continue;
                 }
                 for (i, (_, types)) in combinations(&open, passing).into_iter().enumerate() {
@@ -675,7 +681,7 @@ impl BridgeHost {
             let mut settled = None;
             for ((receiver, rejected), passing) in receivers(call).iter().zip(said).zip(passing) {
                 let open = rejected.passed();
-                if open.is_empty() || rejected.open.len() > 2 {
+                if open.is_empty() || rejected.open.len() > MOST_PROBED {
                     continue;
                 }
                 let tried: Vec<(Option<&Rejected>, Vec<String>)> = combinations(&open, passing)
@@ -714,6 +720,7 @@ impl BridgeHost {
                         call.arity,
                         plural(call.arity)
                     ),
+                    &self.calls,
                 )
             });
             self.methods.settled.entry(call.symbol.clone()).or_default().insert(*k, settled);
@@ -742,8 +749,9 @@ mod tests {
         assert_eq!(receivers(&method), &RECEIVERS);
         // A Clojure function a type cannot have is none; a method the
         // program calls says why.
-        assert_eq!(cannot_settle(of(clorus_interop::clojure::COUNT), "no".into()), Settled::Absent);
-        assert_eq!(cannot_settle(&method, "no".into()), Settled::Refused { message: "no".into() });
+        let calls = BTreeMap::new();
+        assert_eq!(cannot_settle(of(clorus_interop::clojure::COUNT), "no".into(), &calls), Settled::Absent);
+        assert_eq!(cannot_settle(&method, "no".into(), &calls), Settled::Refused { message: "no".into() });
     }
 
     #[test]
