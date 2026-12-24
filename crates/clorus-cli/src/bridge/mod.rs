@@ -962,11 +962,14 @@ fn write_crate(spec: &BridgeSpec, dir: &Path) -> Result<Written, String> {
     let deps_key = dependencies_key(spec, dir, &deps_toml)?;
     let libstd = toolchain_libraries(dir)?;
     let deps_name = dynamic_name(&deps_stem(&deps_key));
-    write_if_changed(&dir.join("deps/build.rs"), &build_rs(None, std::slice::from_ref(&libstd), Some(&deps_name)))?;
+    let deps_linking = Linking { when: None, run_paths: std::slice::from_ref(&libstd), install_name: Some(&deps_name), lenient: true };
+    write_if_changed(&dir.join("deps/build.rs"), &build_rs(&deps_linking))?;
     let cargo_toml = cargo_toml(spec, uses)?;
     let (lib_rs, lines) = lib_rs(spec, uses);
     write_if_changed(&dir.join("Cargo.toml"), &cargo_toml)?;
-    write_if_changed(&dir.join("build.rs"), &build_rs(Some("shared"), &[libstd, kept_deps_dir(dir, &deps_key)], None))?;
+    let run_paths = [libstd, kept_deps_dir(dir, &deps_key)];
+    let adapters_linking = Linking { when: Some("shared"), run_paths: &run_paths, install_name: None, lenient: false };
+    write_if_changed(&dir.join("build.rs"), &build_rs(&adapters_linking))?;
     write_if_changed(&dir.join("src/lib.rs"), &lib_rs)?;
     Ok(Written { cargo_toml: format!("{cargo_toml}\n{deps_toml}"), lib_rs, lines, deps_key })
 }
@@ -1157,13 +1160,33 @@ fn deps_lib_rs(spec: &BridgeSpec) -> String {
     out
 }
 
-/// A crate's `build.rs`, linking a Rust `dylib` (with `shared`, for the
-/// adapters): it finds the toolchain's `libstd`, which a Rust dylib links,
-/// and the libraries in `dirs` (the dependency library's), by these
-/// run paths; `install_name` names the library itself, as what links it
-/// looks it up by.
-fn build_rs(when: Option<&str>, dirs: &[PathBuf], install_name: Option<&str>) -> String {
+/// How a crate's library is linked (see `build_rs`).
+struct Linking<'a> {
+    /// The Cargo feature it applies under (`shared`, for the adapters as
+    /// the JIT loads them), or always.
+    when: Option<&'a str>,
+    /// Where the libraries it links are found when it is loaded: the
+    /// toolchain's `libstd`, which a Rust dylib links, and the dependency
+    /// library's directory.
+    run_paths: &'a [PathBuf],
+    /// The name the library is looked up by, for a library others link.
+    install_name: Option<&'a str>,
+    /// Whether a symbol its code names may be left to be found when it is
+    /// loaded. A Rust `dylib` keeps all of every crate's code, used or not,
+    /// and a crate may name a system library's functions in code its user
+    /// never calls, relying on what links it to link that library (as gpui
+    /// does for `io-surface`): the dependency library leaves those to the
+    /// libraries loaded with it, as a Linux shared library does by default.
+    lenient: bool,
+}
+
+/// A crate's `build.rs`, passing the link arguments `linking` says.
+fn build_rs(linking: &Linking) -> String {
+    let Linking { when, run_paths: dirs, install_name, lenient } = *linking;
     let mut args = Vec::new();
+    if cfg!(target_os = "macos") && lenient {
+        args.push("-Wl,-undefined,dynamic_lookup".to_string());
+    }
     if cfg!(unix) {
         // Its calls are to its own code, never to another bridge library's
         // of the same name loaded before (ELF; Mach-O binds so already).
@@ -2630,12 +2653,15 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         assert!(lib.contains("#[cfg(feature = \"shared\")]\nextern crate clorus_deps;") && lib.contains("static CLORUS_LOADED_AT"), "{lib}");
         // The adapters find libstd and the dependency library, as the JIT
         // builds them; the dependency library is linked by its own name.
-        let adapters = build_rs(Some("shared"), &[PathBuf::from("/std"), PathBuf::from("/deps")], None);
+        let paths = [PathBuf::from("/std"), PathBuf::from("/deps")];
+        let adapters = build_rs(&Linking { when: Some("shared"), run_paths: &paths, install_name: None, lenient: false });
         assert!(adapters.contains("if std::env::var_os(\"CARGO_FEATURE_SHARED\").is_some()"), "{adapters}");
         assert!(adapters.contains("-Wl,-rpath,/std") && adapters.contains("-Wl,-rpath,/deps"), "{adapters}");
-        let library = build_rs(None, &[PathBuf::from("/std")], Some("libclorus_deps_k.dylib"));
+        assert!(!adapters.contains("dynamic_lookup"), "the adapters are linked strictly: {adapters}");
+        let library = build_rs(&Linking { when: None, run_paths: &paths[..1], install_name: Some("libclorus_deps_k.dylib"), lenient: true });
         if cfg!(target_os = "macos") {
             assert!(library.contains("-Wl,-install_name,@rpath/libclorus_deps_k.dylib"), "{library}");
+            assert!(library.contains("-Wl,-undefined,dynamic_lookup"), "{library}");
         }
         assert_ne!(kept_deps(Path::new("/b"), "k1"), kept_deps(Path::new("/b"), "k2"));
     }

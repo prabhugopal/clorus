@@ -139,6 +139,12 @@ this program started: restart it to use them", rather than loading a second
 copy of every crate. An executable built with `clorus build` links one
 static library holding the adapters and the crates together.
 
+The crate library keeps all of every crate's code, used or not, so it may
+name a system library a crate leaves to whatever links it (gpui does this
+for `io-surface`). Such a symbol is found when the library loads, from the
+system libraries loaded with it, as a Linux shared library does by default;
+the adapters and executables are linked strictly.
+
 `rustc` is what decides how a call is made. An adapter is ordinary Rust
 (`uuid::Uuid::parse_str(arg(s)?)`), so `rustc` resolves overloads, traits,
 generics and method lookup, and rejects a call that cannot be made, with
