@@ -656,9 +656,18 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     link_cmd.args(&objects).arg(runtime_lib);
 
     // And the bridge the program calls Rust through, as loading it built it.
-    if let Some(bridge) = session.bridge.borrow().static_library()? {
-        link_cmd.arg(bridge);
-    }
+    // Then the native libraries Rust code needs: the bridge's, which are its
+    // crates' and Rust's standard library's, else the standard library's
+    // alone, for the runtime (the math library is libm on Linux, in
+    // libSystem on macOS).
+    let native = match session.bridge.borrow().static_library()? {
+        Some(bridge) => {
+            link_cmd.arg(&bridge.path);
+            bridge.native
+        }
+        None => crate::bridge::native::standard_libraries(&target_dir.join("native"))?,
+    };
+    link_cmd.args(crate::bridge::native::for_driver(&native));
 
     // Add output path
     link_cmd.arg("-o").arg(&exe_path);

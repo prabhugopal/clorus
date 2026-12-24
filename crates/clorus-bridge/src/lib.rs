@@ -34,6 +34,7 @@ mod rejection;
 mod ways;
 pub mod interface;
 mod methods;
+pub mod native;
 mod returns;
 mod traits;
 mod values;

@@ -48,16 +48,23 @@ pub fn build(spec: &BridgeSpec, target: &Path, verbose: bool) -> Result<Bridge, 
 /// Build `spec`'s bridge as a static library holding the project's crates
 /// itself, for an executable to link (which has every call the program
 /// makes, so no other library), or reuse the last such build.
-pub fn build_static(spec: &BridgeSpec, target: &Path) -> Result<PathBuf, BuildError> {
+pub fn build_static(spec: &BridgeSpec, target: &Path) -> Result<crate::native::StaticLibrary, BuildError> {
     let dir = bridge_dir(target);
     let written = write_crate(spec, &dir)?;
     let key = cache_key(spec, &dir, &written.cargo_toml, &written.lib_rs)?;
     let kept = kept_static(&dir, &key);
-    if kept.is_file() {
-        return Ok(kept);
+    let list = crate::native::list_file(&kept);
+    if kept.is_file() && list.is_file() {
+        let native = fs::read_to_string(&list).map_err(|e| BuildError::from(e.to_string()))?;
+        return Ok(crate::native::StaticLibrary { path: kept, native: native.lines().map(str::to_string).collect() });
     }
     clorus::status::status("Compiling", format!("Rust bridge for the executable ({} adapters)", spec.adapters.len()));
-    let output = cargo(spec, &dir, &["rustc", "--release", "--lib", "--crate-type", "staticlib", "--message-format=json"])?;
+    // `rustc` says what native libraries the crates need linked with it.
+    let output = cargo(
+        spec,
+        &dir,
+        &["rustc", "--release", "--lib", "--crate-type", "staticlib", "--message-format=json", "--", "--print", "native-static-libs"],
+    )?;
     if !output.status.success() {
         return Err(rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &written.lib_rs, &written.lines));
     }
@@ -67,7 +74,9 @@ pub fn build_static(spec: &BridgeSpec, target: &Path) -> Result<PathBuf, BuildEr
     }
     fs::create_dir_all(kept.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
     copy_atomically(&built, &kept)?;
-    Ok(kept)
+    let native = crate::native::parse(&String::from_utf8_lossy(&output.stdout));
+    fs::write(&list, native.join("\n")).map_err(|e| BuildError::from(e.to_string()))?;
+    Ok(crate::native::StaticLibrary { path: kept, native })
 }
 
 pub fn check(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path) -> Result<BTreeMap<String, Rejected>, String> {
@@ -97,12 +106,15 @@ pub fn check(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path
 /// it needs to fetch one (a local crate's own dependencies).
 pub(crate) fn cargo(spec: &BridgeSpec, dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     let run = |offline: bool| {
+        // Cargo's own flags go before a `--`, after which are rustc's.
+        let (own, passed) = args.split_at(args.iter().position(|a| *a == "--").unwrap_or(args.len()));
         let mut cargo = Command::new("cargo");
-        cargo.args(args).current_dir(dir);
+        cargo.args(own).current_dir(dir);
         cargo.env("CARGO_TARGET_DIR", dir.join("target")).env_remove("CARGO_BUILD_TARGET_DIR");
         if offline {
             cargo.arg("--offline");
         }
+        cargo.args(passed);
         cargo.output().map_err(|e| cannot_run("cargo", &e))
     };
     if spec.dependencies.values().all(|d| d.get_path().is_some()) {

@@ -66,3 +66,8 @@ jobs:
       # any failure; one job per core.
       - name: Run dual-engine language/stdlib test suite
         run: CLORUS_TEST_JOBS=$(getconf _NPROCESSORS_ONLN) ./tests/run_all_tests.sh
+
+      # What failed, and how: the suite writes each failure's output there.
+      - name: Show test failures
+        if: failure()
+        run: cat test_failures.log 2>/dev/null || true

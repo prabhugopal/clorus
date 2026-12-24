@@ -184,7 +184,7 @@ impl BridgeHost {
 
     /// The bridge as a static library, for an executable to link: built for
     /// the calls of the bridge last built, if one was.
-    pub fn static_library(&self) -> Result<Option<PathBuf>, String> {
+    pub fn static_library(&self) -> Result<Option<crate::native::StaticLibrary>, String> {
         if self.built.is_none() {
             return Ok(None);
         }
