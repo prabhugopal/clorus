@@ -338,58 +338,10 @@ pub(crate) fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
 /// passed as its data, and each combination is tried again with the
 /// call's value settled as data (see `SETTLED`).
 pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'static str>, Vec<String>)> {
-    let Passing { copied, named, reified, data, wrapped, likes, returns } = passing;
-    let data = *data;
     // Each combination: the kinds, and the types the open arguments get.
     let mut combinations: Vec<(Vec<&str>, Vec<String>)> = vec![(Vec::new(), Vec::new())];
     for i in open {
-        let mut ways: Vec<(&'static str, String)> = Vec::new();
-        if copied.contains(i) {
-            ways.push((COPIED.0, BY_COPY.to_string()));
-            if data {
-                ways.push((ANY_KIND, READ.to_string()));
-            }
-            // A value neither copied nor read, taken: tried last, as it
-            // uses the handle up.
-            ways.push((COPIED.0, BY_TAKING.to_string()));
-        } else {
-            for (kind, _, candidates) in PASSED_AS {
-                ways.extend(candidates.iter().map(|ty| (*kind, ty.to_string())));
-            }
-            // A reify of a Rust trait, as the struct implementing it: tried
-            // before the ways that take any kind of value, as its arm
-            // takes only its reify's values.
-            ways.extend(reified.iter().map(|ty| (traits::REIFIED.0, ty.clone())));
-            // A type `rustc` named takes a value converting to it, or a
-            // copy of a handle's value of it.
-            ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
-            ways.extend(named.iter().map(|ty| (COPIED.0, format!("{BY_COPY_OF}{ty}"))));
-            // A handle, as a copy of its value of its own type: each type
-            // the program's values have.
-            ways.extend(likes.iter().map(|expr| (COPIED.0, format!("{LIKE}{expr}"))));
-            // A function whose code says what it returns, as a closure
-            // returning that.
-            ways.extend(returns.get(i).into_iter().flatten().map(|ty| (CALLABLE.0, ty.clone())));
-            // A function, as a closure: of each number of parameters; in its
-            // box, or behind its reference, for a parameter taking one so.
-            match wrapped.get(i) {
-                Some(wrapper) => {
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_VALUE}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_PINNED}"))));
-                }
-                None => {
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_PINNED}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
-                }
-            }
-            if data {
-                ways.extend(AS_DATA.iter().map(|ty| (ANY_KIND, ty.to_string())));
-            }
-        }
+        let ways = ways_at(*i, passing);
         let mut next = Vec::new();
         for (kinds, types) in &combinations {
             for (kind, ty) in &ways {
@@ -401,7 +353,7 @@ pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'stat
         }
         combinations = next;
     }
-    if data {
+    if passing.data {
         let settled: Vec<_> = combinations
             .iter()
             .map(|(kinds, types)| (kinds.clone(), types.iter().cloned().chain([SETTLED.to_string()]).collect()))
@@ -409,6 +361,114 @@ pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'stat
         combinations.extend(settled);
     }
     combinations
+}
+
+/// The ways argument `i` may be passed, in the order they are tried: as
+/// `passing` says, each with the kind of value it takes.
+pub(crate) fn ways_at(i: usize, passing: &Passing) -> Vec<(&'static str, String)> {
+    let Passing { copied, named, reified, data, wrapped, likes, returns } = passing;
+    let data = *data;
+    let mut ways: Vec<(&'static str, String)> = Vec::new();
+    if copied.contains(&i) {
+        ways.push((COPIED.0, BY_COPY.to_string()));
+        if data {
+            ways.push((ANY_KIND, READ.to_string()));
+        }
+        // A value neither copied nor read, taken: tried last, as it
+        // uses the handle up.
+        ways.push((COPIED.0, BY_TAKING.to_string()));
+    } else {
+        for (kind, _, candidates) in PASSED_AS {
+            ways.extend(candidates.iter().map(|ty| (*kind, ty.to_string())));
+        }
+        // A reify of a Rust trait, as the struct implementing it: tried
+        // before the ways that take any kind of value, as its arm
+        // takes only its reify's values.
+        ways.extend(reified.iter().map(|ty| (traits::REIFIED.0, ty.clone())));
+        // A type `rustc` named takes a value converting to it, or a
+        // copy of a handle's value of it.
+        ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
+        ways.extend(named.iter().map(|ty| (COPIED.0, format!("{BY_COPY_OF}{ty}"))));
+        // A handle, as a copy of its value of its own type: each type
+        // the program's values have.
+        ways.extend(likes.iter().map(|expr| (COPIED.0, format!("{LIKE}{expr}"))));
+        // A function whose code says what it returns, as a closure
+        // returning that.
+        ways.extend(returns.get(&i).into_iter().flatten().map(|ty| (CALLABLE.0, ty.clone())));
+        // A function, as a closure: of each number of parameters; in its
+        // box, or behind its reference, for a parameter taking one so.
+        match wrapped.get(&i) {
+            Some(wrapper) => {
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_VALUE}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_PINNED}"))));
+            }
+            None => {
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_PINNED}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
+            }
+        }
+        if data {
+            ways.extend(AS_DATA.iter().map(|ty| (ANY_KIND, ty.to_string())));
+        }
+    }
+    ways
+}
+
+
+/// The codes of errors saying only that `rustc` could not tell a type:
+/// of a probe whose other arguments are left for it to infer, they say
+/// nothing against the way the one argument is passed.
+pub(crate) const UNDECIDED: &[&str] = &["E0282", "E0283", "E0284"];
+
+/// Whether what `rustc` said of a way's probe (see `way_probe_source`)
+/// rules the way out: an error other than one saying a type could not be
+/// told. Without codes, it cannot tell, and does not.
+pub(crate) fn rules_out(said: &Rejected) -> bool {
+    said.codes.iter().any(|code| !UNDECIDED.contains(&code.as_str()))
+}
+
+/// The probe of argument `i` of `call` passed as `ty` alone, its other
+/// arguments left for `rustc` to infer: type-checked, never run. Whether
+/// `rustc` accepts the way for that argument whatever the others are
+/// (`zip`'s, each its own `IntoIterator`), or with others it infers to
+/// suit (`max`'s, one `T`).
+pub(crate) fn way_probe_source(name: &str, call: &clorus::RustCall, i: usize, ty: &str) -> String {
+    format!(
+        "#[allow(dead_code, unused)]\nfn {name}() {{\n    let _ = {target}({args});\n}}\n",
+        target = call.target(),
+        args = with_hints(call, &[i], typed_arguments(call.arity, &[i], &[ty]), true).join(", ")
+    )
+}
+
+/// The ways of `call`'s `open` arguments worth a probe of each on its own:
+/// none when one argument is open (its probes are the combinations); else
+/// each way of each argument not passed as a copy, by its probe's name.
+pub(crate) fn way_probes(call: &clorus::RustCall, open: &[usize], passing: &Passing) -> Vec<(String, usize, String)> {
+    if open.len() < 2 {
+        return Vec::new();
+    }
+    open.iter()
+        .filter(|i| !passing.copied.contains(i))
+        .flat_map(|i| {
+            ways_at(*i, passing).into_iter().enumerate().map(move |(j, (_, ty))| (format!("{}_way{i}_{j}", call.symbol), *i, ty))
+        })
+        .collect()
+}
+
+/// The indexes, among `combinations(open, passing)`, of those no ruled-out
+/// way (argument, type) is part of: the combinations still to probe, in
+/// the order they are tried.
+pub(crate) fn unruled(open: &[usize], passing: &Passing, ruled_out: &BTreeSet<(usize, String)>) -> BTreeSet<usize> {
+    combinations(open, passing)
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, types))| !open.iter().zip(types).any(|(i, ty)| ruled_out.contains(&(*i, ty.clone()))))
+        .map(|(at, _)| at)
+        .collect()
 }
 
 /// The probes of an adapter calling `call` whose `open` arguments' types
@@ -442,6 +502,24 @@ pub(crate) fn arguments<S: AsRef<str>>(callee: &str, arity: usize, open: &[usize
             }
         })
         .collect()
+}
+
+/// `args` (an adapter's, as `arguments` or `typed_arguments` makes them,
+/// `typed` for the latter) with each argument `call` hints a Rust type
+/// passed as that type (see `clorus::RustCall::hinted`): `rustc` infers a
+/// generic parameter from it, so it is never open.
+pub(crate) fn with_hints(call: &clorus::RustCall, open: &[usize], mut args: Vec<String>, typed: bool) -> Vec<String> {
+    for (i, ty) in &call.hinted {
+        if open.contains(i) || *i == 0 || *i > args.len() {
+            continue;
+        }
+        args[*i - 1] = if typed {
+            format!("clorus_interop::never::<{ty}>()")
+        } else {
+            format!("clorus_interop::arg_at::<{ty}>(&{ARG_NEW}{i}, {i}, {:?}))?", call.path)
+        };
+    }
+    args
 }
 
 /// The same arguments for code that is type-checked and never run, which
@@ -500,4 +578,71 @@ pub(crate) fn lent_exprs<S: AsRef<str>>(target: &str, arity: usize, open: &[usiz
         }
     }
     exprs
+}
+
+#[cfg(test)]
+mod narrowing_tests {
+    use super::*;
+
+    fn said(codes: &[&str]) -> Rejected {
+        Rejected { codes: codes.iter().map(|c| c.to_string()).collect(), ..Rejected::default() }
+    }
+
+    #[test]
+    fn a_hinted_argument_is_passed_as_its_hint_and_never_open() {
+        let mut zip = clorus::RustCall::function("std::iter::zip", 2);
+        zip.hinted = vec![(1, "Vec<i64>".to_string())];
+        let args = with_hints(&zip, &[2], arguments("std::iter::zip", 2, &[2], &["&str"]), false);
+        assert!(args[0].starts_with("clorus_interop::arg_at::<Vec<i64>>("), "{}", args[0]);
+        assert!(args[1].contains("arg_at::<&str>"), "{}", args[1]);
+        let typed = with_hints(&zip, &[], typed_arguments(2, &[], &[] as &[&str]), true);
+        assert_eq!(typed, vec!["clorus_interop::never::<Vec<i64>>()", "clorus_interop::never()"]);
+        // An argument being probed keeps the way it is probed as.
+        assert_eq!(with_hints(&zip, &[1], vec!["x".into(), "y".into()], false), vec!["x", "y"]);
+    }
+
+    #[test]
+    fn only_a_definite_error_rules_a_way_out() {
+        // `zip(i64, _)`: `i64` is not an iterator.
+        assert!(rules_out(&said(&["E0277"])));
+        // `zip(Vec<i64>, _)`: only the other argument's type is untold.
+        assert!(!rules_out(&said(&["E0283"])));
+        assert!(!rules_out(&said(&["E0282", "E0284"])));
+        // Nothing said of why: not ruled out.
+        assert!(!rules_out(&said(&[])));
+    }
+
+    #[test]
+    fn a_way_is_probed_with_the_other_arguments_left_to_rustc() {
+        let zip = clorus::RustCall::function("std::iter::zip", 2);
+        let source = way_probe_source("p", &zip, 1, "Vec<i64>");
+        assert!(source.contains("std::iter::zip(clorus_interop::never::<Vec<i64>>(), clorus_interop::never())"), "{source}");
+    }
+
+    #[test]
+    fn one_open_argument_needs_no_probe_of_its_ways_alone() {
+        let identity = clorus::RustCall::function("std::convert::identity", 1);
+        assert!(way_probes(&identity, &[1], &Passing::default()).is_empty());
+        let zip = clorus::RustCall::function("std::iter::zip", 2);
+        let ways = way_probes(&zip, &[1, 2], &Passing::default());
+        // Each way of each argument, by itself.
+        assert_eq!(ways.len(), 2 * ways_at(1, &Passing::default()).len());
+    }
+
+    /// Ruling ways out drops exactly the combinations holding one, and
+    /// keeps the others' order and indexes (the names the dispatcher
+    /// reads).
+    #[test]
+    fn combinations_without_a_ruled_out_way_keep_their_places() {
+        let passing = Passing::default();
+        let all = combinations(&[1, 2], &passing);
+        let ruled_out: BTreeSet<(usize, String)> = [(1, "i64".to_string()), (2, "&str".to_string())].into();
+        let kept = unruled(&[1, 2], &passing, &ruled_out);
+        for (at, (_, types)) in all.iter().enumerate() {
+            let has_ruled = types[0] == "i64" || types[1] == "&str";
+            assert_eq!(kept.contains(&at), !has_ruled, "{types:?}");
+        }
+        // Nothing ruled out: every combination.
+        assert_eq!(unruled(&[1, 2], &passing, &BTreeSet::new()).len(), all.len());
+    }
 }

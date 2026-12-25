@@ -44,6 +44,11 @@ pub struct RustCall {
     /// types be what Rust cannot tell without it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untold: Vec<usize>,
+    /// Its arguments (from 1) hinted a Rust type (`(zip ^"Vec<i64>" xs
+    /// ys)`), with the type: each passed as that type, so `rustc` infers a
+    /// generic parameter from it and the argument is never probed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hinted: Vec<(usize, String)>,
     /// Whether they go on the function rather than its type: what the
     /// bridge settles when `rustc` rejects them on the type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -135,6 +140,31 @@ impl RustCall {
         self
     }
 
+    /// The call with the Rust types `args` are hinted (see `hinted`): its
+    /// own adapter and, for a method, its own name in the runtime, as for
+    /// `returning`.
+    pub fn hinting(mut self, args: &[Expr]) -> Self {
+        let hinted: Vec<(usize, String)> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(at, arg)| match arg {
+                Expr::Hinted { tag, .. } if clorus_syntax::ast::rust_type_hint(tag) => Some((at + 1, tag.clone())),
+                _ => None,
+            })
+            .collect();
+        if hinted.is_empty() {
+            return self;
+        }
+        let shape: Vec<String> = hinted.iter().map(|(at, ty)| format!("{at}:{ty}")).collect();
+        let id = fnv1a(&format!("{} hinting {}", self.symbol, shape.join(", "))) as u32;
+        self.symbol = format!("{}_h{id:08x}", self.symbol);
+        if let Some(name) = &self.method {
+            self.method = Some(format!("{name}{RETURNING_MARK}h{id:08x}"));
+        }
+        self.hinted = hinted;
+        self
+    }
+
     /// The call given `args`: which are functions whose code does not say
     /// what they return (see `untold`).
     pub fn untold_of(mut self, args: &[Expr]) -> Self {
@@ -166,6 +196,7 @@ impl RustCall {
             method: None,
             types: types.to_vec(),
             untold: Vec::new(),
+            hinted: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
@@ -232,6 +263,7 @@ impl RustCall {
             method: Some(name.to_string()),
             types: Vec::new(),
             untold: Vec::new(),
+            hinted: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
@@ -265,6 +297,7 @@ impl RustCall {
             method: None,
             types: Vec::new(),
             untold: Vec::new(),
+            hinted: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: methods,
@@ -301,6 +334,7 @@ impl RustCall {
                 method: Some(name.to_string()),
                 types: Vec::new(),
                 untold: Vec::new(),
+                hinted: Vec::new(),
                 generics_on_function: false,
                 source: None,
                 reified: Vec::new(),
@@ -494,7 +528,7 @@ impl<'ctx> CodeGen<'ctx> {
             return None;
         }
         let [target, Expr::String(name), Expr::Vector(arguments)] = args else { return None };
-        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).untold_of(arguments);
+        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).hinting(arguments).untold_of(arguments);
         self.record_rust_call(&call);
         let own = call.method.filter(|method| method != name)?;
         Some(vec![target.clone(), Expr::String(own), Expr::Vector(arguments.clone())])
@@ -617,7 +651,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// adapter.
     pub(super) fn compile_rust_bridge_call(&mut self, path: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
         let (args, types) = self.rust_generic_arguments(path, args)?;
-        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args)).untold_of(args);
+        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args)).hinting(args).untold_of(args);
         self.compile_rust_adapter_call(call, args)
     }
 
@@ -818,6 +852,24 @@ mod tests {
         let returned: BTreeSet<Option<Returned>> = news.iter().map(|c| c.returns.first().map(|r| r.returned.clone())).collect();
         assert_eq!(returned, BTreeSet::from([Some(Returned::Call(flex)), None]), "{news:?}");
         assert!(!returned.contains(&Some(Returned::Call(grow))));
+    }
+
+    /// A call hinting an argument's Rust type is a call of its own: its
+    /// adapter passes the argument as that type.
+    #[test]
+    fn a_call_hinting_a_rust_type_has_its_own_adapter() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(&mut codegen, "(defn f [xs ys] [(rust/std::iter::zip ^\"Vec<i64>\" xs ys) (rust/std::iter::zip xs ys)])").unwrap();
+        let zips: Vec<RustCall> = codegen.rust_calls().into_iter().filter(|c| c.path == "std::iter::zip").collect();
+        assert_eq!(zips.len(), 2, "{zips:?}");
+        let hinted = zips.iter().find(|c| !c.hinted.is_empty()).expect("the hinted call");
+        let plain = zips.iter().find(|c| c.hinted.is_empty()).expect("the plain call");
+        assert_eq!(hinted.hinted, vec![(1, "Vec<i64>".to_string())]);
+        // Its own symbol: the plain call's adapter is not the hinted one's.
+        assert_ne!(hinted.symbol, plain.symbol);
+        assert!(hinted.symbol.starts_with(&plain.symbol), "{} {}", hinted.symbol, plain.symbol);
     }
 
     /// A call records which of its functions do not say what they return,

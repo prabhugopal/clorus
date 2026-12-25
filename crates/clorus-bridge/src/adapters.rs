@@ -5,7 +5,7 @@ use crate::*;
 
 /// The call expression an adapter makes, arguments in `open` given `types`.
 pub(crate) fn call_expression<S: AsRef<str>>(call: &clorus::RustCall, open: &[usize], types: &[S]) -> String {
-    let args = arguments(&call.path, call.arity, open, types);
+    let args = with_hints(call, open, arguments(&call.path, call.arity, open, types), false);
     format!("clorus_interop::returned!({})", settled_call(open, types, format!("{}({})", call.target(), args.join(", "))))
 }
 

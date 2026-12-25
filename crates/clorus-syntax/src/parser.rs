@@ -1184,10 +1184,12 @@ impl Parser {
     }
 
     /// `expr` with type hint `tag`, when the compiler uses that hint (see
-    /// `ast::array_hint`); `expr` itself otherwise.
+    /// `ast::array_hint`, `ast::rust_type_hint`); `expr` itself otherwise.
     fn hinted(tag: Option<String>, expr: Expr) -> Expr {
         match tag {
-            Some(tag) if crate::ast::array_hint(&tag).is_some() => Expr::Hinted { tag, expr: Box::new(expr) },
+            Some(tag) if crate::ast::array_hint(&tag).is_some() || crate::ast::rust_type_hint(&tag) => {
+                Expr::Hinted { tag, expr: Box::new(expr) }
+            }
             _ => expr,
         }
     }
@@ -2375,6 +2377,23 @@ pub fn parse_str(input: &str) -> Result<Vec<Expr>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hint only Rust can mean stays on the expression, for a Rust call
+    /// to pass the value as; Clojure's class hints are read and dropped.
+    #[test]
+    fn a_rust_type_hint_stays_on_its_argument() {
+        let forms = parse_str("(f ^\"Vec<i64>\" xs ^String s ^i64 n ^geo::Point p)").unwrap();
+        let Expr::Call { args, .. } = &forms[0] else { panic!("{:?}", forms[0]) };
+        let tag = |at: usize| match &args[at] {
+            Expr::Hinted { tag, .. } => Some(tag.as_str()),
+            _ => None,
+        };
+        assert_eq!(tag(0), Some("Vec<i64>"));
+        assert_eq!(tag(1), None);
+        assert_eq!(tag(2), Some("i64"));
+        assert_eq!(tag(3), Some("geo::Point"));
+    }
+
 
     #[test]
     fn test_parse_atoms() {

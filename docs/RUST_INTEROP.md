@@ -315,6 +315,22 @@ handle's. The adapter it then generates passes each value as the first of
 its kind's types the function accepts, and refuses any other kind of value
 with an error saying which kinds the argument takes.
 
+With two generic arguments, each candidate of one argument is first checked
+on its own, the other left for `rustc` to infer, and only the pairs where
+neither was rejected are checked together. Probes are checked in batches
+(512 by default, `CLORUS_PROBE_BATCH` to change it), so a call with many
+candidates does not need one `rustc` holding all of them in memory; a
+batch whose `rustc` is killed is checked again in halves.
+
+To say the type yourself, hint the argument, as Clojure hints a value's
+class: `(rust/std::iter::zip ^"Vec<i64>" xs ^"Vec<String>" ys)`. A hinted
+argument is passed as its hint and never probed, and `rustc` infers the
+generic parameter from it. Any hint only Rust could mean counts: a string
+in Rust's spelling, a Rust primitive (`^i64`, `^f32`) or a path
+(`^geo::Point`); a hint Clojure also uses (`^String`, `^long`) means what
+it means in Clojure. A hint that is not a Rust type is an error at its
+call.
+
 Generic arguments the program gives go last, as `:types` and a vector:
 `(HashMap/new :types [String i64])`. A type is a symbol (`String`, `i64`,
 an imported Rust type's alias) or a string in Rust's own spelling

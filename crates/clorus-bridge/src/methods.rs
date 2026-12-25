@@ -257,7 +257,7 @@ impl Methods {
         for (call, open, all_types) in functions {
             for types in all_types {
                 let types: Vec<&str> = types.iter().map(String::as_str).collect();
-                exprs.push(settled_call(open, &types, format!("{}({})", call.target(), typed_arguments(call.arity, open, &types).join(", "))));
+                exprs.push(settled_call(open, &types, format!("{}({})", call.target(), with_hints(call, open, typed_arguments(call.arity, open, &types), true).join(", "))));
                 // And the values its closures are lent.
                 exprs.extend(lent_exprs(&call.target(), call.arity, open, &types));
             }
@@ -392,7 +392,7 @@ fn entry_source(
         _ => format!("{type_name}.{}", call.path),
     };
     let invoke = |types: &[String]| {
-        let args = arguments(&label, call.arity, open, types);
+        let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
         format!("clorus_interop::returned!({})", settled_call(open, types, format!("{}.{}({})", receiver.from_slot(), call.path, args.join(", "))))
     };
     let body = if open.is_empty() {

@@ -35,6 +35,18 @@ pub struct Rejected {
     pub imports: Vec<String>,
 }
 
+/// The code a probe that is not Rust is rejected with (see
+/// `building::check`): an error of its own, which rules its way out.
+pub(crate) const MALFORMED: &str = "malformed";
+
+impl Rejected {
+    /// What a probe that is not Rust is rejected with, unchecked.
+    pub(crate) fn malformed() -> Self {
+        let said = "the generated Rust is not Rust".to_string();
+        Rejected { said_with_code: said.clone(), said, codes: BTreeSet::from([MALFORMED.to_string()]), ..Rejected::default() }
+    }
+}
+
 /// Why a bridge did not build.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildError {

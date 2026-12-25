@@ -354,8 +354,18 @@ impl BridgeHost {
                 Some(clorus::RustCallError { symbol: Some(call.symbol.clone()), message })
             })
             .collect();
-        if !strangers.is_empty() || !refused.is_empty() {
-            return Err(strangers.into_iter().chain(refused).collect());
+        // A hint that is no Rust type (`^"Vec<i64"`).
+        let mishinted: Vec<clorus::RustCallError> = new
+            .iter()
+            .flat_map(|call| {
+                call.hinted.iter().filter(|(_, ty)| syn::parse_str::<syn::Type>(ty).is_err()).map(|(at, ty)| clorus::RustCallError {
+                    symbol: Some(call.symbol.clone()),
+                    message: format!("{}: argument {at} is hinted `{ty}`, which is not a Rust type", call.path),
+                })
+            })
+            .collect();
+        if !strangers.is_empty() || !refused.is_empty() || !mishinted.is_empty() {
+            return Err(strangers.into_iter().chain(refused).chain(mishinted).collect());
         }
         for call in new {
             self.called.insert(call.symbol.clone());
@@ -606,14 +616,9 @@ impl BridgeHost {
     pub(crate) fn probe(&mut self, spec: &BridgeSpec, calls: &[(clorus::RustCall, Rejected)]) -> Result<(), Vec<clorus::RustCallError>> {
         let reified = self.reified_ways();
         let data = Uses::in_target(&self.target).serde;
-        let mut probes = BTreeMap::new();
         for (call, rejected) in calls {
-            let open = rejected.passed();
             if rejected.open.len() > MOST_PROBED {
                 return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: too_generic(&call.path, rejected.open.len()) }]);
-            }
-            for (name, _, types) in probes_for(call, &open, &self.passing_for(call, rejected, &reified, data)) {
-                probes.insert(name.clone(), probe_source(&name, call, &open, &types));
             }
         }
         // The adapters that build, beside the probes, so the check sees
@@ -621,6 +626,32 @@ impl BridgeHost {
         let mut beside = spec.clone();
         beside.adapters.retain(|symbol, _| !calls.iter().any(|(c, _)| &c.symbol == symbol));
         clorus::status::status("Checking", format!("Rust calls generic in their arguments ({})", calls.len()));
+        // Each argument's ways on their own first, when there are two: a
+        // way `rustc` refuses whatever the other argument is is never
+        // combined with the other's ways.
+        let mut way_probes = BTreeMap::new();
+        let mut ways_of = Vec::new();
+        for (call, rejected) in calls {
+            let ways = ways::way_probes(call, &rejected.passed(), &self.passing_for(call, rejected, &reified, data));
+            for (name, i, ty) in &ways {
+                way_probes.insert(name.clone(), ways::way_probe_source(name, call, *i, ty));
+            }
+            ways_of.push(ways);
+        }
+        let said = if way_probes.is_empty() { BTreeMap::new() } else { check(&beside, &way_probes, &self.target).map_err(|e| vec![e.into()])? };
+        let mut probes = BTreeMap::new();
+        for ((call, rejected), ways) in calls.iter().zip(&ways_of) {
+            let open = rejected.passed();
+            let passing = self.passing_for(call, rejected, &reified, data);
+            let ruled_out: BTreeSet<(usize, String)> =
+                ways.iter().filter(|(name, _, _)| said.get(name).is_some_and(ways::rules_out)).map(|(_, i, ty)| (*i, ty.clone())).collect();
+            let unruled = ways::unruled(&open, &passing, &ruled_out);
+            for (at, (name, _, types)) in probes_for(call, &open, &passing).into_iter().enumerate() {
+                if unruled.contains(&at) {
+                    probes.insert(name.clone(), probe_source(&name, call, &open, &types));
+                }
+            }
+        }
         let rejected = check(&beside, &probes, &self.target).map_err(|e| vec![e.into()])?;
         let accepted: BTreeSet<String> = probes.keys().filter(|name| !rejected.contains_key(*name)).cloned().collect();
         for (call, rejected) in calls {
@@ -784,7 +815,17 @@ mod tests {
     }
 
     #[test]
-    fn a_call_too_generic_to_probe_says_to_write_it_in_rust() {
+    fn a_hint_that_is_no_rust_type_is_an_error_at_its_call() {
+        let mut host = BridgeHost::new(BTreeMap::new(), std::env::temp_dir().join("clorus-hint-test"), false);
+        let mut zip = clorus::RustCall::function("std::iter::zip", 2);
+        zip.hinted = vec![(1, "Vec<i64".to_string())];
+        let errors = host.add(&[zip]).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].message, "std::iter::zip: argument 1 is hinted `Vec<i64`, which is not a Rust type");
+    }
+
+    #[test]
+        fn a_call_too_generic_to_probe_says_to_write_it_in_rust() {
         assert_eq!(
             too_generic("Ui.mix", 3),
             "Ui.mix takes 3 arguments of generic type, more than the 2 Clorus works out the types of at a call: \

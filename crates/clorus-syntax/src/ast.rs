@@ -398,6 +398,15 @@ pub fn is_primitive_type(tag: &str) -> bool {
     matches!(tag, "long" | "double" | "int" | "float" | "short" | "byte" | "char" | "boolean")
 }
 
+/// Whether a type hint can only name a Rust type (`^"Vec<i64>"`, `^&str`,
+/// `^i64`, `^geo::Point`): one Clojure never writes, so the compiler keeps
+/// it on the expression for a Rust call to pass the value as.
+pub fn rust_type_hint(tag: &str) -> bool {
+    const PRIMITIVES: &[&str] =
+        &["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64"];
+    PRIMITIVES.contains(&tag) || tag.contains(['<', '&', '[', '(']) || tag.contains("::")
+}
+
 /// The element type of the array a type hint names, when the compiler
 /// reads and writes its elements in place: `longs` or `doubles`.
 pub fn array_hint(tag: &str) -> Option<&'static str> {
