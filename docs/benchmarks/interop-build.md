@@ -42,27 +42,46 @@ the program's set of Rust calls is not: minutes, and gigabytes of memory.
 
 ## Where the time and memory go
 
-Logging every Cargo run while one call was added to `rust-bridge` (that
-run: 695 s, 10.4 GB peak) found 60 Cargo runs: 51 `cargo check` probe
-rounds and 9 builds. Every `cargo build` stayed between 107 and 323 MB.
-The cost is probing, not compiling:
+Adding one new call to the settled `rust-bridge` project, with every
+Cargo run logged:
+
+| The call added | Time | Peak memory | What dominates |
+|---|---:|---:|---|
+| plain: `std::thread::available-parallelism` | 29 s | 359 MB | two full bridge builds, 11 s each |
+| generic in one argument: `std::convert::identity` | 57 s | 455 MB | two bridge builds; methods on the new types |
+| generic in two arguments: `std::iter::zip` | 149 s | 5.2 GB | one `cargo check` of 7,193 functions: 113 s, 5.0 GB |
+
+A full settle (a run after the project was copied, see 3 below) made 60
+Cargo runs, 51 of them `cargo check` probe rounds; every `cargo build`
+stayed between 107 and 323 MB. The cost is probing, not compiling:
 
 1. **Generic calls multiply their argument types.** For a call generic in
    two arguments, every way of passing the first argument is tried with
    every way of passing the second: strings, numbers, handles, reifies,
    closures of each number of parameters returning values or futures,
-   about 500 combinations a call. With 33 such calls, one `cargo check`
-   held 16,934 functions (8.1 MB of Rust), answered with 177 MB of errors,
-   and took 382 s and 9.9 GB.
+   hundreds or thousands of combinations a call. One such call alone is
+   enough for gigabytes (`zip` above); settling 33 of them, one `cargo
+   check` held 16,934 functions (8.1 MB of Rust), answered with 177 MB of
+   errors, and took 382 s and 9.9 GB.
 2. **Methods are probed on types before they are named.** Of 138
    candidate receiver types, 19 are distinct and 119 duplicates, but a
    type's methods are checked in the round that names it, so 10,007 of
    11,872 method checks (84%) were on duplicates.
-3. **Adding one call re-runs most earlier probing** instead of probing
-   only what is new.
-4. **A bug:** once, a cold run failed after 406 s with "the project's Rust
-   dependencies changed since this program started: restart it". One run
-   must never need a restart.
+3. **A copied project settles again from the start.** What `rustc`
+   settled is kept while the local crates' files are unchanged, judged by
+   their modification times, so a copy, a fresh clone or a restored CI
+   cache loses it all. Judged by content, it would be kept.
+4. **The bridge is built in full each time it changes** (about 11 s for
+   `rust-bridge`), twice for a new call; see below.
+
+Two bugs found on the way:
+
+- `(rust/std::iter::zip [1 2] [3 4])` is refused: argument 1 "must be a
+  collection of reifies of geo::Gauge or ...". A vector of integers is
+  never tried as one of `i64`.
+- Once, a cold run failed after 406 s with "the project's Rust
+  dependencies changed since this program started: restart it". One run
+  must never need a restart.
 
 ## The bridge's own build
 
@@ -87,11 +106,12 @@ bigger, so the bridge keeps `opt-level = 3`.
 In this order, measured again with the script after each:
 
 1. Settle each generic argument on its own where `rustc` names its type,
-   so ways add up instead of multiplying; batch what is left, which caps
-   memory.
+   so ways add up instead of multiplying, and try a collection as one of
+   its elements' type; batch what is left, which caps memory.
 2. Name new candidate types first, then check methods only on the
    distinct ones.
-3. Probe only what a new call needs; fix the restart failure.
+3. Keep what was settled across copies, judging local crates by content;
+   fix both bugs.
 4. Build the bridge incrementally for `clorus run` and the REPL, scoped to
    the bridge package (`[profile.release.package.clorus_bridge]`);
    executables are built as now.
