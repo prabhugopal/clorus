@@ -58,6 +58,9 @@ mod collections;
 mod handles;
 pub use handles::*;
 
+// Drops of values that are not Send, run on their own thread.
+mod owner_drops;
+
 /// Clojure's functions on Rust values, as methods of every type that has
 /// what each needs: the bridge settles them on each type the program's
 /// values can have, as it settles the methods the program calls, so `(+ a

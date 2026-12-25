@@ -800,8 +800,11 @@ Clorus values cross threads. A handle of a `Send` type can be used from any
 thread, its borrows guarding its value: threads calling `&mut self`
 methods on one value take turns, and when the type is also `Sync`,
 threads share `&` borrows at once. A type that is not `Send` stays on the
-thread that made it: using it from another is an `:illegal-state` error,
-and dropping it from another leaks it rather than drop it unsoundly.
+thread that made it: using it from another is an `:illegal-state` error.
+The last reference to one may still go on another thread: its drop is then
+sent to its own thread, which runs it the next time it calls into Clorus,
+makes a Rust value, or ends. Only a value whose thread has already ended is
+leaked, as no thread is left that may drop it.
 
 ## Milestones
 
