@@ -5,6 +5,8 @@
     true
     (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
 
+(def ^:dynamic *where* :root)
+
 (defn -main [& _]
   ;; delay: runs once, caches, and caches an exception too.
   (let [n (atom 0)
@@ -65,4 +67,19 @@
     (deliver gate true)
     (assert-eq "lazy seq forced by threads" (mapv deref fs) (vec (repeat 8 [1 2 3])))
     (assert-eq "lazy seq ran once for threads" @n 1))
+  ;; Futures run on a pool that starts a thread when none is idle, so a
+  ;; future waiting on one made after it never waits for a thread: nested
+  ;; 100 deep, and 200 futures each waiting on a promise only the last
+  ;; delivers, all finish.
+  (letfn [(nested [n] (if (zero? n) 0 (inc @(future (nested (dec n))))))]
+    (assert-eq "futures nested in futures" @(future (nested 100)) 100))
+  (let [gate (promise)
+        waiting (doall (for [i (range 200)] (future @gate i)))]
+    (deliver gate true)
+    (assert-eq "futures all waiting" (reduce + (map deref waiting)) 19900))
+  ;; Bindings conveyed to a future are its own, whichever thread runs it.
+  (assert-eq "bindings per future"
+             (mapv deref (doall (for [i (range 20)] (binding [*where* i] (future *where*)))))
+             (vec (range 20)))
+  (assert-eq "root binding after" @(future *where*) :root)
   :PASS)

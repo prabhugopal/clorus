@@ -5,7 +5,7 @@ use crate::*;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 12;
+pub const ABI_VERSION: u32 = 13;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -202,6 +202,25 @@ pub struct Api {
     /// where it was raised and the functions it passed through. A new
     /// string.
     pub report: unsafe extern "C" fn(exception: RawValue) -> RawValue,
+    /// Run `job(data)` on the runtime's cached pool, where `future` and
+    /// `send-off` run: an idle thread, or a new one when none is.
+    pub run_detached: unsafe extern "C" fn(job: unsafe extern "C" fn(data: *mut c_void), data: *mut c_void),
+}
+
+/// Run `job` on the runtime's cached pool (see [`Api::run_detached`]), as
+/// Clojure runs a `future`: a thread left idle by an earlier job, or a new
+/// one. A panic ends the job alone.
+pub fn run_detached(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    unsafe extern "C" fn run(data: *mut c_void) {
+        // SAFETY: made below, run once.
+        let job = unsafe { Box::from_raw(data as *mut Job) };
+        // Never unwinding into the runtime.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    }
+    let job: Box<Job> = Box::new(Box::new(job));
+    // SAFETY: `run` takes the job back once.
+    unsafe { (api().run_detached)(run, Box::into_raw(job) as *mut c_void) }
 }
 
 /// What stops a pending future's work: `call` when it is cancelled, then

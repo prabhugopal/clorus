@@ -2,8 +2,8 @@
 //! at a time, in the order sent, on other threads.
 //!
 //! Each action runs as its own task: on a fixed pool for `send` (as many
-//! threads as processors), on a thread of its own for `send-off` (for
-//! actions that block). When one finishes, the next queued is scheduled,
+//! threads as processors), on the cached pool for `send-off` (for actions
+//! that block; see `thread_pool::run_detached`). When one finishes, the next queued is scheduled,
 //! so an agent holds no thread while idle and any number of agents share
 //! the pool.
 //!
@@ -55,7 +55,7 @@ struct Action {
     args: Vec<Owned>,
     /// The sender's bindings, in effect while it runs.
     bindings: crate::var::Bindings,
-    /// Sent with `send-off`: it runs on a thread of its own.
+    /// Sent with `send-off`: it runs on the cached pool.
     solo: bool,
 }
 
@@ -135,10 +135,8 @@ unsafe fn enqueue(agent: Owned, action: Action) {
 fn schedule(agent: Owned, solo: bool) {
     let task = move || unsafe { run_next(agent) };
     if solo {
-        std::thread::Builder::new()
-            .name("clorus-send-off".into())
-            .spawn(task)
-            .expect("a thread for send-off");
+        // On the cached pool, as Clojure's send-off is.
+        crate::thread_pool::run_detached(task);
     } else {
         send_pool().execute(task);
     }

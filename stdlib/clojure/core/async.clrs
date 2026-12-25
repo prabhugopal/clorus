@@ -264,8 +264,8 @@
 ;; ---------------------------------------------------------------------------
 
 (defn thread-call
-  "Run f on a thread of its own. Returns a channel that gets f's value,
-  unless nil, and then closes."
+  "Run f on another thread, returning at once. Returns a channel that gets
+  f's value, unless nil, and then closes."
   [f]
   (let [c (chan 1)]
     (future

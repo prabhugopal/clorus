@@ -388,7 +388,19 @@ static API: Api = Api {
     generation: &GENERATION,
     newest,
     report,
+    run_detached,
 };
+
+unsafe extern "C" fn run_detached(job: unsafe extern "C" fn(*mut c_void), data: *mut c_void) {
+    struct Job(unsafe extern "C" fn(*mut c_void), *mut c_void);
+    // SAFETY: the bridge's job, made to run on any thread.
+    unsafe impl Send for Job {}
+    let job = Job(job, data);
+    crate::thread_pool::run_detached(move || {
+        let job = job;
+        unsafe { (job.0)(job.1) }
+    });
+}
 
 /// How many bridge libraries this process has loaded (see `Api::generation`).
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

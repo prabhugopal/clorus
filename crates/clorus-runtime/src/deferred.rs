@@ -226,7 +226,8 @@ pub extern "C" fn clorus_promise_deliver(promise: *mut Value, v: *mut Value) -> 
 }
 
 /// `(future body)` is `(__clorus_future_new (fn [] body))`: the thunk runs
-/// on its own thread; deref waits for its result (or rethrows its exception).
+/// on the cached pool (see `thread_pool::run_detached`); deref waits for its
+/// result (or rethrows its exception).
 #[no_mangle]
 pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
     unsafe {
@@ -236,19 +237,17 @@ pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
         let (future_addr, thunk_addr) = (future as usize, thunk as usize);
         // The body sees the bindings in effect here, as Clojure's future.
         let bindings = crate::var::Bindings::capture();
-        std::thread::Builder::new()
-            .name("clorus-future".to_string())
-            .spawn(move || {
-                let (future, thunk) = (future_addr as *mut Value, thunk_addr as *mut Value);
-                let result = bindings.run(|| crate::function::clorus_function_call(thunk, std::ptr::null(), 0));
-                if let Some(Deferred::Future(slot, _)) = deferred_of(future) {
-                    slot.fill(result);
-                }
-                clorus_release(result);
-                clorus_release(thunk);
-                clorus_release(future);
-            })
-            .expect("could not start a future thread");
+        // On the cached pool, as Clojure's future is.
+        crate::thread_pool::run_detached(move || {
+            let (future, thunk) = (future_addr as *mut Value, thunk_addr as *mut Value);
+            let result = bindings.run(|| crate::function::clorus_function_call(thunk, std::ptr::null(), 0));
+            if let Some(Deferred::Future(slot, _)) = deferred_of(future) {
+                slot.fill(result);
+            }
+            clorus_release(result);
+            clorus_release(thunk);
+            clorus_release(future);
+        });
         future
     }
 }

@@ -57,8 +57,8 @@ impl Function {
 
 /// What a closure returns for a Rust function taking one that returns a
 /// future (`F: Fn(T) -> Fut, Fut: Future<Output = U>`, or `AsyncFn(T) -> U`):
-/// a future whose first poll runs the Clorus function on a thread of its
-/// own, never the executor's, so a slow function, or one waiting on other
+/// a future whose first poll runs the Clorus function on the runtime's
+/// cached pool (see [`run_detached`]), never the executor's, so a slow function, or one waiting on other
 /// async calls, does not hold up the executor's threads. A Clorus future
 /// the function returns is waited for there too: Rust gets its value.
 /// What the function throws comes out of the future, unwinding to the
@@ -95,26 +95,24 @@ impl<R: FromCallback + Send + 'static> std::future::Future for CallbackFuture<R>
             unsafe impl Send for Call {}
             let call = Call(function, args);
             let state = self.state.clone();
-            std::thread::Builder::new()
-                .name("clorus-callback".to_string())
-                .spawn(move || {
-                    // The whole wrapper, not its fields, moves here.
-                    let call = call;
-                    let Call(function, args) = call;
-                    let outcome = catching(|| {
-                        let value = function.value_of(&args);
-                        let ready = unsafe { Owned::from_raw((api().ready)(value.borrow().raw())) };
-                        if ready.borrow().kind() == Kind::Exception {
-                            throw(ready);
-                        }
-                        function.converted::<R>(ready)
-                    });
-                    *state.outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
-                    if let Some(waker) = state.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        waker.wake();
+            // On the cached pool, as a Clojure future runs.
+            run_detached(move || {
+                // The whole wrapper, not its fields, moves here.
+                let call = call;
+                let Call(function, args) = call;
+                let outcome = catching(|| {
+                    let value = function.value_of(&args);
+                    let ready = unsafe { Owned::from_raw((api().ready)(value.borrow().raw())) };
+                    if ready.borrow().kind() == Kind::Exception {
+                        throw(ready);
                     }
-                })
-                .expect("could not start a thread for a callback");
+                    function.converted::<R>(ready)
+                });
+                *state.outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
+                if let Some(waker) = state.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    waker.wake();
+                }
+            });
         }
         match self.state.outcome.lock().unwrap_or_else(|e| e.into_inner()).take() {
             Some(Ok(value)) => std::task::Poll::Ready(value),
