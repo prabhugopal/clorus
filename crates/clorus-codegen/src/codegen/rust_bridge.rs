@@ -128,28 +128,104 @@ impl ClosureReturn {
 /// `Collected:Long`, a collection of integers; `Collected:`, an empty one.
 pub const COLLECTED_KIND: &str = "Collected:";
 
-/// The kind of value a literal is, as the runtime names kinds (`Long`,
-/// `String`): what it is whenever its code runs. A vector or set of
-/// literals of one kind is a collection of that kind (see
-/// `COLLECTED_KIND`). None for anything else, whose kind only running it
-/// tells, and for a hinted value, its hint saying more.
-pub fn known_kind(expr: &Expr) -> Option<String> {
-    let scalar = |expr: &Expr| match expr {
-        Expr::Long(_) => Some("Long"),
-        Expr::Double(_) => Some("Double"),
-        Expr::String(_) => Some("String"),
-        Expr::Bool(_) => Some("Bool"),
-        _ => None,
-    };
-    if let Some(kind) = scalar(expr) {
-        return Some(kind.to_string());
+/// A kind of value that is not a collection, as the runtime names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scalar {
+    Long,
+    Double,
+    String,
+    Bool,
+}
+
+/// The kind of value an expression is whenever its code runs, where the
+/// compiler can tell: a scalar, or a vector or set whose items are all of
+/// one scalar kind (`None`: an empty one). Its text is as `RustCall::known`
+/// holds it: `Long`, `Collected:Long`, `Collected:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Known {
+    Scalar(Scalar),
+    Collected(Option<Scalar>),
+}
+
+impl std::fmt::Display for Scalar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Scalar::Long => "Long",
+            Scalar::Double => "Double",
+            Scalar::String => "String",
+            Scalar::Bool => "Bool",
+        })
     }
-    let (Expr::Vector(items) | Expr::Set(items)) = expr else { return None };
-    let kinds: Vec<&str> = items.iter().map(scalar).collect::<Option<_>>()?;
-    match kinds.split_first() {
-        None => Some(COLLECTED_KIND.to_string()),
-        Some((first, rest)) if rest.iter().all(|k| k == first) => Some(format!("{COLLECTED_KIND}{first}")),
-        Some(_) => None,
+}
+
+impl std::fmt::Display for Known {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Known::Scalar(kind) => write!(f, "{kind}"),
+            Known::Collected(None) => f.write_str(COLLECTED_KIND),
+            Known::Collected(Some(kind)) => write!(f, "{COLLECTED_KIND}{kind}"),
+        }
+    }
+}
+
+impl From<Prim> for Scalar {
+    fn from(prim: Prim) -> Self {
+        match prim {
+            Prim::Long => Scalar::Long,
+            Prim::Double => Scalar::Double,
+            Prim::Boolean => Scalar::Bool,
+        }
+    }
+}
+
+impl<'ctx> CodeGen<'ctx> {
+    /// The kind of value `expr` is whenever it runs here (see `Known`):
+    /// a literal's; a local's, as it was bound (see `Local::known`); what
+    /// the compiler proves a long, a double or a boolean (an unboxed local,
+    /// a `^long` parameter, arithmetic on them); a vector or set of items
+    /// all of one such kind. None for anything else, whose kind only running
+    /// it tells, and for a hinted value, its hint saying more.
+    pub(super) fn known_kind(&self, expr: &Expr) -> Option<Known> {
+        match expr {
+            Expr::Vector(items) | Expr::Set(items) => {
+                let kinds: Vec<Scalar> = items.iter().map(|item| self.known_scalar(item)).collect::<Option<_>>()?;
+                match kinds.split_first() {
+                    None => Some(Known::Collected(None)),
+                    Some((first, rest)) if rest.iter().all(|k| k == first) => Some(Known::Collected(Some(*first))),
+                    Some(_) => None,
+                }
+            }
+            Expr::Symbol(name) => {
+                let local = self.variables.get(name)?;
+                local.known.or_else(|| local.prim.map(|prim| Known::Scalar(prim.into())))
+            }
+            _ => self.known_scalar(expr).map(Known::Scalar),
+        }
+    }
+
+    /// `known_kind`, where it is a scalar.
+    fn known_scalar(&self, expr: &Expr) -> Option<Scalar> {
+        match expr {
+            Expr::Long(_) => Some(Scalar::Long),
+            Expr::Double(_) => Some(Scalar::Double),
+            Expr::String(_) => Some(Scalar::String),
+            Expr::Bool(_) => Some(Scalar::Bool),
+            Expr::Symbol(_) => match self.known_kind(expr)? {
+                Known::Scalar(kind) => Some(kind),
+                Known::Collected(_) => None,
+            },
+            Expr::Hinted { .. } | Expr::Vector(_) | Expr::Set(_) => None,
+            _ => match self.ty(expr) {
+                Ty::Prim(prim) => Some(prim.into()),
+                Ty::Object | Ty::Never => None,
+            },
+        }
+    }
+
+    /// What `known_kind` tells of each of `args`, by position from 1, for
+    /// `RustCall::knowing`.
+    pub(super) fn known_kinds(&self, args: &[Expr]) -> Vec<(usize, String)> {
+        args.iter().enumerate().filter_map(|(at, arg)| Some((at + 1, self.known_kind(arg)?.to_string()))).collect()
     }
 }
 
@@ -200,11 +276,10 @@ impl RustCall {
         self
     }
 
-    /// The call with the kinds of value its literal arguments are (see
-    /// `known`): its own adapter and, for a method, its own name in the
-    /// runtime, as for `hinting`.
-    pub fn knowing(mut self, args: &[Expr]) -> Self {
-        let known: Vec<(usize, String)> = args.iter().enumerate().filter_map(|(at, arg)| Some((at + 1, known_kind(arg)?))).collect();
+    /// The call with the kinds of value its arguments are known to be (see
+    /// `known`, and `CodeGen::known_kinds`): its own adapter and, for a
+    /// method, its own name in the runtime, as for `hinting`.
+    pub fn knowing(mut self, known: Vec<(usize, String)>) -> Self {
         if known.is_empty() {
             return self;
         }
@@ -585,7 +660,7 @@ impl<'ctx> CodeGen<'ctx> {
             return None;
         }
         let [target, Expr::String(name), Expr::Vector(arguments)] = args else { return None };
-        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).hinting(arguments).knowing(arguments).untold_of(arguments);
+        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).hinting(arguments).knowing(self.known_kinds(arguments)).untold_of(arguments);
         self.record_rust_call(&call);
         let own = call.method.filter(|method| method != name)?;
         Some(vec![target.clone(), Expr::String(own), Expr::Vector(arguments.clone())])
@@ -708,7 +783,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// adapter.
     pub(super) fn compile_rust_bridge_call(&mut self, path: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
         let (args, types) = self.rust_generic_arguments(path, args)?;
-        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args)).hinting(args).knowing(args).untold_of(args);
+        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args)).hinting(args).knowing(self.known_kinds(args)).untold_of(args);
         self.compile_rust_adapter_call(call, args)
     }
 
@@ -947,8 +1022,35 @@ mod tests {
         );
         let symbols: BTreeSet<&str> = zips.iter().map(|c| c.symbol.as_str()).collect();
         assert_eq!(symbols.len(), 3, "{zips:?}");
-        assert_eq!(known_kind(&Expr::Double(1.5)).as_deref(), Some("Double"));
-        assert_eq!(known_kind(&Expr::Symbol("x".into())), None);
+    }
+
+    /// A local bound to a value of a known kind is that kind wherever it is
+    /// read, and so is what the compiler proves a number; a parameter, a
+    /// loop local a `recur` may pass anything, and a local shadowing one are
+    /// not.
+    #[test]
+    fn a_call_passing_known_locals_knows_their_kinds() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(
+            &mut codegen,
+            "(defn f [x ^long n]
+               (let [i 1 s \"a\" v [i 2] w v d (* 2.0 n)]
+                 [(rust/geo::a v [s]) (rust/geo::b w x) (rust/geo::c (+ n i) d (< i n))
+                  (let [v x] (rust/geo::d v))
+                  (loop [j 0] (if (rust/geo::e j) (recur (str j)) j))]))",
+        )
+        .unwrap();
+        let known = |path: &str| -> Vec<Vec<(usize, String)>> {
+            codegen.rust_calls().into_iter().filter(|c| c.path == path).map(|c| c.known).collect()
+        };
+        let kinds = |k: &[(usize, &str)]| vec![k.iter().map(|(at, kind)| (*at, kind.to_string())).collect::<Vec<_>>()];
+        assert_eq!(known("geo::a"), kinds(&[(1, "Collected:Long"), (2, "Collected:String")]));
+        assert_eq!(known("geo::b"), kinds(&[(1, "Collected:Long")]));
+        assert_eq!(known("geo::c"), kinds(&[(1, "Long"), (2, "Double"), (3, "Bool")]));
+        assert_eq!(known("geo::d"), kinds(&[]));
+        assert_eq!(known("geo::e"), kinds(&[]));
     }
 
     /// A call records which of its functions do not say what they return,

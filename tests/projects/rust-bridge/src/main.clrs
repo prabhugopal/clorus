@@ -181,7 +181,9 @@
                (rust/std::cmp::Ord::max 3 9) (rust/std::cmp::Ord::max "a" "b"))
       (println "zip" (vec (rust/std::iter::zip [1 2] [3 4])) (vec (rust/std::iter::zip [1 2] ["a" "b"]))
                (vec (rust/std::iter::zip ^"Vec<i64>" [1 2] ^"Vec<String>" ["a" "b"]))
-               (try (rust/std::iter::zip [1 2] (identity 2)) (catch Exception e (ex-message e))))
+               (try (rust/std::iter::zip [1 2] (identity 2)) (catch Exception e (ex-message e)))
+               ;; Locals bound to them are as known as the literals.
+               (let [xs [1 2] ys ["a" "b"] zs ys] (vec (rust/std::iter::zip xs zs))))
       ;; Generic arguments, on the type or on the function.
       ;; A Rust collection with a Clojure meaning is Clojure data.
       (println "map" (HashMap/new :types [String i64]))

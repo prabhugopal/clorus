@@ -79,7 +79,8 @@ stayed between 107 and 323 MB. The cost is probing, not compiling:
    candidate receiver types, 19 are distinct and 119 duplicates, but a
    type's methods are checked in the round that names it, so 10,007 of
    11,872 method checks (84%) were on duplicates.
-3. **A copied project settles again from the start.** What `rustc`
+3. **A copied project settles again from the start** (fixed since: see
+   What follows). What `rustc`
    settled is kept while the local crates' files are unchanged, judged by
    their modification times, so a copy, a fresh clone or a restored CI
    cache loses it all. Judged by content, it would be kept.
@@ -122,10 +123,14 @@ bigger, so the bridge keeps `opt-level = 3`.
    is passed only as its kind.
 2. Partly done in PR #4: methods are checked only on types a probe has
    named. Left: check each distinct type once.
-3. Next: know more types before running, for literals bound with `let` and
-   for values returned by Rust calls, so a generic call holds fewer
-   versions; keep what was settled across copies, judging local crates by
-   content; fix the restart bug.
-4. Build the bridge incrementally for `clorus run` and the REPL, scoped to
+3. Done: locals bound to a known kind (by `let`, or proved numbers) are
+   passed only as their kind, as literals are. What was settled is kept
+   across copies: local crates are judged by content, and the bridge's
+   keys leave out where they are. A copy of the settled `rust-bridge` now
+   runs in 2.3 s; it settled again in about 200 s. Not done: values
+   returned by Rust calls, measured to reach few generic calls (no arms in
+   `rust-bridge`, 4 in a gpui program).
+4. Next: fix the restart bug; check each distinct method type once.
+5. Build the bridge incrementally for `clorus run` and the REPL, scoped to
    the bridge package (`[profile.release.package.clorus_bridge]`);
    executables are built as now.

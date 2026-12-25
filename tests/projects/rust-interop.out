@@ -3,12 +3,12 @@
      Running `src/main.clrs`
    Compiling Rust bridge (1 adapters)
     Checking Rust methods (11 on 1 types)
-   Compiling Rust bridge (11 adapters)
+   Compiling Rust bridge (10 adapters)
     Checking Rust calls generic in their arguments (1)
-   Compiling Rust bridge (11 adapters)
+   Compiling Rust bridge (10 adapters)
     Checking Rust methods (14 on 10 types)
     Checking Rust methods (14 on 13 types)
-   Compiling Rust bridge (14 adapters)
+   Compiling Rust bridge (13 adapters)
 30.0 120 false
 Hello, Clorus! SEAMLESS RUST INTEROP
 2 #counter 2
@@ -71,7 +71,7 @@ exit 1
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (15 adapters)
+   Compiling Rust bridge (14 adapters)
 error: the Rust of histogram does not compile: mismatched types, in `words.iter().map(|w| format!("{:<6} {}", w, "#".repeat(w.len() as u8))).collect::<Vec<_>>().join("\n")`
  --> src/main.clrs:9:1
   |
@@ -107,7 +107,7 @@ exit 0
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (14 adapters)
+   Compiling Rust bridge (13 adapters)
 error: counters::factorial is not in interfaces/counters.clri
   --> src/main.clrs:16:26
    |
@@ -117,9 +117,9 @@ exit 1
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (15 adapters)
    Compiling Rust bridge (14 adapters)
-   Compiling Rust bridge (15 adapters)
+   Compiling Rust bridge (13 adapters)
+   Compiling Rust bridge (14 adapters)
 error: counters::add does not match (add [f64 f64] i64) in interfaces/counters.clri:5: mismatched types
   --> src/main.clrs:16:12
    |
@@ -129,8 +129,8 @@ exit 1
    Compiling rust-interop v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
+   Compiling Rust bridge (13 adapters)
    Compiling Rust bridge (14 adapters)
-   Compiling Rust bridge (15 adapters)
 30.0 120 false
 Hello, Clorus! SEAMLESS RUST INTEROP
 error: Counter.peek is not in interfaces/counters.clri

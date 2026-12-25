@@ -324,12 +324,21 @@ neither was rejected are checked together. Probes are checked in batches
 candidates does not need one `rustc` holding all of them in memory; a
 batch whose `rustc` is killed is checked again in halves.
 
-A literal's kind is known where it is written, so an argument that is one
-(`(rust/std::iter::zip [1 2] ["a" "b"])`) is probed only as its kind: the
+An argument whose kind the compiler knows is probed only as its kind: the
 call gets an adapter of its own, passing a vector of integers only as
 `Vec<i64>` (or a type `rustc` named), with no ways for the kinds it can
-never be. An argument whose value only running tells (a local, a call's
-value) is probed in every way, as above.
+never be. Known are literals (`(rust/std::iter::zip [1 2] ["a" "b"])`);
+locals `let` binds to a known kind (`(let [xs [1 2]] (rust/std::iter::zip
+xs ys))`), a local never being bound again; what the compiler proves a
+long, a double or a boolean (`^long` parameters, arithmetic on them); and
+vectors and sets of items all of one known kind. An argument whose value
+only running tells (a parameter, a call's value) is probed in every way,
+as above.
+
+What `rustc` settled is kept in the project's `target/` while Clorus, the
+crates (`Cargo.lock`) and the local crates' files are the same, judged by
+their contents: a copy of the project, a fresh clone with its `target/`
+restored, or a CI cache keeps it.
 
 To say the type yourself, hint the argument, as Clojure hints a value's
 class: `(rust/std::iter::zip ^"Vec<i64>" xs ^"Vec<String>" ys)`. A hinted

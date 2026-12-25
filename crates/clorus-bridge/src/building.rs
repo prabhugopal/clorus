@@ -221,7 +221,7 @@ pub(crate) fn dependencies_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str) 
     let mut hasher = blake3::Hasher::new();
     hasher.update(format!("bridge-abi {}\n", clorus_interop::ABI_VERSION).as_bytes());
     hasher.update(rust_compiler_version(dir)?.as_bytes());
-    hasher.update(cargo_toml.as_bytes());
+    hasher.update(unlocated(spec, cargo_toml).as_bytes());
     if let Ok(lock) = fs::read(dir.join("Cargo.lock")) {
         hasher.update(&lock);
     }
@@ -236,6 +236,21 @@ pub(crate) fn dependencies_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str) 
     hasher.update(b"clorus-interop");
     source_fingerprint(&clorus::toolchain::interop_crate_dir()?, &mut hasher);
     Ok(hasher.finalize().to_hex()[..16].to_string())
+}
+
+/// A manifest's text with where each path dependency is (its absolute
+/// path) left out: the dependency is known by its name and its sources
+/// (see `source_fingerprint`), so a copy of the project in another
+/// directory keeps what was settled and built.
+pub(crate) fn unlocated(spec: &BridgeSpec, manifest: &str) -> String {
+    let mut text = manifest.to_string();
+    for (name, dependency) in &spec.dependencies {
+        if let Some(path) = dependency.get_path() {
+            let written = toml::Value::String(path.to_string()).to_string();
+            text = text.replace(&written, &format!("\"<path of {name}>\""));
+        }
+    }
+    text
 }
 
 /// Why `tool` (`cargo`, `rustc`) did not run: when it is not installed,
@@ -265,19 +280,31 @@ pub(crate) fn rust_compiler_version(dir: &Path) -> Result<String, String> {
 }
 
 /// What a path dependency's build depends on: every file under it but its
-/// own build output, by name, size and modification time.
+/// own build output, by name and content. Content, not modification time,
+/// so a copy of the project, a fresh clone or a restored cache keeps what
+/// was settled and built from the same sources.
 pub(crate) fn source_fingerprint(root: &Path, hasher: &mut blake3::Hasher) {
     let mut files = Vec::new();
     collect_files(root, root, &mut files);
     files.sort();
-    for (relative, size, modified) in files {
+    for (relative, path) in files {
         hasher.update(relative.as_bytes());
-        hasher.update(&size.to_le_bytes());
-        hasher.update(&modified.to_le_bytes());
+        match fs::read(&path) {
+            Ok(content) => {
+                hasher.update(&(content.len() as u64).to_le_bytes());
+                hasher.update(&content);
+            }
+            // Unreadable now, it may be readable later: a key no content has.
+            Err(_) => {
+                hasher.update(&u64::MAX.to_le_bytes());
+            }
+        }
     }
 }
 
-pub(crate) fn collect_files(root: &Path, dir: &Path, files: &mut Vec<(String, u64, u128)>) {
+/// The files under `dir` but build output (`target`) and `.git`: each by
+/// its path relative to `root`, and its path.
+pub(crate) fn collect_files(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -289,13 +316,8 @@ pub(crate) fn collect_files(root: &Path, dir: &Path, files: &mut Vec<(String, u6
         if meta.is_dir() {
             collect_files(root, &path, files);
         } else {
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
             let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
-            files.push((relative, meta.len(), modified));
+            files.push((relative, path));
         }
     }
 }
@@ -358,6 +380,36 @@ mod tests {
             use std::os::windows::process::ExitStatusExt;
             std::process::ExitStatus::from_raw(code as u32)
         }
+    }
+
+    /// A local crate is known by its files' names and contents: a copy
+    /// made later is the same crate, an edit or a new file is not, and its
+    /// build output is no part of it.
+    #[test]
+    fn a_local_crate_is_known_by_its_contents() {
+        let fingerprint = |root: &Path| {
+            let mut hasher = blake3::Hasher::new();
+            source_fingerprint(root, &mut hasher);
+            hasher.finalize()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        for root in [&one, &two] {
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::write(root.join("Cargo.toml"), "[package]\nname = \"geo\"\n").unwrap();
+        }
+        fs::write(one.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(two.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        assert_eq!(fingerprint(&one), fingerprint(&two));
+        fs::create_dir_all(two.join("target")).unwrap();
+        fs::write(two.join("target/out"), "built").unwrap();
+        assert_eq!(fingerprint(&one), fingerprint(&two));
+        fs::write(two.join("src/lib.rs"), "pub fn g() {}\n").unwrap();
+        assert_ne!(fingerprint(&one), fingerprint(&two));
+        fs::write(two.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        fs::write(two.join("src/more.rs"), "").unwrap();
+        assert_ne!(fingerprint(&one), fingerprint(&two));
     }
 
     #[test]

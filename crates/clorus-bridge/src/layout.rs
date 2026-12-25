@@ -48,7 +48,7 @@ pub(crate) fn write_crate(spec: &BridgeSpec, dir: &Path) -> Result<Written, Stri
 /// when the dependencies change, else as kept.
 pub(crate) fn resolve_uses(spec: &BridgeSpec, dir: &Path) -> Result<Uses, String> {
     let plain = (cargo_toml(spec, Uses::default())?, deps_cargo_toml(spec, Uses::default())?);
-    let stamp = blake3::hash(format!("{}\n{}", plain.0, plain.1).as_bytes()).to_hex()[..16].to_string();
+    let stamp = blake3::hash(format!("{}\n{}", unlocated(spec, &plain.0), unlocated(spec, &plain.1)).as_bytes()).to_hex()[..16].to_string();
     let kept = dir.join(USES_FILE);
     if dir.join("Cargo.lock").is_file() {
         if let Some((_, uses)) = read_json::<(String, Uses)>(&kept).filter(|(at, _)| *at == stamp) {
