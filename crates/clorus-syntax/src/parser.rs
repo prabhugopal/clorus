@@ -353,9 +353,16 @@ impl Parser {
                         })
                     }
                     // A collection literal or a fn keeps its metadata: the
-                    // value it makes carries it, as Clojure's.
+                    // value it makes carries it, as Clojure's. A Rust type
+                    // it is tagged is a hint too, as on other code: `(zip
+                    // ^"Vec<i64>" [1 2] ys)` passes the vector as a Vec<i64>.
                     Expr::Vector(_) | Expr::Map(_) | Expr::Set(_) | Expr::Fn { .. } | Expr::FnMulti { .. } => {
-                        Ok(Expr::Call { func: "with-meta".to_string(), args: vec![target, Expr::Map(metadata)], pos: Pos::NONE })
+                        let tag = Self::metadata_tag(&metadata).filter(|tag| crate::ast::rust_type_hint(tag));
+                        let value = Expr::Call { func: "with-meta".to_string(), args: vec![target, Expr::Map(metadata)], pos: Pos::NONE };
+                        Ok(match tag {
+                            Some(tag) => Expr::Hinted { tag, expr: Box::new(value) },
+                            None => value,
+                        })
                     }
                     // On other code (a call, a symbol), metadata is for the
                     // compiler: a type hint it uses, the value unchanged.
@@ -2392,6 +2399,11 @@ mod tests {
         assert_eq!(tag(1), None);
         assert_eq!(tag(2), Some("i64"));
         assert_eq!(tag(3), Some("geo::Point"));
+        // On a literal, too: a collection passed as a Rust type.
+        let forms = parse_str("(f ^\"Vec<i64>\" [1 2] ^\"Vec<String>\" '(\"a\"))").unwrap();
+        let Expr::Call { args, .. } = &forms[0] else { panic!("{:?}", forms[0]) };
+        assert!(matches!(&args[0], Expr::Hinted { tag, .. } if tag == "Vec<i64>"), "{:?}", args[0]);
+        assert!(matches!(&args[1], Expr::Hinted { tag, .. } if tag == "Vec<String>"), "{:?}", args[1]);
     }
 
 

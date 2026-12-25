@@ -308,7 +308,9 @@ A parameter whose type is generic (`S: AsRef<str>`, `T: Ord`) cannot be
 inferred. Clorus asks `rustc` which types it accepts, with one `cargo check`
 over probes of the candidates for each kind of Clorus value: a string as
 `&str` or `String`, an integer as `i64`, `u64`, `i32`, `u32` or `usize`, a
-double as `f64` or `f32`, a boolean as `bool`; and, beside them, each type
+double as `f64` or `f32`, a boolean as `bool`, a collection as a `Vec` of
+its items' kind (`Vec<i64>`, `Vec<f64>`, `Vec<String>`, `Vec<bool>`; an
+empty one takes any); and, beside them, each type
 `rustc` itself named as the one it expected (the `(f64, f64)` of a
 `From<(f64, f64)>`), taking any value that converts to it or a copy of a
 handle's. The adapter it then generates passes each value as the first of
@@ -321,6 +323,13 @@ neither was rejected are checked together. Probes are checked in batches
 (512 by default, `CLORUS_PROBE_BATCH` to change it), so a call with many
 candidates does not need one `rustc` holding all of them in memory; a
 batch whose `rustc` is killed is checked again in halves.
+
+A literal's kind is known where it is written, so an argument that is one
+(`(rust/std::iter::zip [1 2] ["a" "b"])`) is probed only as its kind: the
+call gets an adapter of its own, passing a vector of integers only as
+`Vec<i64>` (or a type `rustc` named), with no ways for the kinds it can
+never be. An argument whose value only running tells (a local, a call's
+value) is probed in every way, as above.
 
 To say the type yourself, hint the argument, as Clojure hints a value's
 class: `(rust/std::iter::zip ^"Vec<i64>" xs ^"Vec<String>" ys)`. A hinted

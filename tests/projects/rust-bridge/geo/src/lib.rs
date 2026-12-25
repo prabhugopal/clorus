@@ -557,3 +557,13 @@ impl Ui {
         self.windows.clone()
     }
 }
+
+/// Two arguments with different bounds: `Display` first, `Debug` second.
+pub fn show_pair<A: std::fmt::Display, B: std::fmt::Debug>(a: A, b: B) -> String {
+    format!("{a} {b:?}")
+}
+
+/// A reify and another generic argument in one call.
+pub fn tag_shape<S: Shape, L: std::fmt::Display>(shape: S, label: L) -> String {
+    format!("{label}: {}", shape.area())
+}

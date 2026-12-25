@@ -34,11 +34,13 @@ pub(crate) fn dispatching_adapter(
     let mut arms: Vec<Arm> = Vec::new();
     let mut accepted_types = Vec::new();
     for (name, kinds, types) in probes_for(call, open, passing) {
-        // One arm for each kind of value, but one for each reify (its
-        // guard tells it).
-        let same = |arm: &Arm| arm.kinds == kinds && (!kinds.contains(&traits::REIFIED.0) || reifies_of(&arm.types) == reifies_of(&types));
-        if accepted.contains(&name) && !arms.iter().any(same) {
-            arms.push(Arm { kinds, expression: call_expression(call, open, &types), types: types.clone() });
+        // One arm for each kind of value and guard (a reify's, a
+        // collection's items'); none after an arm of its kinds without a
+        // guard, which takes all their values.
+        let guards = guards_of(&types, open);
+        let covered = |arm: &Arm| arm.kinds == kinds && (arm.guards.is_empty() || arm.guards == guards);
+        if accepted.contains(&name) && !arms.iter().any(covered) {
+            arms.push(Arm { kinds, expression: call_expression(call, open, &types), types: types.clone(), guards });
             accepted_types.push(types);
         }
     }
@@ -71,11 +73,26 @@ pub(crate) struct Arm<'k> {
     pub(crate) kinds: Vec<&'k str>,
     pub(crate) types: Vec<String>,
     pub(crate) expression: String,
+    /// What else its values must be (see `guards_of`).
+    pub(crate) guards: Vec<String>,
 }
 
-/// The reifies among a combination's types.
-pub(crate) fn reifies_of(types: &[String]) -> Vec<&String> {
-    types.iter().filter(|ty| traits::is_way(ty)).collect()
+impl<'k> Arm<'k> {
+    pub(crate) fn new(kinds: Vec<&'k str>, types: Vec<String>, expression: String, open: &[usize]) -> Self {
+        let guards = guards_of(&types, open);
+        Arm { kinds, types, expression, guards }
+    }
+}
+
+/// What the `open` arguments passed as `types` must be beyond their kinds:
+/// a reify of the way's trait, a handle like the way's, a collection of the
+/// way's items.
+pub(crate) fn guards_of(types: &[String], open: &[usize]) -> Vec<String> {
+    types
+        .iter()
+        .zip(open)
+        .filter_map(|(ty, i)| traits::guard(ty, *i).or_else(|| like_guard(ty, *i)).or_else(|| collection_guard(ty, *i)))
+        .collect()
 }
 
 /// A call's body that passes each `open` argument as the first type its
@@ -93,11 +110,10 @@ pub(crate) fn dispatching_body(callee: &str, open: &[usize], arms: &[Arm]) -> St
         let pattern: Vec<String> = arm
             .kinds
             .iter()
-            .map(|k| if [ANY_KIND, CALLABLE.0, traits::REIFIED.0].contains(k) { "_".to_string() } else { format!("clorus_interop::Kind::{k}") })
+            .map(|k| if [ANY_KIND, CALLABLE.0, traits::REIFIED.0, COLLECTED].contains(k) { "_".to_string() } else { format!("clorus_interop::Kind::{k}") })
             .collect();
         // A reify's arm takes its reify's values alone.
-        let guards: Vec<String> = arm.types.iter().zip(open).filter_map(|(ty, i)| traits::guard(ty, *i).or_else(|| like_guard(ty, *i))).collect();
-        let guard = if guards.is_empty() { String::new() } else { format!(" if {}", guards.join(" && ")) };
+        let guard = if arm.guards.is_empty() { String::new() } else { format!(" if {}", arm.guards.join(" && ")) };
         body.push_str(&format!("            ({},){guard} => {},\n", pattern.join(", "), arm.expression));
     }
     // What each open argument may be, for the error a value of another
@@ -112,13 +128,14 @@ pub(crate) fn dispatching_body(callee: &str, open: &[usize], arms: &[Arm]) -> St
                 let described = PASSED_AS.iter().chain([&COPIED]).find(|(k, _, _)| *k == kind).map(|(_, d, _)| d.to_string());
                 let described = described
                     .or((kind == CALLABLE.0).then(|| CALLABLE.1.to_string()))
-                    .or_else(|| traits::described(&arm.types[at]));
+                    .or_else(|| traits::described(&arm.types[at]))
+                    .or_else(|| collection_described(&arm.types[at]));
                 let Some(described) = described else { continue };
                 if !names.contains(&described) {
                     names.push(described);
                 }
             }
-            format!("argument {i} must be {}", names.join(" or "))
+            format!("argument {i} must be {}", grouped(&names))
         })
         .collect();
     body.push_str(&format!(
@@ -126,6 +143,20 @@ pub(crate) fn dispatching_body(callee: &str, open: &[usize], arms: &[Arm]) -> St
         format!("{callee}: {}", wanted.join("; "))
     ));
     format!("{{\n        match ({},) {{\n{body}        }}\n    }}", scrutinee.join(", "))
+}
+
+/// What an argument may be, said once for the collections among them: `a
+/// string or a collection of integers, doubles or strings`.
+pub(crate) fn grouped(names: &[String]) -> String {
+    const COLLECTION: &str = "a collection of ";
+    let items: Vec<&str> = names.iter().filter_map(|n| n.strip_prefix(COLLECTION)).collect();
+    let mut said: Vec<String> = names.iter().filter(|n| !n.starts_with(COLLECTION)).cloned().collect();
+    match items.as_slice() {
+        [] => {}
+        [one] => said.push(format!("{COLLECTION}{one}")),
+        [rest @ .., last] => said.push(format!("{COLLECTION}{} or {last}", rest.join(", "))),
+    }
+    said.join(" or ")
 }
 
 /// The adapter for `call`: Rust source, one function exporting its symbol.
@@ -188,4 +219,20 @@ pub(crate) fn probe_source<S: AsRef<str>>(name: &str, call: &clorus::RustCall, o
         params = parameters(call),
         expression = call_expression(call, open, types),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collections_an_argument_may_be_are_said_once() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(grouped(&names(&["a string", "an integer"])), "a string or an integer");
+        assert_eq!(grouped(&names(&["a string", "a collection of integers"])), "a string or a collection of integers");
+        assert_eq!(
+            grouped(&names(&["a collection of reifies of geo::Shape", "a string", "a collection of integers", "a collection of doubles"])),
+            "a string or a collection of reifies of geo::Shape, integers or doubles"
+        );
+    }
 }

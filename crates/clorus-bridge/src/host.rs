@@ -201,7 +201,7 @@ impl BridgeHost {
     /// its closures that say what they return, also returning that.
     pub(crate) fn passing_for(&self, call: &clorus::RustCall, rejected: &Rejected, reified: &[String], data: bool) -> Passing {
         let returns = returns::ways(call, &rejected.wrapped, |returned| self.returned_exprs(returned));
-        Passing { returns, ..rejected.passing(reified, data) }
+        Passing { returns, known: call.known.iter().cloned().collect(), ..rejected.passing(reified, data) }
     }
 
     /// The ways an argument can be a reify of the program's (see
@@ -640,25 +640,48 @@ impl BridgeHost {
         }
         let said = if way_probes.is_empty() { BTreeMap::new() } else { check(&beside, &way_probes, &self.target).map_err(|e| vec![e.into()])? };
         let mut probes = BTreeMap::new();
+        let mut combined = 0;
         for ((call, rejected), ways) in calls.iter().zip(&ways_of) {
             let open = rejected.passed();
             let passing = self.passing_for(call, rejected, &reified, data);
             let ruled_out: BTreeSet<(usize, String)> =
                 ways.iter().filter(|(name, _, _)| said.get(name).is_some_and(ways::rules_out)).map(|(_, i, ty)| (*i, ty.clone())).collect();
             let unruled = ways::unruled(&open, &passing, &ruled_out);
-            for (at, (name, _, types)) in probes_for(call, &open, &passing).into_iter().enumerate() {
+            let all = probes_for(call, &open, &passing);
+            combined += all.len();
+            for (at, (name, _, types)) in all.into_iter().enumerate() {
                 if unruled.contains(&at) {
                     probes.insert(name.clone(), probe_source(&name, call, &open, &types));
                 }
             }
         }
+        if self.verbose {
+            eprintln!(
+                "   Rust calls: {} ways checked alone, {} of {combined} combinations left to check",
+                way_probes.len(),
+                probes.len()
+            );
+        }
         let rejected = check(&beside, &probes, &self.target).map_err(|e| vec![e.into()])?;
         let accepted: BTreeSet<String> = probes.keys().filter(|name| !rejected.contains_key(*name)).cloned().collect();
+        // Calls whose literals are of kinds no way passes: settled again as
+        // if their kinds were not known, so the call raises when it runs,
+        // as one passing such a value from a local does (Clojure's too),
+        // saying which kinds the argument takes.
+        let mut widened = Vec::new();
         for (call, rejected) in calls {
             let open = rejected.passed();
             match dispatching_adapter(call, &open, &self.passing_for(call, rejected, &reified, data), &accepted) {
                 Some((source, types)) => {
                     self.resolved.insert(call.symbol.clone(), Resolved { source, open, types, reified: reified.clone(), value_arity: None });
+                }
+                None if !call.known.is_empty() => {
+                    let mut call = call.clone();
+                    call.known.clear();
+                    if let Some(kept) = self.calls.get_mut(&call.symbol) {
+                        kept.known.clear();
+                    }
+                    widened.push((call, rejected.clone()));
                 }
                 None => {
                     self.calls.remove(&call.symbol);
@@ -666,6 +689,9 @@ impl BridgeHost {
                     return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said, &self.calls) }]);
                 }
             }
+        }
+        if !widened.is_empty() {
+            return self.probe(spec, &widened);
         }
         self.remember();
         Ok(())

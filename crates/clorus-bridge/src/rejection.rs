@@ -147,6 +147,7 @@ impl Rejected {
             wrapped: self.wrapped.clone(),
             likes: Vec::new(),
             returns: BTreeMap::new(),
+            known: BTreeMap::new(),
         }
     }
 }
@@ -215,11 +216,17 @@ pub(crate) fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, 
         });
         let line_of = primary.and_then(|span| span["line_start"].as_u64()).map(|l| l as usize);
         let code = diagnostic["code"]["code"].as_str().map(str::to_string);
-        // "expected `()`, found `Handle<Point>`": what a witness says.
+        // "expected `()`, found `Handle<Point>`": what a witness says. A
+        // long type the label shortens with `_` (`Handle<Zip<IntoIter<i64>,
+        // _>>`) is whole in the note under it ("found struct `...`").
         let found = primary.and_then(|span| span["label"].as_str()).and_then(|label| {
             let (_, found) = label.split_once("found `")?;
             Some(found.strip_suffix('`').unwrap_or(found).to_string())
         });
+        let found = match found {
+            Some(short) if uninferred(&short) => noted_found(diagnostic).filter(|whole| !uninferred(whole)).or(Some(short)),
+            found => found,
+        };
         // The argument the error is about, when it points at one: its
         // `arg_at(&Arg::new(aN, ...))`. (The span may cover the call, or
         // only its path.)
@@ -292,4 +299,32 @@ pub(crate) fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, 
     }
     let report = if other.is_empty() { stderr.trim_end().to_string() } else { other.join("\n") };
     BuildError { adapters, report }
+}
+
+/// The type a mismatch's note says was found, whole: its "found struct
+/// `...`" line.
+fn noted_found(diagnostic: &serde_json::Value) -> Option<String> {
+    diagnostic["children"].as_array()?.iter().filter(|child| child["level"] == "note").find_map(|child| {
+        let line = child["message"].as_str()?.lines().map(str::trim).find(|line| line.starts_with("found "))?;
+        let (start, end) = (line.find('`')?, line.rfind('`')?);
+        (end > start + 1).then(|| line[start + 1..end].to_string())
+    })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_found_type_is_read_whole_from_its_note() {
+        let diagnostic = serde_json::json!({"children": [
+            {"level": "note", "message": "expected unit type `()`\n   found struct `clorus_interop::dispatch::Handle<Zip<std::vec::IntoIter<i64>, std::vec::IntoIter<i64>>>`"}
+        ]});
+        assert_eq!(
+            noted_found(&diagnostic).as_deref(),
+            Some("clorus_interop::dispatch::Handle<Zip<std::vec::IntoIter<i64>, std::vec::IntoIter<i64>>>")
+        );
+        assert_eq!(noted_found(&serde_json::json!({"children": []})), None);
+    }
 }
