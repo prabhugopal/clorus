@@ -132,11 +132,11 @@ for its dependencies and loaded once per process, which each rebuilt bridge
 library links: every crate is in the process once, with one copy of its
 statics, its thread-locals and what it registers when it loads (a GUI
 toolkit's Objective-C classes, a logger, tokio's runtime). A bridge library
-is never unloaded. When the project's Rust dependencies change while a
-program runs (`clorus add`, or an edit to a local crate's source), the
-next rebuild is refused with "the project's Rust dependencies changed since
-this program started: restart it to use them", rather than loading a second
-copy of every crate. An executable built with `clorus build` links one
+is never unloaded. When what the crate library is built from changes while
+a program runs (`clorus add`, an edit to a local crate's source, a new
+Rust compiler or Clorus), the next rebuild is refused with "the Rust code
+this program links changed since it started (...): restart it to use the
+new", rather than loading a second copy of every crate. An executable built with `clorus build` links one
 static library holding the adapters and the crates together.
 
 The crate library keeps all of every crate's code, used or not, so it may

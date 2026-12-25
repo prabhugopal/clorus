@@ -319,7 +319,7 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
         let changed = build(&spec, &target, false).unwrap();
         assert!(changed.built && changed.deps_lib != first.deps_lib);
         let refused = load(&changed).err().expect("another dependency library is refused");
-        assert!(refused.contains("restart it to use them"), "{refused}");
+        assert!(refused.contains("restart it to use the new"), "{refused}");
     }
 
     /// `value` printed as `pr-str` prints it; released.

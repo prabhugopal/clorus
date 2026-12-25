@@ -121,8 +121,10 @@ bigger, so the bridge keeps `opt-level = 3`.
    collection is tried as a `Vec` of its items' kind; what is left is
    checked in batches, which caps memory; an argument written as a literal
    is passed only as its kind.
-2. Partly done in PR #4: methods are checked only on types a probe has
-   named. Left: check each distinct type once.
+2. Done in PR #4: methods are checked only on types a probe has named,
+   each distinct type once; a type an earlier candidate already is, is
+   named and not checked again. In `rust-bridge`, 187 candidate types are
+   30 distinct ones, and its 42 methods are checked on those 30 alone.
 3. Done: locals bound to a known kind (by `let`, or proved numbers) are
    passed only as their kind, as literals are. What was settled is kept
    across copies: local crates are judged by content, and the bridge's
@@ -130,7 +132,13 @@ bigger, so the bridge keeps `opt-level = 3`.
    runs in 2.3 s; it settled again in about 200 s. Not done: values
    returned by Rust calls, measured to reach few generic calls (no arms in
    `rust-bridge`, 4 in a gpui program).
-4. Next: fix the restart bug; check each distinct method type once.
+4. Done: the restart was not Clorus's to fix. The dependency library is
+   keyed by what it is built from, Clorus's interop crate included, and
+   that crate's source was being edited while the run measured. A process
+   loads the library once (a second would be a second copy of every
+   crate), so a change during a run is refused, now saying what may have
+   changed; judging sources by content, a checkout that changes nothing no
+   longer counts as a change.
 5. Build the bridge incrementally for `clorus run` and the REPL, scoped to
    the bridge package (`[profile.release.package.clorus_bridge]`);
    executables are built as now.
