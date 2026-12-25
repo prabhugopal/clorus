@@ -1,7 +1,8 @@
 # What Rust interop costs a build
 
-Measured with `scripts/bench/interop-build.sh` on 2026-12-24, on macOS 15
-(x86-64, release compiler), with the Rust project tests as the programs.
+Measured with `scripts/bench/interop-build.sh` on 2026-12-24, and again on
+2026-12-25 after the probing changes (PR #4), on macOS 15 (x86-64, release
+compiler), with the Rust project tests as the programs.
 Crates were already fetched, so "cold" means a fresh `target/`, not a
 fresh Cargo cache. Peak memory is the largest single process of the step,
 child processes (`cargo`, `rustc`) included.
@@ -9,41 +10,52 @@ child processes (`cargo`, `rustc`) included.
 ## Results
 
 `rust-bridge` (a local crate, std, traits, reifies, closures, iterators,
-generic calls; about 60 Rust calls):
+generic calls; about 60 Rust calls). Both columns run the same program, the
+test as it was before PR #4:
 
-| Step | Wall (s) | Peak memory (MB) |
+| Step | Before PR #4 | After PR #4 |
 |---|---:|---:|
-| first run (cold) | 337 | 5,935 |
-| run again, nothing changed | 1.5 | 120 |
-| run after adding one Rust call | 162 | 4,590 |
-| `clorus build` | 14 | 328 |
-| the executable | 0.4 | 7 |
-| REPL: a first new Rust call | 13.6 | 325 (session) |
-| REPL: a second new Rust call | 13.2 | |
+| first run (cold) | 337 s, 5,935 MB | 155 s, 479 MB |
+| run again, nothing changed | 1.5 s, 120 MB | 1.5 s, 120 MB |
+| run after adding one Rust call | 162 s, 4,590 MB | 21 s, 342 MB |
+| `clorus build` | 14 s, 328 MB | 14 s, 344 MB |
+| the executable | 0.4 s, 7 MB | 0.4 s, 7 MB |
+| REPL: a first new Rust call | 13.6 s | 13.0 s |
+| REPL: a second new Rust call | 13.2 s | 12.6 s |
+
+Peak memory is now below 500 MB at every step, where it reached 5.9 GB.
+
+PR #4 also added ten generic calls to the test (generic arguments with
+different bounds, and `zip` on vectors). With them, the test now takes
+184–195 s cold, 30–33 s after adding a call, 20–29 s to build and 18–20 s
+for a REPL call, peaking at 500 MB. Most of the extra build time is one
+call, `(rust/std::iter::zip [1 2] (identity 2))`: the kind of its second
+argument is known only when it runs, so the bridge holds `zip` for each
+way it could be passed, ten iterator types with their methods. Knowing
+more types before running (next, below) is what shrinks this.
 
 `rust-serde` (serde and serde_json, few calls):
 
-| Step | Wall (s) | Peak memory (MB) |
+| Step | Before PR #4 | After PR #4 |
 |---|---:|---:|
-| first run (cold) | 30 | 213 |
-| run again, nothing changed | 0.9 | 111 |
-| run after adding one Rust call | 41 | 1,344 |
-| `clorus build` | 4 | 190 |
-| the executable | 0.3 | 5 |
-| REPL: a first new Rust call | 4.0 | 157 (session) |
-| REPL: a second new Rust call | 4.3 | |
+| first run (cold) | 30 s, 213 MB | 27–28 s, 219 MB |
+| run again, nothing changed | 0.9 s, 111 MB | 0.9 s, 109 MB |
+| run after adding one Rust call | 41 s, 1,344 MB | 6–7 s, 148 MB |
+| `clorus build` | 4 s, 190 MB | 4.6 s, 182 MB |
+| the executable | 0.3 s, 5 MB | 0.3 s, 5 MB |
+| REPL: a first new Rust call | 4.0 s | 3.4–3.8 s |
+| REPL: a second new Rust call | 4.3 s | 3.3 s |
+
+Ranges are repeated runs; the machine was busy, and one `rust-serde` build
+took 15 s that its repeats did not.
 
 Files stay small: the `rust-bridge` executable is 10.3 MB, each bridge
-library the JIT loads is at most 4.6 MB, and all of `target/` is about
-110 MB.
+library the JIT loads is at most 4.6 MB, and all of `target/` is 115–136 MB.
 
-Runs that change nothing, executables and their memory are fine. Changing
-the program's set of Rust calls is not: minutes, and gigabytes of memory.
+## Where the time and memory went
 
-## Where the time and memory go
-
-Adding one new call to the settled `rust-bridge` project, with every
-Cargo run logged:
+Measured before PR #4. Adding one new call to the settled `rust-bridge`
+project, with every Cargo run logged:
 
 | The call added | Time | Peak memory | What dominates |
 |---|---:|---:|---|
@@ -76,10 +88,10 @@ stayed between 107 and 323 MB. The cost is probing, not compiling:
 
 Two bugs found on the way:
 
-- `(rust/std::iter::zip [1 2] [3 4])` is refused: argument 1 "must be a
-  collection of reifies of geo::Gauge or ...". A vector of integers is
-  never tried as one of `i64`.
-- Once, a cold run failed after 406 s with "the project's Rust
+- Fixed in PR #4: `(rust/std::iter::zip [1 2] [3 4])` was refused:
+  argument 1 "must be a collection of reifies of geo::Gauge or ...". A
+  vector of integers was never tried as one of `i64`.
+- Still open: once, a cold run failed after 406 s with "the project's Rust
   dependencies changed since this program started: restart it". One run
   must never need a restart.
 
@@ -103,15 +115,17 @@ bigger, so the bridge keeps `opt-level = 3`.
 
 ## What follows
 
-In this order, measured again with the script after each:
-
-1. Settle each generic argument on its own where `rustc` names its type,
-   so ways add up instead of multiplying, and try a collection as one of
-   its elements' type; batch what is left, which caps memory.
-2. Name new candidate types first, then check methods only on the
-   distinct ones.
-3. Keep what was settled across copies, judging local crates by content;
-   fix both bugs.
+1. Done in PR #4: each generic argument is settled on its own where
+   `rustc` names its type, so ways add up instead of multiplying; a
+   collection is tried as a `Vec` of its items' kind; what is left is
+   checked in batches, which caps memory; an argument written as a literal
+   is passed only as its kind.
+2. Partly done in PR #4: methods are checked only on types a probe has
+   named. Left: check each distinct type once.
+3. Next: know more types before running, for literals bound with `let` and
+   for values returned by Rust calls, so a generic call holds fewer
+   versions; keep what was settled across copies, judging local crates by
+   content; fix the restart bug.
 4. Build the bridge incrementally for `clorus run` and the REPL, scoped to
    the bridge package (`[profile.release.package.clorus_bridge]`);
    executables are built as now.
