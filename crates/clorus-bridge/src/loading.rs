@@ -39,15 +39,18 @@ pub fn load(bridge: &Bridge) -> Result<LoadedBridge, String> {
 }
 
 /// Load the dependency library at `path`, once per process: every bridge
-/// library loaded after links this one. Another (the project's
-/// dependencies changed as it ran) would be a second copy of each crate,
-/// its statics and registrations included, so it is refused.
+/// library loaded after links this one. Another (what it is built from
+/// changed as the program ran: the project's crates, their versions, the
+/// Rust compiler, or Clorus's interop crate) would be a second copy of
+/// each crate, its statics and registrations included, so it is refused.
 pub(crate) fn load_dependencies(path: &Path) -> Result<(), String> {
     static LOADED: std::sync::Mutex<Option<(PathBuf, libloading::Library)>> = std::sync::Mutex::new(None);
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     match &*loaded {
         Some((at, _)) if at == path => Ok(()),
-        Some(_) => Err("the project's Rust dependencies changed since this program started: restart it to use them".to_string()),
+        Some(_) => Err("the Rust code this program links changed since it started (the project's crates, their versions, \
+             the Rust compiler or Clorus's interop crate): restart it to use the new"
+            .to_string()),
         None => {
             *loaded = Some((path.to_path_buf(), load_dynamic_library(path)?));
             Ok(())

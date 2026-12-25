@@ -72,21 +72,24 @@ impl Ty {
 /// type (the slot then holds the raw value). An object local known to be
 /// an array of longs or doubles (hinted `^longs`, or bound to one made by
 /// `long-array`) has that element type, so `aget`, `aset` and `alength` on
-/// it compile to loads and stores.
+/// it compile to loads and stores. An object local bound by `let` to a
+/// value whose kind is known (see `CodeGen::known_kind`) has that kind: a
+/// local is never bound again, so it is that kind wherever it is read.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Local<'ctx> {
     pub slot: PointerValue<'ctx>,
     pub prim: Option<Prim>,
     pub array: Option<Prim>,
+    pub known: Option<super::rust_bridge::Known>,
 }
 
 impl<'ctx> Local<'ctx> {
     pub(super) fn object(slot: PointerValue<'ctx>) -> Self {
-        Local { slot, prim: None, array: None }
+        Local { slot, prim: None, array: None, known: None }
     }
 
     pub(super) fn unboxed(slot: PointerValue<'ctx>, prim: Prim) -> Self {
-        Local { slot, prim: Some(prim), array: None }
+        Local { slot, prim: Some(prim), array: None, known: None }
     }
 }
 

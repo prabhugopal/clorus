@@ -2280,6 +2280,10 @@ impl<'ctx> CodeGen<'ctx> {
                         self.variables.insert(name.clone(), Local::unboxed(slot, prim));
                     } else {
                         let array = if self.prims_enabled() { self.array_type(value_expr, &Vec::new()) } else { None };
+                        let known = match pattern {
+                            Pattern::Symbol(_) => self.known_kind(value_expr),
+                            _ => None,
+                        };
                         let value = self.compile_expr(value_expr)?;
                         self.retain_if_bare_symbol_alias(value_expr, value)?;
                         let pattern_bindings = self.destructure_pattern(pattern, value)?;
@@ -2293,6 +2297,11 @@ impl<'ctx> CodeGen<'ctx> {
                         if let (Some(element), Pattern::Symbol(name)) = (array, pattern) {
                             if let Some(local) = self.variables.get_mut(name) {
                                 local.array = Some(element);
+                            }
+                        }
+                        if let (Some(known), Pattern::Symbol(name)) = (known, pattern) {
+                            if let Some(local) = self.variables.get_mut(name) {
+                                local.known = Some(known);
                             }
                         }
                     }

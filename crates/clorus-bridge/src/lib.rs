@@ -319,7 +319,7 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
         let changed = build(&spec, &target, false).unwrap();
         assert!(changed.built && changed.deps_lib != first.deps_lib);
         let refused = load(&changed).err().expect("another dependency library is refused");
-        assert!(refused.contains("restart it to use them"), "{refused}");
+        assert!(refused.contains("restart it to use the new"), "{refused}");
     }
 
     /// `value` printed as `pr-str` prints it; released.
@@ -375,6 +375,27 @@ pub fn find(xs: Vec<i64>, x: i64) -> Option<Square> { xs.contains(&x).then(|| Sq
 pub fn shout<S: AsRef<str>>(s: S) -> String { s.as_ref().to_uppercase() }
 pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
 "#;
+
+    /// What a bridge depends on knows a local crate by its name and
+    /// sources, not by where it is: the same project in two directories
+    /// has the same key, a changed source another.
+    #[test]
+    fn a_copy_of_a_project_depends_on_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = |at: &str, source: &str| {
+            let spec = BridgeSpec {
+                dependencies: BTreeMap::from([("geometry".to_string(), path_crate(&dir.path().join(at), source))]),
+                adapters: BTreeMap::new(),
+                registrations: Vec::new(),
+            };
+            let manifest = cargo_toml(&spec, Uses::default()).unwrap();
+            assert!(manifest.contains(at), "{manifest}");
+            assert!(!unlocated(&spec, &manifest).contains(at), "{manifest}");
+            dependencies_key(&spec, dir.path(), &manifest).unwrap()
+        };
+        assert_eq!(key("one/geometry", "pub fn f() {}\n"), key("two/geometry", "pub fn f() {}\n"));
+        assert_ne!(key("one/geometry", "pub fn f() {}\n"), key("three/geometry", "pub fn g() {}\n"));
+    }
 
     /// The project's crates are one Rust `dylib`, which each bridge library
     /// the JIT loads links, so each crate is in a process once; an

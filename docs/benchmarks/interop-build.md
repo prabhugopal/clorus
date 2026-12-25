@@ -79,7 +79,8 @@ stayed between 107 and 323 MB. The cost is probing, not compiling:
    candidate receiver types, 19 are distinct and 119 duplicates, but a
    type's methods are checked in the round that names it, so 10,007 of
    11,872 method checks (84%) were on duplicates.
-3. **A copied project settles again from the start.** What `rustc`
+3. **A copied project settles again from the start** (fixed since: see
+   What follows). What `rustc`
    settled is kept while the local crates' files are unchanged, judged by
    their modification times, so a copy, a fresh clone or a restored CI
    cache loses it all. Judged by content, it would be kept.
@@ -120,12 +121,24 @@ bigger, so the bridge keeps `opt-level = 3`.
    collection is tried as a `Vec` of its items' kind; what is left is
    checked in batches, which caps memory; an argument written as a literal
    is passed only as its kind.
-2. Partly done in PR #4: methods are checked only on types a probe has
-   named. Left: check each distinct type once.
-3. Next: know more types before running, for literals bound with `let` and
-   for values returned by Rust calls, so a generic call holds fewer
-   versions; keep what was settled across copies, judging local crates by
-   content; fix the restart bug.
-4. Build the bridge incrementally for `clorus run` and the REPL, scoped to
+2. Done in PR #4: methods are checked only on types a probe has named,
+   each distinct type once; a type an earlier candidate already is, is
+   named and not checked again. In `rust-bridge`, 187 candidate types are
+   30 distinct ones, and its 42 methods are checked on those 30 alone.
+3. Done: locals bound to a known kind (by `let`, or proved numbers) are
+   passed only as their kind, as literals are. What was settled is kept
+   across copies: local crates are judged by content, and the bridge's
+   keys leave out where they are. A copy of the settled `rust-bridge` now
+   runs in 2.3 s; it settled again in about 200 s. Not done: values
+   returned by Rust calls, measured to reach few generic calls (no arms in
+   `rust-bridge`, 4 in a gpui program).
+4. Done: the restart was not Clorus's to fix. The dependency library is
+   keyed by what it is built from, Clorus's interop crate included, and
+   that crate's source was being edited while the run measured. A process
+   loads the library once (a second would be a second copy of every
+   crate), so a change during a run is refused, now saying what may have
+   changed; judging sources by content, a checkout that changes nothing no
+   longer counts as a change.
+5. Build the bridge incrementally for `clorus run` and the REPL, scoped to
    the bridge package (`[profile.release.package.clorus_bridge]`);
    executables are built as now.
