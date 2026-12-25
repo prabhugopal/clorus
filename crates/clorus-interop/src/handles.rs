@@ -44,8 +44,9 @@ pub(crate) fn erased_type_id<T: ?Sized>() -> TypeId {
 /// a call passing one handle as both `&mut` and `&` never deadlocks.
 ///
 /// A value whose type is not `Send` stays on the thread that made it: used
-/// from another, it is an `:illegal-state` error; dropped from another, it
-/// is leaked, as dropping it there would be unsound.
+/// from another, it is an `:illegal-state` error; dropped from another, its
+/// drop is sent to its own thread, as dropping it there would be unsound
+/// (see `owner_drops`).
 pub struct Slot<T> {
     pub(crate) borrows: Mutex<Borrows>,
     pub(crate) released: Condvar,
@@ -83,6 +84,8 @@ pub struct Lease(());
 
 impl Lease {
     pub fn open() -> Lease {
+        // Entering Clorus code: first the drops other threads sent here.
+        crate::owner_drops::drain();
         LEASES.with(|leases| leases.borrow_mut().push(Vec::new()));
         Lease(())
     }
@@ -134,6 +137,7 @@ impl<T> Slot<T> {
 
     /// A value that stays on this thread.
     pub fn bound(value: T) -> Self {
+        crate::owner_drops::own();
         let owner = Some(std::thread::current().id());
         Slot { borrows: Mutex::default(), released: Condvar::new(), owner, sync: false, value: UnsafeCell::new(Some(value)), loan: None }
     }
@@ -141,6 +145,7 @@ impl<T> Slot<T> {
     /// A value lent by the call running on this thread, mutably or not:
     /// it stays on this thread, and lives as long as the call's lease.
     pub fn lent(value: *mut T, mutable: bool) -> Self {
+        crate::owner_drops::own();
         let owner = Some(std::thread::current().id());
         let loan = Some(Loan { value, mutable, live: Lease::register() });
         Slot { borrows: Mutex::default(), released: Condvar::new(), owner, sync: false, value: UnsafeCell::new(None), loan }
@@ -324,6 +329,7 @@ impl<T> Drop for SlotMut<'_, T> {
 /// # Safety
 /// `class` describes `T`: its `drop` is [`drop_slot::<T>`].
 pub unsafe fn handle<T>(slot: Slot<T>, class: &'static HandleClass) -> Owned {
+    crate::owner_drops::drain();
     let object = Box::into_raw(Box::new(slot)) as *mut c_void;
     Owned::from_raw((api().handle)(object, class))
 }
@@ -363,11 +369,24 @@ pub(crate) fn lent_refused<T>(value: Value<'_>) -> Option<Error> {
 /// # Safety
 /// `object` is a `Box<Slot<T>>` made by [`handle`].
 pub unsafe extern "C" fn drop_slot<T>(object: *mut c_void) {
-    let slot = Box::from_raw(object as *mut Slot<T>);
-    if slot.owner.is_some_and(|owner| owner != std::thread::current().id()) {
-        // Not Send: dropping it here would be unsound.
-        std::mem::forget(slot);
+    let slot = object as *mut Slot<T>;
+    // A value that is not Send, still there, off its thread: dropped there.
+    // (A slot whose value is taken, or a loan, holds no `T`: freed here.)
+    if let Some(owner) = (*slot).owner.filter(|owner| *owner != std::thread::current().id()) {
+        if (*(*slot).value.get()).is_some() {
+            // Not queued when its thread has ended: no thread may drop it,
+            // so it leaks.
+            let _queued = crate::owner_drops::send(owner, object, drop_owned::<T>);
+            return;
+        }
     }
+    drop(Box::from_raw(slot));
+    crate::owner_drops::drain();
+}
+
+/// Drop the `Slot<T>` boxed at `object`, on the thread its value belongs to.
+unsafe fn drop_owned<T>(object: *mut c_void) {
+    drop(Box::from_raw(object as *mut Slot<T>));
 }
 
 /// Make `(.name handle args…)` on a handle of `T` call `f`, `T` being the
