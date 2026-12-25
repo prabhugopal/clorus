@@ -1,737 +1,475 @@
-/// Asynchronous Agents for Clorus
-///
-/// Agents provide asynchronous, independent state management where actions
-/// are queued and executed sequentially in background threads.
-///
-/// Unlike atoms (synchronous) and refs (coordinated), agents are:
-/// - **Asynchronous** - send() returns immediately
-/// - **Independent** - No coordination with other agents
-/// - **Serialized** - Actions for same agent execute in order
-/// - **Non-blocking** - Deref reads current value without waiting
-///
-/// Example:
-/// ```clojure
-/// (def logger (agent []))
-/// (send logger conj "Event 1")  ; Returns immediately
-/// (send logger conj "Event 2")
-/// (await logger)  ; Wait for all actions
-/// @logger  ; => ["Event 1" "Event 2"]
-/// ```
+//! Agents, as Clojure's: a value changed by actions sent to it, run one
+//! at a time, in the order sent, on other threads.
+//!
+//! Each action runs as its own task: on a fixed pool for `send` (as many
+//! threads as processors), on a thread of its own for `send-off` (for
+//! actions that block). When one finishes, the next queued is scheduled,
+//! so an agent holds no thread while idle and any number of agents share
+//! the pool.
+//!
+//! An action that throws (or whose result the validator rejects, or a
+//! watch of which throws) goes to the error handler, if there is one; in
+//! `:fail` mode the agent then keeps the error and runs nothing more until
+//! `restart-agent`, and sends to it throw. In `:continue` mode it goes on
+//! with the next action. Actions an action sends are sent once it
+//! finishes, and dropped if it fails, as are actions sent in a transaction
+//! until it commits.
 
-use crate::value::{Value, ValueTag};
+use crate::reference::Owned;
 use crate::thread_pool::ThreadPool;
-use std::sync::{Arc, RwLock, Mutex, mpsc, Condvar, OnceLock};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-use std::time::Duration;
+use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
-/// Agent ID type
-pub type AgentId = u64;
-
-/// Global agent counter
-static AGENT_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Global thread pool for agent execution
-/// Fixed size based on CPU count (matches Clojure's send-pool)
-static AGENT_POOL: OnceLock<ThreadPool> = OnceLock::new();
-
-fn get_agent_pool() -> &'static ThreadPool {
-    AGENT_POOL.get_or_init(|| {
-        let size = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
+fn send_pool() -> &'static ThreadPool {
+    static POOL: OnceLock<ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let size = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         ThreadPool::new(size, "clorus-agent")
     })
 }
 
-
-/// Wrapper for *mut Value to implement Send
-/// Safety: We ensure proper synchronization with locks
-struct ValuePtr(*mut Value);
-unsafe impl Send for ValuePtr {}
-unsafe impl Sync for ValuePtr {}
-
-impl ValuePtr {
-    fn new(ptr: *mut Value) -> Self {
-        ValuePtr(ptr)
-    }
-
-    fn get(&self) -> *mut Value {
-        self.0
-    }
-}
-
-impl Clone for ValuePtr {
-    fn clone(&self) -> Self {
-        unsafe {
-            if !self.0.is_null() {
-                (*self.0).header().retain();
-            }
-        }
-        ValuePtr(self.0)
-    }
-}
-
-impl Drop for ValuePtr {
-    fn drop(&mut self) {
-        // Don't release here - we manage refcounts explicitly
-        // This is because ValuePtr is just a wrapper
-        // Release is called explicitly where needed
-    }
-}
-
-/// An asynchronous agent
-///
-/// Agents process actions sequentially in a background thread.
-/// Multiple agents can run concurrently, but each agent's actions
-/// are serialized.
 pub struct ClorusAgent {
-    /// Current value (lock-free reads via RwLock)
-    value: Arc<RwLock<ValuePtr>>,
-
-    /// Action sender (for queueing new actions)
-    action_tx: Arc<Mutex<mpsc::Sender<Action>>>,
-
-    /// Error state (None if no error)
-    error: Arc<RwLock<Option<AgentError>>>,
-
-    /// Agent ID
-    id: AgentId,
-
-    /// Count of pending actions (for await)
-    pending_count: Arc<AtomicU64>,
-
-    /// Condition variable for await notification
-    completion_notify: Arc<(Mutex<()>, Condvar)>,
+    state: Mutex<Owned>,
+    /// The error it failed with, in `:fail` mode.
+    error: Mutex<Option<Owned>>,
+    /// `:continue` mode: an action's error doesn't stop it.
+    continue_on_error: AtomicBool,
+    error_handler: Mutex<Option<Owned>>,
+    queue: Mutex<Queue>,
+    /// Its validator and watches.
+    pub(crate) reference: crate::reference::Reference,
 }
 
-/// An action to be executed on an agent
+#[derive(Default)]
+struct Queue {
+    actions: VecDeque<Action>,
+    /// Whether an action of it is scheduled or running.
+    running: bool,
+}
+
 struct Action {
-    /// Function to apply
-    func: ValuePtr,
-
-    /// Arguments to pass to function
-    args: Vec<ValuePtr>,
+    f: Owned,
+    args: Vec<Owned>,
+    /// The sender's bindings, in effect while it runs.
+    bindings: crate::var::Bindings,
+    /// Sent with `send-off`: it runs on a thread of its own.
+    solo: bool,
 }
 
-/// Agent error information
-struct AgentError {
-    /// The error value
-    error: ValuePtr,
+/// An action to send to an agent, held until the transaction or action
+/// that sent it is done.
+pub(crate) struct Dispatch {
+    agent: Owned,
+    action: Action,
+}
 
-    /// The action that caused the error
-    action_name: String,
+impl Dispatch {
+    pub(crate) fn dispatch(self) {
+        unsafe { enqueue(self.agent, self.action) }
+    }
+}
+
+thread_local! {
+    /// The actions sent by the action running on this thread, sent when it
+    /// finishes; None outside an action.
+    static NESTED: RefCell<Option<Vec<Dispatch>>> = const { RefCell::new(None) };
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl ClorusAgent {
-    /// Create a new agent with initial value
+    /// An agent of `initial` (borrowed).
     pub fn new(initial: *mut Value) -> Self {
-        unsafe {
-            // Retain initial value
-            (*initial).header().retain();
-        }
-
-        // Create channel for actions
-        let (tx, rx) = mpsc::channel();
-
-        let value = Arc::new(RwLock::new(ValuePtr::new(initial)));
-        let error = Arc::new(RwLock::new(None));
-        let pending_count = Arc::new(AtomicU64::new(0));
-        let completion_notify = Arc::new((Mutex::new(()), Condvar::new()));
-
-        // Clone for worker thread
-        let value_clone = value.clone();
-        let error_clone = error.clone();
-        let pending_clone = pending_count.clone();
-        let notify_clone = completion_notify.clone();
-
-        let id = AGENT_COUNTER.fetch_add(1, Ordering::SeqCst);
-
-        // Submit worker to thread pool instead of spawning dedicated thread
-        let pool = get_agent_pool();
-        pool.execute(move || {
-            Self::process_actions(rx, value_clone, error_clone, pending_clone, notify_clone);
-        });
-
+        let initial = if initial.is_null() { Value::nil() } else { initial };
         ClorusAgent {
-            value,
-            action_tx: Arc::new(Mutex::new(tx)),
-            error,
-            id,
-            pending_count,
-            completion_notify,
+            state: Mutex::new(unsafe { Owned::new(initial) }),
+            error: Mutex::new(None),
+            continue_on_error: AtomicBool::new(false),
+            error_handler: Mutex::new(None),
+            queue: Mutex::new(Queue::default()),
+            reference: Default::default(),
         }
     }
 
-    /// Get agent ID
-    pub fn id(&self) -> AgentId {
-        self.id
-    }
-
-    /// Dereference agent - read current value (non-blocking)
+    /// Its state, owned.
     pub fn deref(&self) -> *mut Value {
-        let guard = self.value.read().unwrap();
-        let val = guard.get();
-
-        unsafe {
-            // Retain before returning
-            (*val).header().retain();
-        }
-
-        val
+        locked(&self.state).clone().into_raw()
     }
 
-    /// Queue an action for execution
-    ///
-    /// Returns true if queued successfully, false if agent has error or closed
-    pub fn send_action(&self, func: *mut Value, args: Vec<*mut Value>) -> bool {
-        // Check if agent has error
-        if self.error.read().unwrap().is_some() {
-            return false;
-        }
-
-        // Increment pending count
-        self.pending_count.fetch_add(1, Ordering::SeqCst);
-
-        // Queue action
-        let tx = self.action_tx.lock().unwrap();
-
-        unsafe {
-            // Retain function and args for async execution
-            (*func).header().retain();
-            for arg in &args {
-                (*(*arg)).header().retain();
-            }
-        }
-
-        let wrapped_args: Vec<ValuePtr> = args.into_iter().map(ValuePtr::new).collect();
-        let action = Action {
-            func: ValuePtr::new(func),
-            args: wrapped_args,
-        };
-
-        match tx.send(action) {
-            Ok(()) => true,
-            Err(err) => {
-                self.pending_count.fetch_sub(1, Ordering::SeqCst);
-                drop(err.0);
-                false
-            }
-        }
+    fn failed(&self) -> bool {
+        locked(&self.error).is_some()
     }
+}
 
-    /// Get current error (if any)
-    pub fn get_error(&self) -> Option<*mut Value> {
-        let error_guard = self.error.read().unwrap();
-        error_guard.as_ref().map(|e| {
-            let err_ptr = e.error.get();
-            unsafe {
-                (*err_ptr).header().retain();
-            }
-            err_ptr
-        })
+/// The agent `val` is (borrowed), or the cast error to raise.
+unsafe fn agent_of<'a>(val: *mut Value) -> Result<&'a ClorusAgent, *mut Value> {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::Agent {
+        return Err(crate::protocols::cast_error(val, "clojure.lang.Agent"));
     }
+    Ok(&*((*val).as_ptr() as *const ClorusAgent))
+}
 
-    /// Clear error and restart agent with new value
-    pub fn restart(&self, new_value: *mut Value) {
-        unsafe {
-            (*new_value).header().retain();
-        }
+unsafe fn agent_at<'a>(agent: &Owned) -> &'a ClorusAgent {
+    &*((*agent.get()).as_ptr() as *const ClorusAgent)
+}
 
-        // Clear error
-        *self.error.write().unwrap() = None;
-
-        // Update value
-        let mut value_guard = self.value.write().unwrap();
-        let old_value = value_guard.get();
-        *value_guard = ValuePtr::new(new_value);
-
-        unsafe {
-            crate::value::clorus_release(old_value);
-        }
+/// Queues `action` on `agent`, scheduling it if the agent is idle.
+unsafe fn enqueue(agent: Owned, action: Action) {
+    let a = agent_at(&agent);
+    let mut queue = locked(&a.queue);
+    let solo = action.solo;
+    queue.actions.push_back(action);
+    if !queue.running && !a.failed() {
+        queue.running = true;
+        drop(queue);
+        schedule(agent, solo);
     }
+}
 
-    /// Wait for all queued actions to complete
-    ///
-    /// Returns true if completed, false if timed out
-    pub fn await_completion(&self, timeout_ms: Option<u64>) -> bool {
-        let (lock, cvar) = &*self.completion_notify.as_ref();
-
-        // Fast path: no pending actions
-        if self.pending_count.load(Ordering::SeqCst) == 0 {
-            return true;
-        }
-
-        if let Some(timeout) = timeout_ms {
-            // Wait with timeout
-            let guard = lock.lock().unwrap();
-            let result = cvar.wait_timeout_while(
-                guard,
-                Duration::from_millis(timeout),
-                |_| self.pending_count.load(Ordering::SeqCst) > 0
-            ).unwrap();
-
-            !result.1.timed_out()
-        } else {
-            // Wait indefinitely
-            let guard = lock.lock().unwrap();
-            let _guard = cvar.wait_while(
-                guard,
-                |_| self.pending_count.load(Ordering::SeqCst) > 0
-            ).unwrap();
-
-            true
-        }
+/// Runs the agent's next action on its executor.
+fn schedule(agent: Owned, solo: bool) {
+    let task = move || unsafe { run_next(agent) };
+    if solo {
+        std::thread::Builder::new()
+            .name("clorus-send-off".into())
+            .spawn(task)
+            .expect("a thread for send-off");
+    } else {
+        send_pool().execute(task);
     }
+}
 
-    /// Call a function with current value and arguments
-    /// Returns the new value or None if call failed
-    unsafe fn call_agent_function(
-        func_val: *mut Value,
-        current: *mut Value,
-        args: &[ValuePtr],
-    ) -> Option<*mut Value> {
-        let mut call_args: Vec<*mut Value> = Vec::with_capacity(args.len() + 1);
-        call_args.push(current);
-        call_args.extend(args.iter().map(|arg| arg.get()));
-
-        let result = crate::function::clorus_function_call(
-            func_val,
-            call_args.as_ptr(),
-            call_args.len() as i32,
-        );
-
-        if result.is_null() {
-            None
-        } else {
-            Some(result)
-        }
+/// Runs the agent's next queued action, then schedules the one after, if
+/// any and the agent hasn't failed.
+unsafe fn run_next(agent: Owned) {
+    let a = agent_at(&agent);
+    let action = locked(&a.queue).actions.pop_front();
+    if let Some(action) = action {
+        run(&agent, a, action);
     }
+    let mut queue = locked(&a.queue);
+    match queue.actions.front().map(|next| next.solo) {
+        Some(solo) if !a.failed() => {
+            drop(queue);
+            schedule(agent, solo);
+        }
+        _ => queue.running = false,
+    }
+}
 
-    /// Worker thread that processes actions sequentially
-    fn process_actions(
-        rx: mpsc::Receiver<Action>,
-        value: Arc<RwLock<ValuePtr>>,
-        error: Arc<RwLock<Option<AgentError>>>,
-        pending_count: Arc<AtomicU64>,
-        completion_notify: Arc<(Mutex<()>, Condvar)>,
-    ) {
-        while let Ok(action) = rx.recv() {
-            // Check if there's an error
-            if error.read().unwrap().is_some() {
-                // Skip actions if in error state
-                unsafe {
-                    crate::value::clorus_release(action.func.get());
-                    for arg in action.args {
-                        crate::value::clorus_release(arg.get());
-                    }
-                }
+/// The var `clojure.core/*agent*`, bound to the agent while its action
+/// runs.
+fn agent_var() -> Option<*mut crate::var::Var> {
+    static VAR: OnceLock<usize> = OnceLock::new();
+    if let Some(var) = VAR.get() {
+        return Some(*var as *mut crate::var::Var);
+    }
+    let value = crate::namespace::find_var("clojure.core/*agent*")?;
+    let var = crate::var::clorus_value_as_var(value);
+    (!var.is_null()).then(|| *VAR.get_or_init(|| var as usize) as *mut crate::var::Var)
+}
 
-                // Decrement counter and notify
-                pending_count.fetch_sub(1, Ordering::SeqCst);
-                let (_lock, cvar) = &*completion_notify;
-                cvar.notify_all();
-
-                continue;
-            }
-
-            // Get current value
-            let current = {
-                let guard = value.read().unwrap();
-                guard.get()
-            };
-
-            unsafe {
-                (*current).header().retain();
-            }
-
-            // Apply function to current value
-            let new_value = unsafe {
-                match Self::call_agent_function(action.func.get(), current, &action.args) {
-                    Some(val) => val,
-                    None => {
-                        // Function call failed - store error and keep current value
-                        *error.write().unwrap() = Some(AgentError {
-                            error: ValuePtr::new(crate::value::Value::string("Function call failed")),
-                            action_name: "send".to_string(),
-                        });
-                        current
-                    }
-                }
-            };
-
-            // Update value
-            {
-                let mut guard = value.write().unwrap();
-                let old_value = guard.get();
-                *guard = ValuePtr::new(new_value);
-
-                unsafe {
-                    (*new_value).header().retain();
-                    crate::value::clorus_release(old_value);
-                }
-            }
-
-            // Release retained inputs for this action
-            unsafe {
-                crate::value::clorus_release(action.func.get());
-                for arg in action.args {
-                    crate::value::clorus_release(arg.get());
-                }
-                crate::value::clorus_release(current);
-            }
-
-            // Decrement counter and notify waiters
-            pending_count.fetch_sub(1, Ordering::SeqCst);
-            let (_lock, cvar) = &*completion_notify;
-            cvar.notify_all();
+unsafe fn run(agent: &Owned, a: &ClorusAgent, action: Action) {
+    let Action { f, args, bindings, .. } = action;
+    NESTED.with(|nested| *nested.borrow_mut() = Some(Vec::new()));
+    let outcome = bindings.run(|| {
+        let var = agent_var();
+        if let Some(var) = var {
+            crate::var::clorus_var_push_binding(var, agent.get());
+        }
+        let outcome = apply(agent, a, &f, &args);
+        if let Some(var) = var {
+            crate::var::clorus_var_pop_binding(var);
+        }
+        outcome
+    });
+    let sends = NESTED.with(|nested| nested.borrow_mut().take()).unwrap_or_default();
+    match outcome {
+        Ok(()) => sends.into_iter().for_each(Dispatch::dispatch),
+        Err(error) => {
+            drop(sends);
+            failed(agent, a, error);
         }
     }
 }
 
+/// The state becomes `(f state args...)`, the validator permitting; then
+/// its watches are told. The error, if any of them throws.
+unsafe fn apply(agent: &Owned, a: &ClorusAgent, f: &Owned, args: &[Owned]) -> Result<(), *mut Value> {
+    let old = locked(&a.state).clone();
+    let mut call = Vec::with_capacity(args.len() + 1);
+    call.push(old.get());
+    call.extend(args.iter().map(|arg| arg.get()));
+    let new = crate::function::clorus_function_call(f.get(), call.as_ptr(), call.len() as i32);
+    if crate::error::is_exception(new) {
+        return Err(new);
+    }
+    let new = Owned::take(new);
+    a.reference.validate(new.get())?;
+    *locked(&a.state) = new.clone();
+    a.reference.notify(agent.get(), old.get(), new.get())
+}
+
+/// An action failed, raising `exception` (taken): the handler is told its
+/// error, what a `catch` would bind, and in `:fail` mode the agent keeps it.
+unsafe fn failed(agent: &Owned, a: &ClorusAgent, exception: *mut Value) {
+    let error = Owned::new(crate::value::clorus_exception_payload(exception));
+    clorus_release(exception);
+    if let Some(handler) = locked(&a.error_handler).clone() {
+        let args = [agent.get(), error.get()];
+        // What the handler returns or throws is ignored, as in Clojure.
+        clorus_release(crate::function::clorus_function_call(handler.get(), args.as_ptr(), 2));
+    }
+    if !a.continue_on_error.load(Ordering::Acquire) {
+        *locked(&a.error) = Some(error);
+    }
+}
+
+/// The error a send to a failed agent raises.
+fn failed_error() -> *mut Value {
+    crate::error::raise(crate::error::Kind::Runtime, "Agent is failed, needs restart")
+}
+
 // ============================================================================
-// FFI Functions
+// FFI
 // ============================================================================
 
-/// Create a new agent with initial value
-///
-/// (agent initial-value) => Agent
+/// `(agent x)`: an agent of x. Borrows it.
 #[no_mangle]
 pub extern "C" fn clorus_agent(initial: *mut Value) -> *mut Value {
-    if initial.is_null() {
-        return Value::nil();
-    }
-
     let agent = Box::new(ClorusAgent::new(initial));
     Value::from_ptr(ValueTag::Agent, Box::into_raw(agent) as *mut u8)
 }
 
-/// Dereference an agent - read current value (non-blocking)
-///
-/// @agent or (deref agent) => current-value
+/// `@agent`: its state.
 #[no_mangle]
 pub extern "C" fn clorus_agent_deref(agent_val: *mut Value) -> *mut Value {
-    if agent_val.is_null() {
-        return Value::nil();
-    }
-
     unsafe {
-        if (*agent_val).header().tag() == ValueTag::Agent {
-            let agent_ptr = (*agent_val).as_ptr() as *mut ClorusAgent;
-            (*agent_ptr).deref()
-        } else {
-            Value::nil()
+        match agent_of(agent_val) {
+            Ok(a) => a.deref(),
+            Err(e) => e,
         }
     }
 }
 
-/// Send an action to an agent for async execution
-///
-/// (send agent func & args) => agent
+/// `(send agent f & args)`, `(send-off ...)` when `solo` is true: queues
+/// `(f state args...)`; returns the agent. A failed agent's send raises
+/// "Agent is failed, needs restart". Borrows its arguments.
 #[no_mangle]
-pub extern "C" fn clorus_send(
-    agent_val: *mut Value,
-    func: *mut Value,
-    args: *mut Value,
-) -> *mut Value {
-    if agent_val.is_null() || func.is_null() {
-        unsafe {
-            if !agent_val.is_null() {
-                (*agent_val).header().retain();
-            }
-        }
-        return agent_val;
-    }
-
+pub extern "C" fn clorus_send(agent_val: *mut Value, f: *mut Value, args: *mut Value, solo: *mut Value) -> *mut Value {
     unsafe {
-        if (*agent_val).header().tag() != ValueTag::Agent {
-            (*agent_val).header().retain();
-            return agent_val;
+        let a = match agent_of(agent_val) {
+            Ok(a) => a,
+            Err(e) => return e,
+        };
+        if a.failed() {
+            return failed_error();
         }
-
-        let agent_ptr = (*agent_val).as_ptr() as *mut ClorusAgent;
-
-        // Extract args from vector
-        let mut arg_vec = Vec::new();
-        if !args.is_null() && (*args).header().tag() == ValueTag::Vector {
-            let vec_ptr = (*args).as_ptr() as *mut crate::vector::PersistentVector;
-            let count = (*vec_ptr).count();
-            for i in 0..count {
-                let arg = crate::vector::PersistentVector::nth(vec_ptr, i);
-                arg_vec.push(arg);
-            }
+        let args = match crate::function::realize_items(args) {
+            Ok(args) => args.into_iter().map(|arg| Owned::take(arg)).collect(),
+            Err(e) => return e,
+        };
+        let action = Action {
+            f: Owned::new(f),
+            args,
+            bindings: crate::var::Bindings::capture(),
+            solo: crate::value::clorus_is_truthy(solo) != 0,
+        };
+        let dispatch = Dispatch { agent: Owned::new(agent_val), action };
+        // Held by the transaction, or by the action sending it, if any.
+        let dispatch = match crate::transaction::hold_send(dispatch) {
+            Ok(()) => None,
+            Err(dispatch) => NESTED.with(|nested| match nested.borrow_mut().as_mut() {
+                Some(held) => {
+                    held.push(dispatch);
+                    None
+                }
+                None => Some(dispatch),
+            }),
+        };
+        if let Some(dispatch) = dispatch {
+            dispatch.dispatch();
         }
-
-        // Queue action
-        (*agent_ptr).send_action(func, arg_vec);
-
-        // Return agent for chaining
-        (*agent_val).header().retain();
+        clorus_retain(agent_val);
         agent_val
     }
 }
 
-/// Get agent error (if any)
-///
-/// (agent-error agent) => error-or-nil
+/// `(release-pending-sends)`: sends now the actions the running action
+/// sent; how many. 0 outside an action.
 #[no_mangle]
-pub extern "C" fn clorus_agent_error(agent_val: *mut Value) -> *mut Value {
-    if agent_val.is_null() {
-        return Value::nil();
-    }
+pub extern "C" fn clorus_release_pending_sends() -> *mut Value {
+    let sends = NESTED.with(|nested| nested.borrow_mut().as_mut().map(std::mem::take)).unwrap_or_default();
+    let count = sends.len();
+    sends.into_iter().for_each(Dispatch::dispatch);
+    Value::long(count as i64)
+}
 
+/// Whether `val` (borrowed) is an agent that failed, as printing tells.
+pub(crate) unsafe fn is_failed(val: *mut Value) -> bool {
+    !val.is_null() && crate::value::tag_of(val) == ValueTag::Agent && agent_of(val).is_ok_and(|a| a.failed())
+}
+
+/// How many actions are queued on the agent, not yet run.
+#[no_mangle]
+pub extern "C" fn clorus_agent_queue_count(agent_val: *mut Value) -> *mut Value {
     unsafe {
-        if (*agent_val).header().tag() == ValueTag::Agent {
-            let agent_ptr = (*agent_val).as_ptr() as *mut ClorusAgent;
-            (*agent_ptr).get_error().unwrap_or(Value::nil())
-        } else {
-            Value::nil()
+        match agent_of(agent_val) {
+            Ok(a) => Value::long(locked(&a.queue).actions.len() as i64),
+            Err(e) => e,
         }
     }
 }
 
-/// Wait for agent actions to complete
-///
-/// (await agent) or (await agent1 agent2 ...) => nil
+/// `(agent-error agent)`: the error it failed with, or nil.
 #[no_mangle]
-pub extern "C" fn clorus_await(agents: *mut Value) -> *mut Value {
-    if agents.is_null() {
-        return Value::nil();
-    }
-
+pub extern "C" fn clorus_agent_error(agent_val: *mut Value) -> *mut Value {
     unsafe {
-        // Handle single agent
-        if (*agents).header().tag() == ValueTag::Agent {
-            let agent_ptr = (*agents).as_ptr() as *mut ClorusAgent;
-            (*agent_ptr).await_completion(None);
-            return Value::nil();
+        match agent_of(agent_val) {
+            Ok(a) => locked(&a.error).clone().map_or_else(Value::nil, Owned::into_raw),
+            Err(e) => e,
         }
+    }
+}
 
-        // Handle vector of agents
-        if (*agents).header().tag() == ValueTag::Vector {
-            let vec_ptr = (*agents).as_ptr() as *mut crate::vector::PersistentVector;
-            let count = (*vec_ptr).count();
-
-            for i in 0..count {
-                let agent_val = crate::vector::PersistentVector::nth(vec_ptr, i);
-                if (*agent_val).header().tag() == ValueTag::Agent {
-                    let agent_ptr = (*agent_val).as_ptr() as *mut ClorusAgent;
-                    (*agent_ptr).await_completion(None);
-                }
-                crate::value::clorus_release(agent_val);
+/// `(restart-agent agent state :clear-actions clear)`: a failed agent's
+/// state becomes `state` (the validator permitting), its error cleared,
+/// and its queued actions run (or, with `clear`, dropped). Returns state.
+/// Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_restart_agent(agent_val: *mut Value, state: *mut Value, clear: *mut Value) -> *mut Value {
+    unsafe {
+        let a = match agent_of(agent_val) {
+            Ok(a) => a,
+            Err(e) => return e,
+        };
+        if !a.failed() {
+            return crate::error::raise(crate::error::Kind::Runtime, "Agent does not need a restart");
+        }
+        if let Err(e) = a.reference.validate(state) {
+            return e;
+        }
+        *locked(&a.state) = Owned::new(state);
+        *locked(&a.error) = None;
+        let mut queue = locked(&a.queue);
+        if crate::value::clorus_is_truthy(clear) != 0 {
+            queue.actions.clear();
+        }
+        if let Some(solo) = queue.actions.front().map(|next| next.solo) {
+            if !queue.running {
+                queue.running = true;
+                drop(queue);
+                schedule(Owned::new(agent_val), solo);
             }
         }
+        clorus_retain(state);
+        state
+    }
+}
 
+/// `(set-error-handler! agent f)`: nil for none. Returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_set_error_handler(agent_val: *mut Value, f: *mut Value) -> *mut Value {
+    unsafe {
+        match agent_of(agent_val) {
+            Ok(a) => {
+                let f = (!f.is_null() && crate::value::tag_of(f) != ValueTag::Nil).then(|| Owned::new(f));
+                *locked(&a.error_handler) = f;
+                Value::nil()
+            }
+            Err(e) => e,
+        }
+    }
+}
+
+/// `(error-handler agent)`: its handler, or nil.
+#[no_mangle]
+pub extern "C" fn clorus_error_handler(agent_val: *mut Value) -> *mut Value {
+    unsafe {
+        match agent_of(agent_val) {
+            Ok(a) => locked(&a.error_handler).clone().map_or_else(Value::nil, Owned::into_raw),
+            Err(e) => e,
+        }
+    }
+}
+
+/// `(set-error-mode! agent mode)`: `:continue` or `:fail`. Returns nil.
+#[no_mangle]
+pub extern "C" fn clorus_set_error_mode(agent_val: *mut Value, mode: *mut Value) -> *mut Value {
+    unsafe {
+        let a = match agent_of(agent_val) {
+            Ok(a) => a,
+            Err(e) => return e,
+        };
+        let keyword = (!mode.is_null() && crate::value::tag_of(mode) == ValueTag::Keyword).then(|| (*mode).as_keyword().to_string());
+        match keyword.as_deref() {
+            Some("continue") => a.continue_on_error.store(true, Ordering::Release),
+            Some("fail") => a.continue_on_error.store(false, Ordering::Release),
+            _ => {
+                return crate::error::raise(
+                    crate::error::Kind::IllegalArgument,
+                    &format!("error mode must be :continue or :fail, not {}", crate::string::print_value(mode, crate::string::PrintMode::Readable)),
+                )
+            }
+        }
         Value::nil()
     }
 }
 
-/// Wait for agent actions with timeout (milliseconds)
-///
-/// (await-for agent timeout-ms) => true-or-false
+/// `(error-mode agent)`: `:continue` or `:fail`.
 #[no_mangle]
-pub extern "C" fn clorus_await_for(agent_val: *mut Value, timeout_ms: i64) -> *mut Value {
-    if agent_val.is_null() || timeout_ms < 0 {
-        return Value::boolean(false);
-    }
-
+pub extern "C" fn clorus_error_mode(agent_val: *mut Value) -> *mut Value {
     unsafe {
-        if (*agent_val).header().tag() == ValueTag::Agent {
-            let agent_ptr = (*agent_val).as_ptr() as *mut ClorusAgent;
-            let completed = (*agent_ptr).await_completion(Some(timeout_ms as u64));
-            Value::boolean(completed)
-        } else {
-            Value::boolean(false)
+        match agent_of(agent_val) {
+            Ok(a) => Value::keyword(if a.continue_on_error.load(Ordering::Acquire) { "continue" } else { "fail" }),
+            Err(e) => e,
         }
     }
 }
-
-// ============================================================================
-// Cleanup
-// ============================================================================
-
-impl Drop for ClorusAgent {
-    fn drop(&mut self) {
-        unsafe {
-            let guard = self.value.read().unwrap();
-            let val = guard.get();
-
-            if !val.is_null() {
-                crate::value::clorus_release(val);
-            }
-        }
-
-        // Worker thread will exit when channel closes
-    }
-}
-
-// ============================================================================
-// Tests
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Test function that increments a number
-    extern "C" fn test_inc(val: *mut Value) -> *mut Value {
-        unsafe {
-            if (*val).header().tag() == ValueTag::Double {
-                let n = (*val).as_double();
-                Value::double(n + 1.0)
-            } else {
-                val
+    extern "C" fn inc(x: *mut Value, _env: *mut i8) -> *mut Value {
+        unsafe { Value::long(crate::value::long_of(x) + 1) }
+    }
+
+    /// Waits until `agent`'s state is `n`, as `await` would.
+    unsafe fn wait_for(agent: *mut Value, n: i64) -> bool {
+        for _ in 0..2000 {
+            let v = clorus_agent_deref(agent);
+            let done = crate::value::long_of(v) == n;
+            clorus_release(v);
+            if done {
+                return true;
             }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        false
     }
 
-    extern "C" fn test_add3(current: *mut Value, a: *mut Value, b: *mut Value, c: *mut Value) -> *mut Value {
-        unsafe {
-            let base = if (*current).header().tag() == ValueTag::Double {
-                (*current).as_double()
-            } else {
-                0.0
-            };
-            let av = if (*a).header().tag() == ValueTag::Double { (*a).as_double() } else { 0.0 };
-            let bv = if (*b).header().tag() == ValueTag::Double { (*b).as_double() } else { 0.0 };
-            let cv = if (*c).header().tag() == ValueTag::Double { (*c).as_double() } else { 0.0 };
-            Value::double(base + av + bv + cv)
-        }
-    }
-
-    unsafe fn make_test_fn(func_ptr: *const u8, arity: i32) -> *mut Value {
-        crate::function::clorus_function_new(func_ptr, arity, std::ptr::null(), 0)
-    }
-
+    /// More agents than pool threads all run: an idle agent holds no thread.
     #[test]
-    fn test_agent_create_and_deref() {
+    fn more_agents_than_threads_all_run() {
         unsafe {
-            let val = Value::double(42.0);
-            let agent = clorus_agent(val);
-
-            assert!(!agent.is_null());
-            assert_eq!((*agent).header().tag(), ValueTag::Agent);
-
-            let deref_val = clorus_agent_deref(agent);
-            assert_eq!((*deref_val).as_double(), 42.0);
-
-            crate::value::clorus_release(deref_val);
-            crate::value::clorus_release(agent);
-        }
-    }
-
-    #[test]
-    fn test_agent_send() {
-        unsafe {
-            let val = Value::double(10.0);
-            let agent = clorus_agent(val);
-
-            let func = make_test_fn(test_inc as *const u8, 1);
-            let args = crate::vector::clorus_vector_empty();
-
-            let result = clorus_send(agent, func, args);
-            assert!(!result.is_null());
-
-            // Give worker thread time to process
-            std::thread::sleep(std::time::Duration::from_millis(50));
-
-            // Check that value was incremented
-            let deref_val = clorus_agent_deref(agent);
-            assert_eq!((*deref_val).as_double(), 11.0);
-
-            crate::value::clorus_release(deref_val);
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(func);
-            crate::value::clorus_release(agent);
-        }
-    }
-
-    #[test]
-    fn test_agent_error_none() {
-        unsafe {
-            let val = Value::double(5.0);
-            let agent = clorus_agent(val);
-
-            let error = clorus_agent_error(agent);
-            assert_eq!((*error).header().tag(), ValueTag::Nil);
-
-            crate::value::clorus_release(error);
-            crate::value::clorus_release(agent);
-        }
-    }
-
-    #[test]
-    fn test_agent_await() {
-        unsafe {
-            let val = Value::double(1.0);
-            let agent = clorus_agent(val);
-
-            // Send multiple actions
-            let func = make_test_fn(test_inc as *const u8, 1);
-            let args = crate::vector::clorus_vector_empty();
-
-            clorus_send(agent, func, args);
-            clorus_send(agent, func, crate::vector::clorus_vector_empty());
-            clorus_send(agent, func, crate::vector::clorus_vector_empty());
-
-            // Wait for all actions to complete
-            clorus_await(agent);
-
-            // Check that value was incremented 3 times: 1 + 1 + 1 + 1 = 4
-            let deref_val = clorus_agent_deref(agent);
-            assert_eq!((*deref_val).as_double(), 4.0);
-
-            crate::value::clorus_release(deref_val);
-            crate::value::clorus_release(func);
-            crate::value::clorus_release(agent);
-        }
-    }
-
-    #[test]
-    fn test_agent_await_for_timeout() {
-        unsafe {
-            let val = Value::double(10.0);
-            let agent = clorus_agent(val);
-
-            // Send action
-            let func = make_test_fn(test_inc as *const u8, 1);
-            let args = crate::vector::clorus_vector_empty();
-            clorus_send(agent, func, args);
-
-            // Wait with generous timeout - should succeed
-            let result = clorus_await_for(agent, 1000);
-            assert_eq!((*result).as_bool(), true);
-
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(func);
-            crate::value::clorus_release(agent);
-        }
-    }
-
-    #[test]
-    fn test_agent_send_with_three_extra_args() {
-        unsafe {
-            let val = Value::double(10.0);
-            let agent = clorus_agent(val);
-            let func = make_test_fn(test_add3 as *const u8, 4);
-
-            let mut args = crate::vector::clorus_vector_empty();
-            args = crate::vector::clorus_vector_conj(args, Value::double(1.0));
-            args = crate::vector::clorus_vector_conj(args, Value::double(2.0));
-            args = crate::vector::clorus_vector_conj(args, Value::double(3.0));
-
-            let result = clorus_send(agent, func, args);
-            assert!(!result.is_null());
-
-            clorus_await(agent);
-
-            let deref_val = clorus_agent_deref(agent);
-            assert_eq!((*deref_val).as_double(), 16.0);
-
-            crate::value::clorus_release(deref_val);
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(func);
-            crate::value::clorus_release(agent);
+            let f = crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0);
+            let agents: Vec<*mut Value> = (0..64).map(|_| clorus_agent(Value::long(0))).collect();
+            for agent in &agents {
+                for _ in 0..10 {
+                    clorus_release(clorus_send(*agent, f, Value::nil(), Value::boolean(false)));
+                }
+            }
+            for agent in &agents {
+                assert!(wait_for(*agent, 10));
+            }
+            agents.into_iter().for_each(|a| clorus_release(a));
+            clorus_release(f);
         }
     }
 }

@@ -1,39 +1,33 @@
-/target
+# Build output: Cargo's, and every Clorus project's (examples/, tests/projects/),
+# which keeps its bridge, adapters and executables under its own target/.
 target/
 
-# ============================================================================
-# Backup and temporary files
-# ============================================================================
-*.bak
-*.bak2
-*.bak3
-*.bak4
-*~
-*.swp
-*.swo
-*.tmp
-*.temp
+# The test suite's failure list (tests/run_all_tests.sh).
+/test_failures.log
 
-# Test artifacts
-test-*.clr.out
-*.clr~
+# Profiling and debug output.
+*.profraw
+*.profdata
+*.dSYM/
 
-# macOS
-.DS_Store
+# Secrets never belong in the repository.
+.env
+.env.*
+*.pem
+*.key
 
-# Editor files
+# Editors and operating systems.
 .vscode/
 .idea/
+.zed/
+*.swp
+*.swo
+*~
+*.bak
+*.tmp
+.DS_Store
+Thumbs.db
 
-# Claude Code local settings (per-developer, not shared)
+# Claude Code: per-developer settings and agent worktrees.
 .claude/settings.local.json
-
-
-# Organized structure - ignore build artifacts
-organize-repo.sh
-
-# Test metrics output
-target/test-metrics/
-/test-metrics/
-/test-reports/
-/test_failures.log
+.claude/worktrees/

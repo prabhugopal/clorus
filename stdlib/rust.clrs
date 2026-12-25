@@ -1,0 +1,62 @@
+(ns rust
+  "Rust interop's forms besides calls (see docs/RUST_INTEROP.md). Loaded
+  with clojure.core, so `rust/try` needs no require.")
+
+(defmacro try
+  "The Result of a Rust call, as data: {:ok value} when it returns Ok, and
+  {:err error} when it returns Err, error being the Rust error itself (a
+  string, a Clojure value it converts to, or a handle printing as its
+  Display). The call's arguments are evaluated first, and an error of
+  theirs, or any error that is no Err of Rust's, is thrown as ever."
+  [call]
+  (when-not (and (seq? call) (symbol? (first call)))
+    (throw (ex-info (str "rust/try takes a call, as (rust/try (f args...)), not " (pr-str call)) {:form call})))
+  (let [[f & args] call
+        names (map (fn [_] (gensym "arg")) args)]
+    `(let [~@(interleave names args)]
+       (try
+         {:ok (~f ~@names)}
+         (catch Exception e#
+           (let [data# (ex-data e#)]
+             (if (contains? data# :rust/error)
+               {:err (:rust/error data#)}
+               (throw e#))))))))
+
+(defmacro defn
+  "A function written in Rust, called as any Clojure function is: an
+  escape hatch, for what has no Clojure spelling.
+
+    (rust/defn mean ^f64 [^\"Vec<f64>\" xs]
+      \"xs.iter().sum::<f64>() / xs.len() as f64\")
+
+  Each parameter's Rust type is its hint: a symbol (^f64, ^String), or a
+  string for what a symbol cannot spell (^\"Vec<f64>\", ^\"&str\"). The
+  return type is the hint on the vector (or the name); without one, the
+  function returns nothing, which is nil. The body is a string of Rust: its
+  macros (format!, vec!), use declarations and helper items work in it, and
+  the project's Rust dependencies are there by their paths. Values convert
+  as any Rust function's do; an Err is thrown, as from any Rust call."
+  [fname & forms]
+  (let [[doc params body & more] (if (vector? (first forms)) (cons nil forms) forms)
+        usage (str "rust/defn takes a name, an optional docstring, a vector of hinted parameters and a string of Rust,"
+                   " as (rust/defn " fname " ^f64 [^f64 x] \"x * 2.0\")")]
+    (when-not (and (symbol? fname) (or (nil? doc) (string? doc)) (vector? params) (string? body) (empty? more))
+      (throw (ex-info usage {:form (cons 'rust/defn (cons fname forms))})))
+    (let [rust-name (fn [s] (apply str (map (fn [c] (if (= c \-) \_ c)) (str s))))
+          spelled (fn [hint] (if (string? hint) hint (str hint)))
+          parameter (fn [p]
+                      (let [hint (:tag (meta p))]
+                        (when-not (and (symbol? p) (not= p '&))
+                          (throw (ex-info (str "rust/defn " fname ": a parameter is a symbol with its Rust type, as ^f64 x, not " (pr-str p))
+                                          {:form p})))
+                        (when-not (or (symbol? hint) (string? hint))
+                          (throw (ex-info (str "rust/defn " fname ": parameter " p " needs its Rust type, as ^f64 " p) {:form p})))
+                        (str (rust-name p) ": " (spelled hint))))
+          returns (or (:tag (meta params)) (:tag (meta fname)))
+          item (str "pub fn " (rust-name fname)
+                    "(" (apply str (interpose ", " (map parameter params))) ")"
+                    (when returns (str " -> " (spelled returns)))
+                    " {\n" body "\n}")
+          names (mapv (fn [p] (with-meta p nil)) params)]
+      `(clojure.core/defn ~(with-meta fname nil) ~@(when doc [doc]) ~names
+         (rust/inline* ~(str fname) ~item ~@names)))))

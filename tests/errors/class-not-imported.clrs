@@ -1,0 +1,6 @@
+;; A class the namespace has not imported: where it is used, and the import
+;; that makes it name the class.
+(ns user)
+(defn -main []
+  (try (slurp "x")
+       (catch IOException e :missing)))

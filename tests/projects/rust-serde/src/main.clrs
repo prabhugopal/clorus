@@ -1,0 +1,41 @@
+(ns main
+  (:require [clojure.datafy :as d])
+  (:rust [people :as p] [serde-json :as json]))
+
+(def ann {:name "Ann" :age 41 :tags ["x" "y"] :role :admin})
+
+(defn -main [& _]
+  ;; Clorus data where Rust takes `T: Serialize`: nil is null, a keyword
+  ;; its name.
+  (println "json" (json/to-string {:a 1 :b [1 2.5 "x" nil true] :c :active}))
+  (println "pretty" (json/to-string-pretty [1 #{2}]))
+  ;; A `T: Deserialize` its caller chooses, back as Clorus data: string
+  ;; keys, as clojure.data.json reads them.
+  (println "parsed" (pr-str (json/from-str "{\"a\": [1, 2, {\"b\": null}], \"big\": 18446744073709551615}")))
+  (println "parse" (pr-str (p/parse "[1, {\"k\": true}]")))
+  ;; A map where Rust takes a struct; an enum's variant a keyword, or a map
+  ;; of one entry.
+  (println "greet" (p/greet ann))
+  (println "enum" (p/greet (assoc ann :role {:custom "ops"} :nick-name "A")))
+  (println "oldest" (p/oldest [ann {:name "Bo" :age 7 :role "guest"}]))
+  (println "describe" (p/describe ann) (p/describe [1 :a "b" 2.5]))
+  ;; What is not the struct's data says why.
+  (println "missing" (try (p/greet {:name "Cy"}) (catch Exception e (ex-message e))))
+  (println "wrong" (try (p/greet (assoc ann :age "old")) (catch Exception e (ex-message e))))
+  (println "bad json" (try (json/from-str "{") (catch Exception e (ex-message e))))
+  ;; A Rust value of a Serialize type as data: a struct a map with keyword
+  ;; keys, a unit variant a keyword, another variant a map of its keyword.
+  (let [di (p/person "Di" 30)
+        data (d/datafy di)]
+    (println "datafy" (pr-str data))
+    (println "datafy meta" (identical? di (::d/obj (meta data))) (some? (::d/class (meta data))))
+    (println "back" (p/greet data)))
+  (println "team" (pr-str (d/datafy (p/team))))
+  ;; A Rust value where Rust takes `T: Serialize` passes as itself; inside
+  ;; Clorus data, it serializes as its data.
+  (println "itself" (json/to-string (p/person "Ed" 50)))
+  (println "inside" (p/describe {:lead (p/person "Ed" 50) :n 1}))
+  ;; A type that is not Serialize stays itself, and is no data to write.
+  (let [s (p/secret)]
+    (println "not data" (identical? s (d/datafy s)))
+    (println "not writable" (try (json/to-string [s]) (catch Exception e (ex-message e))))))

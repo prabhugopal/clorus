@@ -1,0 +1,109 @@
+;; Keywords and symbols plain or qualified, UUIDs, instants, tagged literals
+;; and reader conditionals as data, as Clojure 1.12 has them. Every expected
+;; value is Clojure's; the file runs unchanged on Clojure.
+(ns tests.language.test-identity-types
+  (:require [clojure.edn :as edn]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defmacro caught
+  "The class of exception that catches what body throws, from the most
+  specific of those tried; :none when it throws nothing."
+  [& body]
+  `(try ~@body :none
+        (catch NullPointerException _# :npe)
+        (catch ClassCastException _# :cast)
+        (catch IllegalArgumentException _# :illegal-argument)
+        (catch RuntimeException _# :runtime)))
+
+(defmacro passes-through
+  "Its argument as it was given: a macro gets a literal's value as data."
+  [x]
+  x)
+
+(def a-uuid #uuid "b6883c0a-0342-4007-9966-bc2dfa6b109e")
+(def an-inst #inst "2020-01-02T03:04:05.678Z")
+
+(defn -main [& _]
+  ;; Plain and qualified identities.
+  (assert-eq "ident?" (mapv ident? [:a 'a 1 "a" nil]) [true true false false false])
+  (assert-eq "qualified-ident?" (mapv qualified-ident? [:a/b :a 'a/b 'a]) [true false true false])
+  (assert-eq "qualified-keyword?" (mapv qualified-keyword? [:a/b 'a/b :a]) [true false false])
+  (assert-eq "qualified-symbol?" (mapv qualified-symbol? ['a/b 'a nil '/]) [true false false false])
+  (assert-eq "simple-ident?" (mapv simple-ident? [:a :a/b 'a]) [true false true])
+  (assert-eq "simple-keyword?" (mapv simple-keyword? [:a :a/b 'a]) [true false false])
+  (assert-eq "simple-symbol?" (mapv simple-symbol? ['a 'a/b 'clojure.core// :a]) [true false false false])
+
+  ;; UUIDs.
+  (assert-eq "literal prints" (pr-str a-uuid) "#uuid \"b6883c0a-0342-4007-9966-bc2dfa6b109e\"")
+  (assert-eq "str" (str a-uuid) "b6883c0a-0342-4007-9966-bc2dfa6b109e")
+  (assert-eq "uuid?" (mapv uuid? [a-uuid (random-uuid) "x" nil]) [true true false false])
+  (assert-eq "parse-uuid" (parse-uuid "b6883c0a-0342-4007-9966-bc2dfa6b109e") a-uuid)
+  (assert-eq "parse-uuid upper case" (parse-uuid "B6883C0A-0342-4007-9966-BC2DFA6B109E") a-uuid)
+  (assert-eq "parse-uuid widens groups" (str (parse-uuid "1-2-3-4-5")) "00000001-0002-0003-0004-000000000005")
+  (assert-eq "parse-uuid bad" (parse-uuid "nope") nil)
+  (assert-eq "parse-uuid nil" (caught (parse-uuid nil)) :npe)
+  (assert-eq "parse-uuid number" (caught (parse-uuid 5)) :cast)
+  (assert-eq "random-uuid is version 4"
+             (boolean (re-matches #"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}" (str (random-uuid))))
+             true)
+  (assert-eq "random-uuid differs" (not= (random-uuid) (random-uuid)) true)
+  (assert-eq "equal by value" (= a-uuid (parse-uuid (str a-uuid))) true)
+  (assert-eq "hash is Java's" (hash a-uuid) -691547970)
+  (assert-eq "in a set" (contains? #{a-uuid} (parse-uuid (str a-uuid))) true)
+  (assert-eq "compare" (compare #uuid "00000000-0000-0000-0000-000000000001"
+                                #uuid "00000000-0000-0000-0000-000000000002") -1)
+  (assert-eq "compare is signed, as Java's"
+             (compare #uuid "80000000-0000-0000-0000-000000000001"
+                      #uuid "00000000-0000-0000-0000-000000000002") -1)
+  (assert-eq "sorted" (vec (sort [#uuid "00000000-0000-0000-0000-000000000002"
+                                  #uuid "00000000-0000-0000-0000-000000000001"]))
+             [#uuid "00000000-0000-0000-0000-000000000001" #uuid "00000000-0000-0000-0000-000000000002"])
+  (assert-eq "quoted" '#uuid "b6883c0a-0342-4007-9966-bc2dfa6b109e" a-uuid)
+  (assert-eq "through a macro" (passes-through #uuid "b6883c0a-0342-4007-9966-bc2dfa6b109e") a-uuid)
+  (assert-eq "read-string" (read-string "#uuid \"b6883c0a-0342-4007-9966-bc2dfa6b109e\"") a-uuid)
+  (assert-eq "edn" (edn/read-string "#uuid \"b6883c0a-0342-4007-9966-bc2dfa6b109e\"") a-uuid)
+  (assert-eq "read-string bad" (caught (read-string "#uuid \"nope\"")) :illegal-argument)
+  (assert-eq "printed reads back" (read-string (pr-str a-uuid)) a-uuid)
+
+  ;; Instants.
+  (assert-eq "inst prints in UTC" (pr-str an-inst) "#inst \"2020-01-02T03:04:05.678-00:00\"")
+  (assert-eq "offset" (pr-str #inst "2020-01-02T03:04:05.678+02:00") "#inst \"2020-01-02T01:04:05.678-00:00\"")
+  (assert-eq "date only" (pr-str #inst "2020-01-02") "#inst \"2020-01-02T00:00:00.000-00:00\"")
+  (assert-eq "year only" (pr-str #inst "2020") "#inst \"2020-01-01T00:00:00.000-00:00\"")
+  (assert-eq "inst?" (mapv inst? [an-inst "x" nil 1]) [true false false false])
+  (assert-eq "inst-ms" (inst-ms an-inst) 1577934245678)
+  (assert-eq "inst-ms*" (inst-ms* an-inst) 1577934245678)
+  (assert-eq "epoch" (inst-ms #inst "1970-01-01T00:00:00.000Z") 0)
+  (assert-eq "before the epoch" (inst-ms #inst "1969-12-31T23:59:59.999Z") -1)
+  (assert-eq "equal across offsets" (= an-inst #inst "2020-01-02T05:04:05.678+02:00") true)
+  (assert-eq "compare" (compare #inst "2020" #inst "2021") -1)
+  (assert-eq "str is text" (string? (str an-inst)) true)
+  (assert-eq "read-string" (read-string "#inst \"2020-01-02T03:04:05.678Z\"") an-inst)
+  (assert-eq "edn" (edn/read-string "#inst \"2020-01-02T03:04:05.678Z\"") an-inst)
+  (assert-eq "read-string bad" (caught (read-string "#inst \"nope\"")) :runtime)
+  (assert-eq "read-string bad month" (caught (read-string "#inst \"2020-13-01\"")) :runtime)
+  (assert-eq "printed reads back" (read-string (pr-str an-inst)) an-inst)
+  (assert-eq "inst-ms of a string" (caught (inst-ms "x")) :illegal-argument)
+  (assert-eq "Inst satisfied" (satisfies? Inst an-inst) true)
+  (assert-eq "default-data-readers" (set (keys default-data-readers)) '#{uuid inst})
+  (assert-eq "default reader reads" ((get default-data-readers 'uuid) (str a-uuid)) a-uuid)
+  (assert-eq "*data-readers* first"
+             (binding [*data-readers* {'uuid (fn [s] [:mine s])}] (read-string "#uuid \"x\""))
+             [:mine "x"])
+
+  ;; Tagged literals and reader conditionals as data.
+  (let [t (tagged-literal 'foo [1])]
+    (assert-eq "tagged-literal fields" [(:tag t) (:form t) (:other t)] '[foo [1] nil])
+    (assert-eq "tagged-literal?" (mapv tagged-literal? [t 1 nil]) [true false false])
+    (assert-eq "tagged-literal =" (= t (tagged-literal 'foo [1])) true))
+  (assert-eq "edn default" (:form (edn/read-string {:default tagged-literal} "#foo [1 2]")) [1 2])
+  (assert-eq "unknown tag" (caught (read-string "#foo [1 2]")) :runtime)
+  (let [r (reader-conditional '(:clj 1) true)]
+    (assert-eq "reader-conditional fields" [(:form r) (:splicing? r)] ['(:clj 1) true])
+    (assert-eq "reader-conditional?" (mapv reader-conditional? [r 1]) [true false]))
+
+  (assert-eq "uri?" (uri? "http://x") false)
+  (println "PASS identity-types"))

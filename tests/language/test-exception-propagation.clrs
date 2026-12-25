@@ -1,0 +1,56 @@
+(ns tests.language.test-exception-propagation)
+
+;; An exception raised anywhere -- a nested call argument, a runtime
+;; primitive, a closure, a let binding or body, a loop init -- unwinds to the
+;; nearest enclosing try. It never flows onward as an ordinary value.
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn boom [] (throw (ex-info "boom" {})))
+
+(def trace (atom []))
+
+(defn note [x] (swap! trace conj x) x)
+
+(def ^:dynamic *depth* 1)
+(def ^:dynamic *width* 2)
+
+(def account (ref 100))
+
+(defn -main [& _args]
+  (assert-eq "throw from nested argument" (try (+ 1 (count (boom))) (catch Throwable e :caught)) :caught)
+  (assert-eq "runtime error from nested argument"
+             (try (+ 1 (count (slurp "/clorus/no/such/file"))) (catch Throwable e :caught)) :caught)
+  (assert-eq "runtime error as str argument"
+             (try (str "x" (slurp "/clorus/no/such/file")) (catch Throwable e :caught)) :caught)
+  (assert-eq "throw through a closure" (try (let [f (fn [] (+ 1 (boom)))] (f)) (catch Throwable e :caught)) :caught)
+  (assert-eq "throw from a let binding" (try (let [a [1 2] b (boom) c 3] [a b c]) (catch Throwable e :caught)) :caught)
+  (assert-eq "throw from a let body"
+             (try (let [a [1 2] {:keys [x]} {:x 1}] (+ x (boom))) (catch Throwable e :caught)) :caught)
+  (assert-eq "throw from a loop init" (try (loop [x (if (boom) 1 2)] x) (catch Throwable e :caught)) :caught)
+  (reset! trace [])
+  (assert-eq "do stops at the raise" (try (do (note 1) (boom) (note 2)) (catch Throwable e :caught)) :caught)
+  (assert-eq "statements after the raise did not run" @trace [1])
+  (reset! trace [])
+  (assert-eq "rethrow from catch still runs finally"
+             (try (try (boom)
+                       (catch Throwable e (throw (ex-info "again" {})))
+                       (finally (note :finally)))
+                  (catch Throwable e (ex-message e)))
+             "again")
+  (assert-eq "finally ran on the raise path" @trace [:finally])
+  (assert-eq "unmatched catch passes the raise outward"
+             (try (try (boom) (catch String s :wrong)) (catch Throwable e :outer)) :outer)
+  (assert-eq "finally on the normal path keeps the value" (try (+ 1 2) (finally (note :ok))) 3)
+  (assert-eq "caught value is the payload" (try (boom) (catch Throwable e (ex-message e))) "boom")
+  (assert-eq "binding is restored when its body raises"
+             [(try (binding [*depth* 9] (boom)) (catch Throwable e :caught)) *depth*] [:caught 1])
+  (assert-eq "binding inits see the outer values"
+             (binding [*depth* 5 *width* *depth*] [*depth* *width*]) [5 1])
+  (assert-eq "a raise aborts the transaction"
+             [(try (dosync (alter account + 50) (boom)) (catch Throwable e :caught)) @account] [:caught 100])
+  (assert-eq "the next transaction starts fresh" (do (dosync (alter account + 1)) @account) 101)
+  "PASS")

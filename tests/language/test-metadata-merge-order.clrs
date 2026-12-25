@@ -1,0 +1,27 @@
+(ns test-metadata-merge-order)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed: " label " actual=" actual " expected=" expected))))
+
+(defn -main []
+  (do
+    (println "Testing metadata merge order...")
+
+    ;; Stacked reader metadata merges as Clojure's: the leftmost (outer)
+    ;; key wins.
+    (let [v ^{:tag "A"} ^{:tag "B" :doc "d1"} [1]]
+      (assert-eq "reader leftmost tag wins" (:tag (meta v)) "A")
+      (assert-eq "reader doc preserved" (:doc (meta v)) "d1"))
+
+    ;; Reader metadata on a call is for the compiler, as Clojure's: the
+    ;; value is the call's, with-meta's metadata unchanged.
+    (let [v ^{:doc "outer" :private true}
+             (with-meta [1] {:doc "inner" :private false})]
+      (assert-eq "outer doc on a call is the compiler's" (:doc (meta v)) "inner")
+      (assert-eq "outer private on a call is the compiler's" (:private (meta v)) false))
+
+    (println "metadata merge order passed")
+    0))
+

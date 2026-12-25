@@ -1,16 +1,30 @@
 /// Abstract Syntax Tree definitions for Clorus
 /// Represents Clojure-like S-expressions
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     /// Long integers: 42, -100, 1000000
     Long(i64),
 
     /// Double floating-point: 3.14, 1e6, -2.5
     Double(f64),
+    /// A BigInt or ratio literal, as its canonical printed text (`12N`,
+    /// `1/2`).
+    BigNum(String),
 
     /// Strings: "hello world"
     String(String),
+    /// A regex literal, `#"pattern"`: a pattern, compiled where it is read
+    /// as Clojure's reader does, and itself as quoted data.
+    Regex(String),
+    /// A literal of a default data reader, `#uuid "…"` or `#inst "…"`: its
+    /// text, checked when read, is read into the value where it is
+    /// evaluated, and the literal is itself as quoted data.
+    Tagged { tag: String, text: String },
+    /// A form that does not compile, found while it was rewritten (a
+    /// malformed `(.method)`, `reify` or `extend-protocol`): compiling it
+    /// is the compile error `message`, at `pos`.
+    Error { message: String, pos: crate::pos::Pos },
 
     /// Characters: \a, \newline, \u03bb
     Char(char),
@@ -27,8 +41,10 @@ pub enum Expr {
     /// Nil value
     Nil,
 
-    /// Lists: (+ 1 2), (defn foo [] 42)
-    List(Vec<Expr>),
+    /// Lists: (+ 1 2), (defn foo [] 42); in code, a call of what its
+    /// first item evaluates to (`((:f m) 1)`). With where it is in its
+    /// source, for errors.
+    List(Vec<Expr>, crate::pos::Pos),
 
     /// Vectors: [1 2 3]
     Vector(Vec<Expr>),
@@ -47,12 +63,11 @@ pub enum Expr {
         body: Box<Expr>,
     },
 
-    /// Letfn expression: (letfn [(f [x] ...) (g [y] ...)] body)
-    /// Defines local functions with mutual recursion support
-    /// All functions can reference each other in their bodies
-    /// bindings are tuples of (name, params, rest_param, body)
+    /// `(letfn [(f [x] ...) (g ([] ...) ([y] ...))] body)`: local functions,
+    /// each of one or more arities, that see each other (and themselves) by
+    /// name. A named `(fn name ...)` is `(letfn [(name ...)] name)`.
     Letfn {
-        bindings: Vec<(String, Vec<Pattern>, Option<String>, Box<Expr>)>,
+        bindings: Vec<(String, Vec<FunctionArity>)>,
         body: Box<Expr>,
     },
 
@@ -60,7 +75,9 @@ pub enum Expr {
     /// Supports metadata: ^:dynamic, ^:private, ^{:doc "..."}, etc.
     Def {
         name: String,
-        value: Box<Expr>,
+        /// None for `(def name)`, which interns the var and leaves its
+        /// value as it is: unbound when the var is new.
+        value: Option<Box<Expr>>,
         /// Metadata map - e.g., {:dynamic true, :doc "Output stream"}
         /// Parsed from ^:dynamic or ^{:key val}
         metadata: Option<Vec<(Expr, Expr)>>,
@@ -75,6 +92,7 @@ pub enum Expr {
         rest_param: Option<String>, // Parameter after &, collects remaining args
         body: Box<Expr>,
         metadata: Option<Vec<(Expr, Expr)>>,
+        hints: Hints,
     },
 
     /// Multi-arity function definition: (defn greet ([] "Hi") ([name] (str "Hi " name)))
@@ -100,6 +118,7 @@ pub enum Expr {
         params: Vec<Pattern>,
         rest_param: Option<String>, // Parameter after &, collects remaining args
         body: Box<Expr>,
+        hints: Hints,
     },
 
     /// Multi-arity anonymous function: (fn ([] 0) ([x] x) ([x y] (+ x y)))
@@ -112,6 +131,8 @@ pub enum Expr {
     Call {
         func: String,
         args: Vec<Expr>,
+        /// Where the call is in its source, for errors.
+        pos: crate::pos::Pos,
     },
 
     /// If expression: (if condition then-expr else-expr)
@@ -134,31 +155,20 @@ pub enum Expr {
         expr: Box<Expr>,
     },
 
-    /// Syntax-quote: `x or `(...)
-    /// Like quote but allows unquoting and resolves symbols to namespaces
-    /// Example: `(+ 1 ~x) with x=2 => (+ 1 2)
-    SyntaxQuote {
-        expr: Box<Expr>,
-    },
-
-    /// Unquote: ~x (only valid inside syntax-quote)
-    /// Evaluates the expression and splices the result into the syntax-quote
-    /// Example: `(+ 1 ~(* 2 3)) => (+ 1 6)
-    Unquote {
-        expr: Box<Expr>,
-    },
-
-    /// Unquote-splicing: ~@xs (only valid inside syntax-quote)
-    /// Evaluates to a sequence and splices elements into the parent
-    /// Example: `(1 ~@[2 3] 4) => (1 2 3 4)
-    UnquoteSplicing {
-        expr: Box<Expr>,
-    },
-
     /// Deref: @my-atom or (deref my-atom)
     /// Dereferences an atom/ref to get its current value
     /// Example: @counter => current value of counter atom
     Deref {
+        expr: Box<Expr>,
+    },
+
+    /// `^doubles (f)`, `(let [^longs a ...])`: an expression with a type
+    /// hint the compiler uses (an array of longs or doubles, see
+    /// `array_hint`; or, on a `let` or `loop` local's value, a primitive
+    /// type, see `is_primitive_type`). Its value is `expr`'s; the hint tells
+    /// the compiler what it is, as Clojure's `:tag` metadata on a form does.
+    Hinted {
+        tag: String,
         expr: Box<Expr>,
     },
 
@@ -211,14 +221,6 @@ pub enum Expr {
         body: Box<Expr>,
     },
 
-    /// Dosync expression: (dosync (alter ref1 inc) (ref-set ref2 val))
-    /// Transaction block for coordinated updates to multiple refs
-    /// Uses STM (Software Transactional Memory) with MVCC
-    /// Retries on conflict up to a limit
-    Dosync {
-        exprs: Vec<Expr>,
-    },
-
     /// Recur expression: (recur new-x new-y)
     /// Jumps back to the nearest loop (or function start) with new binding values
     /// Must be in tail position
@@ -247,6 +249,8 @@ pub enum Expr {
     Defrecord {
         name: String,                           // Record type name, e.g., "Person"
         fields: Vec<String>,                    // Field names, e.g., ["name", "age", "email"]
+        /// Each field's type hint (`^double x`), as `fields` are ordered.
+        field_hints: Vec<Option<String>>,
         protocols: Vec<(String, Vec<ProtocolMethodImpl>)>, // Inline protocol implementations (optional)
     },
 
@@ -259,6 +263,8 @@ pub enum Expr {
     Deftype {
         name: String,                           // Type name, e.g., "Button"
         fields: Vec<String>,                    // Field names, e.g., ["props", "state"]
+        /// Each field's type hint (`^double x`), as `fields` are ordered.
+        field_hints: Vec<Option<String>>,
         protocols: Vec<(String, Vec<ProtocolMethodImpl>)>,  // (protocol_name, methods)
     },
 
@@ -267,7 +273,12 @@ pub enum Expr {
     /// Methods are abstract - only signatures, no implementations
     Defprotocol {
         name: String,                      // Protocol name, e.g., "Drawable"
+        /// The protocol's docstring, its var's `:doc`.
+        doc: Option<String>,
         methods: Vec<ProtocolMethod>,      // Method signatures
+        /// `:extend-via-metadata true`: a value's metadata may implement
+        /// a method, under its symbol (`ns/method`).
+        via_metadata: bool,
     },
 
     /// Extend a type to implement a protocol
@@ -284,32 +295,18 @@ pub enum Expr {
     Defmulti {
         name: String,          // Multimethod name, e.g., "area"
         dispatch_fn: Box<Expr>, // Dispatch function, e.g., :type or (fn [x] (:type x))
+        /// `:default` and `:hierarchy` options, as written.
+        options: Vec<(String, Expr)>,
         metadata: Option<Vec<(Expr, Expr)>>,
     },
 
-    /// Method implementation for a multimethod
-    /// (defmethod area :circle [shape] (* 3.14 (* (:radius shape) (:radius shape))))
+    /// Method implementation for a multimethod:
+    /// (defmethod area :circle [shape] ...) or with several arities.
     Defmethod {
         name: String,              // Multimethod name, e.g., "area"
         dispatch_value: Box<Expr>, // Dispatch value, e.g., :circle
-        params: Vec<Pattern>,      // Parameters
-        body: Box<Expr>,           // Implementation body
-    },
-
-    /// Multimethod preference declaration
-    /// (prefer-method area :square :rectangle)
-    /// Declares that :square should win over :rectangle when both match.
-    PreferMethod {
-        name: String,
-        preferred_dispatch: Box<Expr>,
-        over_dispatch: Box<Expr>,
-    },
-
-    /// Remove a dispatch value implementation from a multimethod
-    /// (remove-method area :circle)
-    RemoveMethod {
-        name: String,
-        dispatch_value: Box<Expr>,
+        /// The method, an `Fn` or `FnMulti`.
+        method: Box<Expr>,
     },
 
     /// Try/Catch/Finally: (try body (catch type var handler) (finally cleanup))
@@ -324,11 +321,13 @@ pub enum Expr {
     /// Throws an exception/error
     Throw {
         expr: Box<Expr>,
+        /// Where the `throw` is in its source, for the exception's trace.
+        pos: crate::pos::Pos,
     },
 }
 
 /// Specification for requiring a module
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RequireSpec {
     pub module: String,            // e.g., "my.lib.math"
     pub alias: Option<String>,     // :as math
@@ -338,78 +337,141 @@ pub struct RequireSpec {
 }
 
 /// Specification for importing a Rust FFI library
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RustImport {
     pub library: String,           // e.g., "egui-hello"
     pub alias: Option<String>,     // :as gui
+    /// `:only [a b]`: the only names callable through the import, as Rust
+    /// names them; None, any.
+    #[serde(default)]
+    pub only: Option<Vec<String>>,
+    /// `:rename {a b}`: names (as Rust names them) the program calls by
+    /// another, as Clojure's `:rename` of a require.
+    #[serde(default)]
+    pub rename: Vec<(String, String)>,
 }
 
 /// Single arity of a multi-arity function
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FunctionArity {
     pub params: Vec<Pattern>,
     pub rest_param: Option<String>,
     pub body: Box<Expr>,
+    pub hints: Hints,
+}
+
+/// A function arity's type hints, as Clojure reads them: a tag on each
+/// fixed parameter (`^long x`) and one on the parameter vector, which is
+/// the return's (`^double [x]`). `long` and `double` make primitive
+/// parameters and returns; other tags are kept and not checked.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Hints {
+    /// One per fixed parameter, in order (empty when none is hinted).
+    pub params: Vec<Option<String>>,
+    pub ret: Option<String>,
+}
+
+/// The primitive type a type hint names, as Clojure compiles hints:
+/// `long` or `double`; any other hint is about an object's class.
+pub fn primitive_hint(tag: &str) -> Option<&'static str> {
+    match tag {
+        "long" => Some("long"),
+        "double" => Some("double"),
+        _ => None,
+    }
+}
+
+impl Expr {
+    /// `self` placed at `pos`: a call with no position of its own takes it
+    /// (one the compiler rewrote from the call written there).
+    pub fn at(self, pos: crate::pos::Pos) -> Expr {
+        match self {
+            Expr::Call { func, args, pos: own } => Expr::Call { func, args, pos: own.or(pos) },
+            other => other,
+        }
+    }
+}
+
+/// Whether a type hint names one of Java's primitive types, which Clojure
+/// refuses on a local whose initial value is already primitive.
+pub fn is_primitive_type(tag: &str) -> bool {
+    matches!(tag, "long" | "double" | "int" | "float" | "short" | "byte" | "char" | "boolean")
+}
+
+/// The element type of the array a type hint names, when the compiler
+/// reads and writes its elements in place: `longs` or `doubles`.
+pub fn array_hint(tag: &str) -> Option<&'static str> {
+    match tag {
+        "longs" => Some("long"),
+        "doubles" => Some("double"),
+        _ => None,
+    }
+}
+
+impl Hints {
+    /// The tag of fixed parameter `index`.
+    pub fn param(&self, index: usize) -> Option<&str> {
+        self.params.get(index).and_then(Option::as_deref)
+    }
 }
 
 /// Single catch clause in a try expression
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CatchClause {
-    pub exception_type: Option<String>, // None = catch all
+    pub exception_type: String,          // The class it catches
     pub binding: String,                 // Variable name to bind exception to
     pub handler: Box<Expr>,              // Handler expression
 }
 
 /// Protocol method signature
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProtocolMethod {
     pub name: String,              // Method name, e.g., "draw"
-    pub params: Vec<String>,       // Parameter names (first is always 'this')
+    /// The parameter count of each arity declared, `this` included:
+    /// `(m [this] [this x])` is `[1, 2]`.
+    pub arities: Vec<usize>,
     pub docstring: Option<String>, // Optional documentation
 }
 
 /// Protocol method implementation
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProtocolMethodImpl {
     pub name: String,              // Method name, e.g., "draw"
     pub params: Vec<Pattern>,      // Parameters with destructuring support
     pub body: Box<Expr>,           // Implementation body
+    /// The type of its value, when a hint on its name says it:
+    /// `(^Div render [this] ...)`.
+    #[serde(default)]
+    pub returns: Option<String>,
 }
 
-/// Destructuring patterns for let bindings and function parameters
-#[derive(Debug, Clone, PartialEq)]
+/// Destructuring patterns for let bindings and function parameters.
+/// Read by `destructure::pattern_from_form`; lowered to symbol bindings by
+/// `destructure::lower` before code generation.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Pattern {
     /// Simple binding: x
     Symbol(String),
 
-    /// Vector destructuring: [a b c] or [a b & rest] or [a b :as all]
+    /// Vector destructuring: [a b & rest :as all]. The rest binding may
+    /// itself be a pattern: [a & [b c]] or [a & {:keys [k]}].
     Vector {
         elements: Vec<Pattern>,
-        rest: Option<String>, // & rest parameter
-        as_binding: Option<String>, // :as binding for whole collection
+        rest: Option<Box<Pattern>>,
+        as_binding: Option<String>,
     },
 
-    /// Map destructuring: {:keys [x y]} or {x :x, y :y} or {:keys [x y] :or {x 0}}
+    /// Map destructuring: {:keys [x] :strs [y] :syms [z] w :w :or {x 0} :as m}.
+    /// `:keys`, `:strs` and `:syms` are read into (local, key) bindings.
     Map {
-        bindings: Vec<(MapPatternKey, Pattern)>,
-        defaults: Option<Vec<(String, Box<Expr>)>>, // :or defaults map
+        /// (binding pattern, key expression), in source order
+        bindings: Vec<(Pattern, Expr)>,
+        /// `:or` defaults, by local name
+        defaults: Vec<(String, Expr)>,
+        /// `:as` binding for the whole map
+        as_binding: Option<String>,
     },
 
-    /// Ignore binding: _
-    Ignore,
-}
-
-/// Key in a map destructuring pattern
-#[derive(Debug, Clone, PartialEq)]
-pub enum MapPatternKey {
-    /// Keyword key: :name (from :keys)
-    Keyword(String),
-    /// Symbol used as both key and binding: x => {:x x}
-    Symbol(String),
-    /// String key: "name" (from :strs)
-    Str(String),
-    /// Symbol key: 'x (from :syms)
-    Sym(String),
 }
 
 impl Expr {
@@ -418,12 +480,90 @@ impl Expr {
             self,
             Expr::Long(_)
                 | Expr::Double(_)
+                | Expr::BigNum(_)
                 | Expr::String(_)
+                | Expr::Regex(_)
+                | Expr::Tagged { .. }
+                | Expr::Error { .. }
                 | Expr::Char(_)
                 | Expr::Symbol(_)
                 | Expr::Keyword(_)
                 | Expr::Bool(_)
                 | Expr::Nil
         )
+    }
+
+    /// The expressions directly inside this one that are evaluated as code,
+    /// in source order. Quoted data has none.
+    pub fn children(&self) -> Vec<&Expr> {
+        fn arity_bodies(arities: &[FunctionArity]) -> impl Iterator<Item = &Expr> {
+            arities.iter().map(|arity| arity.body.as_ref())
+        }
+        fn method_bodies(methods: &[ProtocolMethodImpl]) -> impl Iterator<Item = &Expr> {
+            methods.iter().map(|method| method.body.as_ref())
+        }
+        match self {
+            Expr::Long(_)
+            | Expr::Double(_)
+            | Expr::BigNum(_)
+            | Expr::String(_)
+            | Expr::Regex(_)
+            | Expr::Tagged { .. }
+            | Expr::Error { .. }
+            | Expr::Char(_)
+            | Expr::Symbol(_)
+            | Expr::Keyword(_)
+            | Expr::Bool(_)
+            | Expr::Nil
+            | Expr::Quote { .. }
+            | Expr::Var { .. }
+            | Expr::Declare { .. }
+            | Expr::Use { .. }
+            | Expr::Ns { .. }
+            | Expr::Require { .. }
+            | Expr::Defprotocol { .. } => Vec::new(),
+            Expr::List(items, ..) | Expr::Vector(items) | Expr::Set(items) => items.iter().collect(),
+            Expr::Map(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+            Expr::Let { bindings, body } | Expr::Loop { bindings, body } => {
+                bindings.iter().map(|(_, init)| init.as_ref()).chain([body.as_ref()]).collect()
+            }
+            Expr::Letfn { bindings, body } => bindings
+                .iter()
+                .flat_map(|(_, arities)| arity_bodies(arities))
+                .chain([body.as_ref()])
+                .collect(),
+            Expr::Def { value, .. } => value.iter().map(|v| &**v).collect(),
+            Expr::Defn { body, .. } | Expr::Fn { body, .. } | Expr::Defmacro { body, .. } => vec![body],
+            Expr::DefnMulti { arities, .. } | Expr::FnMulti { arities } => arity_bodies(arities).collect(),
+            Expr::Call { args, .. } | Expr::Recur { args } => args.iter().collect(),
+            Expr::If { condition, then_branch, else_branch } => vec![condition, then_branch, else_branch],
+            Expr::Do { exprs } => exprs.iter().collect(),
+            Expr::Deref { expr }
+            | Expr::Hinted { expr, .. }
+            | Expr::Throw { expr, .. } => vec![expr],
+            Expr::Binding { bindings, body } => {
+                bindings.iter().map(|(_, value)| value.as_ref()).chain([body.as_ref()]).collect()
+            }
+            Expr::SetBang { value, .. } => vec![value],
+            Expr::Defrecord { protocols, .. } | Expr::Deftype { protocols, .. } => {
+                protocols.iter().flat_map(|(_, methods)| method_bodies(methods)).collect()
+            }
+            Expr::ExtendType { methods, .. } => method_bodies(methods).collect(),
+            Expr::Defmulti { dispatch_fn, options, .. } => {
+                [dispatch_fn.as_ref()].into_iter().chain(options.iter().map(|(_, value)| value)).collect()
+            }
+            Expr::Defmethod { dispatch_value, method, .. } => vec![dispatch_value, method],
+            Expr::Try { body, catch_clauses, finally_block } => [body.as_ref()]
+                .into_iter()
+                .chain(catch_clauses.iter().map(|clause| clause.handler.as_ref()))
+                .chain(finally_block.as_deref())
+                .collect(),
+        }
+    }
+
+    /// Whether this expression, or one inside it, assigns `name` with `set!`.
+    pub fn assigns(&self, name: &str) -> bool {
+        matches!(self, Expr::SetBang { target, .. } if target == name)
+            || self.children().into_iter().any(|child| child.assigns(name))
     }
 }

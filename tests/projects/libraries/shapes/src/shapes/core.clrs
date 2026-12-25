@@ -1,0 +1,12 @@
+(ns shapes.core
+  (:require [clojure.string :as str]))
+
+(defprotocol Shape
+  (area [s]))
+
+(defrecord Rect [w h]
+  Shape
+  (area [_] (* w h)))
+
+(defn describe [s]
+  (str/upper-case (str (:w s) "x" (:h s))))

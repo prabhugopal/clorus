@@ -1,0 +1,6 @@
+;; A thrown ex-info shows its message at the throw, and its data.
+(ns user)
+(defn load-user [id]
+  (throw (ex-info "user not found" {:id id})))
+(defn handler [] (load-user 42))
+(println (handler))

@@ -1,0 +1,12 @@
+[package]
+name = "clojurust"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
+
+# clojurust (https://github.com/csm/clojurust), pinned to the commit this
+# example was checked against.
+[rust-dependencies]
+cljrs = { git = "https://github.com/csm/clojurust", rev = "43e423afdcb1e07dc47e8bba43dbc3ef037084c0" }
+cljrs-runtime = { git = "https://github.com/csm/clojurust", rev = "43e423afdcb1e07dc47e8bba43dbc3ef037084c0" }

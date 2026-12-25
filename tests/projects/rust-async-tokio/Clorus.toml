@@ -1,0 +1,9 @@
+[package]
+name = "rust-async-tokio"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
+
+[rust-dependencies]
+tok = { path = "tok" }

@@ -1,0 +1,34 @@
+;; What read-string reads differently from Clojure, on purpose or until
+;; Clorus has the type: each is an error naming what is missing, never a
+;; different value. (Portable reading is in test-read-string.)
+(ns tests.language.test-read-not-yet
+  (:require [clojure.edn]
+            [clorus.error :as error]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn error-of [f]
+  (try (f) :no-error (catch Throwable e [(error/kind e) (ex-message e)])))
+
+(defn -main [& _]
+  ;; A ratio with a zero denominator is a read error; Clojure's reader
+  ;; throws the ArithmeticException of dividing by it.
+  (assert-eq "divide by zero" (error-of #(read-string "1/0")) [:read "1/0: Divide by zero"])
+    ;; No reader-conditional values: :preserve is not supported.
+  (assert-eq "preserve" (first (error-of #(read-string {:read-cond :preserve} "#?(:clj 1)"))) :unsupported)
+  ;; #= runs code while reading; Clorus does not (read, then eval).
+  (assert-eq "read-eval" (first (error-of #(read-string "#=(+ 1 2)"))) :read)
+  ;; The platform feature is :clorus, not :clj.
+  (assert-eq "clorus feature" (read-string {:read-cond :allow} "#?(:clj 1 :clorus 2 :default 3)") 2)
+  (assert-eq "clj is not a feature" (read-string {:read-cond :allow} "#?(:clj 1 :default 3)") 3)
+  ;; A read error's kind, and the class that catches it.
+  (assert-eq "read kind" (error-of #(read-string "(1")) [:read "EOF while reading a list"])
+  (assert-eq "caught as ReaderException"
+             (try (read-string ")") (catch clojure.lang.LispReader$ReaderException _ :caught)) :caught)
+  (assert-eq "not an IllegalArgumentException"
+             (try (try (read-string ")") (catch IllegalArgumentException _ :wrong)) (catch RuntimeException _ :runtime))
+             :runtime)
+  (assert-eq "numbers in code read alike" [0x10 017 2r11 -1.5e1] [16 15 3 -15.0])
+  (println "PASS read-not-yet"))

@@ -1,0 +1,9 @@
+[package]
+name = "app"
+version = "0.1.0"
+
+[build]
+entry = "src/app/main.clrs"
+
+[dependencies]
+shapes = { path = "../shapes" }

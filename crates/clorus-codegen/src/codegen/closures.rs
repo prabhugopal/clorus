@@ -13,6 +13,35 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Helper to recursively collect free variables
+    /// The free locals of each of `arities`, whose parameters (destructured
+    /// or not) are bound in its body.
+    fn collect_arities_free_vars(
+        &self,
+        arities: &[clorus_syntax::ast::FunctionArity],
+        free_vars: &mut Vec<String>,
+        seen: &mut std::collections::HashSet<String>,
+        bound: &std::collections::HashSet<String>,
+    ) {
+        for arity in arities {
+            self.collect_arity_free_vars(&arity.params, arity.rest_param.as_ref(), &arity.body, free_vars, seen, bound);
+        }
+    }
+
+    fn collect_arity_free_vars(
+        &self,
+        params: &[Pattern],
+        rest_param: Option<&String>,
+        body: &Expr,
+        free_vars: &mut Vec<String>,
+        seen: &mut std::collections::HashSet<String>,
+        bound: &std::collections::HashSet<String>,
+    ) {
+        let mut inner = bound.clone();
+        inner.extend(params.iter().flat_map(Self::collect_pattern_names));
+        inner.extend(rest_param.cloned());
+        self.collect_free_vars(body, free_vars, seen, &inner);
+    }
+
     pub(super) fn collect_free_vars(
         &self,
         expr: &Expr,
@@ -23,11 +52,9 @@ impl<'ctx> CodeGen<'ctx> {
         match expr {
             Expr::Symbol(name) => {
                 // If it's not bound locally and not already collected, it's free
-                // Check both local variables and parameter context (for nested closures)
                 if !bound.contains(name)
                     && !seen.contains(name)
-                    && (self.variables.contains_key(name)
-                        || self.parameter_context.contains_key(name))
+                    && self.variables.contains_key(name)
                 {
                     free_vars.push(name.clone());
                     seen.insert(name.clone());
@@ -47,26 +74,19 @@ impl<'ctx> CodeGen<'ctx> {
                 self.collect_free_vars(body, free_vars, seen, &new_bound);
             }
             Expr::Letfn { bindings, body } => {
-                // Functions bound in letfn can reference each other (mutual recursion)
+                // The members see each other, and themselves, by name.
                 let mut new_bound = bound.clone();
-                // First, add all function names to bound set
-                for (name, _params, _rest, _body) in bindings {
-                    new_bound.insert(name.clone());
+                new_bound.extend(bindings.iter().map(|(name, _)| name.clone()));
+                for (_, arities) in bindings {
+                    self.collect_arities_free_vars(arities, free_vars, seen, &new_bound);
                 }
-                // Then collect free vars from all function bodies with all names bound
-                for (_name, _params, _rest, fn_body) in bindings {
-                    self.collect_free_vars(fn_body, free_vars, seen, &new_bound);
-                }
-                // Collect free vars from letfn body
                 self.collect_free_vars(body, free_vars, seen, &new_bound);
             }
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 // func is a String (function name) - check if it's a free variable
-                // Check both local variables and parameter context (for nested closures)
                 if !bound.contains(func)
                     && !seen.contains(func)
-                    && (self.variables.contains_key(func)
-                        || self.parameter_context.contains_key(func))
+                    && self.variables.contains_key(func)
                 {
                     free_vars.push(func.clone());
                     seen.insert(func.clone());
@@ -90,7 +110,7 @@ impl<'ctx> CodeGen<'ctx> {
                     self.collect_free_vars(elem, free_vars, seen, bound);
                 }
             }
-            Expr::List(elements) => {
+            Expr::List(elements, ..) => {
                 for elem in elements {
                     self.collect_free_vars(elem, free_vars, seen, bound);
                 }
@@ -101,48 +121,16 @@ impl<'ctx> CodeGen<'ctx> {
                     self.collect_free_vars(val, free_vars, seen, bound);
                 }
             }
-            Expr::Fn {
-                params,
-                rest_param,
-                body,
-            } => {
-                // Nested function - parameters are bound within the function body
-                let mut new_bound = bound.clone();
-                for param in params {
-                    if let Pattern::Symbol(name) = param {
-                        new_bound.insert(name.clone());
-                    }
-                }
-                if let Some(rest_name) = rest_param {
-                    new_bound.insert(rest_name.clone());
-                }
-                // Collect free vars from body with new bound set
-                self.collect_free_vars(body, free_vars, seen, &new_bound);
+            Expr::Fn { params, rest_param, body, .. } => {
+                self.collect_arity_free_vars(params, rest_param.as_ref(), body, free_vars, seen, bound)
             }
-            Expr::FnMulti { arities } => {
-                // Multi-arity nested function - parameters from all arities are bound
-                let mut new_bound = bound.clone();
-                for arity in arities {
-                    for param in &arity.params {
-                        if let Pattern::Symbol(name) = param {
-                            new_bound.insert(name.clone());
-                        }
-                    }
-                    if let Some(rest_name) = &arity.rest_param {
-                        new_bound.insert(rest_name.clone());
-                    }
-                }
-                // Collect free vars from all arity bodies
-                for arity in arities {
-                    self.collect_free_vars(&arity.body, free_vars, seen, &new_bound);
-                }
-            }
+            Expr::FnMulti { arities } => self.collect_arities_free_vars(arities, free_vars, seen, bound),
             Expr::Set(elements) => {
                 for elem in elements {
                     self.collect_free_vars(elem, free_vars, seen, bound);
                 }
             }
-            Expr::Do { exprs } | Expr::Dosync { exprs } => {
+            Expr::Do { exprs } => {
                 for e in exprs {
                     self.collect_free_vars(e, free_vars, seen, bound);
                 }
@@ -177,8 +165,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // `target` is itself a variable reference being mutated.
                 if !bound.contains(target)
                     && !seen.contains(target)
-                    && (self.variables.contains_key(target)
-                        || self.parameter_context.contains_key(target))
+                    && self.variables.contains_key(target)
                 {
                     free_vars.push(target.clone());
                     seen.insert(target.clone());
@@ -186,7 +173,8 @@ impl<'ctx> CodeGen<'ctx> {
                 self.collect_free_vars(value, free_vars, seen, bound);
             }
             Expr::Deref { expr }
-            | Expr::Throw { expr } => {
+            | Expr::Hinted { expr, .. }
+            | Expr::Throw { expr, .. } => {
                 self.collect_free_vars(expr, free_vars, seen, bound);
             }
             Expr::Try {
@@ -205,7 +193,9 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
             Expr::Def { name: _, value, metadata } => {
-                self.collect_free_vars(value, free_vars, seen, bound);
+                if let Some(value) = value {
+                    self.collect_free_vars(value, free_vars, seen, bound);
+                }
                 if let Some(pairs) = metadata {
                     for (k, v) in pairs {
                         self.collect_free_vars(k, free_vars, seen, bound);
@@ -274,85 +264,17 @@ impl<'ctx> CodeGen<'ctx> {
                 }
                 self.collect_free_vars(body, free_vars, seen, &new_bound);
             }
-            Expr::Defmulti {
-                dispatch_fn,
-                metadata,
-                ..
-            } => {
-                self.collect_free_vars(dispatch_fn, free_vars, seen, bound);
-                if let Some(pairs) = metadata {
-                    for (k, v) in pairs {
-                        self.collect_free_vars(k, free_vars, seen, bound);
-                        self.collect_free_vars(v, free_vars, seen, bound);
-                    }
-                }
-            }
-            Expr::Defmethod {
-                dispatch_value,
-                params,
-                body,
-                ..
-            } => {
-                self.collect_free_vars(dispatch_value, free_vars, seen, bound);
-                let mut new_bound = bound.clone();
-                for param in params {
-                    if let Pattern::Symbol(name) = param {
-                        new_bound.insert(name.clone());
-                    }
-                }
-                self.collect_free_vars(body, free_vars, seen, &new_bound);
-            }
-            Expr::PreferMethod {
-                preferred_dispatch,
-                over_dispatch,
-                ..
-            } => {
-                self.collect_free_vars(preferred_dispatch, free_vars, seen, bound);
-                self.collect_free_vars(over_dispatch, free_vars, seen, bound);
-            }
-            Expr::RemoveMethod { dispatch_value, .. } => {
-                self.collect_free_vars(dispatch_value, free_vars, seen, bound);
-            }
-            Expr::ExtendType { methods, .. } => {
-                for method in methods {
-                    let mut new_bound = bound.clone();
-                    for param in &method.params {
-                        if let Pattern::Symbol(name) = param {
-                            new_bound.insert(name.clone());
-                        }
-                    }
-                    self.collect_free_vars(&method.body, free_vars, seen, &new_bound);
-                }
-            }
-            Expr::Defrecord { protocols, .. } | Expr::Deftype { protocols, .. } => {
-                for (_protocol_name, methods) in protocols {
-                    for method in methods {
-                        let mut new_bound = bound.clone();
-                        for param in &method.params {
-                            if let Pattern::Symbol(name) = param {
-                                new_bound.insert(name.clone());
-                            }
-                        }
-                        self.collect_free_vars(&method.body, free_vars, seen, &new_bound);
-                    }
-                }
-            }
-            // Quoted data is never evaluated as-is, so plain symbols inside it are
-            // not variable references. Only `~unquote`/`~@unquote-splicing` forms
-            // inside a syntax-quote are actually evaluated in the enclosing scope.
+            // Quoted data is never evaluated, so the symbols in it are not
+            // references. (Syntax-quote is expanded by the reader into calls.)
             Expr::Quote { .. } => {}
-            Expr::SyntaxQuote { expr } => {
-                self.collect_free_vars_in_quoted(expr, free_vars, seen, bound);
-            }
-            Expr::Unquote { expr } | Expr::UnquoteSplicing { expr } => {
-                // Only reachable directly here for malformed unquotes outside a
-                // syntax-quote; still correct to treat the inner expr as live code.
-                self.collect_free_vars(expr, free_vars, seen, bound);
-            }
             // Compile-time-only / no embedded runtime expressions: nothing to capture.
             Expr::Long(_)
             | Expr::Double(_)
+            | Expr::BigNum(_)
             | Expr::String(_)
+            | Expr::Regex(_)
+            | Expr::Tagged { .. }
+            | Expr::Error { .. }
             | Expr::Char(_)
             | Expr::Keyword(_)
             | Expr::Bool(_)
@@ -361,45 +283,15 @@ impl<'ctx> CodeGen<'ctx> {
             | Expr::Var { .. }
             | Expr::Use { .. }
             | Expr::Ns { .. }
-            | Expr::Require { .. }
-            | Expr::Defprotocol { .. } => {}
-        }
-    }
-
-    /// Like `collect_free_vars`, but for the contents of a syntax-quoted form:
-    /// everything is inert data except `~x`/`~@x`, which are evaluated in the
-    /// enclosing scope and spliced in, so only those can reference free variables.
-    fn collect_free_vars_in_quoted(
-        &self,
-        expr: &Expr,
-        free_vars: &mut Vec<String>,
-        seen: &mut std::collections::HashSet<String>,
-        bound: &std::collections::HashSet<String>,
-    ) {
-        match expr {
-            Expr::Unquote { expr } | Expr::UnquoteSplicing { expr } => {
-                self.collect_free_vars(expr, free_vars, seen, bound);
-            }
-            Expr::List(elements) | Expr::Vector(elements) | Expr::Set(elements) => {
-                for e in elements {
-                    self.collect_free_vars_in_quoted(e, free_vars, seen, bound);
-                }
-            }
-            Expr::Map(pairs) => {
-                for (k, v) in pairs {
-                    self.collect_free_vars_in_quoted(k, free_vars, seen, bound);
-                    self.collect_free_vars_in_quoted(v, free_vars, seen, bound);
-                }
-            }
-            // A nested syntax-quote raises quote depth in real Clojure, but Clorus
-            // macros are rarely nested this deeply; scanning through for unquotes
-            // is the conservative, capture-more-not-less choice.
-            Expr::SyntaxQuote { expr } => {
-                self.collect_free_vars_in_quoted(expr, free_vars, seen, bound);
-            }
-            // Anything else appearing inside quoted data (symbols, keywords,
-            // literals, nested plain quotes, ...) is just data, never evaluated.
-            _ => {}
+            | Expr::Require { .. } => {}
+            // Lowered to plain forms before code generation (see
+            // clorus_syntax::protocols); compiling one is an error.
+            Expr::Defprotocol { .. }
+            | Expr::ExtendType { .. }
+            | Expr::Defrecord { .. }
+            | Expr::Deftype { .. }
+            | Expr::Defmulti { .. }
+            | Expr::Defmethod { .. } => {}
         }
     }
 }

@@ -1,0 +1,29 @@
+;; Many tasks each cross several loop back-edges and parking boundaries.
+(ns tests.language.test-go-state-machine-stress (:require [clojure.core.async :refer [chan go <! <!! >!! close!]]))
+
+(defn -main [& _args]
+  (let [task-count 256
+        rounds 4
+        input (chan)
+        tasks (loop [index 0 tasks []]
+                (if (< index task-count)
+                  (recur (+ index 1)
+                         (conj tasks
+                           (go (loop [remaining rounds total 0]
+                                 (if (> remaining 0)
+                                   (let [value (<! input)]
+                                     (recur (- remaining 1) (+ total value)))
+                                   total)))))
+                  tasks))]
+    (loop [index 0]
+      (if (< index (* task-count rounds))
+        (do (>!! input 1) (recur (+ index 1)))
+        true))
+    (let [sum (loop [index 0 total 0]
+                (if (< index task-count)
+                  (recur (+ index 1) (+ total (<!! (nth tasks index))))
+                  total))]
+      (if (= sum (* task-count rounds)) true
+        (throw (str "go state machine stress sum mismatch: " sum))))
+    (close! input)
+    (println "go state machine stress test passed")))

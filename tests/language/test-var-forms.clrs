@@ -1,0 +1,33 @@
+;; Vars as Clojure: every def interns one var in its namespace, which def
+;; evaluates to and (var x) always gives; a redefinition changes that var's
+;; root. Deref of a var gives its current value (its thread binding, else
+;; its root). Expected values are Clojure 1.12's.
+(ns tests.language.test-var-forms)
+
+(def x 5)
+(def ^:dynamic *d* 1)
+(def defined (def y 1))
+(def defined-fn (defn g [] :g))
+(def redefined-before (var y))
+(def y 2)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual))
+                    {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  (assert-eq "deref (var x)" @(var x) 5)
+  (assert-eq "deref #'x" @#'x 5)
+  (assert-eq "deref sees the binding" (binding [*d* 2] @#'*d*) 2)
+  (assert-eq "deref outside the binding" @#'*d* 1)
+  (assert-eq "core-qualified arithmetic" [(clojure.core/+ 1 2 3) (clojure.core/mod 7 3)] [6 1])
+  (assert-eq "def evaluates to its var" (identical? defined #'y) true)
+  (assert-eq "defn evaluates to its var" (identical? defined-fn #'g) true)
+  (assert-eq "(var x) is always the same var" (identical? (var x) #'x) true)
+  (assert-eq "redefinition keeps the var" (identical? redefined-before #'y) true)
+  (assert-eq "redefinition changes its root" [y @redefined-before] [2 2])
+  (assert-eq "a var prints qualified" (pr-str #'x) "#'tests.language.test-var-forms/x")
+  (assert-eq "var :name" (:name (meta #'x)) 'x)
+  (assert-eq "calling a var calls its function" (#'g) :g)
+  :PASS)

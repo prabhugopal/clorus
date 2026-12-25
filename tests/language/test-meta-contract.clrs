@@ -1,0 +1,39 @@
+(ns test-meta-contract
+  (:require [clorus.error :as error]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed: " label " actual=" actual " expected=" expected))))
+
+(def ^{:doc "d0"} *mv* 10)
+
+(defn -main []
+  (do
+    (println "Testing metadata contract (map-or-nil)...")
+
+    ;; Metadata that is not a map or nil is a cast error, as in Clojure.
+    (let [v (with-meta [1 2 3] {:k 1})]
+      (let [ex (try (with-meta v 42)
+                    (catch Exception e e))]
+        (assert-eq "generic invalid ex kind" (error/kind ex) :cast)
+        (assert-eq "generic invalid ex message" (ex-message ex) "with-meta: metadata must be a map or nil, got the long 42"))
+      (assert-eq "generic invalid leaves metadata intact" (:k (meta v)) 1)
+      ;; As Clojure's: with-meta gives a new value; v keeps its own.
+      (assert-eq "generic nil clears metadata" (meta (with-meta v nil)) nil)
+      (assert-eq "generic with-meta leaves the original" (:k (meta v)) 1))
+
+    ;; The same for a var's metadata.
+    (with-meta #'*mv* {:doc "d1" :tag "long"})
+    (let [ex (try (with-meta #'*mv* 42)
+                  (catch Exception e e))]
+      (assert-eq "var invalid ex kind" (error/kind ex) :cast))
+    (assert-eq "var invalid leaves doc intact" (:doc (meta #'*mv*)) "d1")
+    (assert-eq "var invalid leaves tag intact" (:tag (meta #'*mv*)) "long")
+    (with-meta #'*mv* nil)
+    (assert-eq "var nil clears doc" (:doc (meta #'*mv*)) nil)
+    (assert-eq "var nil clears tag" (:tag (meta #'*mv*)) nil)
+
+    (println "metadata contract passed")
+    0))
+

@@ -1,0 +1,60 @@
+;; clorus.net: a real server socket and client sockets over loopback.
+;; Reading and writing, the end of the stream, with-open, any free port,
+;; closing a server while an accept waits on it (which frees its port at
+;; once), and the exceptions failures raise.
+(ns tests.stdlib.test-clorus-net
+  (:require [clorus.net :as net]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defmacro throws-kind [label expr class]
+  `(assert-eq ~label (try ~expr :no-throw (catch ~class _# :thrown)) :thrown))
+
+(defn -main [& _]
+  ;; An echo server, one connection.
+  (let [server (net/listen 0)
+        port (.getLocalPort server)
+        echo (future
+               (with-open [conn (net/accept server)]
+                 (net/write conn (str "echo:" (net/read conn)))))]
+    (assert-eq "server class" (instance? java.net.ServerSocket server) true)
+    (assert-eq "any free port" (pos? port) true)
+    (with-open [client (net/connect "127.0.0.1" port)]
+      (assert-eq "socket class" (instance? java.net.Socket client) true)
+      (net/write client "héllo")
+      (assert-eq "read until the end" (net/read-all client) "echo:héllo")
+      (assert-eq "end of stream" (net/read client) nil))
+    @echo
+    ;; Closing the server wakes the accept waiting on it, and frees the
+    ;; port: it can be listened on again at once.
+    (let [waiting (future (try (net/accept server) :accepted
+                               (catch java.net.SocketException e (ex-message e))))]
+      (Thread/sleep 100)
+      (net/close server)
+      (assert-eq "close wakes accept" (deref waiting 2000 :still-waiting) "Socket closed")
+      (assert-eq "closed" (.isClosed server) true)
+      (net/close server)
+      (let [again (net/listen port)]
+        (assert-eq "port freed" (.getLocalPort again) port)
+        ;; A port in use cannot be listened on.
+        (throws-kind "port in use" (net/listen port) java.net.BindException)
+        (net/close again))))
+  ;; Failures.
+  (let [free (let [s (net/listen 0) p (.getLocalPort s)] (net/close s) p)]
+    (throws-kind "connection refused" (net/connect "127.0.0.1" free) java.net.ConnectException)
+    (throws-kind "an IOException" (net/connect "127.0.0.1" free) java.io.IOException))
+  (throws-kind "port out of range" (net/listen 70000) IllegalArgumentException)
+  (let [server (net/listen 0)]
+    (net/close server)
+    (throws-kind "accept when closed" (net/accept server) java.net.SocketException))
+  (let [server (net/listen 0)
+        accepted (future (net/accept server))
+        client (net/connect "127.0.0.1" (.getLocalPort server))]
+    (net/close client)
+    (throws-kind "read when closed" (net/read client) java.net.SocketException)
+    (throws-kind "write when closed" (net/write client "x") java.net.SocketException)
+    (net/close @accepted)
+    (net/close server))
+  (println "clorus.net test passed"))

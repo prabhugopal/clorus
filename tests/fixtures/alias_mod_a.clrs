@@ -1,0 +1,4 @@
+(ns fixtures.alias-mod-a)
+
+(defn ping-a []
+  1)

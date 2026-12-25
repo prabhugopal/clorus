@@ -1,0 +1,7 @@
+(ns repl.broken)
+
+(defn fine [] :fine)
+
+;; Does not compile: a REPL that requires this namespace reports the error
+;; and goes on as before the require.
+(defn bad [] (no-such-function))

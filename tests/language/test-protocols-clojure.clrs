@@ -1,0 +1,113 @@
+;; Protocols, records, deftype and reify, as Clojure. Expected values were
+;; produced by JVM Clojure 1.12; error text names classes without their Java
+;; package, and the protocol by name rather than as a var.
+
+(ns tests.language.test-protocols-clojure)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defprotocol Shape
+  (area [s])
+  (label [s prefix]))
+
+(defrecord Sq [w]
+  Shape
+  (area [_] (* w w))
+  (label [s prefix] (str prefix ":sq:" (area s))))
+
+(deftype Circle [r]
+  Shape
+  (area [_] (* 3 r r))
+  (label [_ prefix] (str prefix ":circle")))
+
+(defrecord Rect [w h])
+(extend-type Rect
+  Shape
+  (area [x] (* (:w x) (:h x)))
+  (label [x p] (str p ":rect")))
+
+(defprotocol Describe (describe [x]))
+(extend-protocol Describe
+  String (describe [s] (str "string " s))
+  Long (describe [n] (str "long " n))
+  nil (describe [_] "nothing")
+  Object (describe [_] "something"))
+
+(defn make-reified [n]
+  (reify Shape
+    (area [_] n)
+    (label [_ p] (str p ":reified:" n))))
+
+(defrecord P [a b])
+
+;; What an error is, as Clojure and Clorus agree on it: an ex-info's
+;; message, or for any other error its kind, as the class Clojure throws
+;; for it (the two word such errors differently; see docs/design/ERRORS.md).
+(defn error-kind [f]
+  (try (f) :no-error
+    (catch clojure.lang.ExceptionInfo e (ex-message e))
+    (catch clojure.lang.ArityException _ :arity)
+    (catch ClassCastException _ :cast)
+    (catch NullPointerException _ :nil)
+    (catch ArithmeticException _ :arithmetic)
+    (catch IndexOutOfBoundsException _ :index)
+    (catch IllegalArgumentException _ :illegal-argument)
+    (catch IllegalStateException _ :illegal-state)
+    (catch UnsupportedOperationException _ :unsupported)
+    (catch Throwable e (ex-message e))))
+
+(defn -main [& _]
+  (assert-eq "inline record method" (area (->Sq 3)) 9)
+  (assert-eq "Type. constructor, method calls method" (label (Sq. 2) "a") "a:sq:4")
+  (assert-eq "deftype method" (area (Circle. 2)) 12)
+  (assert-eq "field access .-" (.-r (Circle. 5)) 5)
+  (assert-eq "deftype second method" (label (->Circle 1) "b") "b:circle")
+  (assert-eq "extend-type on a record" (area (->Rect 2 5)) 10)
+  (assert-eq "map-> constructor" (label (map->Rect {:w 1 :h 1}) "c") "c:rect")
+  (assert-eq "protocol fn as a value" (mapv area [(->Sq 1) (->Rect 1 2) (make-reified 7)]) [1 2 7])
+  (assert-eq "reify closes over locals" (label (make-reified 9) "d") "d:reified:9")
+  (assert-eq "extend-protocol String" (describe "x") "string x")
+  (assert-eq "extend-protocol Long" (describe 4) "long 4")
+  (assert-eq "extend-protocol nil" (describe nil) "nothing")
+  (assert-eq "extend-protocol Object fallback" (describe :k) "something")
+  (assert-eq "satisfies? inline" (satisfies? Shape (->Sq 1)) true)
+  (assert-eq "satisfies? extended" (satisfies? Shape (->Rect 1 1)) true)
+  (assert-eq "satisfies? reify" (satisfies? Shape (make-reified 1)) true)
+  (assert-eq "satisfies? missing" (satisfies? Shape "no") false)
+  (assert-eq "satisfies? via Object" (satisfies? Describe :k) true)
+  (assert-eq "extends? record" (extends? Shape Sq) true)
+  (assert-eq "extends? builtin" (extends? Describe String) true)
+  (assert-eq "record?" (record? (->Sq 1)) true)
+  (assert-eq "record? of a map" (record? {:w 1}) false)
+  (assert-eq "instance? own type" (instance? Sq (->Sq 1)) true)
+  (assert-eq "instance? other type" (instance? Rect (->Sq 1)) false)
+  (assert-eq "instance? String" (instance? String "s") true)
+  (assert-eq "instance? Number" (instance? Number 1) true)
+  (assert-eq "instance? Number of a string" (instance? Number "1") false)
+  (assert-eq "class of a string" (= (class "s") String) true)
+  (assert-eq "class of a long" (= (class 1) Long) true)
+  (assert-eq "class of nil" (class nil) nil)
+  (assert-eq "type of a record" (= (type (->Sq 1)) Sq) true)
+  (assert-eq "assoc keeps the record" (:w (assoc (->Sq 1) :w 4)) 4)
+  (assert-eq "missing implementation raises" (error-kind #(area "nope")) :illegal-argument)
+  (assert-eq "record prints with its type" (pr-str (->P 1 2)) "#tests.language.test_protocols_clojure.P{:a 1, :b 2}")
+  (assert-eq "record keys are its fields" (sort (keys (->P 1 2))) '(:a :b))
+  (assert-eq "record count" (count (->P 1 2)) 2)
+  (assert-eq "record is not equal to a map" (= (->P 1 2) {:a 1 :b 2}) false)
+  (assert-eq "records of a type are values" (= (->P 1 2) (->P 1 2)) true)
+  (assert-eq "map-> keeps extra keys, nil for missing fields" (pr-str (map->P {:a 1 :c 3})) "#tests.language.test_protocols_clojure.P{:a 1, :b nil, :c 3}")
+  (assert-eq "dissoc of a field leaves a map" (record? (dissoc (->P 1 2) :a)) false)
+  (assert-eq "dissoc of another key keeps the record" (record? (dissoc (->P 1 2) :zz)) true)
+  (assert-eq "assoc of a new key keeps the record" (record? (assoc (->P 1 2) :c 3)) true)
+  (assert-eq "deftype is not a record" (record? (Circle. 1)) false)
+  (assert-eq "deftype is not a map" (map? (Circle. 1)) false)
+  (assert-eq "record is a map" (map? (->P 1 2)) true)
+  (assert-eq "deftype instances are distinct" (= (Circle. 1) (Circle. 1)) false)
+  (assert-eq "merge keeps the record" (record? (merge (->P 1 2) {:c 1})) true)
+  (assert-eq "merge of nils is nil" (merge nil nil) nil)
+  (assert-eq "merge skips nil" (merge {:a 1} nil {:b 2}) {:a 1 :b 2})
+  (assert-eq "instance? of a record type" (instance? P (->P 1 2)) true)
+  "PASS")

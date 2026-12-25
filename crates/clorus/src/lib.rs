@@ -1,27 +1,28 @@
-//! Clorus - Clojure-inspired Systems Programming Language
-//!
-//! This is the main library crate that re-exports all functionality.
-//!
-//! ## Architecture
-//!
-//! - `clorus-syntax` - Lexer, Parser, AST (no dependencies)
-//! - `clorus-codegen` - LLVM code generation
-//! - `clorus` - This crate (re-exports everything)
+//! Loading Clorus programs, as Clojure loads them: each form is read, its
+//! macros expanded by running them, then compiled and run in a JIT session
+//! (`program`, `load`), with the compiled code cached between runs. The CLI
+//! and the REPL use this crate; it re-exports the syntax and code generation
+//! crates they need. See docs/ARCHITECTURE.md.
 
-// Module system
-pub mod module_loader;
-pub mod namespace;
+// Code as data, and macros that run as code
+pub mod aot;
+pub mod diagnostic;
+pub use clorus_runtime::forms;
+pub mod load;
+pub mod macroexpand;
+mod object_cache;
+pub mod program;
+pub mod status;
+mod stdlib_cache;
+
+pub mod toolchain;
 
 // Re-export syntax
-pub use clorus_syntax::{ast, lexer, parser, parse, parse_and_expand, expand_macros, Expr, Lexer, Parser, Token, RequireSpec, RustImport};
+pub use clorus_syntax::{ast, lexer, parser, parse, parse_and_expand, Expr, Lexer, Parser, Token, RequireSpec, RustImport};
 
 // Re-export codegen
 pub use clorus_codegen::{codegen, CodeGen};
-pub use clorus_codegen::codegen::{RustLibrary, RustFunction, RustParam};
-
-// Re-export module system
-pub use module_loader::ModuleLoader;
-pub use namespace::NamespaceContext;
+pub use clorus_codegen::codegen::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, RETURNING_MARK};
 
 // Re-export inkwell for convenience
 pub use inkwell;

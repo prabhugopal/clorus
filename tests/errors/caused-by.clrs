@@ -1,0 +1,8 @@
+;; A cause is shown under the error it caused.
+(ns user)
+(defn read-config []
+  (try
+    (throw (ex-info "file missing" {:path "app.edn"}))
+    (catch Exception e
+      (throw (ex-info "cannot start" {:stage :config} e)))))
+(read-config)

@@ -1,0 +1,6 @@
+error: No such class: java.io.NoSuchThing
+ --> errors/import-no-such-class.clrs:3:3
+  |
+2 | (ns user
+3 |   (:import [java.io NoSuchThing]))
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

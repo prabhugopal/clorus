@@ -1,0 +1,3 @@
+# Clorus sources are Clojure: highlighting and language statistics on GitHub.
+*.clrs linguist-language=Clojure
+*.clri linguist-language=Clojure

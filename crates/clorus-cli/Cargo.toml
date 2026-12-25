@@ -2,7 +2,8 @@
 name = "clorus-cli"
 version = "0.1.0"
 edition = "2021"
-description = "Clorus CLI tool and demo"
+description = "The clorus command: projects, run, build, test, packages and the Rust bridge"
+license = "MIT"
 
 [[bin]]
 name = "clorus"
@@ -13,12 +14,13 @@ clorus = { path = "../clorus" }
 clorus-syntax = { path = "../clorus-syntax" }
 clorus-codegen = { path = "../clorus-codegen" }
 clorus-runtime = { path = "../clorus-runtime" }
+clorus-interop = { path = "../clorus-interop" }
+clorus-bridge = { path = "../clorus-bridge" }
 clorus-repl = { path = "../clorus-repl" }
-clorus-replx = { path = "../clorus-replx" }
-clorus-ffi-gen = { path = "../clorus-ffi-gen" }
-clorus-types = { path = "../clorus-types" }
 inkwell = { workspace = true }
+blake3 = "1.8"
 toml = "0.8"
+toml_edit = "0.22"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 libloading = "0.8"

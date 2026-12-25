@@ -1,0 +1,94 @@
+;; Numbers and comparisons, as Clojure. Expected values and which calls
+;; raise were produced by JVM Clojure 1.12.
+
+(ns tests.language.test-numbers-clojure)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+;; What an error is, as Clojure and Clorus agree on it: an ex-info's
+;; message, or for any other error its kind, as the class Clojure throws
+;; for it (the two word such errors differently; see docs/design/ERRORS.md).
+(defn error-kind [f]
+  (try (f) :no-error
+    (catch clojure.lang.ExceptionInfo e (ex-message e))
+    (catch clojure.lang.ArityException _ :arity)
+    (catch ClassCastException _ :cast)
+    (catch NullPointerException _ :nil)
+    (catch ArithmeticException _ :arithmetic)
+    (catch IndexOutOfBoundsException _ :index)
+    (catch IllegalArgumentException _ :illegal-argument)
+    (catch IllegalStateException _ :illegal-state)
+    (catch UnsupportedOperationException _ :unsupported)
+    (catch Throwable e (ex-message e))))
+
+(defn raises [label f kind]
+  (assert-eq label (error-kind f) kind))
+
+(def max-long 9223372036854775807)
+(def min-long (- (- max-long) 1))
+
+(defn -main [& _]
+  ;; Comparisons are variadic, exact between longs, false with NaN.
+  (assert-eq "< chain" (< 1 2 3) true)
+  (assert-eq "< chain false" (< 1 3 2) false)
+  (assert-eq "< one arg" (< 1) true)
+  (assert-eq "< one non-number arg" (< :a) true)
+  (assert-eq "large longs compare exactly" (< 9007199254740992 9007199254740993) true)
+  (assert-eq "large longs not ==" (== 9007199254740992 9007199254740993) false)
+  (assert-eq "<= chain" (<= 2 2 3) true)
+  (assert-eq ">= chain" (>= 3 3 1) true)
+  (assert-eq "> chain" (> 3 2 1) true)
+  (assert-eq "== across kinds" (== 1 1.0) true)
+  (assert-eq "= does not cross kinds" (= 1 1.0) false)
+  (assert-eq "NaN <" (< ##NaN 1) false)
+  (assert-eq "NaN ==" (== ##NaN ##NaN) false)
+  (assert-eq "comparison stops at first false" (< 2 1 :a) false)
+  (assert-eq "operators as values" (map < [1 3] [2 2]) '(true false))
+  (assert-eq "reduce with +" (reduce + [1 2 3]) 6)
+  (raises "< keyword" #(< 1 :a) :cast)
+  (raises "< nil" #(< 1 nil) :nil)
+  ;; Arithmetic: long overflow raises, integer division by zero raises.
+  (raises "+ keyword" #(+ 1 :a) :cast)
+  (raises "+ overflow" #(+ max-long 1) :arithmetic)
+  (raises "* overflow" #(* max-long 2) :arithmetic)
+  (raises "- overflow" #(- min-long 1) :arithmetic)
+  (raises "inc overflow" #(inc max-long) :arithmetic)
+  (raises "dec overflow" #(dec min-long) :arithmetic)
+  (raises "negate overflow" #(- min-long) :arithmetic)
+  (raises "/ by zero" #(/ 1 0) :arithmetic)
+  (raises "quot by zero" #(quot 1 0) :arithmetic)
+  (raises "rem by zero" #(rem 1 0) :arithmetic)
+  (raises "mod by zero" #(mod 1 0) :arithmetic)
+  (raises "inc nil" #(inc nil) :nil)
+  (raises "zero? keyword" #(zero? :a) :cast)
+  (assert-eq "/ double by zero" (/ 1.0 0) ##Inf)
+  (assert-eq "/ exact" (/ 6 3) 2)
+  (assert-eq "/ one arg" (/ 2.0) 0.5)
+  (assert-eq "mod sign follows divisor" (mod -7 2) 1)
+  (assert-eq "rem sign follows dividend" (rem -7 2) -1)
+  (assert-eq "quot of double" (quot 7.5 2) 3.0)
+  (assert-eq "mod of double" (mod -7.5 2) 0.5)
+  (assert-eq "quot exact for large longs" (quot max-long 2) 4611686018427387903)
+  (assert-eq "zero? of double" (zero? 0.0) true)
+  (assert-eq "abs of min long" (abs min-long) min-long)
+  (assert-eq "max mixed" (max 1 2.0) 2.0)
+  (assert-eq "min" (min 3 1 2) 1)
+  (assert-eq "(+)" (+) 0)
+  (assert-eq "(*)" (*) 1)
+  (assert-eq "(- 5)" (- 5) -5)
+  ;; Bit operations, longs only; shift counts use their low six bits.
+  (assert-eq "bit-and variadic" (bit-and 12 10 8) 8)
+  (assert-eq "bit-or" (bit-or 12 10) 14)
+  (assert-eq "bit-xor" (bit-xor 12 10) 6)
+  (assert-eq "bit-not" (bit-not 0) -1)
+  (assert-eq "bit-shift-left wraps count" (bit-shift-left 1 65) 2)
+  (assert-eq "unsigned-bit-shift-right" (unsigned-bit-shift-right -1 60) 15)
+  (assert-eq "bit-test" (bit-test 5 2) true)
+  (raises "bit-and double" #(bit-and 1 2.0) :illegal-argument)
+  ;; Printing of symbolic values.
+  (assert-eq "pr-str ##Inf" (pr-str ##Inf ##-Inf ##NaN [##Inf]) "##Inf ##-Inf ##NaN [##Inf]")
+  (assert-eq "str of a bare double" (str ##Inf) "Infinity")
+  "PASS")

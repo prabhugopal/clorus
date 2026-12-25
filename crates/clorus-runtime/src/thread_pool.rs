@@ -66,7 +66,6 @@ impl Drop for ThreadPool {
 }
 
 struct Worker {
-    id: usize,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -90,7 +89,6 @@ impl Worker {
             .expect("Failed to spawn worker thread");
 
         Worker {
-            id,
             thread: Some(thread),
         }
     }

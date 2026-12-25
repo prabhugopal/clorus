@@ -1,0 +1,51 @@
+(ns tests.stdlib.test-transducers-completion)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn -main [& _args]
+  (do
+    ;; completion arity should run after reduction
+    (assert-eq "transduce completion arity is invoked"
+               (transduce
+                (map (fn [x] x))
+                (fn
+                  ([result] (conj result :done))
+                  ([result input] (conj result input)))
+                []
+                [1 2 3])
+               [1 2 3 :done])
+
+    ;; As in Clojure, transduce completes with (f result): a bare 2-arity
+    ;; reducing fn raises, and `completing` supplies the identity completion.
+    (assert-eq "transduce with a bare 2-arity rf raises an arity error"
+               (try
+                 (transduce (filter (fn [x] (> x 2))) (fn [result input] (conj result input)) [] [1 2 3 4])
+                 :no-error
+                 (catch Throwable e (ex-message e)))
+               "Wrong number of args (1) passed to function")
+    (assert-eq "completing wraps a 2-arity rf"
+               (transduce
+                (filter (fn [x] (> x 2)))
+                (completing (fn [result input] (conj result input)))
+                []
+                [1 2 3 4])
+               [3 4])
+    (assert-eq "3-arity transduce seeds with (f)"
+               [(transduce (map inc) + [1 2]) (transduce (map inc) conj [1 2])]
+               [5 [2 3]])
+
+    ;; early termination should still compose with completion
+    (assert-eq "take transducer with completion"
+               (transduce
+                (take 2)
+                (fn
+                  ([result] (conj result :done))
+                  ([result input] (conj result input)))
+                []
+                [10 20 30 40])
+               [10 20 :done])
+
+    "PASS"))

@@ -1,0 +1,3 @@
+;; A def names a var of another namespace: as Clojure, an error.
+(ns user)
+(def clojure.string/blank 1)

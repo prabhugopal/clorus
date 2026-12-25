@@ -2,7 +2,7 @@
 /// Keywords are interned symbols that start with :
 /// Same keyword always has the same pointer address for fast equality
 
-use crate::value::Value;
+use crate::value::{Value, ValueTag};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::os::raw::c_char;
@@ -33,13 +33,30 @@ pub fn intern_keyword(name: &str) -> *mut Value {
         existing as *mut Value
     } else {
         // Create new keyword value
-        let keyword_val = Value::keyword(name);
+        let keyword_val = Value::new_keyword(name);
 
         // Store in intern table (as usize for Send safety)
         table.insert(name.to_string(), keyword_val as usize);
 
         keyword_val
     }
+}
+
+/// A keyword literal's keyword, kept in `slot`, which compiled code has one
+/// of for each literal it holds: the first evaluation interns `name`, every
+/// later one reads the slot. Keywords live for the whole program, so the
+/// slot needs no reference of its own.
+#[no_mangle]
+pub extern "C" fn clorus_keyword_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, name_ptr: *const c_char) -> *mut Value {
+    use std::sync::atomic::Ordering;
+    let slot = unsafe { &*slot };
+    let keyword = slot.load(Ordering::Acquire);
+    if !keyword.is_null() {
+        return keyword;
+    }
+    let keyword = clorus_keyword(name_ptr);
+    slot.store(keyword, Ordering::Release);
+    keyword
 }
 
 /// FFI function to create a keyword from a C string
@@ -64,7 +81,7 @@ pub extern "C" fn clorus_is_keyword(val: *mut Value) -> bool {
     }
 
     unsafe {
-        (*val).header().tag() == crate::value::ValueTag::Keyword
+        crate::value::header_of(val).tag() == crate::value::ValueTag::Keyword
     }
 }
 
@@ -82,7 +99,7 @@ pub extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
     }
 
     unsafe {
-        if (*val).header().tag() == crate::value::ValueTag::Keyword {
+        if crate::value::header_of(val).tag() == crate::value::ValueTag::Keyword {
             let name = (*val).as_keyword();
             match std::ffi::CString::new(name) {
                 Ok(c_str) => c_str.into_raw(),
@@ -94,57 +111,84 @@ pub extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
     }
 }
 
-/// Get the "name" of a keyword, symbol, or string, matching Clojure's
-/// (name x): the local keyword/symbol name with no namespace separator, or
-/// the string itself unchanged. Returns null for any other type (real Clojure
-/// throws ClassCastException there).
-/// The returned string must be freed with clorus_free_cstring.
+/// `(name x)`: the name of a keyword or symbol, without its namespace, or a
+/// string itself. Anything else is Clojure's error (nil a `:nil` one).
 #[no_mangle]
-pub extern "C" fn clorus_name(val: *mut Value) -> *mut c_char {
-    if val.is_null() {
-        return std::ptr::null_mut();
-    }
-
+pub extern "C" fn clorus_name(val: *mut Value) -> *mut Value {
     unsafe {
-        let name = match (*val).header().tag() {
-            crate::value::ValueTag::Keyword => (*val)
-                .as_keyword()
-                .rsplit_once('/')
-                .map(|(_, name)| name)
-                .unwrap_or_else(|| (*val).as_keyword()),
-            crate::value::ValueTag::Symbol => (*val)
-                .as_symbol()
-                .rsplit_once('/')
-                .map(|(_, name)| name)
-                .unwrap_or_else(|| (*val).as_symbol()),
-            crate::value::ValueTag::String => (*val).as_string(),
-            _ => return std::ptr::null_mut(),
-        };
-        match std::ffi::CString::new(name) {
-            Ok(c_str) => c_str.into_raw(),
-            Err(_) => std::ptr::null_mut(),
+        match tag_of(val) {
+            ValueTag::Keyword => Value::string(local_part((*val).as_keyword())),
+            ValueTag::Symbol => Value::string(local_part((*val).as_symbol())),
+            ValueTag::String => {
+                crate::value::clorus_retain(val);
+                val
+            }
+            _ => crate::error::expected_but(val, "a keyword, symbol or string"),
         }
     }
 }
 
-/// Return the namespace portion of a keyword or symbol as a language string,
-/// or nil when the value is unqualified. Strings do not have namespaces.
+/// `(namespace x)`: the namespace of a keyword or symbol, or nil when it
+/// has none. Anything else is Clojure's error.
 #[no_mangle]
 pub extern "C" fn clorus_namespace(val: *mut Value) -> *mut Value {
-    if val.is_null() {
-        return Value::nil();
-    }
-
     unsafe {
-        let qualified = match (*val).header().tag() {
-            crate::value::ValueTag::Keyword => (*val).as_keyword(),
-            crate::value::ValueTag::Symbol => (*val).as_symbol(),
-            _ => return Value::nil(),
+        let qualified = match tag_of(val) {
+            ValueTag::Keyword => (*val).as_keyword(),
+            ValueTag::Symbol => (*val).as_symbol(),
+            _ => return crate::error::cast(val, "clojure.lang.Named"),
         };
-        qualified
-            .rsplit_once('/')
-            .map(|(namespace, _)| Value::string(namespace))
-            .unwrap_or_else(Value::nil)
+        qualified.rsplit_once('/').filter(|(ns, _)| !ns.is_empty()).map_or_else(Value::nil, |(ns, _)| Value::string(ns))
+    }
+}
+
+/// `(symbol x)`: a symbol itself; the symbol a string names; a keyword's
+/// symbol (`:a/b` is `a/b`); a var's qualified name. Anything else is
+/// Clojure's `:illegal-argument` error.
+#[no_mangle]
+pub extern "C" fn clorus_symbol_of(val: *mut Value) -> *mut Value {
+    unsafe {
+        match tag_of(val) {
+            ValueTag::Symbol => {
+                crate::value::clorus_retain(val);
+                val
+            }
+            ValueTag::String => crate::symbol::intern_symbol((*val).as_string()),
+            ValueTag::Keyword => crate::symbol::intern_symbol((*val).as_keyword()),
+            ValueTag::Var => crate::symbol::intern_symbol(&(*(*val).as_var()).name),
+            _ => crate::error::raise(
+                crate::error::Kind::IllegalArgument,
+                &format!("no conversion to symbol from {}", crate::error::described(val)),
+            ),
+        }
+    }
+}
+
+/// `(symbol ns name)`: the symbol `ns/name`, or `name` when `ns` is nil.
+/// Both are strings, as in Clojure.
+#[no_mangle]
+pub extern "C" fn clorus_symbol_in(ns: *mut Value, name: *mut Value) -> *mut Value {
+    unsafe {
+        if tag_of(name) != ValueTag::String {
+            return crate::error::cast(name, "java.lang.String");
+        }
+        match tag_of(ns) {
+            ValueTag::Nil => crate::symbol::intern_symbol((*name).as_string()),
+            ValueTag::String => crate::symbol::intern_symbol(&format!("{}/{}", (*ns).as_string(), (*name).as_string())),
+            _ => crate::error::cast(ns, "java.lang.String"),
+        }
+    }
+}
+
+unsafe fn tag_of(val: *mut Value) -> ValueTag {
+    if val.is_null() { ValueTag::Nil } else { crate::value::tag_of(val) }
+}
+
+/// `a/b` is `b`; `/` (the division symbol) is itself.
+fn local_part(qualified: &str) -> &str {
+    match qualified.rsplit_once('/') {
+        Some((ns, name)) if !ns.is_empty() && !name.is_empty() => name,
+        _ => qualified,
     }
 }
 
@@ -184,6 +228,24 @@ mod tests {
             let name = CStr::from_ptr(name_ptr).to_str().unwrap();
             assert_eq!(name, "test");
             crate::value::clorus_free_cstring(name_ptr);
+        }
+    }
+}
+
+/// `(find-keyword name)`: the keyword named `name` (a string or symbol,
+/// borrowed) if one has been made, else nil; it makes none.
+#[no_mangle]
+pub extern "C" fn clorus_find_keyword(name: *mut Value) -> *mut Value {
+    unsafe {
+        let text = match (!name.is_null()).then(|| crate::value::tag_of(name)) {
+            Some(ValueTag::String) => (*name).as_string().to_string(),
+            Some(ValueTag::Symbol) => (*name).as_symbol().to_string(),
+            _ => return crate::protocols::cast_error(name, "java.lang.String"),
+        };
+        let table = get_keyword_table();
+        match table.as_ref().and_then(|t| t.get(&text)) {
+            Some(&existing) => existing as *mut Value,
+            None => Value::nil(),
         }
     }
 }

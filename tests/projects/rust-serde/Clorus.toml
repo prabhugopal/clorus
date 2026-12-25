@@ -1,0 +1,10 @@
+[package]
+name = "rust-serde"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
+
+[rust-dependencies]
+people = { path = "people" }
+serde_json = "1"

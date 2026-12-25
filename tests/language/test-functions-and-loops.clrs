@@ -1,0 +1,49 @@
+;; recur in every kind of function and loop, past what the native stack
+;; could hold (300000 deep): constant stack, no
+;; growth per iteration, exceptions leaving loops and recurring functions.
+;; Expected values are Clojure 1.12's.
+(ns tests.language.test-functions-and-loops)
+
+(defn f [x] (inc x))
+(defn countdown [n] (if (zero? n) :liftoff (recur (dec n))))
+(defn sum-to ([n] (sum-to n 0)) ([n acc] (if (zero? n) acc (recur (dec n) (+ acc n)))))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual))
+                    {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  (assert-eq "recur in fn" ((fn [n] (if (zero? n) :done (recur (dec n)))) 300000) :done)
+  (assert-eq "recur in multi-arity fn" ((fn ([n] (if (zero? n) :done (recur (dec n)))) ([a b] a)) 300000) :done)
+  (assert-eq "recur in fn with acc" ((fn [n acc] (if (zero? n) acc (recur (dec n) (+ acc n)))) 1000 0) 500500)
+  (assert-eq "recur in variadic fn"
+             ((fn [acc & more] (if more (recur (+ acc (first more)) (next more)) acc)) 0 1 2 3 4) 10)
+  (assert-eq "nested fn recur"
+             (let [g (fn [n] (if (pos? n) (recur (dec n)) :inner))] (loop [i 0] (if (= i 3) (g 5) (recur (inc i)))))
+             :inner)
+  (assert-eq "fn value call in loop"
+             (let [g f] (loop [i 0 acc 0] (if (= i 300000) acc (recur (inc i) (g acc))))) 300000)
+  (assert-eq "lambda created in loop"
+             (loop [i 0 acc 0] (if (= i 300000) acc (recur (inc i) ((fn [x] (inc x)) acc)))) 300000)
+  (assert-eq "loop returns a binding" (loop [i 0 s "x"] (if (= i 3) s (recur (inc i) (str s i)))) "x012")
+  (assert-eq "loop passes binding through" (loop [i 0 v [1 2]] (if (= i 5) v (recur (inc i) v))) [1 2])
+  (assert-eq "loop over seq"
+             (loop [xs (range 5) acc []] (if (seq xs) (recur (rest xs) (conj acc (* 2 (first xs)))) acc))
+             [0 2 4 6 8])
+  (assert-eq "exception out of loop"
+             (try (loop [i 0] (if (= i 3) (throw (ex-info "stop" {:i i})) (recur (inc i))))
+                  (catch Exception e (ex-data e)))
+             {:i 3})
+  (assert-eq "exception out of recur fn"
+             (try ((fn [n] (if (= n 2) (throw (ex-info "fn stop" {:n n})) (recur (inc n)))) 0)
+                  (catch Exception e (ex-data e)))
+             {:n 2})
+  (assert-eq "defn recur" (countdown 300000) :liftoff)
+  (assert-eq "multi-arity defn recur" (sum-to 1000) 500500)
+  (assert-eq "letfn recur" (letfn [(down [n] (if (zero? n) :ok (recur (dec n))))] (down 300000)) :ok)
+  ;; Freeing a long realized chain takes constant stack.
+  (assert-eq "long lazy seq freed" (count (map inc (range 300000))) 300000)
+  (assert-eq "long list freed" (count (reduce conj (list) (range 300000))) 300000)
+  (assert-eq "deep nesting freed" (count (nth (iterate (fn [v] [v]) []) 100000)) 1)
+  :ok)

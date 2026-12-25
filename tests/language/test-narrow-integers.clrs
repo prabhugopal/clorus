@@ -1,0 +1,49 @@
+;; Integers narrowed to Java's int, short and byte, as Clojure's: (int x),
+;; (short x), (byte x), Integer/parseInt and Integer/valueOf give one, whose
+;; class says so; it equals, hashes and computes as the long it holds, and
+;; arithmetic on it gives a long. A plain long is never an Integer.
+(ns tests.language.test-narrow-integers)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn class-name [x] (.getSimpleName (class x)))
+
+(defn -main [& _]
+  (doseq [[label f expected]
+          [["a literal is a Long" #(class-name 5) "Long"]
+           ["int" #(class-name (int 5)) "Integer"]
+           ["short" #(class-name (short 5)) "Short"]
+           ["byte" #(class-name (byte 5)) "Byte"]
+           ["Integer/valueOf" #(class-name (Integer/valueOf 5)) "Integer"]
+           ["Integer/parseInt" #(class-name (Integer/parseInt "5")) "Integer"]
+           ["unchecked-int" #(class-name (unchecked-int 5)) "Integer"]
+           ["unchecked-int wraps" #(unchecked-int 4294967297) 1]
+           ["long of an int" #(class-name (long (int 5))) "Long"]
+           ["Long/valueOf" #(class-name (Long/valueOf 5)) "Long"]
+           ["int plus a long" #(class-name (+ (int 5) 1)) "Long"]
+           ["int plus an int" #(class-name (+ (int 5) (int 2))) "Long"]
+           ["inc of an int" #(class-name (inc (int 1))) "Long"]
+           ["rem of an int" #(class-name (rem (int 7) 2)) "Long"]
+           ["kept in a vector" #(class-name (first [(int 5)])) "Integer"]
+           ["equals its long" #(= (int 5) 5) true]
+           ["hashes as its long" #(= (hash (int 5)) (hash 5)) true]
+           ["finds its long's key" #(get {5 :x} (int 5)) :x]
+           ["a set holds it once" #(count (set [5 (int 5) (short 5)])) 1]
+           ["str" #(str (int 5)) "5"]
+           ["pr-str" #(pr-str (short 5)) "5"]
+           ["instance? Integer of a long" #(instance? Integer 5) false]
+           ["instance? Integer of an int" #(instance? Integer (int 5)) true]
+           ["instance? Long of an int" #(instance? Long (int 5)) false]
+           ["instance? Number of a short" #(instance? Number (short 5)) true]
+           ["int? of an int" #(int? (int 5)) true]
+           ["int? of a byte" #(int? (byte 5)) true]
+           ["integer? of a short" #(integer? (short 5)) true]
+           ["pos-int? of an int" #(pos-int? (int 5)) true]
+           ["even? of an int" #(even? (int 4)) true]
+           ["number? of a byte" #(number? (byte 1)) true]
+           ["zero? of an int" #(zero? (int 0)) true]
+           ["int out of range" #(try (int 5000000000) (catch Exception e (class-name e))) "ArithmeticException"]]]
+    (assert-eq label (f) expected))
+  (println "narrow integers passed"))

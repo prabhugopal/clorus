@@ -1,0 +1,40 @@
+(ns tests.stdlib.test-core-collection-utils-error-paths)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected)
+                         " actual=" (pr-str actual))
+                    {:label label}))))
+
+(defn throws? [f]
+  (try
+    (do
+      (f)
+      false)
+    (catch Throwable e
+      true)))
+
+(defn -main [& _args]
+  (do
+    (assert-eq "zipmap keys non-coll throws" (throws? (fn [] (zipmap 1 [1]))) true)
+    (assert-eq "zipmap vals non-coll throws" (throws? (fn [] (zipmap [:a] 1))) true)
+    (assert-eq "frequencies non-coll throws" (throws? (fn [] (frequencies 1))) true)
+    (assert-eq "group-by non-fn throws" (throws? (fn [] (group-by 1 [1 2]))) true)
+    (assert-eq "group-by non-coll throws" (throws? (fn [] (group-by inc 1))) true)
+    (assert-eq "partition non-number n throws when realized" (throws? (fn [] (doall (partition "x" [1 2])))) true)
+    (assert-eq "partition non-coll throws when realized" (throws? (fn [] (doall (partition 2 1)))) true)
+    ;; As Clojure's: n of 0 makes empty chunks without end.
+    (assert-eq "partition n of 0 repeats ()" (take 2 (partition 0 [1 2])) '(() ()))
+    (assert-eq "partition-all non-number n throws when realized" (throws? (fn [] (doall (partition-all "x" [1 2])))) true)
+    (assert-eq "partition-all non-coll throws when realized" (throws? (fn [] (doall (partition-all 2 1)))) true)
+    (assert-eq "partition-all n of 0 repeats ()" (take 2 (partition-all 0 [1 2])) '(() ()))
+    (assert-eq "partition-by non-fn throws" (throws? (fn [] (doall (partition-by 1 [1 2])))) true)
+    (assert-eq "partition-by non-coll throws" (throws? (fn [] (doall (partition-by odd? 1)))) true)
+    (assert-eq "take-while non-fn throws when realized" (throws? (fn [] (doall (take-while 1 [1 2])))) true)
+    (assert-eq "take-while non-coll throws when realized" (throws? (fn [] (doall (take-while odd? 1)))) true)
+    (assert-eq "drop-while non-fn throws when realized" (throws? (fn [] (doall (drop-while 1 [1 2])))) true)
+    (assert-eq "drop-while non-coll throws when realized" (throws? (fn [] (doall (drop-while odd? 1)))) true)
+    (assert-eq "split-with non-fn throws when realized" (throws? (fn [] (mapv doall (split-with 1 [1 2])))) true)
+    (assert-eq "split-with non-coll throws when realized" (throws? (fn [] (mapv doall (split-with odd? 1)))) true)
+    "PASS"))

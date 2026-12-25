@@ -1,0 +1,7 @@
+[package]
+name = "counters"
+version = "0.1.0"
+edition = "2021"
+description = "Plain Rust that Clorus calls through its bridge: no wrappers, no FFI types"
+
+[dependencies]

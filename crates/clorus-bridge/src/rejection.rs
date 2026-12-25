@@ -1,0 +1,283 @@
+//! What `rustc` said of a build or a probe it refused: each call's errors,
+//! in its words, and what they say a call needs (a type, an argument).
+
+use crate::*;
+
+/// What `rustc` said of an adapter it rejected.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rejected {
+    /// Its errors, as `rustc` worded them.
+    pub said: String,
+    /// The same, each naming the line of code it points at: what a
+    /// function the program writes in Rust is told (its code is the
+    /// program's, where an adapter's is generated).
+    pub said_with_code: String,
+    /// The arguments (from 1) whose type `rustc` could not tell: a generic
+    /// parameter's, which probing settles (see `BridgeHost`).
+    pub open: BTreeSet<usize>,
+    /// The arguments (from 1) whose parameter is a type Clorus does not
+    /// convert to (a `Point` by value): a handle's value is passed, copied.
+    pub copied: BTreeSet<usize>,
+    /// Its errors' codes (`E0599`).
+    pub codes: BTreeSet<String>,
+    /// The type `rustc` found where it expected another, when it said so:
+    /// how a witness names a type (see `methods`).
+    pub found: Option<String>,
+    /// The arguments whose parameter is a closure in a box or behind a
+    /// reference (`Box<dyn Fn(i64) -> i64>`): how a closure is wrapped for
+    /// it (see `closure_wrapper`).
+    pub wrapped: BTreeMap<usize, &'static str>,
+    /// The arguments whose parameter is a plain function pointer (`fn(i64)
+    /// -> i64`), by its type: no Clorus function can be one.
+    pub pointers: BTreeMap<usize, String>,
+    /// The traits `rustc` suggests importing (`gpui::Styled`): a method of
+    /// a trait not in scope, which the type implements.
+    pub imports: Vec<String>,
+}
+
+/// Why a bridge did not build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuildError {
+    /// What `rustc` said of each adapter it rejected, by symbol.
+    pub adapters: BTreeMap<String, Rejected>,
+    /// Cargo's report, for a failure no adapter explains.
+    pub report: String,
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.adapters.is_empty() {
+            write!(f, "the Rust bridge does not compile:\n{}", self.report)
+        } else {
+            let messages: Vec<&str> = self.adapters.values().map(|r| r.said.as_str()).collect();
+            write!(f, "{}", messages.join("\n"))
+        }
+    }
+}
+
+/// The type an "the trait bound `T: Trait` is not satisfied" error names.
+pub(crate) fn unsatisfied_type(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("the trait bound `")?;
+    // The type ends at the `: ` before the trait, outside any brackets (a
+    // closure's `->` closes none).
+    let mut depth = 0i32;
+    for (at, c) in rest.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if rest[..at].ends_with('-') => {}
+            '>' | ')' | ']' => depth -= 1,
+            ':' if depth == 0 && rest[at..].starts_with(": ") => return Some(&rest[..at]),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a type as `rustc` prints it is one it could not infer: one
+/// holding a `_` that is not part of a name (`Result<_, _>`), an `impl
+/// Trait` parameter's (`impl AsyncFn(i64) -> i64`), which is generic too,
+/// or the type inference falls back to (`!`, or `()` in older editions),
+/// which no parameter a value is passed to has.
+pub(crate) fn uninferred(ty: &str) -> bool {
+    if ty == "!" || ty == "()" || ty.starts_with("impl ") {
+        return true;
+    }
+    let bytes = ty.as_bytes();
+    // A `_` standing alone, not in a name nor the lifetime `'_`.
+    let part_of_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    bytes.iter().enumerate().any(|(at, b)| {
+        *b == b'_'
+            && (at == 0 || !(part_of_name(bytes[at - 1]) || bytes[at - 1] == b'\''))
+            && bytes.get(at + 1).is_none_or(|n| !part_of_name(*n))
+    })
+}
+
+impl Rejected {
+    /// The arguments a probe settles: those whose type `rustc` could not
+    /// tell, and those passed as copies.
+    pub fn passed(&self) -> Vec<usize> {
+        self.open.union(&self.copied).copied().collect()
+    }
+
+    /// It with the arguments `refusals` (of probes settling it) say more of:
+    /// none when they name no argument it left to Rust. An error at one
+    /// argument may hide another's, until the first is passed as it takes
+    /// (gpui's `open_window`, whose options say nothing of its closure).
+    pub fn widened<'r>(&self, refusals: impl IntoIterator<Item = &'r Rejected>) -> Option<Rejected> {
+        let mut wider = self.clone();
+        for refusal in refusals {
+            wider.open.extend(refusal.open.iter().filter(|i| !self.copied.contains(i)));
+            wider.copied.extend(refusal.copied.iter().filter(|i| !self.open.contains(i)));
+            for (i, wrapper) in &refusal.wrapped {
+                wider.wrapped.entry(*i).or_insert(wrapper);
+            }
+            for (i, pointer) in &refusal.pointers {
+                wider.pointers.entry(*i).or_insert_with(|| pointer.clone());
+            }
+        }
+        (wider.passed().len() > self.passed().len()).then_some(wider)
+    }
+
+    /// The arguments passed as copies: those `rustc` named a type for and
+    /// could tell.
+    pub fn copies(&self) -> BTreeSet<usize> {
+        self.copied.difference(&self.open).copied().collect()
+    }
+
+    /// How its open arguments may be passed, beside the program's reifies
+    /// (`reified`) and, when the crates use serde, as data.
+    pub(crate) fn passing(&self, reified: &[String], data: bool) -> Passing {
+        Passing {
+            copied: self.copies(),
+            named: named_types(&self.said),
+            reified: reified.to_vec(),
+            data,
+            wrapped: self.wrapped.clone(),
+            likes: Vec::new(),
+            returns: BTreeMap::new(),
+        }
+    }
+}
+
+impl From<String> for BuildError {
+    fn from(report: String) -> Self {
+        BuildError { adapters: BTreeMap::new(), report }
+    }
+}
+
+/// What `rustc` says of `probes` (Rust items, by name), built with
+/// `spec`'s dependencies and adapters: `cargo check`, once, over all of
+/// them. A probe it rejected is in the result, with what it said.
+/// What names a directory to keep each check's probes in, for working on
+/// the bridge: the source checked and what `rustc` said of it, numbered in
+/// the order they ran.
+pub(crate) const KEEP_PROBES: &str = "CLORUS_BRIDGE_PROBES";
+
+pub(crate) fn keep_probes(lib_rs: &str, said: &[u8]) {
+    let Some(dir) = std::env::var_os(KEEP_PROBES).map(PathBuf::from) else { return };
+    let _ = fs::create_dir_all(&dir);
+    let n = fs::read_dir(&dir).map(|entries| entries.count() / 2).unwrap_or(0);
+    let _ = fs::write(dir.join(format!("{n:03}.rs")), lib_rs);
+    let _ = fs::write(dir.join(format!("{n:03}.json")), said);
+}
+
+/// What Cargo's JSON messages say was wrong: each rejected adapter's errors,
+/// by symbol, as `rustc` worded them (without the generated code, which is
+/// not the user's).
+pub(crate) fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, usize, String)]) -> BuildError {
+    let mut adapters: BTreeMap<String, Rejected> = BTreeMap::new();
+    let mut other = Vec::new();
+    for line in json.lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if message["reason"] != "compiler-message" || message["message"]["level"] != "error" {
+            continue;
+        }
+        let diagnostic = &message["message"];
+        let mut text = diagnostic["message"].as_str().unwrap_or("").to_string();
+        let mut imports = Vec::new();
+        for child in diagnostic["children"].as_array().into_iter().flatten() {
+            if let (Some(level), Some(note)) = (child["level"].as_str(), child["message"].as_str()) {
+                if matches!(level, "help" | "note") && !note.is_empty() {
+                    text.push_str(&format!("\n  {level}: {note}"));
+                }
+            }
+            // `use gpui::Styled;`, suggested for a method of a trait not in
+            // scope.
+            for span in child["spans"].as_array().into_iter().flatten() {
+                let suggested = span["suggested_replacement"].as_str().unwrap_or("").trim();
+                if let Some(path) = suggested.strip_prefix("use ").and_then(|p| p.strip_suffix(';')) {
+                    if !imports.iter().any(|i| i == path) {
+                        imports.push(path.to_string());
+                    }
+                }
+            }
+        }
+        // The primary span in the bridge's code: in a macro's expansion
+        // (`returned!`), where the macro is called.
+        let primary = diagnostic["spans"].as_array().into_iter().flatten().filter(|span| span["is_primary"] == true).find_map(|span| {
+            let mut span = span;
+            while span["file_name"] != "src/lib.rs" {
+                span = span.get("expansion").and_then(|e| e.get("span")).filter(|s| !s.is_null())?;
+            }
+            Some(span)
+        });
+        let line_of = primary.and_then(|span| span["line_start"].as_u64()).map(|l| l as usize);
+        let code = diagnostic["code"]["code"].as_str().map(str::to_string);
+        // "expected `()`, found `Handle<Point>`": what a witness says.
+        let found = primary.and_then(|span| span["label"].as_str()).and_then(|label| {
+            let (_, found) = label.split_once("found `")?;
+            Some(found.strip_suffix('`').unwrap_or(found).to_string())
+        });
+        // The argument the error is about, when it points at one: its
+        // `arg_at(&Arg::new(aN, ...))`. (The span may cover the call, or
+        // only its path.)
+        let argument = primary.and_then(|span| {
+            let start = span["byte_start"].as_u64()? as usize;
+            let text = lib_rs.get(start..)?;
+            let rest = text.strip_prefix("clorus_interop::arg_at")?;
+            let line = rest.lines().next()?;
+            let at = line.find(ARG_NEW)? + ARG_NEW.len();
+            let digits: String = line[at..].chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<usize>().ok()
+        });
+        match line_of.and_then(|l| lines.iter().find(|(first, last, _)| (*first..=*last).contains(&l))) {
+            Some((_, _, symbol)) => {
+                let entry = adapters.entry(symbol.clone()).or_default();
+                if !entry.said.is_empty() {
+                    entry.said.push('\n');
+                    entry.said_with_code.push('\n');
+                }
+                entry.said.push_str(&text);
+                // The code after the error's first line: `mismatched types,
+                // in `xs.len()``, then its notes.
+                let (first, notes) = text.split_once('\n').unwrap_or((&text, ""));
+                entry.said_with_code.push_str(first);
+                let code_line = primary.and_then(|span| span["text"][0]["text"].as_str()).map(str::trim).filter(|l| !l.is_empty());
+                if let Some(code_line) = code_line {
+                    entry.said_with_code.push_str(&format!(", in `{code_line}`"));
+                }
+                if !notes.is_empty() {
+                    entry.said_with_code.push('\n');
+                    entry.said_with_code.push_str(notes);
+                }
+                // A parameter of a type Clorus does not convert to (`rustc`
+                // names it, unsatisfied by `FromArg`, or its items by
+                // `FromClorus`: a `Vec<Person>`) takes a copy of a handle's
+                // value; one of a type it cannot tell is probed for.
+                // A trait object (`&dyn Shape`) is probed for too: a reify
+                // is passed as one.
+                let unconvertible = code.as_deref() == Some("E0277")
+                    && diagnostic["message"].as_str().is_some_and(|m| m.contains("FromArg<") || m.contains("FromClorus<"))
+                    && unsatisfied_type(&text).is_some_and(|ty| !uninferred(ty) && !ty.contains("dyn "));
+                let pointer = unsatisfied_type(&text).filter(|ty| is_fn_pointer(ty));
+                if let (Some(argument), Some(ty), true) = (argument, pointer, code.as_deref() == Some("E0277")) {
+                    entry.pointers.insert(argument, ty.to_string());
+                }
+                match (argument, unconvertible) {
+                    (Some(argument), true) => {
+                        entry.copied.insert(argument);
+                    }
+                    (Some(argument), _) => {
+                        entry.open.insert(argument);
+                        if let Some(wrapper) = unsatisfied_type(&text).and_then(closure_wrapper) {
+                            entry.wrapped.insert(argument, wrapper);
+                        }
+                    }
+                    _ => {}
+                }
+                entry.codes.extend(code);
+                for import in imports {
+                    if !entry.imports.contains(&import) {
+                        entry.imports.push(import);
+                    }
+                }
+                if entry.found.is_none() {
+                    entry.found = found;
+                }
+            }
+            None => other.push(diagnostic["rendered"].as_str().unwrap_or(&text).to_string()),
+        }
+    }
+    let report = if other.is_empty() { stderr.trim_end().to_string() } else { other.join("\n") };
+    BuildError { adapters, report }
+}

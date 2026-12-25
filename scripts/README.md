@@ -1,23 +1,13 @@
-# Clorus Scripts
+# Clorus scripts
 
-## Structure
+Run from the repository root.
 
-- **build/** - Build and compilation scripts
-- **test/** - Testing and validation scripts
-- **install/** - Installation and setup scripts
+| Script | What it does |
+|---|---|
+| `scripts/build/build.sh` | Build the whole workspace (release), so the compiler and the runtime library it links match. |
+| `scripts/install/install.sh [DIR]` | Build, then install the compiler, runtime library and standard library into `DIR` (default `~/.clorus`), keeping the previous install in `DIR/.previous`, and check the install by running and building a program. |
+| `scripts/core-coverage.sh` | Measure `clojure.core` coverage: which vars of Clojure 1.12's `clojure.core` Clorus defines (see `docs/CORE_COVERAGE.md`). |
 
-## Usage
-
-Run scripts from the repository root:
-
-```bash
-# Build
-./scripts/build/build-all.sh
-
-# Test
-./scripts/test/test_metrics.sh
-./scripts/test/run_all_tests.sh
-
-# Install
-./scripts/install/install.sh
-```
+The test suite is `tests/run_all_tests.sh` (both engines, error snapshots,
+REPL transcripts, library projects); parity with Clojure is
+`tests/parity/run_core_parity.py`. See `docs/guides/TESTING.md`.

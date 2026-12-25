@@ -1,0 +1,8 @@
+; EXPECT_COMPILE_ERROR: Namespace import conflict
+
+(ns tests.compiler.test-namespace-refer-conflict
+  (:require [fixtures.import-mod-a :refer [ping]]
+            [fixtures.import-mod-b :refer [ping]]))
+
+(defn -main [& _args]
+  "SHOULD-NOT-RUN")

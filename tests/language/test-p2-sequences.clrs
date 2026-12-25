@@ -1,0 +1,26 @@
+;; Test P2 sequence operations
+
+(defn -main []
+  (do
+    (println "Testing P2 Sequence Operations")
+    (println "")
+
+    ;; Test repeat
+    (println "repeat 3 :x =>")
+    (def r (repeat 3 :x))
+    (println r)
+
+    ;; Test cycle
+    (println "")
+    (println "take 4 (cycle [1 2]) =>")
+    (def c (take 4 (cycle [1 2])))
+    (println c)
+
+    ;; Test iterate
+    (println "")
+    (println "take 5 (iterate inc 0) =>")
+    (def i (take 5 (iterate inc 0)))
+    (println i)
+
+    (println "")
+    (println "✅ All P2 sequence operations work!")))

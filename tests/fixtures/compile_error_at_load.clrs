@@ -1,0 +1,5 @@
+;; Does not compile: test-load-file.clrs checks where its error says it is.
+(ns fixtures.compile-error-at-load)
+
+(defn calls-nothing []
+  (no-such-function 1))

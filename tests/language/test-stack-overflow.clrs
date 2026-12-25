@@ -1,0 +1,45 @@
+;; Running out of stack, as the JVM: a StackOverflowError the program
+;; catches and goes on from, not a crash. It is an Error, so a catch of
+;; Exception does not take it; on any thread; with no message.
+(ns tests.language.test-stack-overflow)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn deep [n] (if (zero? n) 0 (inc (deep (dec n)))))
+(defn deep-long ^long [^long n] (if (zero? n) 0 (inc (deep-long (dec n)))))
+(declare pong)
+(defn ping [n] (if (zero? n) :done (pong (dec n))))
+(defn pong [n] (if (zero? n) :done (ping (dec n))))
+
+(defn overflow-of [f]
+  (try (f) :no-overflow
+       (catch StackOverflowError e [:overflow (ex-message e)])))
+
+(defn -main [& _]
+  (assert-eq "shallow recursion runs" (deep 1000) 1000)
+  (assert-eq "deep recursion overflows" (overflow-of #(deep 100000000)) [:overflow nil])
+  (assert-eq "and the program goes on" (deep 10) 10)
+  (assert-eq "primitive recursion overflows" (overflow-of #(deep-long 100000000)) [:overflow nil])
+  (assert-eq "mutual recursion overflows" (overflow-of #(ping 100000000)) [:overflow nil])
+  (assert-eq "an anonymous fn overflows"
+             (overflow-of #(letfn [(f [n] (if (zero? n) 0 (inc (f (dec n)))))] (f 100000000)))
+             [:overflow nil])
+  (assert-eq "it is an Error"
+             (try (try (deep 100000000) (catch Exception _ :exception)) (catch Error _ :error))
+             :error)
+  (assert-eq "VirtualMachineError catches it"
+             (try (deep 100000000) (catch VirtualMachineError _ :vm))
+             :vm)
+  (assert-eq "Throwable catches it" (try (deep 100000000) (catch Throwable _ :t)) :t)
+  (assert-eq "its class" (try (deep 100000000) (catch Throwable e (class e))) StackOverflowError)
+  (assert-eq "deref of the future throws what it threw, caused by it"
+             (try @(future (deep 100000000)) (catch Throwable e (class (ex-cause e))))
+             StackOverflowError)
+  (assert-eq "again and again" (vec (repeatedly 3 #(overflow-of (fn [] (deep 100000000))))) (vec (repeat 3 [:overflow nil])))
+  (assert-eq "finally runs" (let [ran (atom false)]
+                              (try (try (deep 100000000) (finally (reset! ran true))) (catch Throwable _ nil))
+                              @ran)
+             true)
+  (println "stack overflow passed"))

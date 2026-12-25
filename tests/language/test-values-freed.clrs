@@ -1,0 +1,103 @@
+;; Every value an expression makes is freed once it is done with: running
+;; each form many times leaves no more live values than before. The count
+;; of live values exists in debug-rc builds; elsewhere this test passes
+;; without measuring.
+(ns tests.language.test-values-freed
+  (:require [clojure.java.io]
+            [clojure.core.async :as a])
+  (:import [java.math BigDecimal MathContext RoundingMode]))
+
+(defn f [x] (inc x))
+(defn g2 [a b] b)
+(defn add2 [x y] (+ x y))
+(def a (atom 0))
+
+(defn run [thunk n] (loop [i 0] (when (< i n) (thunk) (recur (inc i)))))
+
+(defn leaked [thunk]
+  (run thunk 50)
+  (let [before (__clorus_live_values)]
+    (run thunk 1000)
+    (quot (- (__clorus_live_values) before) 1000)))
+
+(def forms
+  [["arithmetic" (fn [] (inc 1))]
+   ["user fn, owned arg" (fn [] (f (inc 1)))]
+   ["user fn, two owned args" (fn [] (g2 (inc 1) (inc 2)))]
+   ["local fn value" (fn [] (let [g f] (g (inc 1))))]
+   ["lambda called in place" (fn [] ((fn [x] x) 1))]
+   ["closure" (fn [] (let [y (inc 1)] (fn [] y)))]
+   ["letfn" (fn [] (letfn [(h [x] x)] (h 1)))]
+   ["multi-arity letfn" (fn [] (letfn [(h ([] (h 1)) ([x] [x]))] (h)))]
+   ["named fn" (fn [] ((fn me [n] (if (zero? n) [:done] (me (dec n)))) 3))]
+   ["multi-arity fn" (fn [] (let [k [1]] ((fn ([] k) ([x] x)))))]
+   ["if on a call" (fn [] (if (pos? (inc 1)) :a :b))]
+   ["str" (fn [] (str "a" (inc 1)))]
+   ["literals" (fn [] [{:a (inc 1)} #{(inc 2)}])]
+   ["assoc get conj" (fn [] (get (assoc {} :a (conj [] (inc 1))) :a))]
+   ["first rest count" (fn [] (count (first (rest [1 [2 3]]))))]
+   ["nth" (fn [] [(nth [1 2] 1) (nth [1] 3 :d)])]
+   ["reduce" (fn [] (reduce + [1 2 3]))]
+   ["reduce user fn" (fn [] (reduce add2 0 [1 2 3]))]
+   ["apply" (fn [] (apply + [1 2]))]
+   ["map" (fn [] (doall (map inc [1 2])))]
+   ["swap! deref" (fn [] (swap! a inc) @a)]
+   ["keyword as fn" (fn [] (:a {:a 1}))]
+   ["ratio arithmetic" (fn [] (+ (/ 1 3) 1/2))]
+   ["bigint arithmetic" (fn [] (* 99999999999999999999 (inc' Long/MAX_VALUE)))]
+   ["exact compare and hash" (fn [] [(< 1/3 1N) (hash 1/3) (= 2N 2) (sort [1/2 1N 0.5])])]
+   ["exact coercions" (fn [] [(long 7/2) (bigint 3.5) (rationalize 0.1) (numerator 6/4) (str 1/2) (pr-str 1N)])]
+   ["decimal arithmetic" (fn [] [(+ 1.5M 1) (* 1.50M 1/2) (/ 1M 4) (quot 7.5M 2) (mod -7.5M 2) (- 2.5M)])]
+   ["decimal rounding" (fn [] (with-precision 5 [(/ 1M 3) (+ 1.23456789M 1)]))]
+   ["decimal errors" (fn [] [(try (/ 1M 3) (catch ArithmeticException _ :ex)) (try (bigdec "x") (catch NumberFormatException _ :nf))])]
+   ["decimal compare and hash" (fn [] [(= 1.0M 1.00M) (hash 1.50M) (< 1.5M 2) (sort [2M 1.5 1/2]) (compare 1M 2M)])]
+   ["decimal coercions" (fn [] [(bigdec 0.1) (bigdec 1/4) (long 2.7M) (double 1.5M) (rationalize 1.5M) (str 1e3M) (pr-str 1.5M) (format "%.2f" 1.005M)])]
+   ["decimal methods" (fn [] [(.scale 1.50M) (.stripTrailingZeros 100M) (.setScale 1.55M 1 RoundingMode/HALF_UP) (.toPlainString 1e3M) (BigDecimal. 0.5) (MathContext. 3)])]
+   ["vector-of" (fn [] (let [v (vector-of :long 1 2.5)] [(conj v 3.5) (assoc v 0 9) (pop v) (empty v) (str v)]))]
+   ["vector-of errors" (fn [] [(try (conj (vector-of :byte) 300) (catch Exception e (ex-message e)))
+                              (try (transient (vector-of :long)) (catch Exception e :none))])]
+   ["matcher" (fn [] (let [m (re-matcher #"(a)(b)?" "ab a")] [(re-find m) (.start m) (re-find m) (pr-str m) (re-find m)]))]
+   ["matcher no match" (fn [] (try (re-groups (re-matcher #"a" "b")) (catch Exception e (ex-message e))))]
+   ["read from a reader" (fn [] (with-in-str "(a {:b 1}) [2]
+3" [(read) (read+string) (read *in* false :eof) (read-line)]))]
+   ["read errors" (fn [] [(try (with-in-str "(1" (read)) (catch Exception e :eof)) (with-in-str "" (read+string *in* false 0))])]
+   ["file" (fn [] (let [f (clojure.java.io/file "/tmp" "a//b/")] [(str f) (.getName f) (.getParentFile f) (= f (clojure.java.io/file "/tmp/a/b")) (hash f) (pr-str f)]))]
+   ["files" (fn [] (let [path (str "/tmp/clorus-freed-" (System/nanoTime))]
+                     (spit path "x\ny")
+                     (spit path "z" :append true)
+                     (let [lines (with-open [r (clojure.java.io/reader path)] (doall (line-seq r)))]
+                       (.delete (clojure.java.io/file path))
+                       [lines (try (slurp path) (catch Exception e (ex-message e)))])))]
+   ["unbound var" (fn [] [(try (unquote 1) (catch Exception e (ex-message e))) (str unquote)])]
+   ["taps" (fn [] (let [p (promise) f #(deliver p %)] (add-tap f) (tap> [1 2]) (let [v (deref p 5000 :timeout)] (remove-tap f) v)))]
+   ["try, no throw" (fn [] (try (inc 1) (catch Exception e nil)))]
+   ["try catch" (fn [] (try (throw (ex-info "x" {:k 1})) (catch Exception e (ex-data e))))]
+   ["try catch finally" (fn [] (try (throw (ex-info "x" {})) (catch Exception e 1) (finally (inc 1))))]
+   ["let" (fn [] (let [x (inc 1) y [x]] y))]
+   ["loop" (fn [] (loop [i 0 v []] (if (< i 3) (recur (inc i) (conj v i)) v)))]
+   ["destructure" (fn [] (let [[x & more] [1 2 3] {:keys [k]} {:k 1}] [x more k]))]
+   ["quoted data" (fn [] ['(1 2) '[a b] '{a 1}])]
+   ["syntax-quote splice" (fn [] `(1 ~@[2 3]))]
+   ["pr-str" (fn [] (pr-str [1 2]))]
+   ["channel put take close" (fn [] (let [c (a/chan 2)] (a/>!! c [1]) (a/>!! c [2]) (a/close! c) [(a/<!! c) (a/<!! c) (a/<!! c)]))]
+   ["sliding channel drops" (fn [] (let [c (a/chan (a/sliding-buffer 1))] (a/>!! c [1]) (a/>!! c [2]) (a/<!! c)))]
+   ["dropping channel drops" (fn [] (let [c (a/chan (a/dropping-buffer 1))] (a/>!! c [1]) (a/>!! c [2]) (a/<!! c)))]
+   ["promise channel" (fn [] (let [c (a/promise-chan)] (a/>!! c [1]) [(a/<!! c) (a/<!! c)]))]
+   ["channel transducer" (fn [] (let [c (a/chan 4 (comp (map vector) (partition-all 2)))] (a/>!! c 1) (a/>!! c 2) (a/>!! c 3) (a/close! c) [(a/<!! c) (a/<!! c)]))]
+   ["channel transducer take" (fn [] (let [c (a/chan 4 (take 1))] (a/>!! c [1]) (a/>!! c [2]) (a/<!! c)))]
+   ["closed with values left" (fn [] (let [c (a/chan 2)] (a/>!! c [1]) (a/close! c)))]
+   ["offer poll" (fn [] (let [c (a/chan 1)] (a/offer! c [1]) (a/offer! c [2]) (a/poll! c)))]
+   ["alts!! now" (fn [] (let [x (a/chan 1) y (a/chan 1)] (a/>!! y [2]) (a/alts!! [x y] :priority true)))]
+   ["alts!! default" (fn [] (a/alts!! [(a/chan)] :default [0]))]
+   ["go block" (fn [] (a/<!! (a/go [(inc 1)])))]])
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual))
+                    {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  (when (__clorus_live_values)
+    (doseq [[label thunk] forms]
+      (assert-eq (str "values leaked per run: " label) (leaked thunk) 0)))
+  :ok)

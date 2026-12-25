@@ -1,0 +1,95 @@
+;; Maps and sets as Clojure's. A map of up to eight entries keeps its keys
+;; in insertion order; larger maps and every set are hash tries ordered by
+;; hash; values hash as Clojure's (Murmur3), so `hash` returns Clojure's
+;; numbers and hash-ordered collections print in Clojure's order. Every
+;; expected value is Clojure 1.12's output.
+(ns tests.stdlib.test-map-order-and-hash)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed [" label "] expected=" (pr-str expected) " actual=" (pr-str actual)) {}))))
+
+(defrecord P [z a m])
+(def order-cases
+  [["literal" #(identity {:b 1 :a 2 :c 3})]
+   ["keys" #(keys {:b 1 :a 2 :c 3})]
+   ["vals" #(vals {:b 1 :a 2 :c 3})]
+   ["seq" #(seq {:z 1 :y 2})]
+   ["assoc" #(assoc {:b 1} :a 2 :c 3)]
+   ["assoc existing keeps place" #(assoc {:b 1 :a 2 :c 3} :a 9)]
+   ["dissoc" #(dissoc {:b 1 :a 2 :c 3} :a)]
+   ["into" #(into {} [[:q 1] [:p 2] [:r 3]])]
+   ["zipmap" #(zipmap [:q :p :r] [1 2 3])]
+   ["frequencies" #(frequencies [:x :y :x :z])]
+   ["group-by" #(group-by odd? [2 1 4 3])]
+   ["merge" #(merge {:b 1} {:a 2} {:c 3})]
+   ["merge-with" #(merge-with + {:b 1 :a 1} {:c 2 :a 2})]
+   ["update" #(update {:b 1 :a 2} :c (fnil inc 0))]
+   ["select-keys" #(select-keys {:a 1 :b 2 :c 3} [:c :a])]
+   ["update-vals" #(update-vals {:b 1 :a 2} inc)]
+   ["record" #(->P 1 2 3)]
+   ["record assoc" #(assoc (->P 1 2 3) :q 4)]
+   ["map->P" #(map->P {:m 3 :a 2 :z 1})]
+   ["reduce-kv" #(reduce-kv (fn [acc k v] (conj acc k)) [] {:b 1 :a 2 :c 3})]
+   ["for over map" #(for [[k v] {:b 1 :a 2}] k)]
+   ["8 entries" #(keys (zipmap [:h :g :f :e :d :c :b :a] (range)))]
+   ["equal across order" #(= {:a 1 :b 2} {:b 2 :a 1})]
+   ["hash across order" #(= (hash {:a 1 :b 2}) (hash {:b 2 :a 1}))]
+   ["nested" #(identity {:o {:y 1 :x 2} :n [1]})]
+   ["dissoc to empty" #(dissoc {:a 1} :a)]
+   ["str of map" #(str {:b 1 :a 2})]
+   ["9 entries count" #(count (zipmap (range 9) (range 9)))]
+   ["big dissoc" #(count (reduce dissoc (zipmap (range 100) (range 100)) (range 0 100 3)))]
+   ["big contains" #(mapv (zipmap (range 100) (range 100)) [0 50 99 100])]])
+
+(defrecord Q [a b])
+
+(def hash-cases [0 1 -1 9223372036854775807 -9223372036854775808 42 1.5 -0.0 0.0 ##NaN ##Inf "" "a" "hello" "héllo😀" :a :ns/b :user/kw 'x 'ns/y '/ \a \é true false nil [] [1 2] '(1 2) (list) {:a 1} {} #{} #{1 2} {:a [1 {:b #{2}}]} (->Q 1 2) (seq [1 2]) (range 3) (map inc [1 2])])
+
+(def order-expected
+  ["{:b 1, :a 2, :c 3}"
+   "(:b :a :c)"
+   "(1 2 3)"
+   "([:z 1] [:y 2])"
+   "{:b 1, :a 2, :c 3}"
+   "{:b 1, :a 9, :c 3}"
+   "{:b 1, :c 3}"
+   "{:q 1, :p 2, :r 3}"
+   "{:q 1, :p 2, :r 3}"
+   "{:x 2, :y 1, :z 1}"
+   "{false [2 4], true [1 3]}"
+   "{:b 1, :a 2, :c 3}"
+   "{:b 1, :a 3, :c 2}"
+   "{:b 1, :a 2, :c 1}"
+   "{:c 3, :a 1}"
+   "{:b 2, :a 3}"
+   "#tests.stdlib.test_map_order_and_hash.P{:z 1, :a 2, :m 3}"
+   "#tests.stdlib.test_map_order_and_hash.P{:z 1, :a 2, :m 3, :q 4}"
+   "#tests.stdlib.test_map_order_and_hash.P{:z 1, :a 2, :m 3}"
+   "[:b :a :c]"
+   "(:b :a)"
+   "(:h :g :f :e :d :c :b :a)"
+   "true"
+   "true"
+   "{:o {:y 1, :x 2}, :n [1]}"
+   "{}"
+   "\"{:b 1, :a 2}\""
+   "9"
+   "66"
+   "[0 50 99 nil]"])
+
+(def hash-expected
+  [0 1392991556 1651860712 -2106506049 1366273829 1871679806 1073217536 0 0 2146959360 2146435072 0 1455541201 1715862179 2034669091 -2123407586 1482212369 1146967558 -555367584 -117340804 -1371932971 97 233 1231 1237 0 -2017569654 156247261 156247261 -2017569654 1772842048 -15128758 -15128758 460223544 -732123934 -381910404 156247261 -1475093015 -1504369821])
+
+(defn -main [& _]
+  (doseq [[[label f] expected] (map vector order-cases order-expected)]
+    (assert-eq label (pr-str (f)) expected))
+  (doseq [[value expected] (map vector hash-cases hash-expected)]
+    (assert-eq (str "hash " (pr-str value)) (hash value) expected))
+  (assert-eq "hash-ordered printing"
+             (pr-str #{1 2 3} (set (range 20)) (zipmap (range 12) (range 12)) #{:a :b :c :d} #{"x" "y" "z"})
+             "#{1 3 2} #{0 7 1 4 15 13 6 17 3 12 2 19 11 9 5 14 16 10 18 8} {0 0, 7 7, 1 1, 4 4, 6 6, 3 3, 2 2, 11 11, 9 9, 5 5, 10 10, 8 8} #{:c :b :d :a} #{\"z\" \"x\" \"y\"}")
+  (assert-eq "dissoc down to empty keeps working"
+             (assoc (reduce dissoc (zipmap (range 50) (range 50)) (range 50)) :a 1) {:a 1})
+  (assert-eq "disj down to empty keeps working" (conj (reduce disj (set (range 50)) (range 50)) :a) #{:a})
+  :ok)

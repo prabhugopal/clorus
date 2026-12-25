@@ -1,5 +1,6 @@
 /// Parser for S-expressions
-use crate::ast::{Expr, ProtocolMethodImpl};
+use crate::pos::Pos;
+use crate::ast::{Expr, Pattern, ProtocolMethodImpl};
 use crate::lexer::{Lexer, Span, Token};
 use std::cell::Cell;
 
@@ -7,18 +8,133 @@ thread_local! {
     static PARSE_DEPTH: Cell<usize> = Cell::new(0);
 }
 
+/// Clojure's own namespaces that Clorus provides (`clojure.<name>`).
+/// The standard library's `clojure.*` namespaces without the `clojure.`
+/// (`core`, `string`, `core.async`, `java.io`, ...), read from its files
+/// at build time, less those with a `clorus.*` namespace of their own.
+pub const CLOJURE_NAMESPACES: &[&str] = include!(concat!(env!("OUT_DIR"), "/stdlib_namespaces.rs"));
+
+/// The namespace a name as written names. Clojure's namespaces keep their
+/// names (`clojure.string`); `clorus.<name>` is another name for any of
+/// the standard library's (`clorus.string` is `clojure.string`,
+/// `clorus.core.async` is `clojure.core.async`).
+pub fn canonical_namespace(name: &str) -> String {
+    match name.strip_prefix("clorus.") {
+        Some(rest) if CLOJURE_NAMESPACES.contains(&rest) => format!("clojure.{rest}"),
+        _ => name.to_string(),
+    }
+}
+
+/// A symbol with its namespace part made canonical: `clorus.string/join`
+/// is `clojure.string/join`. Unqualified symbols, and class names such as
+/// `clojure.lang.IFn`, are unchanged.
+pub fn canonical_symbol(symbol: &str) -> String {
+    if let Some(core) = crate::protocols::host_static_method(symbol) {
+        return core;
+    }
+    match symbol.split_once('/') {
+        Some((ns, name)) if !ns.is_empty() && !name.is_empty() => {
+            format!("{}/{name}", canonical_namespace(ns))
+        }
+        _ => symbol.to_string(),
+    }
+}
+
+/// The local a rest parameter written as a pattern is bound to.
+const REST_ARGS: &str = "__clorus_rest_args";
+
+/// `body` with the rest arguments destructured by `pattern`, when the rest
+/// parameter was one: `(fn [& {:keys [a]}] a)` is
+/// `(fn [& rest] (let [{:keys [a]} rest] a))`.
+fn with_rest_binding(body: Expr, pattern: Option<Pattern>) -> Expr {
+    match pattern {
+        None => body,
+        Some(pattern) => Expr::Let {
+            bindings: vec![(pattern, Box::new(Expr::Symbol(REST_ARGS.to_string())))],
+            body: Box::new(body),
+        },
+    }
+}
+
+/// A parameter vector's fixed parameters, their tags, the rest parameter,
+/// and the pattern that destructures the rest when it is one.
+type Params = (Vec<Pattern>, Vec<Option<String>>, Option<String>, Option<Pattern>);
+
 pub struct Parser {
     tokens: Vec<Token>,
     position: usize,
     eof_token: Token,
+    /// The namespace being read, from the last `ns` form, and its aliases:
+    /// the reader resolves `::kw` and `::alias/kw` against them.
+    namespace: String,
+    aliases: std::collections::HashMap<String, String>,
+    /// Where the last error arose: the innermost list being parsed then,
+    /// so a diagnostic points at the form that is wrong, not the top one.
+    error_at: Option<Pos>,
 }
+
+/// `(__clorus_defonce_value name init)`: the current value of the global
+/// `name` when it has one, otherwise `init`. `defonce` reads as a `def` of it.
+pub const DEFONCE_VALUE: &str = "__clorus_defonce_value";
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
+        Parser::in_namespace(tokens, "user", std::collections::HashMap::new())
+    }
+
+    /// A parser of `tokens` read in `namespace`, with its aliases (until an
+    /// `ns` form among them names another).
+    pub fn in_namespace(tokens: Vec<Token>, namespace: &str, aliases: std::collections::HashMap<String, String>) -> Self {
         Parser {
             tokens,
             position: 0,
             eof_token: Token::Eof(Span::dummy()),
+            namespace: namespace.to_string(),
+            aliases,
+            error_at: None,
+        }
+    }
+
+    /// The name of the var a defining form (`def`, `defn`, ...) defines,
+    /// read from the current token: a symbol, unqualified or qualified with
+    /// the current namespace or an alias of it, as Clojure's `def` takes
+    /// one, so a macro's `` `(def x ...) `` defines `x` where it expands.
+    /// A name in another namespace is an error, as Clojure's.
+    fn defined_name(&mut self, missing: &str) -> Result<String, String> {
+        let Token::Symbol(symbol, _) = self.current_token() else {
+            return Err(missing.to_string());
+        };
+        let symbol = symbol.clone();
+        self.advance();
+        match symbol.split_once('/') {
+            Some((ns, name)) if !ns.is_empty() && !name.is_empty() => {
+                let ns = self.aliases.get(ns).cloned().unwrap_or_else(|| canonical_namespace(ns));
+                if ns == self.namespace {
+                    Ok(name.to_string())
+                } else {
+                    Err(format!(
+                        "Can't create defs outside of current ns: {symbol} names a var of {ns}, and this namespace is {}",
+                        self.namespace
+                    ))
+                }
+            }
+            _ => Ok(symbol),
+        }
+    }
+
+    /// The keyword a token's text names: `:a` is `a`; the auto-resolved
+    /// `::a` (lexed as `:a`) is `current-ns/a`, and `::alias/a` is
+    /// `aliased-ns/a`.
+    fn resolve_keyword(&self, text: &str) -> Result<String, String> {
+        let Some(auto) = text.strip_prefix(':') else {
+            return Ok(text.to_string());
+        };
+        match auto.split_once('/') {
+            None => Ok(format!("{}/{}", self.namespace, auto)),
+            Some((alias, name)) => match self.aliases.get(alias) {
+                Some(ns) => Ok(format!("{ns}/{name}")),
+                None => Err(format!("Invalid token: ::{auto} (no namespace alias {alias})")),
+            },
         }
     }
 
@@ -32,6 +148,12 @@ impl Parser {
 
     fn advance(&mut self) {
         self.position += 1;
+    }
+
+    /// Whether `(quote` starts at the current token.
+    fn at_quote_form(&self) -> bool {
+        matches!(self.current_token(), Token::LParen(_))
+            && matches!(self.tokens.get(self.position + 1), Some(Token::Symbol(s, _)) if s == "quote")
     }
 
     fn expect(&mut self, expected: Token) -> Result<(), String> {
@@ -58,6 +180,12 @@ impl Parser {
                 Ok(Expr::Long(num))
             }
 
+            Token::BigNum(text, _) => {
+                let text = text.clone();
+                self.advance();
+                Ok(Expr::BigNum(text))
+            }
+
             Token::Double(n, _) => {
                 let num = *n;
                 self.advance();
@@ -79,22 +207,17 @@ impl Parser {
             Token::Regex(s, _) => {
                 let pattern = s.clone();
                 self.advance();
-                // Clojure reader parity: #"..." expands to (re-pattern "...").
-                // Route through function-call lowering path.
-                Ok(Expr::Call {
-                    func: "re-pattern".to_string(),
-                    args: vec![Expr::String(pattern)],
-                })
+                Ok(Expr::Regex(pattern))
             }
 
             Token::Symbol(s, _) => {
-                let symbol = s.clone();
+                let symbol = canonical_symbol(s);
                 self.advance();
                 Ok(Expr::Symbol(symbol))
             }
 
             Token::Keyword(k, _) => {
-                let keyword = k.clone();
+                let keyword = self.resolve_keyword(k)?;
                 self.advance();
                 Ok(Expr::Keyword(keyword))
             }
@@ -119,42 +242,25 @@ impl Parser {
                 self.parse_set()
             }
 
-            Token::ReaderDiscard(_) => {
-                // Reader discard (#_) drops one form and continues with the following form.
-                self.skip_reader_discard()?;
-                self.parse_expr()
+            // The reader expands every reader macro before forms are analyzed
+            // (parse_str reads through it too), so none reaches the parser.
+            Token::ReaderDiscard(_)
+            | Token::ReaderCond(_)
+            | Token::ReaderCondSplice(_)
+            | Token::NamespacedMap(..)
+            | Token::Quote(_)
+            | Token::SyntaxQuote(_)
+            | Token::Unquote(_)
+            | Token::UnquoteSplicing(_)
+            | Token::ShorthandFnStart(_) => {
+                Err("A reader macro must be expanded by the reader before its form is analyzed".to_string())
             }
 
-            Token::Quote(_) => {
-                self.advance(); // Consume the ' token
-                let quoted_expr = self.parse_expr()?;
-                Ok(Expr::Quote {
-                    expr: Box::new(quoted_expr),
-                })
-            }
-
-            Token::SyntaxQuote(_) => {
-                self.advance(); // Consume the ` token
-                let quoted_expr = self.parse_expr()?;
-                Ok(Expr::SyntaxQuote {
-                    expr: Box::new(quoted_expr),
-                })
-            }
-
-            Token::Unquote(_) => {
-                self.advance(); // Consume the ~ token
-                let unquoted_expr = self.parse_expr()?;
-                Ok(Expr::Unquote {
-                    expr: Box::new(unquoted_expr),
-                })
-            }
-
-            Token::UnquoteSplicing(_) => {
-                self.advance(); // Consume the ~@ token
-                let spliced_expr = self.parse_expr()?;
-                Ok(Expr::UnquoteSplicing {
-                    expr: Box::new(spliced_expr),
-                })
+            Token::Tag(tag, _) => {
+                let tag = tag.clone();
+                self.advance();
+                let form = self.parse_expr()?;
+                Self::tagged_literal(&tag, form)
             }
 
             Token::Deref(_) => {
@@ -163,11 +269,6 @@ impl Parser {
                 Ok(Expr::Deref {
                     expr: Box::new(deref_expr),
                 })
-            }
-
-            Token::ShorthandFnStart(_) => {
-                self.advance(); // CRITICAL: Consume the ShorthandFnStart token!
-                self.parse_shorthand_fn()
             }
 
             Token::VarQuote(_) => {
@@ -186,7 +287,7 @@ impl Parser {
                 let mut metadata = Vec::new();
                 while matches!(self.current_token(), Token::Meta(_)) {
                     self.advance(); // consume ^
-                    metadata.extend(self.parse_metadata_form()?);
+                    Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
                 }
 
                 let target = self.parse_expr()?;
@@ -213,6 +314,7 @@ impl Parser {
                         rest_param,
                         body,
                         metadata: existing,
+                        hints,
                     } => {
                         let merged = Self::merge_metadata(existing, metadata);
                         Ok(Expr::Defn {
@@ -221,6 +323,7 @@ impl Parser {
                             rest_param,
                             body,
                             metadata: Some(merged),
+                            hints,
                         })
                     }
                     Expr::DefnMulti {
@@ -238,52 +341,38 @@ impl Parser {
                     Expr::Defmulti {
                         name,
                         dispatch_fn,
+                        options,
                         metadata: existing,
                     } => {
                         let merged = Self::merge_metadata(existing, metadata);
                         Ok(Expr::Defmulti {
                             name,
                             dispatch_fn,
+                            options,
                             metadata: Some(merged),
                         })
                     }
-                    // If target is already a with-meta form with a literal metadata map,
-                    // merge reader metadata into that map so chained prefixes and explicit
-                    // with-meta forms preserve existing entries.
-                    Expr::Call { func, mut args } if func == "with-meta" && args.len() == 2 => {
-                        if let Expr::Map(existing_entries) = args.pop().unwrap() {
-                            let mut merged_entries = existing_entries;
-                            merged_entries.extend(metadata);
-                            let target_expr = args.pop().unwrap();
-                            Ok(Expr::Call {
-                                func: "with-meta".to_string(),
-                                args: vec![target_expr, Expr::Map(merged_entries)],
-                            })
-                        } else {
-                            // Non-literal metadata argument; keep explicit form and apply
-                            // outer reader metadata as another with-meta layer.
-                            let target_expr = Expr::Call { func, args };
-                            Ok(Expr::Call {
-                                func: "with-meta".to_string(),
-                                args: vec![target_expr, Expr::Map(metadata)],
-                            })
-                        }
+                    // A collection literal or a fn keeps its metadata: the
+                    // value it makes carries it, as Clojure's.
+                    Expr::Vector(_) | Expr::Map(_) | Expr::Set(_) | Expr::Fn { .. } | Expr::FnMulti { .. } => {
+                        Ok(Expr::Call { func: "with-meta".to_string(), args: vec![target, Expr::Map(metadata)], pos: Pos::NONE })
                     }
-                    // For non-def forms, lower metadata prefix to (with-meta target {:k v ...}).
-                    _ => Ok(Expr::Call {
-                        func: "with-meta".to_string(),
-                        args: vec![target, Expr::Map(metadata)],
-                    }),
+                    // On other code (a call, a symbol), metadata is for the
+                    // compiler: a type hint it uses, the value unchanged.
+                    _ => Ok(Self::hinted(Self::metadata_tag(&metadata), target)),
                 }
             }
 
             Token::RParen(_) | Token::RBracket(_) | Token::RBrace(_) => {
                 let span = self.current_token().span();
+                let delimiter = match self.current_token() {
+                    Token::RParen(_) => ')',
+                    Token::RBracket(_) => ']',
+                    _ => '}',
+                };
                 Err(format!(
-                    "Unexpected closing delimiter: {:?} at line {}, column {}",
-                    self.current_token(),
-                    span.line,
-                    span.column
+                    "Unmatched delimiter `{}` at line {}, column {}",
+                    delimiter, span.line, span.column
                 ))
             }
 
@@ -298,10 +387,37 @@ impl Parser {
     }
 
     fn parse_list_or_special(&mut self) -> Result<Expr, String> {
+        let at: Pos = self.current_token().span().into();
         self.expect(Token::LParen(Span::dummy()))?;
+        let parsed = self.parse_list_contents(at);
+        if parsed.is_err() && self.error_at.is_none() && at.is_known() {
+            self.error_at = Some(at);
+        }
+        parsed
+    }
+
+    /// Where the last error arose, when known: the innermost list form the
+    /// parser was in.
+    pub fn error_at(&self) -> Option<Pos> {
+        self.error_at
+    }
+
+    /// Parse a list form after its opening paren: a special form, a call or
+    /// a data list. `#(...)` shares it, so its body is any list form.
+    fn parse_list_contents(&mut self, at: Pos) -> Result<Expr, String> {
 
         // Check for special forms: ns, require, let, def, defn, defmacro, fn, if, do, quote, use, loop, recur, try, throw, declare
         if let Token::Symbol(sym, _) = self.current_token() {
+            // What the reader makes of ~x and ~@x: only syntax-quote takes them.
+            match sym.as_str() {
+                "clojure.core/unquote" => {
+                    return Err("Unquote (~) can only be used inside syntax-quote".to_string())
+                }
+                "clojure.core/unquote-splicing" => {
+                    return Err("Unquote-splicing (~@) can only be used inside syntax-quote".to_string())
+                }
+                _ => {}
+            }
             match sym.as_str() {
                 "ns" => return self.parse_ns(),
                 "require" => return self.parse_require(),
@@ -309,7 +425,8 @@ impl Parser {
                 "let" => return self.parse_let(),
                 "letfn" => return self.parse_letfn(),
                 "def" => return self.parse_def(),
-                "defn" => return self.parse_defn(),
+                "defn" | "defn-" => return self.parse_defn(),
+                "defonce" => return self.parse_defonce(),
                 "defmacro" => return self.parse_defmacro(),
                 "defrecord" => return self.parse_defrecord(),
                 "deftype" => return self.parse_deftype(),
@@ -317,19 +434,17 @@ impl Parser {
                 "extend-type" => return self.parse_extend_type(),
                 "defmulti" => return self.parse_defmulti(),
                 "defmethod" => return self.parse_defmethod(),
-                "prefer-method" => return self.parse_prefer_method(),
-                "remove-method" => return self.parse_remove_method(),
                 "fn" => return self.parse_fn(),
                 "if" => return self.parse_if(),
                 "do" => return self.parse_do(),
-                "dosync" => return self.parse_dosync(),
                 "quote" => return self.parse_quote(),
+                "var" => return self.parse_var(),
                 "use" => return self.parse_use(),
                 "loop" => return self.parse_loop(),
                 "recur" => return self.parse_recur(),
                 "binding" => return self.parse_binding(),
                 "try" => return self.parse_try(),
-                "throw" => return self.parse_throw(),
+                "throw" => return self.parse_throw(at),
                 "set!" => return self.parse_set_bang(),
                 _ => {}
             }
@@ -337,55 +452,85 @@ impl Parser {
 
         // Check if this is a function call or operator call
         let mut elements = Vec::new();
+        // A hint on the head symbol is the form's, as Clojure reads
+        // `(^String f x)`: the type of its value (a method's, in a reify).
+        let head_tag = if matches!(self.current_token(), Token::Meta(_)) { self.parse_tag()? } else { None };
         while !matches!(self.current_token(), Token::RParen(_)) {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed list".to_string());
-            }
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
             }
             elements.push(self.parse_expr()?);
         }
 
         self.expect(Token::RParen(Span::dummy()))?;
 
-        // If first element is a symbol, it might be a function call
-        if !elements.is_empty() {
-            if let Expr::Symbol(func_name) = &elements[0] {
-                // Known operators stay as List
-                let operators = ["+", "-", "*", "/", "<", ">", "="];
-                if !operators.contains(&func_name.as_str()) {
-                    // It's a function call
-                    return Ok(Expr::Call {
-                        func: func_name.clone(),
-                        args: elements[1..].to_vec(),
-                    });
-                }
-            }
+        // A list headed by a symbol is a call, operators included.
+        if let Some(Expr::Symbol(func_name)) = elements.first() {
+            let call = Expr::Call {
+                func: func_name.clone(),
+                args: elements[1..].to_vec(),
+                pos: at,
+            };
+            return Ok(match head_tag {
+                Some(tag) => Expr::Hinted { tag, expr: Box::new(call) },
+                None => call,
+            });
+        }
+        if let Some(head) = elements.first_mut() {
+            *head = Self::hinted(head_tag, head.clone());
         }
 
-        Ok(Expr::List(elements))
+        Ok(Expr::List(elements, at))
+    }
+
+    /// `(defonce name expr)`: defines `name` as `expr` unless it already has
+    /// a value, in which case `expr` is not evaluated.
+    fn parse_defonce(&mut self) -> Result<Expr, String> {
+        self.advance(); // defonce
+        // Metadata on the name (^:dynamic, ^:private), as def's.
+        let mut metadata = Vec::new();
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
+        }
+        let name = self.defined_name("defonce requires a name")?;
+        let init = self.parse_expr()?;
+        self.expect(Token::RParen(Span::dummy()))?;
+        Ok(Expr::Def {
+            name: name.clone(),
+            value: Some(Box::new(Expr::Call {
+                func: DEFONCE_VALUE.to_string(),
+                args: vec![Expr::Symbol(name), init],
+                pos: Pos::NONE,
+            })),
+            metadata: (!metadata.is_empty()).then_some(metadata),
+        })
     }
 
     fn parse_defn(&mut self) -> Result<Expr, String> {
-        // Already saw 'defn', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "defn" {
-                self.advance();
-            }
+        // `defn`, or `defn-`: a defn whose var is private, as Clojure's
+        // `defn-` adds `:private true` to the name's metadata.
+        let private = matches!(self.current_token(), Token::Symbol(s, _) if s == "defn-");
+        if matches!(self.current_token(), Token::Symbol(s, _) if s == "defn" || s == "defn-") {
+            self.advance();
+        }
+
+        // Metadata on the name: (defn ^:private f ...), (defn ^{:macro true} f ...)
+        let mut metadata = Vec::new();
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
+        }
+        if private {
+            metadata.retain(|(key, _)| *key != Expr::Keyword("private".to_string()));
+            metadata.push((Expr::Keyword("private".to_string()), Expr::Bool(true)));
         }
 
         // Get function name
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("defn requires a function name".to_string()),
-        };
-        self.advance();
+        let name = self.defined_name("defn requires a function name")?;
 
         // Optional docstring and attr-map metadata:
         // (defn f "doc" {:private true} [x] ...)
-        let mut metadata = Vec::new();
         if let Token::String(s, _) = self.current_token() {
             metadata.push((Expr::Keyword("doc".to_string()), Expr::String(s.clone())));
             self.advance();
@@ -402,182 +547,23 @@ impl Parser {
         // Check if this is single-arity or multi-arity
         // Single: (defn foo [x y] body) or (defn foo "doc" [x y] body)
         // Multi:  (defn foo ([] body1) ([x] body2)) or (defn foo "doc" ([] ...) ([x] ...))
-        if matches!(self.current_token(), Token::LBracket(_)) {
-            // Single arity
-            self.parse_single_arity_defn(
+        let metadata = if metadata.is_empty() { None } else { Some(metadata) };
+        if matches!(self.current_token(), Token::LBracket(_) | Token::Meta(_)) {
+            let arity = self.parse_arity("defn")?;
+            Ok(Expr::Defn {
                 name,
-                if metadata.is_empty() {
-                    None
-                } else {
-                    Some(metadata)
-                },
-            )
+                params: arity.params,
+                rest_param: arity.rest_param,
+                body: arity.body,
+                metadata,
+                hints: arity.hints,
+            })
         } else if matches!(self.current_token(), Token::LParen(_)) {
-            // Multi arity
-            self.parse_multi_arity_defn(
-                name,
-                if metadata.is_empty() {
-                    None
-                } else {
-                    Some(metadata)
-                },
-            )
+            let arities = self.parse_arity_clauses("defn")?;
+            Ok(Expr::DefnMulti { name, arities, metadata })
         } else {
             Err("defn requires either parameter vector [...] or arity clauses (...)".to_string())
         }
-    }
-
-    fn parse_single_arity_defn(
-        &mut self,
-        name: String,
-        metadata: Option<Vec<(Expr, Expr)>>,
-    ) -> Result<Expr, String> {
-        // Expect parameter vector: [x y z]
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err("defn requires a parameter vector [...]".to_string());
-        }
-        self.advance(); // consume [
-
-        // Parse parameters (now supports destructuring)
-        let mut params = Vec::new();
-        let mut rest_param = None;
-
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed parameter vector in defn".to_string());
-            }
-
-            // Check for & symbol (rest parameter marker)
-            if let Token::Symbol(s, _) = self.current_token() {
-                if s == "&" {
-                    self.advance(); // consume &
-
-                    // Next symbol should be the rest parameter name
-                    let rest_name = match self.current_token() {
-                        Token::Symbol(s, _) => s.clone(),
-                        _ => return Err("Rest parameter after & must be a symbol".to_string()),
-                    };
-                    self.advance();
-
-                    rest_param = Some(rest_name);
-
-                    // After rest parameter, there should be no more parameters
-                    if !matches!(self.current_token(), Token::RBracket(_)) {
-                        return Err("Rest parameter must be the last parameter".to_string());
-                    }
-                    break;
-                }
-            }
-
-            // Parse parameter pattern (symbol, vector, map, etc.)
-            let param = self.parse_pattern()?;
-            params.push(param);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-        // Parse body (single expression for now)
-        let body = self.parse_expr()?;
-
-        if !matches!(self.current_token(), Token::RParen(_)) {
-            return Err(
-                "defn body expects a single expression; wrap multiple forms in (do ...)".to_string(),
-            );
-        }
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        Ok(Expr::Defn {
-            name,
-            params,
-            rest_param,
-            body: Box::new(body),
-            metadata,
-        })
-    }
-
-    fn parse_multi_arity_defn(
-        &mut self,
-        name: String,
-        metadata: Option<Vec<(Expr, Expr)>>,
-    ) -> Result<Expr, String> {
-        use crate::ast::FunctionArity;
-
-        let mut arities = Vec::new();
-
-        // Parse each arity clause: ([] body) ([x] body) ([x y] body)
-        while matches!(self.current_token(), Token::LParen(_)) {
-            self.advance(); // consume (
-
-            // Parse parameter vector
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err("Each arity clause must start with parameter vector [...]".to_string());
-            }
-            self.advance(); // consume [
-
-            let mut params = Vec::new();
-            let mut rest_param = None;
-
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err("Unclosed parameter vector in arity clause".to_string());
-                }
-
-                // Check for & symbol
-                if let Token::Symbol(s, _) = self.current_token() {
-                    if s == "&" {
-                        self.advance(); // consume &
-
-                        let rest_name = match self.current_token() {
-                            Token::Symbol(s, _) => s.clone(),
-                            _ => return Err("Rest parameter after & must be a symbol".to_string()),
-                        };
-                        self.advance();
-
-                        rest_param = Some(rest_name);
-
-                        if !matches!(self.current_token(), Token::RBracket(_)) {
-                            return Err("Rest parameter must be the last parameter".to_string());
-                        }
-                        break;
-                    }
-                }
-
-                // Parse parameter pattern (symbol, vector, map, etc.)
-                let param = self.parse_pattern()?;
-                params.push(param);
-            }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-            // Parse body
-            let body = self.parse_expr()?;
-
-            if !matches!(self.current_token(), Token::RParen(_)) {
-                return Err(
-                    "Each defn arity body expects a single expression; wrap multiple forms in (do ...)"
-                        .to_string(),
-                );
-            }
-            self.expect(Token::RParen(Span::dummy()))?; // consume ) closing arity clause
-
-            arities.push(FunctionArity {
-                params,
-                rest_param,
-                body: Box::new(body),
-            });
-        }
-
-        self.expect(Token::RParen(Span::dummy()))?; // consume ) closing defn
-
-        if arities.is_empty() {
-            return Err("Multi-arity defn must have at least one arity clause".to_string());
-        }
-
-        Ok(Expr::DefnMulti {
-            name,
-            arities,
-            metadata,
-        })
     }
 
     fn parse_defmacro(&mut self) -> Result<Expr, String> {
@@ -590,11 +576,15 @@ impl Parser {
         }
 
         // Get macro name
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("defmacro requires a macro name".to_string()),
-        };
-        self.advance();
+        let name = self.defined_name("defmacro requires a macro name")?;
+
+        // Optional docstring and attr-map, as defn.
+        if matches!(self.current_token(), Token::String(..)) {
+            self.advance();
+        }
+        if matches!(self.current_token(), Token::LBrace(_)) {
+            self.parse_expr()?;
+        }
 
         // Expect parameter vector: [x y z] or [x & rest]
         if !matches!(self.current_token(), Token::LBracket(_)) {
@@ -645,10 +635,8 @@ impl Parser {
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        // Parse body (single expression, usually a syntax-quoted form)
-        let body = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
+        // Body: any number of forms, evaluated as an implicit do.
+        let body = self.parse_body("defmacro")?; // consumes )
 
         Ok(Expr::Defmacro {
             name,
@@ -679,31 +667,7 @@ impl Parser {
         };
         self.advance();
 
-        // Expect field vector: [field1 field2 field3]
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err("defrecord requires a field vector [...]".to_string());
-        }
-        self.advance(); // consume [
-
-        // Parse field names (all must be symbols)
-        let mut fields = Vec::new();
-
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed field vector in defrecord".to_string());
-            }
-
-            // Get field name (must be a symbol)
-            let field = match self.current_token() {
-                Token::Symbol(s, _) => s.clone(),
-                _ => return Err("Record field name must be a symbol".to_string()),
-            };
-            self.advance();
-
-            fields.push(field);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+        let (fields, field_hints) = self.parse_type_fields("defrecord")?;
 
         // Parse protocol implementations (optional, same as deftype)
         let mut protocols: Vec<(String, Vec<ProtocolMethodImpl>)> = Vec::new();
@@ -720,42 +684,7 @@ impl Parser {
             };
             self.advance();
 
-            // Parse method implementations for this protocol
-            let mut methods = Vec::new();
-            while matches!(self.current_token(), Token::LParen(_)) {
-                self.advance(); // consume (
-
-                // Method name
-                let method_name = match self.current_token() {
-                    Token::Symbol(s, _) => s.clone(),
-                    _ => return Err("Expected method name".to_string()),
-                };
-                self.advance();
-
-                // Parameters
-                if !matches!(self.current_token(), Token::LBracket(_)) {
-                    return Err("Method requires parameter vector".to_string());
-                }
-                self.advance(); // consume [
-
-                let mut params = Vec::new();
-                while !matches!(self.current_token(), Token::RBracket(_)) {
-                    params.push(self.parse_pattern()?);
-                }
-                self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-                // Method body (single expression)
-                let body = Box::new(self.parse_expr()?);
-
-                self.expect(Token::RParen(Span::dummy()))?; // consume )
-
-                methods.push(ProtocolMethodImpl {
-                    name: method_name,
-                    params,
-                    body,
-                });
-            }
-
+            let methods = self.parse_method_impls()?;
             protocols.push((protocol_name, methods));
         }
 
@@ -764,8 +693,34 @@ impl Parser {
         Ok(Expr::Defrecord {
             name,
             fields,
+            field_hints,
             protocols,
         })
+    }
+
+    /// The field vector of a `defrecord` or `deftype` (`form`): each field
+    /// a symbol, with its type hint if it has one (`^double x`).
+    fn parse_type_fields(&mut self, form: &str) -> Result<(Vec<String>, Vec<Option<String>>), String> {
+        if !matches!(self.current_token(), Token::LBracket(_)) {
+            return Err(format!("{form} requires a field vector [...]"));
+        }
+        self.advance();
+        let mut fields = Vec::new();
+        let mut hints = Vec::new();
+        while !matches!(self.current_token(), Token::RBracket(_)) {
+            if self.current_token() == &self.eof_token {
+                return Err(format!("Unclosed field vector in {form}"));
+            }
+            let hint = self.parse_tag()?;
+            let Token::Symbol(field, _) = self.current_token() else {
+                return Err(format!("{form} field name must be a symbol"));
+            };
+            fields.push(field.clone());
+            hints.push(hint);
+            self.advance();
+        }
+        self.expect(Token::RBracket(Span::dummy()))?;
+        Ok((fields, hints))
     }
 
     fn parse_deftype(&mut self) -> Result<Expr, String> {
@@ -788,30 +743,7 @@ impl Parser {
         };
         self.advance();
 
-        // Expect field vector: [field1 field2]
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err(format!(
-                "deftype requires a field vector [...], found {:?}",
-                self.current_token()
-            ));
-        }
-        self.advance(); // consume [
-
-        // Parse field names (all must be symbols)
-        let mut fields = Vec::new();
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed field vector in deftype".to_string());
-            }
-
-            let field = match self.current_token() {
-                Token::Symbol(s, _) => s.clone(),
-                _ => return Err("deftype field name must be a symbol".to_string()),
-            };
-            self.advance();
-            fields.push(field);
-        }
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+        let (fields, field_hints) = self.parse_type_fields("deftype")?;
 
         // Parse protocol implementations
         // Format: ProtocolName (method [params] body) (method [params] body) ...
@@ -829,42 +761,7 @@ impl Parser {
             };
             self.advance();
 
-            // Parse method implementations for this protocol
-            let mut methods = Vec::new();
-            while matches!(self.current_token(), Token::LParen(_)) {
-                self.advance(); // consume (
-
-                // Method name
-                let method_name = match self.current_token() {
-                    Token::Symbol(s, _) => s.clone(),
-                    _ => return Err("Expected method name".to_string()),
-                };
-                self.advance();
-
-                // Parameters
-                if !matches!(self.current_token(), Token::LBracket(_)) {
-                    return Err("Method requires parameter vector".to_string());
-                }
-                self.advance(); // consume [
-
-                let mut params = Vec::new();
-                while !matches!(self.current_token(), Token::RBracket(_)) {
-                    params.push(self.parse_pattern()?);
-                }
-                self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-                // Method body (single expression)
-                let body = Box::new(self.parse_expr()?);
-
-                self.expect(Token::RParen(Span::dummy()))?; // consume )
-
-                methods.push(ProtocolMethodImpl {
-                    name: method_name,
-                    params,
-                    body,
-                });
-            }
-
+            let methods = self.parse_method_impls()?;
             protocols.push((protocol_name, methods));
         }
 
@@ -873,6 +770,7 @@ impl Parser {
         Ok(Expr::Deftype {
             name,
             fields,
+            field_hints,
             protocols,
         })
     }
@@ -886,12 +784,37 @@ impl Parser {
             }
         }
 
-        // Get protocol name
+        // Get protocol name; metadata on it (^{:added "1.3"}) documents it.
+        self.parse_tag()?;
         let name = match self.current_token() {
             Token::Symbol(s, _) => s.clone(),
             _ => return Err("defprotocol requires a protocol name".to_string()),
         };
         self.advance();
+
+        // (defprotocol name docstring? & opts+sigs), as Clojure's.
+        let doc = if let Token::String(s, _) = self.current_token() {
+            let doc = s.clone();
+            self.advance();
+            Some(doc)
+        } else {
+            None
+        };
+        // Options, as Clojure's: `:extend-via-metadata true`.
+        let mut via_metadata = false;
+        while let Token::Keyword(option, _) = self.current_token() {
+            let option = option.clone();
+            if option != "extend-via-metadata" {
+                return Err(format!("defprotocol {name}: the option :{option} is not supported"));
+            }
+            self.advance();
+            via_metadata = match self.current_token() {
+                Token::Bool(b, _) => *b,
+                Token::Nil(_) => false,
+                _ => return Err(format!("defprotocol {name}: :extend-via-metadata takes true or false")),
+            };
+            self.advance();
+        }
 
         // Parse method signatures: (method-name [params] "optional docstring")
         let mut methods = Vec::new();
@@ -907,34 +830,29 @@ impl Parser {
             }
             self.advance(); // consume (
 
-            // Get method name
+            // Get method name, after any metadata on it (a return type
+            // hint, ^{:added "1.3"}).
+            self.parse_tag()?;
             let method_name = match self.current_token() {
                 Token::Symbol(s, _) => s.clone(),
                 _ => return Err("Protocol method name must be a symbol".to_string()),
             };
             self.advance();
 
-            // Parse parameter vector
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err("Protocol method requires a parameter vector [...]".to_string());
-            }
-            self.advance(); // consume [
-
-            let mut params = Vec::new();
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err("Unclosed parameter vector in protocol method".to_string());
-                }
-
-                let param = match self.current_token() {
-                    Token::Symbol(s, _) => s.clone(),
-                    _ => return Err("Protocol method parameter must be a symbol".to_string()),
+            // One parameter vector per arity, then an optional docstring:
+            // (m [this] [this x] "doc"). A signature's parameters may be any
+            // forms (destructuring patterns document them); only their count
+            // matters.
+            let mut arities = Vec::new();
+            while let Token::LBracket(_) = self.current_token() {
+                let Expr::Vector(params) = self.parse_expr()? else {
+                    return Err(format!("protocol method {method_name}: expected a parameter vector"));
                 };
-                self.advance();
-                params.push(param);
+                arities.push(params.len());
             }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
+            if arities.is_empty() {
+                return Err(format!("protocol method {method_name} requires a parameter vector [...]"));
+            }
 
             // Optional docstring
             let docstring = if let Token::String(s, _) = self.current_token() {
@@ -945,18 +863,34 @@ impl Parser {
                 None
             };
 
-            self.expect(Token::RParen(Span::dummy()))?; // consume ) for method
+            if !matches!(self.current_token(), Token::RParen(_)) {
+                return Err(format!("protocol method {method_name}: expected parameter vectors and a docstring"));
+            }
+            self.advance(); // consume ) for method
 
             methods.push(crate::ast::ProtocolMethod {
                 name: method_name,
-                params,
+                arities,
                 docstring,
             });
         }
 
         self.expect(Token::RParen(Span::dummy()))?; // consume ) for defprotocol
 
-        Ok(Expr::Defprotocol { name, methods })
+        Ok(Expr::Defprotocol { name, doc, methods, via_metadata })
+    }
+
+    /// The method implementations of one protocol or interface in a
+    /// `deftype`, `defrecord` or `extend-type`: each `(m [params] body...)`
+    /// or `(m ([params] body...) ...)`, read as a form and taken apart as
+    /// `extend-protocol` and `reify` take theirs.
+    fn parse_method_impls(&mut self) -> Result<Vec<ProtocolMethodImpl>, String> {
+        let mut methods = Vec::new();
+        while matches!(self.current_token(), Token::LParen(_)) {
+            let form = self.parse_expr()?;
+            methods.extend(crate::protocols::method_impls(&form)?);
+        }
+        Ok(methods)
     }
 
     fn parse_extend_type(&mut self) -> Result<Expr, String> {
@@ -975,73 +909,25 @@ impl Parser {
         };
         self.advance();
 
-        // Get protocol name
-        let protocol_name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("extend-type requires a protocol name".to_string()),
-        };
-        self.advance();
-
-        // Parse method implementations: (method-name [params] body...)
-        let mut methods = Vec::new();
-
+        // Each protocol, then its methods: (extend-type T P1 (m ...) P2 (n ...)).
+        let mut extensions = Vec::new();
         while !matches!(self.current_token(), Token::RParen(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed extend-type".to_string());
-            }
-
-            // Each method is a list: (method-name [params] body)
-            if !matches!(self.current_token(), Token::LParen(_)) {
-                return Err(
-                    "extend-type method must be a list (method-name [params] body)".to_string(),
-                );
-            }
-            self.advance(); // consume (
-
-            // Get method name
-            let method_name = match self.current_token() {
+            let protocol_name = match self.current_token() {
                 Token::Symbol(s, _) => s.clone(),
-                _ => return Err("Method name must be a symbol".to_string()),
+                _ if extensions.is_empty() => return Err("extend-type requires a protocol name".to_string()),
+                _ => return Err("extend-type method must be a list (method-name [params] body)".to_string()),
             };
             self.advance();
-
-            // Parse parameter vector with destructuring support
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err("Method requires a parameter vector [...]".to_string());
-            }
-            self.advance(); // consume [
-
-            let mut params = Vec::new();
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err("Unclosed parameter vector in method".to_string());
-                }
-
-                // Use parse_pattern to support destructuring
-                params.push(self.parse_pattern()?);
-            }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-            // Parse body (single expression, or use do for multiple)
-            let body = self.parse_expr()?;
-
-            self.expect(Token::RParen(Span::dummy()))?; // consume ) for method
-
-            methods.push(crate::ast::ProtocolMethodImpl {
-                name: method_name,
-                params,
-                body: Box::new(body),
-            });
+            let methods = self.parse_method_impls()?;
+            extensions.push(Expr::ExtendType { type_name: type_name.clone(), protocol_name, methods });
+        }
+        if extensions.is_empty() {
+            return Err("extend-type requires a protocol name".to_string());
         }
 
         self.expect(Token::RParen(Span::dummy()))?; // consume ) for extend-type
 
-        Ok(Expr::ExtendType {
-            type_name,
-            protocol_name,
-            methods,
-        })
+        Ok(if extensions.len() == 1 { extensions.pop().expect("one extension") } else { Expr::Do { exprs: extensions } })
     }
 
     fn parse_defmulti(&mut self) -> Result<Expr, String> {
@@ -1053,15 +939,17 @@ impl Parser {
             }
         }
 
+        // Metadata on the name (^{:private true}), as defn's.
+        let mut metadata = Vec::new();
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
+        }
+
         // Get multimethod name
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("defmulti requires a multimethod name".to_string()),
-        };
-        self.advance();
+        let name = self.defined_name("defmulti requires a multimethod name")?;
 
         // Optional docstring and attr-map metadata, same surface as defn.
-        let mut metadata = Vec::new();
         if let Token::String(s, _) = self.current_token() {
             metadata.push((Expr::Keyword("doc".to_string()), Expr::String(s.clone())));
             self.advance();
@@ -1077,11 +965,25 @@ impl Parser {
         // Parse dispatch function (can be any expression)
         let dispatch_fn = self.parse_expr()?;
 
+        // Options: :default value, :hierarchy ref.
+        let mut options = Vec::new();
+        while !matches!(self.current_token(), Token::RParen(_)) {
+            let option = match self.current_token() {
+                Token::Keyword(k, _) if k == "default" || k == "hierarchy" => k.clone(),
+                other => return Err(format!("defmulti options are :default and :hierarchy, found {other:?}")),
+            };
+            self.advance();
+            if matches!(self.current_token(), Token::RParen(_)) {
+                return Err(format!("defmulti option :{option} needs a value"));
+            }
+            options.push((option, self.parse_expr()?));
+        }
         self.expect(Token::RParen(Span::dummy()))?;
 
         Ok(Expr::Defmulti {
             name,
             dispatch_fn: Box::new(dispatch_fn),
+            options,
             metadata: if metadata.is_empty() {
                 None
             } else {
@@ -1109,84 +1011,13 @@ impl Parser {
         // Parse dispatch value (can be any expression - keyword, number, etc)
         let dispatch_value = self.parse_expr()?;
 
-        // Parse parameter vector
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err("defmethod requires a parameter vector [...]".to_string());
-        }
-        self.advance(); // consume [
-
-        let mut params = Vec::new();
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed parameter vector in defmethod".to_string());
-            }
-
-            // Use parse_pattern to support destructuring
-            params.push(self.parse_pattern()?);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-        // Parse body
-        let body = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
+        // The rest is an fn tail: ([params] body...) or arity clauses.
+        let method = self.parse_fn()?;
 
         Ok(Expr::Defmethod {
             name,
             dispatch_value: Box::new(dispatch_value),
-            params,
-            body: Box::new(body),
-        })
-    }
-
-    fn parse_prefer_method(&mut self) -> Result<Expr, String> {
-        // (prefer-method area :a :b)
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "prefer-method" {
-                self.advance();
-            }
-        }
-
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("prefer-method requires a multimethod name".to_string()),
-        };
-        self.advance();
-
-        let preferred_dispatch = self.parse_expr()?;
-        let over_dispatch = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        Ok(Expr::PreferMethod {
-            name,
-            preferred_dispatch: Box::new(preferred_dispatch),
-            over_dispatch: Box::new(over_dispatch),
-        })
-    }
-
-    fn parse_remove_method(&mut self) -> Result<Expr, String> {
-        // (remove-method area :dispatch)
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "remove-method" {
-                self.advance();
-            }
-        }
-
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("remove-method requires a multimethod name".to_string()),
-        };
-        self.advance();
-
-        let dispatch_value = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        Ok(Expr::RemoveMethod {
-            name,
-            dispatch_value: Box::new(dispatch_value),
+            method: Box::new(method),
         })
     }
 
@@ -1198,146 +1029,175 @@ impl Parser {
             }
         }
 
+        // `(fn name ...)`: the function sees itself by name, which is what
+        // `letfn` gives its members.
+        if let Token::Symbol(name, _) = self.current_token() {
+            let name = name.clone();
+            self.advance();
+            let arities = Self::fn_arities(self.parse_fn_tail()?);
+            return Ok(Expr::Letfn {
+                bindings: vec![(name.clone(), arities)],
+                body: Box::new(Expr::Symbol(name)),
+            });
+        }
+        self.parse_fn_tail()
+    }
+
+    /// The arities of a parsed `fn`.
+    fn fn_arities(function: Expr) -> Vec<crate::ast::FunctionArity> {
+        match function {
+            Expr::Fn { params, rest_param, body, hints } => {
+                vec![crate::ast::FunctionArity { params, rest_param, body, hints }]
+            }
+            Expr::FnMulti { arities } => arities,
+            _ => unreachable!("an fn tail parses to Fn or FnMulti"),
+        }
+    }
+
+    /// `[params] body...)` or `([params] body...) ...)`: an fn without its
+    /// name, through the closing paren.
+    fn parse_fn_tail(&mut self) -> Result<Expr, String> {
         // Check if this is single-arity or multi-arity
         // Single: (fn [x y] body)
         // Multi:  (fn ([] body1) ([x] body2))
-        if matches!(self.current_token(), Token::LBracket(_)) {
-            // Single arity
-            self.parse_single_arity_fn()
+        if matches!(self.current_token(), Token::LBracket(_) | Token::Meta(_)) {
+            let arity = self.parse_arity("fn")?;
+            Ok(Expr::Fn { params: arity.params, rest_param: arity.rest_param, body: arity.body, hints: arity.hints })
         } else if matches!(self.current_token(), Token::LParen(_)) {
-            // Multi arity
-            self.parse_multi_arity_fn()
+            Ok(Expr::FnMulti { arities: self.parse_arity_clauses("fn")? })
         } else {
             Err("fn requires either parameter vector [...] or arity clauses (...)".to_string())
         }
     }
 
-    fn parse_single_arity_fn(&mut self) -> Result<Expr, String> {
-        // Expect parameter vector: [x y z]
-        if !matches!(self.current_token(), Token::LBracket(_)) {
-            return Err("fn requires a parameter vector [...]".to_string());
-        }
-        self.advance(); // consume [
-
-        // Parse parameters
+    /// A parameter vector's contents, its `[` consumed, through its `]`: the
+    /// fixed parameters, and the parameter after `&`. A rest parameter that
+    /// is a pattern (`& {:keys [a]}`, `& [x y]`) is bound to a fresh symbol,
+    /// with the binding that destructures it before the body (see
+    /// `with_rest_binding`), as Clojure's `fn` does.
+    fn parse_params(&mut self, context: &str) -> Result<Params, String> {
         let mut params = Vec::new();
-        let mut rest_param = None;
-
+        let mut tags = Vec::new();
         while !matches!(self.current_token(), Token::RBracket(_)) {
             if self.current_token() == &self.eof_token {
-                return Err("Unclosed parameter vector in fn".to_string());
+                return Err(format!("Unclosed parameter vector in {context}"));
             }
-
-            // Check for & symbol (rest parameter marker)
-            if let Token::Symbol(s, _) = self.current_token() {
-                if s == "&" {
-                    self.advance(); // consume &
-
-                    // Next symbol should be the rest parameter name
-                    let rest_name = match self.current_token() {
-                        Token::Symbol(s, _) => s.clone(),
-                        _ => return Err("Rest parameter after & must be a symbol".to_string()),
-                    };
-                    self.advance();
-
-                    rest_param = Some(rest_name);
-
-                    // After rest parameter, there should be no more parameters
-                    if !matches!(self.current_token(), Token::RBracket(_)) {
-                        return Err("Rest parameter must be the last parameter".to_string());
-                    }
-                    break;
+            if matches!(self.current_token(), Token::Symbol(s, _) if s == "&") {
+                self.advance(); // consume &
+                let (rest_param, rest_binding) = match self.parse_pattern()? {
+                    Pattern::Symbol(name) => (name, None),
+                    pattern => (REST_ARGS.to_string(), Some(pattern)),
+                };
+                if !matches!(self.current_token(), Token::RBracket(_)) {
+                    return Err("Rest parameter must be the last parameter".to_string());
                 }
+                self.advance(); // consume ]
+                return Ok((params, tags, Some(rest_param), rest_binding));
             }
-
-            // Parse parameter pattern (symbol, vector, map, etc.)
-            let param = self.parse_pattern()?;
-            params.push(param);
+            tags.push(self.parse_tag()?);
+            params.push(self.parse_pattern()?);
         }
-
-        self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-        // Parse body (single expression for now)
-        let body = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        Ok(Expr::Fn {
-            params,
-            rest_param,
-            body: Box::new(body),
-        })
+        self.advance(); // consume ]
+        Ok((params, tags, None, None))
     }
 
-    fn parse_multi_arity_fn(&mut self) -> Result<Expr, String> {
-        use crate::ast::FunctionArity;
+    /// `^tag? [params] body...)`: one arity, through the paren that closes
+    /// it. A tag on the parameter vector is the return's, as Clojure reads
+    /// it.
+    fn parse_arity(&mut self, context: &str) -> Result<crate::ast::FunctionArity, String> {
+        let ret = self.parse_tag()?;
+        if !matches!(self.current_token(), Token::LBracket(_)) {
+            return Err(format!("{context} requires a parameter vector [...]"));
+        }
+        self.advance(); // consume [
+        let (params, param_tags, rest_param, rest_binding) = self.parse_params(context)?;
+        // Body: any number of forms, evaluated as an implicit do.
+        let body = self.parse_body(context)?; // consumes )
+        let body = with_rest_binding(body, rest_binding);
+        let hints = if ret.is_none() && param_tags.iter().all(Option::is_none) {
+            crate::ast::Hints::default()
+        } else {
+            crate::ast::Hints { params: param_tags, ret }
+        };
+        Ok(crate::ast::FunctionArity { params, rest_param, body: Box::new(body), hints })
+    }
 
+    /// Arity clauses, `([params] body...) ...`, through the paren that closes
+    /// the form.
+    fn parse_arity_clauses(&mut self, context: &str) -> Result<Vec<crate::ast::FunctionArity>, String> {
         let mut arities = Vec::new();
-
-        // Parse each arity clause: ([] body) ([x] body) ([x y] body)
         while matches!(self.current_token(), Token::LParen(_)) {
             self.advance(); // consume (
-
-            // Parse parameter vector
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err("Each arity clause must start with parameter vector [...]".to_string());
-            }
-            self.advance(); // consume [
-
-            let mut params = Vec::new();
-            let mut rest_param = None;
-
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err("Unclosed parameter vector in arity clause".to_string());
-                }
-
-                // Check for & symbol
-                if let Token::Symbol(s, _) = self.current_token() {
-                    if s == "&" {
-                        self.advance(); // consume &
-
-                        let rest_name = match self.current_token() {
-                            Token::Symbol(s, _) => s.clone(),
-                            _ => return Err("Rest parameter after & must be a symbol".to_string()),
-                        };
-                        self.advance();
-
-                        rest_param = Some(rest_name);
-
-                        if !matches!(self.current_token(), Token::RBracket(_)) {
-                            return Err("Rest parameter must be the last parameter".to_string());
-                        }
-                        break;
-                    }
-                }
-
-                // Parse parameter pattern (symbol, vector, map, etc.)
-                let param = self.parse_pattern()?;
-                params.push(param);
-            }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-            // Parse body
-            let body = self.parse_expr()?;
-
-            self.expect(Token::RParen(Span::dummy()))?; // consume ) closing arity clause
-
-            arities.push(FunctionArity {
-                params,
-                rest_param,
-                body: Box::new(body),
-            });
+            arities.push(self.parse_arity(&format!("{context} arity"))?);
         }
-
-        self.expect(Token::RParen(Span::dummy()))?; // consume ) closing fn
-
+        self.expect(Token::RParen(Span::dummy()))?;
         if arities.is_empty() {
-            return Err("Multi-arity fn must have at least one arity clause".to_string());
+            return Err(format!("Multi-arity {context} must have at least one arity clause"));
         }
+        Self::check_overloads(&arities)?;
+        Ok(arities)
+    }
 
-        Ok(Expr::FnMulti { arities })
+    /// Clojure's rules for a function's arities: one variadic arity at
+    /// most, no two fixed arities of one count, and none with more
+    /// parameters than the variadic arity has before its rest, so each
+    /// argument count picks exactly one arity.
+    fn check_overloads(arities: &[crate::ast::FunctionArity]) -> Result<(), String> {
+        let variadic: Vec<usize> = arities.iter().filter(|a| a.rest_param.is_some()).map(|a| a.params.len()).collect();
+        if variadic.len() > 1 {
+            return Err("Can't have more than 1 variadic overload".to_string());
+        }
+        let mut fixed: Vec<usize> = arities.iter().filter(|a| a.rest_param.is_none()).map(|a| a.params.len()).collect();
+        fixed.sort_unstable();
+        if fixed.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("Can't have 2 overloads with same arity".to_string());
+        }
+        if let (Some(&rest_at), Some(&most)) = (variadic.first(), fixed.last()) {
+            if most > rest_at {
+                return Err("Can't have fixed arity function with more params than variadic function".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Leading metadata (`^long`, `^{:tag long}`, `^:private`): the tag it
+    /// gives, if any. Other keys describe a local and change nothing here.
+    fn parse_tag(&mut self) -> Result<Option<String>, String> {
+        let mut tag = None;
+        while matches!(self.current_token(), Token::Meta(_)) {
+            self.advance(); // consume ^
+            for (key, value) in self.parse_metadata_form()? {
+                if key == Expr::Keyword("tag".to_string()) {
+                    tag = Self::tag_name(&value);
+                }
+            }
+        }
+        Ok(tag)
+    }
+
+    /// The `:tag` among reader metadata entries.
+    fn metadata_tag(metadata: &[(Expr, Expr)]) -> Option<String> {
+        metadata
+            .iter()
+            .find(|(key, _)| *key == Expr::Keyword("tag".to_string()))
+            .and_then(|(_, value)| Self::tag_name(value))
+    }
+
+    /// `expr` with type hint `tag`, when the compiler uses that hint (see
+    /// `ast::array_hint`); `expr` itself otherwise.
+    fn hinted(tag: Option<String>, expr: Expr) -> Expr {
+        match tag {
+            Some(tag) if crate::ast::array_hint(&tag).is_some() => Expr::Hinted { tag, expr: Box::new(expr) },
+            _ => expr,
+        }
+    }
+
+    fn tag_name(value: &Expr) -> Option<String> {
+        match value {
+            Expr::Quote { expr } => Self::tag_name(expr),
+            Expr::Symbol(name) | Expr::String(name) => Some(name.clone()),
+            _ => None,
+        }
     }
 
     fn parse_let(&mut self) -> Result<Expr, String> {
@@ -1360,14 +1220,7 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed binding vector in let".to_string());
             }
-
-            // Parse pattern (symbol, vector, or map destructuring)
-            let pattern = self.parse_pattern()?;
-
-            // Get binding value
-            let value = self.parse_expr()?;
-
-            bindings.push((pattern, Box::new(value)));
+            bindings.push(self.parse_local_binding()?);
         }
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
@@ -1432,72 +1285,9 @@ impl Parser {
             };
             self.advance();
 
-            // Parse parameter vector
-            if !matches!(self.current_token(), Token::LBracket(_)) {
-                return Err(format!(
-                    "letfn function '{}' requires parameter vector",
-                    name
-                ));
-            }
-            self.advance(); // consume [
-
-            let mut params = Vec::new();
-            let mut rest_param = None;
-
-            while !matches!(self.current_token(), Token::RBracket(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err(format!("Unclosed parameter vector for function '{}'", name));
-                }
-
-                // Check for & (rest parameter)
-                if let Token::Symbol(s, _) = self.current_token() {
-                    if s == "&" {
-                        self.advance(); // consume &
-                                        // Next should be rest parameter name
-                        match self.current_token() {
-                            Token::Symbol(rest_name, _) => {
-                                rest_param = Some(rest_name.clone());
-                                self.advance();
-                                break; // & must be last
-                            }
-                            _ => {
-                                return Err(format!(
-                                    "Expected rest parameter name after & in function '{}'",
-                                    name
-                                ))
-                            }
-                        }
-                    }
-                }
-
-                // Parse parameter pattern
-                params.push(self.parse_pattern()?);
-            }
-
-            self.expect(Token::RBracket(Span::dummy()))?; // consume ]
-
-            // Parse function body (rest of expressions until closing paren)
-            let mut body_exprs = Vec::new();
-            while !matches!(self.current_token(), Token::RParen(_)) {
-                if self.current_token() == &self.eof_token {
-                    return Err(format!("Unclosed function body for '{}'", name));
-                }
-                body_exprs.push(self.parse_expr()?);
-            }
-
-            self.expect(Token::RParen(Span::dummy()))?; // consume )
-
-            // Function body is the last expression (or implicit nil if empty)
-            let body = if body_exprs.is_empty() {
-                Box::new(Expr::Nil)
-            } else if body_exprs.len() == 1 {
-                Box::new(body_exprs.into_iter().next().unwrap())
-            } else {
-                // Multiple expressions in body - wrap in an implicit do
-                Box::new(Expr::Do { exprs: body_exprs })
-            };
-
-            bindings.push((name, params, rest_param, body));
+            // The rest is an fn tail: [params] body..., or arity clauses.
+            let arities = Self::fn_arities(self.parse_fn_tail()?);
+            bindings.push((name, arities));
         }
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
@@ -1526,150 +1316,48 @@ impl Parser {
         Ok(Expr::Letfn { bindings, body })
     }
 
+    /// A `let` or `loop` binding: a pattern and its initial value. A local's
+    /// type hint (`^doubles a`) is its value's, as Clojure's.
+    fn parse_local_binding(&mut self) -> Result<(crate::ast::Pattern, Box<Expr>), String> {
+        let hint = self.parse_tag()?;
+        let pattern = self.parse_pattern()?;
+        let value = self.parse_expr()?;
+        let value = match (pattern.clone(), hint) {
+            // A primitive hint is kept for the compiler's check that the
+            // value is not already primitive (see `is_primitive_type`).
+            (crate::ast::Pattern::Symbol(_), Some(tag)) if crate::ast::is_primitive_type(&tag) => {
+                Expr::Hinted { tag, expr: Box::new(value) }
+            }
+            (crate::ast::Pattern::Symbol(_), hint) => Self::hinted(hint, value),
+            _ => value,
+        };
+        Ok((pattern, Box::new(value)))
+    }
+
     /// Parse a destructuring pattern
     fn parse_pattern(&mut self) -> Result<crate::ast::Pattern, String> {
         use crate::ast::Pattern;
 
-        match self.current_token() {
-            Token::Symbol(s, _) if s == "_" => {
-                self.advance();
-                Ok(Pattern::Ignore)
-            }
+        // A binding's metadata (a type hint, `^longs a`, `^{:tag long} x`)
+        // describes the local; it does not change what is bound.
+        self.parse_tag()?;
 
+        match self.current_token() {
             Token::Symbol(s, _) => {
                 let name = s.clone();
                 self.advance();
                 Ok(Pattern::Symbol(name))
             }
 
-            Token::LBracket(_) => self.parse_vector_pattern(),
-            Token::LBrace(_) => self.parse_map_pattern(),
+            // Destructuring forms are read as data and interpreted by the
+            // one pattern reader, shared with macro-built bindings.
+            Token::LBracket(_) | Token::LBrace(_) => {
+                let form = self.parse_expr()?;
+                crate::destructure::pattern_from_form(&form)
+            }
 
             _ => Err(format!("Invalid pattern: {:?}", self.current_token())),
         }
-    }
-
-    /// Parse vector destructuring pattern: [a b c] or [a b & rest]
-    fn parse_vector_pattern(&mut self) -> Result<crate::ast::Pattern, String> {
-        use crate::ast::Pattern;
-
-        self.expect(Token::LBracket(Span::dummy()))?;
-
-        let mut elements = Vec::new();
-        let mut rest_param = None;
-
-        while !matches!(self.current_token(), Token::RBracket(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed vector pattern".to_string());
-            }
-
-            // Check for & (rest parameter)
-            if let Token::Symbol(s, _) = self.current_token() {
-                if s == "&" {
-                    self.advance(); // consume &
-
-                    // Next must be a symbol
-                    let rest_name = match self.current_token() {
-                        Token::Symbol(s, _) => s.clone(),
-                        _ => return Err("Rest parameter must be a symbol".to_string()),
-                    };
-                    self.advance();
-
-                    rest_param = Some(rest_name);
-
-                    // Rest must be last
-                    if !matches!(self.current_token(), Token::RBracket(_)) {
-                        return Err("Rest parameter must be last in pattern".to_string());
-                    }
-                    break;
-                }
-            }
-
-            // Recursively parse nested pattern
-            elements.push(self.parse_pattern()?);
-        }
-
-        self.expect(Token::RBracket(Span::dummy()))?;
-        Ok(Pattern::Vector {
-            elements,
-            rest: rest_param,
-            as_binding: None,
-        })
-    }
-
-    /// Parse map destructuring pattern: {:keys [x y]}
-    fn parse_map_pattern(&mut self) -> Result<crate::ast::Pattern, String> {
-        use crate::ast::{MapPatternKey, Pattern};
-
-        self.expect(Token::LBrace(Span::dummy()))?;
-
-        // For MVP: Only support :keys shorthand
-        if let Token::Keyword(kw, _) = self.current_token() {
-            if kw == "keys" {
-                self.advance(); // consume :keys
-
-                // Expect vector of symbols
-                if !matches!(self.current_token(), Token::LBracket(_)) {
-                    return Err(":keys requires a vector of symbols".to_string());
-                }
-                self.advance(); // consume [
-
-                let mut bindings = Vec::new();
-                while !matches!(self.current_token(), Token::RBracket(_)) {
-                    match self.current_token() {
-                        Token::Symbol(s, _) => {
-                            let name = s.clone();
-                            bindings
-                                .push((MapPatternKey::Symbol(name.clone()), Pattern::Symbol(name)));
-                            self.advance();
-                        }
-                        _ => return Err(":keys vector must contain symbols".to_string()),
-                    }
-                }
-
-                self.expect(Token::RBracket(Span::dummy()))?;
-                self.expect(Token::RBrace(Span::dummy()))?;
-                return Ok(Pattern::Map {
-                    bindings,
-                    defaults: None,
-                });
-            }
-        }
-
-        // Long-form map destructuring: {bx :x by :y ...}
-        let mut bindings = Vec::new();
-
-        while !matches!(self.current_token(), Token::RBrace(_)) {
-            // Expect: symbol (binding name)
-            let binding_name = match self.current_token() {
-                Token::Symbol(s, _) => s.clone(),
-                _ => return Err("Map destructuring requires symbol before keyword".to_string()),
-            };
-            self.advance();
-
-            // Expect: keyword (map key)
-            let map_key = match self.current_token() {
-                Token::Keyword(k, _) => k.clone(),
-                _ => {
-                    return Err(format!(
-                        "Expected keyword after {} in map destructuring",
-                        binding_name
-                    ))
-                }
-            };
-            self.advance();
-
-            bindings.push((
-                MapPatternKey::Symbol(map_key),
-                Pattern::Symbol(binding_name),
-            ));
-        }
-
-        self.expect(Token::RBrace(Span::dummy()))?;
-        Ok(Pattern::Map {
-            bindings,
-            defaults: None,
-        })
     }
 
     fn parse_def(&mut self) -> Result<Expr, String> {
@@ -1686,24 +1374,34 @@ impl Parser {
         let mut metadata = Vec::new();
         while matches!(self.current_token(), Token::Meta(_)) {
             self.advance(); // consume ^
-            metadata.extend(self.parse_metadata_form()?);
+            Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
         }
 
         // Get variable name
-        let name = match self.current_token() {
-            Token::Symbol(s, _) => s.clone(),
-            _ => return Err("def requires a symbol name".to_string()),
-        };
-        self.advance();
+        let name = self.defined_name("def requires a symbol name")?;
 
-        // Get value
-        let value = self.parse_expr()?;
+        // (def name "doc" init): a string followed by the value is the doc,
+        // as Clojure's def reads it; a string alone is the value.
+        if let Token::String(doc, _) = self.current_token() {
+            let followed_by_value = !matches!(self.tokens.get(self.position + 1), Some(Token::RParen(_)) | None);
+            if followed_by_value {
+                let doc = doc.clone();
+                self.advance();
+                Self::add_outer_metadata(&mut metadata, vec![(Expr::Keyword("doc".to_string()), Expr::String(doc))]);
+            }
+        }
+
+        // The value; `(def name)` has none.
+        let value = match self.current_token() {
+            Token::RParen(_) => None,
+            _ => Some(Box::new(self.parse_expr()?)),
+        };
 
         self.expect(Token::RParen(Span::dummy()))?;
 
         Ok(Expr::Def {
             name,
-            value: Box::new(value),
+            value,
             metadata: if metadata.is_empty() {
                 None
             } else {
@@ -1728,7 +1426,8 @@ impl Parser {
                     expr: Box::new(Expr::Symbol(s)),
                 },
             )]),
-            Expr::String(s) => Ok(vec![(Expr::Keyword("doc".to_string()), Expr::String(s))]),
+            // As Clojure: ^"T" is {:tag "T"}.
+            Expr::String(s) => Ok(vec![(Expr::Keyword("tag".to_string()), Expr::String(s))]),
             Expr::Map(entries) => Ok(entries),
             _ => Err("metadata form must be keyword, symbol, string, or map".to_string()),
         }
@@ -1743,24 +1442,25 @@ impl Parser {
         merged
     }
 
+    /// `(if test then else?)`: as Clojure's, the else branch is optional
+    /// and nil when absent.
     fn parse_if(&mut self) -> Result<Expr, String> {
-        // Already saw 'if', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "if" {
-                self.advance();
-            }
+        self.advance(); // if
+        let mut forms = Vec::with_capacity(3);
+        while !matches!(self.current_token(), Token::RParen(_) | Token::Eof(_)) {
+            forms.push(self.parse_expr()?);
         }
-
-        // Parse condition
-        let condition = self.parse_expr()?;
-
-        // Parse then branch
-        let then_branch = self.parse_expr()?;
-
-        // Parse else branch
-        let else_branch = self.parse_expr()?;
-
         self.expect(Token::RParen(Span::dummy()))?;
+        if forms.len() < 2 {
+            return Err("Too few arguments to if".to_string());
+        }
+        if forms.len() > 3 {
+            return Err("Too many arguments to if".to_string());
+        }
+        let mut forms = forms.into_iter();
+        let condition = forms.next().expect("checked");
+        let then_branch = forms.next().expect("checked");
+        let else_branch = forms.next().unwrap_or(Expr::Nil);
 
         Ok(Expr::If {
             condition: Box::new(condition),
@@ -1796,31 +1496,25 @@ impl Parser {
         Ok(Expr::Do { exprs })
     }
 
-    fn parse_dosync(&mut self) -> Result<Expr, String> {
-        // Already saw 'dosync', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "dosync" {
-                self.advance();
+    /// Add the entries of a `^meta` read after (inside) the ones already
+    /// collected: as Clojure, an outer key is kept, so the leftmost `^` wins.
+    fn add_outer_metadata(metadata: &mut Vec<(Expr, Expr)>, inner: Vec<(Expr, Expr)>) {
+        for (key, value) in inner {
+            if !metadata.iter().any(|(existing, _)| *existing == key) {
+                metadata.push((key, value));
             }
         }
+    }
 
-        // Parse all expressions until )
-        let mut exprs = Vec::new();
-        while !matches!(self.current_token(), Token::RParen(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed dosync expression".to_string());
-            }
-            exprs.push(self.parse_expr()?);
-        }
-
+    /// `(var x)`, the long form of `#'x`.
+    fn parse_var(&mut self) -> Result<Expr, String> {
+        self.advance(); // var
+        let name = match self.parse_expr()? {
+            Expr::Symbol(name) => name,
+            other => return Err(format!("var requires a symbol, got {other:?}")),
+        };
         self.expect(Token::RParen(Span::dummy()))?;
-
-        // dosync must have at least one expression
-        if exprs.is_empty() {
-            return Err("dosync requires at least one expression".to_string());
-        }
-
-        Ok(Expr::Dosync { exprs })
+        Ok(Expr::Var { name })
     }
 
     fn parse_quote(&mut self) -> Result<Expr, String> {
@@ -1832,8 +1526,8 @@ impl Parser {
             }
         }
 
-        // Parse the quoted expression
-        let quoted_expr = self.parse_expr()?;
+        // The quoted form, as data.
+        let quoted_expr = self.parse_datum()?;
 
         self.expect(Token::RParen(Span::dummy()))?;
 
@@ -1845,6 +1539,17 @@ impl Parser {
     fn parse_use(&mut self) -> Result<Expr, String> {
         // (use rust.fs) or (use rust.fs [read write])
         self.advance(); // Skip 'use'
+
+        // Clojure's (use 'my.lib '[other.lib :only [f]]): require, referring
+        // every public var, or those :only names.
+        if self.at_quote_form() {
+            let mut specs = Vec::new();
+            while !matches!(self.current_token(), Token::RParen(_) | Token::Eof(_)) {
+                specs.push(self.parse_require_spec(true)?);
+            }
+            self.expect(Token::RParen(Span::dummy()))?;
+            return Ok(Expr::Require { specs });
+        }
 
         // Parse module path (e.g., rust.fs)
         let module = match self.current_token() {
@@ -1907,22 +1612,13 @@ impl Parser {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed binding vector in loop".to_string());
             }
-
-            // Parse pattern (symbol, vector, or map destructuring)
-            let pattern = self.parse_pattern()?;
-
-            // Get binding value
-            let value = self.parse_expr()?;
-
-            bindings.push((pattern, Box::new(value)));
+            bindings.push(self.parse_local_binding()?);
         }
 
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        // Parse body (single expression)
-        let body = self.parse_expr()?;
-
-        self.expect(Token::RParen(Span::dummy()))?;
+        // Body: any number of forms, evaluated as an implicit do.
+        let body = self.parse_body("loop")?; // consumes )
 
         Ok(Expr::Loop {
             bindings,
@@ -1961,11 +1657,7 @@ impl Parser {
         }
         self.expect(Token::RBracket(Span::dummy()))?; // consume ]
 
-        if matches!(self.current_token(), Token::RParen(_)) {
-            return Err("binding requires a body expression".to_string());
-        }
-
-        // Parse one or more body expressions.
+        // The body: zero or more expressions (none is nil, as in Clojure).
         let mut body_exprs = Vec::new();
         while !matches!(self.current_token(), Token::RParen(_)) {
             if self.current_token() == &self.eof_token {
@@ -1975,10 +1667,10 @@ impl Parser {
         }
         self.expect(Token::RParen(Span::dummy()))?; // consume )
 
-        let body = if body_exprs.len() == 1 {
-            body_exprs.into_iter().next().unwrap()
-        } else {
-            Expr::Do { exprs: body_exprs }
+        let body = match body_exprs.len() {
+            0 => Expr::Nil,
+            1 => body_exprs.into_iter().next().unwrap(),
+            _ => Expr::Do { exprs: body_exprs },
         };
 
         Ok(Expr::Binding {
@@ -2024,8 +1716,15 @@ impl Parser {
             }
         }
 
-        // Parse body expression (everything until we see catch or finally)
-        let body = self.parse_expr()?;
+        // Body forms run until the first (catch ...) or (finally ...) clause.
+        let mut body_exprs = Vec::new();
+        while !matches!(self.current_token(), Token::RParen(_)) && !self.at_try_clause() {
+            if self.current_token() == &self.eof_token {
+                return Err("Unclosed try expression".to_string());
+            }
+            body_exprs.push(self.parse_expr()?);
+        }
+        let body = Self::implicit_do(body_exprs);
 
         let mut catch_clauses = Vec::new();
         let mut finally_block = None;
@@ -2046,43 +1745,25 @@ impl Parser {
                 Token::Symbol(s, _) if s == "catch" => {
                     self.advance(); // consume 'catch'
 
-                    // Parse catch forms:
-                    // 1) (catch ExceptionType e handler)
-                    // 2) (catch e handler)  ; shorthand catch-all
-                    let (exception_type, binding) = match self.current_token() {
-                        Token::Symbol(first, _) => {
-                            let first_sym = first.clone();
-                            let second_sym = match self.tokens.get(self.position + 1) {
-                                Some(Token::Symbol(sym, _)) => Some(sym.clone()),
-                                _ => None,
-                            };
-                            let typed_catch = second_sym.is_some()
-                                && !matches!(
-                                    self.tokens.get(self.position + 2),
-                                    Some(Token::RParen(_))
-                                );
-                            match (typed_catch, second_sym) {
-                                (true, Some(sym)) => {
-                                    // Two symbols => typed catch
-                                    self.advance(); // consume exception type
-                                    let bind = sym;
-                                    self.advance(); // consume binding
-                                    (Some(first_sym), bind)
-                                }
-                                _ => {
-                                    // One symbol => shorthand catch-all binding
-                                    self.advance(); // consume binding
-                                    (None, first_sym)
-                                }
-                            }
-                        }
-                        _ => return Err("catch requires a binding variable".to_string()),
+                    // (catch Class e handler*), as Clojure's: the class
+                    // and the binding are both symbols, always.
+                    let exception_type = match self.current_token() {
+                        Token::Symbol(class, _) => class.clone(),
+                        _ => return Err("catch requires a class and a binding: (catch Exception e ...)".to_string()),
                     };
+                    let binding = match self.tokens.get(self.position + 1) {
+                        Some(Token::Symbol(binding, _)) => binding.clone(),
+                        _ => {
+                            return Err(format!(
+                                "Unable to resolve classname: {exception_type}; a catch names the class it catches \
+                                 and then its binding: (catch Exception {exception_type} ...) catches any exception"
+                            ))
+                        }
+                    };
+                    self.advance(); // consume the class
+                    self.advance(); // consume the binding
 
-                    // Parse handler expression
-                    let handler = self.parse_expr()?;
-
-                    self.expect(Token::RParen(Span::dummy()))?; // close catch clause
+                    let handler = self.parse_body("catch")?; // consumes )
 
                     catch_clauses.push(crate::ast::CatchClause {
                         exception_type,
@@ -2094,10 +1775,7 @@ impl Parser {
                 Token::Symbol(s, _) if s == "finally" => {
                     self.advance(); // consume 'finally'
 
-                    // Parse finally expression
-                    let finally_expr = self.parse_expr()?;
-
-                    self.expect(Token::RParen(Span::dummy()))?; // close finally clause
+                    let finally_expr = self.parse_body("finally")?; // consumes )
 
                     finally_block = Some(Box::new(finally_expr));
 
@@ -2118,7 +1796,39 @@ impl Parser {
         })
     }
 
-    fn parse_throw(&mut self) -> Result<Expr, String> {
+    /// True when the cursor is at `(catch` or `(finally`.
+    fn at_try_clause(&self) -> bool {
+        matches!(self.current_token(), Token::LParen(_))
+            && matches!(
+                self.tokens.get(self.position + 1),
+                Some(Token::Symbol(s, _)) if s == "catch" || s == "finally"
+            )
+    }
+
+    /// Zero or more forms evaluated in sequence: nil, the form, or a `do`.
+    fn implicit_do(mut exprs: Vec<Expr>) -> Expr {
+        match exprs.len() {
+            0 => Expr::Nil,
+            1 => exprs.pop().unwrap(),
+            _ => Expr::Do { exprs },
+        }
+    }
+
+    /// Parse body forms through the closing `)` of their enclosing form:
+    /// none is nil, one is itself, several are an implicit `do`.
+    fn parse_body(&mut self, clause: &str) -> Result<Expr, String> {
+        let mut exprs = Vec::new();
+        while !matches!(self.current_token(), Token::RParen(_)) {
+            if self.current_token() == &self.eof_token {
+                return Err(format!("Unclosed {clause} clause"));
+            }
+            exprs.push(self.parse_expr()?);
+        }
+        self.expect(Token::RParen(Span::dummy()))?;
+        Ok(Self::implicit_do(exprs))
+    }
+
+    fn parse_throw(&mut self, at: Pos) -> Result<Expr, String> {
         // (throw exception-expr)
         // Already saw 'throw', consume it
         if let Token::Symbol(s, _) = self.current_token() {
@@ -2134,6 +1844,7 @@ impl Parser {
 
         Ok(Expr::Throw {
             expr: Box::new(expr),
+            pos: at,
         })
     }
 
@@ -2166,7 +1877,8 @@ impl Parser {
 
         self.advance(); // Skip 'ns'
 
-        // Parse namespace name
+        // Parse namespace name, after any metadata documenting it.
+        self.parse_tag()?;
         let name = match self.current_token() {
             Token::Symbol(ns_name, _) => {
                 let name = ns_name.clone();
@@ -2192,7 +1904,7 @@ impl Parser {
 
             // Expect a clause starting with (
             if !matches!(self.current_token(), Token::LParen(_)) {
-                return Err("ns clauses must be lists starting with :require or :rust".to_string());
+                return Err("ns clauses must be lists, such as (:require ...) or (:import ...)".to_string());
             }
             self.advance(); // Skip (
 
@@ -2202,7 +1914,16 @@ impl Parser {
                     self.advance(); // Skip :require
                                     // Parse all require specs until )
                     while !matches!(self.current_token(), Token::RParen(_)) {
-                        requires.push(self.parse_require_spec()?);
+                        requires.push(self.parse_require_spec(false)?);
+                    }
+                    self.expect(Token::RParen(Span::dummy()))?;
+                }
+                // (:use lib [lib :only [f]]): require, referring every
+                // public var, or those :only names.
+                Token::Keyword(kw, _) if kw == "use" => {
+                    self.advance();
+                    while !matches!(self.current_token(), Token::RParen(_)) {
+                        requires.push(self.parse_require_spec(true)?);
                     }
                     self.expect(Token::RParen(Span::dummy()))?;
                 }
@@ -2214,11 +1935,25 @@ impl Parser {
                     }
                     self.expect(Token::RParen(Span::dummy()))?;
                 }
-                _ => return Err("Unknown ns clause. Expected :require or :rust".to_string()),
+                other => {
+                    let clause = match other {
+                        Token::Keyword(k, _) => format!(" :{k}"),
+                        _ => String::new(),
+                    };
+                    return Err(format!(
+                        "Unknown ns clause{clause}; ns takes :require, :use, :import, :refer-clojure, :load, :gen-class and :rust"
+                    ));
+                }
             }
         }
 
         self.expect(Token::RParen(Span::dummy()))?;
+
+        self.namespace = name.clone();
+        self.aliases = requires
+            .iter()
+            .filter_map(|spec| spec.alias.clone().map(|alias| (alias, spec.module.clone())))
+            .collect();
 
         Ok(Expr::Ns {
             name,
@@ -2240,7 +1975,7 @@ impl Parser {
                 return Err("Unclosed require statement".to_string());
             }
 
-            specs.push(self.parse_require_spec()?);
+            specs.push(self.parse_require_spec(false)?);
         }
 
         self.expect(Token::RParen(Span::dummy()))?;
@@ -2280,16 +2015,43 @@ impl Parser {
         Ok(Expr::Declare { names })
     }
 
-    fn parse_require_spec(&mut self) -> Result<crate::ast::RequireSpec, String> {
-        // [my.lib :as lib :refer [func1 func2]]
-        // or [my.lib :refer :all]
+    /// A require spec: `my.lib`, or `[my.lib :as lib :refer [f g]]` (also
+    /// `:refer :all`, `:rename {f g}`), quoted as the `require` function
+    /// takes it (`'[my.lib :as lib]`) or not, as `ns` does. With
+    /// `refer_all_by_default` (`use`), it refers every var unless `:only`
+    /// names some.
+    fn parse_require_spec(&mut self, refer_all_by_default: bool) -> Result<crate::ast::RequireSpec, String> {
+        let quoted = self.at_quote_form();
+        if quoted {
+            self.advance(); // (
+            self.advance(); // quote
+        }
+        let spec = self.parse_unquoted_require_spec(refer_all_by_default)?;
+        if quoted {
+            self.expect(Token::RParen(Span::dummy()))?;
+        }
+        Ok(spec)
+    }
+
+    fn parse_unquoted_require_spec(&mut self, refer_all_by_default: bool) -> Result<crate::ast::RequireSpec, String> {
+        if let Token::Symbol(name, _) = self.current_token() {
+            let module = canonical_namespace(name);
+            self.advance();
+            return Ok(crate::ast::RequireSpec {
+                module,
+                alias: None,
+                refer: Vec::new(),
+                refer_all: refer_all_by_default,
+                rename: Vec::new(),
+            });
+        }
 
         self.expect(Token::LBracket(Span::dummy()))?;
 
         // Parse module name
         let module = match self.current_token() {
             Token::Symbol(name, _) => {
-                let mod_name = name.clone();
+                let mod_name = canonical_namespace(name);
                 self.advance();
                 mod_name
             }
@@ -2314,8 +2076,8 @@ impl Parser {
                         _ => return Err(":as requires an alias name".to_string()),
                     }
                 }
-                Token::Keyword(kw, _) if kw == "refer" => {
-                    self.advance(); // Skip :refer
+                Token::Keyword(kw, _) if kw == "refer" || (kw == "only" && refer_all_by_default) => {
+                    self.advance(); // Skip :refer / :only
 
                     // Check for :all
                     if matches!(self.current_token(), Token::Keyword(kw, _) if kw == "all") {
@@ -2382,10 +2144,10 @@ impl Parser {
         self.expect(Token::RBracket(Span::dummy()))?;
 
         Ok(crate::ast::RequireSpec {
+            refer_all: refer_all || (refer_all_by_default && refer.is_empty()),
             module,
             alias,
             refer,
-            refer_all,
             rename,
         })
     }
@@ -2406,8 +2168,11 @@ impl Parser {
         };
 
         let mut alias = None;
+        let mut only = None;
+        let mut rename = Vec::new();
 
-        // Parse :as option
+        // :as alias, :only [names], :rename {name new-name}, as Clojure's
+        // require takes them.
         while !matches!(self.current_token(), Token::RBracket(_)) {
             match self.current_token() {
                 Token::Keyword(kw, _) if kw == "as" => {
@@ -2420,360 +2185,44 @@ impl Parser {
                         _ => return Err(":as requires an alias name".to_string()),
                     }
                 }
-                _ => {
-                    return Err(format!(
-                        "Unknown option in rust import: {:?}",
-                        self.current_token()
-                    ))
+                Token::Keyword(kw, _) if kw == "only" => {
+                    self.advance();
+                    self.expect(Token::LBracket(Span::dummy())).map_err(|_| format!("{library}: :only takes a vector of names"))?;
+                    let mut names = Vec::new();
+                    while let Token::Symbol(name, _) = self.current_token() {
+                        names.push(name.clone());
+                        self.advance();
+                    }
+                    self.expect(Token::RBracket(Span::dummy())).map_err(|_| format!("{library}: :only takes a vector of names"))?;
+                    only = Some(names);
+                }
+                Token::Keyword(kw, _) if kw == "rename" => {
+                    self.advance();
+                    let malformed = || format!("{library}: :rename takes a map of names to the names they are called by");
+                    self.expect(Token::LBrace(Span::dummy())).map_err(|_| malformed())?;
+                    while let Token::Symbol(name, _) = self.current_token() {
+                        let name = name.clone();
+                        self.advance();
+                        let Token::Symbol(new_name, _) = self.current_token() else { return Err(malformed()) };
+                        rename.push((name, new_name.clone()));
+                        self.advance();
+                    }
+                    self.expect(Token::RBrace(Span::dummy())).map_err(|_| malformed())?;
+                }
+                other => {
+                    let said = match other {
+                        Token::Keyword(k, _) => format!(":{k}"),
+                        Token::Symbol(s, _) => s.clone(),
+                        other => format!("{other:?}"),
+                    };
+                    return Err(format!("{library}: a Rust import takes :as, :only and :rename, not {said}"));
                 }
             }
         }
 
         self.expect(Token::RBracket(Span::dummy()))?;
 
-        Ok(crate::ast::RustImport { library, alias })
-    }
-
-    fn parse_shorthand_fn(&mut self) -> Result<Expr, String> {
-        // Already consumed #( token, now parse body until )
-        // Shorthand syntax: #(* % 2) => (fn [%] (* % 2))
-        //                   #(+ %1 %2) => (fn [%1 %2] (+ %1 %2))
-
-        // Parse all elements until we hit )
-        let mut elements = Vec::new();
-
-        while !matches!(self.current_token(), Token::RParen(_)) {
-            if self.current_token() == &self.eof_token {
-                return Err("Unclosed shorthand fn".to_string());
-            }
-
-            elements.push(self.parse_expr()?);
-        }
-
-        self.expect(Token::RParen(Span::dummy()))?;
-
-        // The body is the list of elements
-        let body = if elements.is_empty() {
-            return Err("Shorthand fn body cannot be empty".to_string());
-        } else if elements.len() == 1 {
-            // Single expression: #(foo) => just foo
-            elements.into_iter().next().unwrap()
-        } else {
-            // Multiple expressions: #(+ 1 2) => (+ 1 2)
-            // Convert to Expr::Call if first element is a symbol (function call)
-            if let Expr::Symbol(func_name) = &elements[0] {
-                Expr::Call {
-                    func: func_name.clone(),
-                    args: elements[1..].to_vec(),
-                }
-            } else {
-                Expr::List(elements)
-            }
-        };
-
-        // Collect % parameters from the parsed body expression
-        let param_set = self.collect_shorthand_params(&body)?;
-
-        // Generate parameter list from collected params
-        let (params, rest_param) = self.generate_param_list(&param_set)?;
-
-        // Transform to Fn expression
-        Ok(Expr::Fn {
-            params,
-            rest_param,
-            body: Box::new(body),
-        })
-    }
-
-    /// Collect all shorthand parameter symbols from an expression
-    /// Returns a set of parameter names: "%", "%1", "%2", etc.
-    fn collect_shorthand_params(
-        &self,
-        expr: &Expr,
-    ) -> Result<std::collections::HashSet<String>, String> {
-        self.collect_shorthand_params_impl(expr, 0)
-    }
-
-    fn collect_shorthand_params_impl(
-        &self,
-        expr: &Expr,
-        depth: usize,
-    ) -> Result<std::collections::HashSet<String>, String> {
-        use std::collections::HashSet;
-
-        if depth > 100 {
-            return Err("Maximum recursion depth exceeded in shorthand fn".to_string());
-        }
-
-        let mut params = HashSet::new();
-
-        match expr {
-            Expr::Symbol(s) => {
-                if s.starts_with('%') {
-                    params.insert(s.clone());
-                }
-                // Non-% symbols are ignored
-            }
-
-            Expr::List(elements) | Expr::Vector(elements) | Expr::Set(elements) => {
-                for elem in elements {
-                    params.extend(self.collect_shorthand_params_impl(elem, depth + 1)?);
-                }
-            }
-
-            Expr::Map(pairs) => {
-                for (k, v) in pairs {
-                    params.extend(self.collect_shorthand_params_impl(k, depth + 1)?);
-                    params.extend(self.collect_shorthand_params_impl(v, depth + 1)?);
-                }
-            }
-
-            Expr::Let { bindings, body } => {
-                for (_, value) in bindings {
-                    params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-                }
-                params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-            }
-
-            Expr::Def { value, .. } => {
-                params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-            }
-
-            Expr::Defn { .. } | Expr::Fn { .. } => {
-                // Don't recurse into nested fn bodies for shorthand param collection
-                // Nested shorthand fns will handle their own % parameters
-                // Only scan the current level
-                // params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-            }
-
-            Expr::Defmacro { .. } => {
-                // Don't recurse into macro bodies for shorthand param collection
-                // Macros operate on code, not shorthand functions
-            }
-
-            Expr::Defrecord { .. } => {
-                // Don't recurse into record definitions for shorthand param collection
-                // Records are just field declarations, no expressions
-            }
-
-            Expr::Deftype { .. } => {
-                // Don't recurse into type definitions for shorthand param collection
-                // Types are field + protocol declarations handled separately
-            }
-
-            Expr::Defprotocol { .. } => {
-                // Don't recurse into protocol definitions for shorthand param collection
-                // Protocols are just method signatures, no expressions
-            }
-
-            Expr::ExtendType { .. } => {
-                // Don't recurse into extend-type for shorthand param collection
-                // Method bodies are handled separately
-            }
-
-            Expr::Defmulti { .. } => {
-                // Don't recurse into defmulti for shorthand param collection
-                // Dispatch function is handled separately
-            }
-
-            Expr::Defmethod { .. } => {
-                // Don't recurse into defmethod for shorthand param collection
-                // Method bodies are handled separately
-            }
-
-            Expr::PreferMethod { .. } | Expr::RemoveMethod { .. } => {
-                // Don't recurse into multimethod preference/removal declarations
-            }
-
-            Expr::DefnMulti { .. } | Expr::FnMulti { .. } => {
-                // Don't recurse into multi-arity function bodies either
-                // Each arity clause handles its own parameters
-            }
-
-            Expr::Call { args, .. } => {
-                for arg in args {
-                    params.extend(self.collect_shorthand_params_impl(arg, depth + 1)?);
-                }
-            }
-
-            Expr::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                params.extend(self.collect_shorthand_params_impl(condition, depth + 1)?);
-                params.extend(self.collect_shorthand_params_impl(then_branch, depth + 1)?);
-                params.extend(self.collect_shorthand_params_impl(else_branch, depth + 1)?);
-            }
-
-            Expr::Do { exprs } => {
-                for expr in exprs {
-                    params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-                }
-            }
-
-            Expr::Dosync { exprs } => {
-                for expr in exprs {
-                    params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-                }
-            }
-
-            Expr::Quote { expr } => {
-                // Recurse into quoted expressions to find % parameters
-                params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-            }
-
-            Expr::SyntaxQuote { expr }
-            | Expr::Unquote { expr }
-            | Expr::UnquoteSplicing { expr }
-            | Expr::Deref { expr } => {
-                // Recurse into syntax-quoted/unquoted/deref expressions
-                params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-            }
-
-            Expr::Loop { bindings, body } => {
-                // Recurse into loop bindings and body
-                for (_, value) in bindings {
-                    params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-                }
-                params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-            }
-
-            Expr::Recur { args } => {
-                // Recurse into recur arguments
-                for arg in args {
-                    params.extend(self.collect_shorthand_params_impl(arg, depth + 1)?);
-                }
-            }
-
-            Expr::Try {
-                body,
-                catch_clauses,
-                finally_block,
-            } => {
-                // Recurse into try body
-                params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-
-                // Recurse into catch handlers
-                for clause in catch_clauses {
-                    params.extend(self.collect_shorthand_params_impl(&clause.handler, depth + 1)?);
-                }
-
-                // Recurse into finally block
-                if let Some(finally) = finally_block {
-                    params.extend(self.collect_shorthand_params_impl(finally, depth + 1)?);
-                }
-            }
-
-            Expr::Throw { expr } => {
-                // Recurse into throw expression
-                params.extend(self.collect_shorthand_params_impl(expr, depth + 1)?);
-            }
-
-            Expr::Declare { .. } => {
-                // Declare doesn't contain expressions, just function names
-            }
-
-            Expr::Var { .. } => {
-                // Var references don't contain % parameters
-            }
-
-            Expr::Binding { bindings, body } => {
-                // Recurse into binding values and body
-                for (_, value) in bindings {
-                    params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-                }
-                params.extend(self.collect_shorthand_params_impl(body, depth + 1)?);
-            }
-
-            Expr::SetBang { value, .. } => {
-                params.extend(self.collect_shorthand_params_impl(value, depth + 1)?);
-            }
-
-            // Atoms don't contain parameters
-            Expr::Long(_)
-            | Expr::Double(_)
-            | Expr::String(_)
-            | Expr::Char(_)
-            | Expr::Keyword(_)
-            | Expr::Bool(_)
-            | Expr::Nil
-            | Expr::Ns { .. }
-            | Expr::Require { .. }
-            | Expr::Use { .. }
-            | Expr::Letfn { .. } => {}
-        }
-
-        Ok(params)
-    }
-
-    /// Generate ordered parameter list from shorthand symbols
-    /// % => ["%"]
-    /// %1, %3, %2 => ["%1", "%2", "%3"]
-    /// % and %2 => ["%", "%2"]  (% is always first)
-    fn generate_param_list(
-        &self,
-        symbols: &std::collections::HashSet<String>,
-    ) -> Result<(Vec<crate::ast::Pattern>, Option<String>), String> {
-        use crate::ast::Pattern;
-
-        let mut params = Vec::new();
-        let mut numbered_params = Vec::new();
-        let mut has_rest = false;
-
-        for sym in symbols {
-            if sym == "%" {
-                // Plain % is the first (and often only) parameter
-                params.push(Pattern::Symbol("%".to_string()));
-            } else if sym == "%&" {
-                has_rest = true;
-            } else if sym.starts_with('%') {
-                // Numbered parameter like %1, %2, %3
-                let num_str = &sym[1..];
-                if let Ok(num) = num_str.parse::<usize>() {
-                    numbered_params.push((num, sym.clone()));
-                } else {
-                    return Err(format!("Invalid shorthand parameter: {}", sym));
-                }
-            }
-        }
-
-        // If we have both % and numbered params, that's an error
-        if !params.is_empty() && !numbered_params.is_empty() {
-            return Err("Cannot mix % and %N parameters in shorthand fn".to_string());
-        }
-
-        // Sort numbered parameters by their number
-        if !numbered_params.is_empty() {
-            numbered_params.sort_by_key(|(num, _)| *num);
-
-            // Check for gaps in numbering (e.g., %1 and %3 without %2)
-            let expected_nums: Vec<usize> = (1..=numbered_params.len()).collect();
-            let actual_nums: Vec<usize> = numbered_params.iter().map(|(n, _)| *n).collect();
-            if expected_nums != actual_nums {
-                return Err(format!(
-                    "Shorthand parameters must be sequential: got {:?}, expected {:?}",
-                    actual_nums, expected_nums
-                ));
-            }
-
-            params.extend(
-                numbered_params
-                    .into_iter()
-                    .map(|(_, sym)| Pattern::Symbol(sym)),
-            );
-        }
-
-        // Allow zero-parameter shorthand functions (Clojure compatibility)
-        // #(reset! count 0) => (fn [] (reset! count 0))
-        // If no parameters found, return empty params list
-
-        let rest_param = if has_rest {
-            Some("%&".to_string())
-        } else {
-            None
-        };
-        Ok((params, rest_param))
+        Ok(crate::ast::RustImport { library, alias, only, rename })
     }
 
     fn parse_vector(&mut self) -> Result<Expr, String> {
@@ -2783,10 +2232,6 @@ impl Parser {
         while !matches!(self.current_token(), Token::RBracket(_)) {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed vector".to_string());
-            }
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
             }
             elements.push(self.parse_expr()?);
         }
@@ -2798,26 +2243,23 @@ impl Parser {
     fn parse_map(&mut self) -> Result<Expr, String> {
         self.expect(Token::LBrace(Span::dummy()))?;
         let mut pairs = Vec::new();
+        let mut elements = Vec::new();
 
         while !matches!(self.current_token(), Token::RBrace(_)) {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed map".to_string());
             }
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
-            }
-
-            let key = self.parse_expr()?;
-            if matches!(self.current_token(), Token::RBrace(_)) {
-                return Err("Map has odd number of elements".to_string());
-            }
-            let value = self.parse_expr()?;
-
-            pairs.push((key, value));
+            elements.push(self.parse_expr()?);
         }
 
         self.expect(Token::RBrace(Span::dummy()))?;
+        if elements.len() % 2 != 0 {
+            return Err("Map has odd number of elements".to_string());
+        }
+        let mut items = elements.into_iter();
+        while let (Some(key), Some(value)) = (items.next(), items.next()) {
+            pairs.push((key, value));
+        }
         Ok(Expr::Map(pairs))
     }
 
@@ -2828,10 +2270,6 @@ impl Parser {
         while !matches!(self.current_token(), Token::RBrace(_)) {
             if self.current_token() == &self.eof_token {
                 return Err("Unclosed set".to_string());
-            }
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
             }
             elements.push(self.parse_expr()?);
         }
@@ -2844,29 +2282,94 @@ impl Parser {
         let mut expressions = Vec::new();
 
         while !matches!(self.current_token(), Token::Eof(_)) {
-            if matches!(self.current_token(), Token::ReaderDiscard(_)) {
-                self.skip_reader_discard()?;
-                continue;
-            }
             expressions.push(self.parse_expr()?);
         }
 
         Ok(expressions)
     }
 
-    fn skip_reader_discard(&mut self) -> Result<(), String> {
-        self.advance(); // consume #_
-        let _ = self.parse_expr()?;
-        Ok(())
+    /// A form as data, as `quote` takes it: lists, vectors, maps and sets of
+    /// data, never analyzed as code, so `'(if x 1 2)` is a list of four.
+    fn parse_datum(&mut self) -> Result<Expr, String> {
+        match self.current_token() {
+            Token::LParen(span) => {
+                let at = (*span).into();
+                self.advance();
+                Ok(Expr::List(self.parse_data_until(|t| matches!(t, Token::RParen(_)), ")")?, at))
+            }
+            Token::LBracket(_) => {
+                self.advance();
+                Ok(Expr::Vector(self.parse_data_until(|t| matches!(t, Token::RBracket(_)), "]")?))
+            }
+            Token::HashSetStart(_) => {
+                self.advance();
+                Ok(Expr::Set(self.parse_data_until(|t| matches!(t, Token::RBrace(_)), "}")?))
+            }
+            Token::LBrace(_) => {
+                self.advance();
+                let items = self.parse_data_until(|t| matches!(t, Token::RBrace(_)), "}")?;
+                if items.len() % 2 != 0 {
+                    return Err("Map literal must contain an even number of forms".to_string());
+                }
+                Ok(Expr::Map(items.chunks(2).map(|kv| (kv[0].clone(), kv[1].clone())).collect()))
+            }
+            // @x within quoted data is (clojure.core/deref x).
+            Token::Deref(_) => {
+                self.advance();
+                Ok(Expr::List(vec![Expr::Symbol("clojure.core/deref".to_string()), self.parse_datum()?], Pos::NONE))
+            }
+            _ => self.parse_expr(),
+        }
+    }
+
+    /// Data up to the closing token, which is consumed.
+    fn parse_data_until(&mut self, is_close: fn(&Token) -> bool, close: &str) -> Result<Vec<Expr>, String> {
+        let mut items = Vec::new();
+        loop {
+            let token = self.current_token();
+            if is_close(token) {
+                self.advance();
+                return Ok(items);
+            }
+            match token {
+                Token::Eof(_) => return Err(format!("Unexpected end of input: expected {close}")),
+                _ => items.push(self.parse_datum()?),
+            }
+        }
+    }
+
+    /// A tagged literal `#tag form`, as Clojure's default data readers.
+    /// `#tag form` in code: a default data reader's literal (`#uuid
+    /// "…"`, `#inst "…"`), its text checked now; any other tag has no
+    /// reader function.
+    fn tagged_literal(tag: &str, form: Expr) -> Result<Expr, String> {
+        if !crate::data_readers::DEFAULT_TAGS.contains(&tag) {
+            return Err(format!("No reader function for tag {tag}"));
+        }
+        let Expr::String(text) = form else {
+            return Err(format!("{tag} literal expects a string as its representation."));
+        };
+        match tag {
+            "uuid" => crate::data_readers::uuid(&text).map(drop)?,
+            _ => crate::data_readers::instant(&text).map(drop)?,
+        }
+        Ok(Expr::Tagged { tag: tag.to_string(), text })
     }
 }
 
-/// Convenience function to parse a string directly
+/// Parse source text into expressions, reading it as a program's files are
+/// read: forms first (reader macros, `::k` in the file's namespace), then
+/// analyzed. Macros are not expanded; that needs a loaded program.
 pub fn parse_str(input: &str) -> Result<Vec<Expr>, String> {
-    let mut lexer = Lexer::new(input);
-    let tokens = lexer.tokenize()?;
-    let mut parser = Parser::new(tokens);
-    parser.parse()
+    let file = crate::reader::FileNamespace::default();
+    let mut reader = crate::reader::Reader::new(Lexer::new(input).tokenize()?, &file);
+    let mut tokens = Vec::new();
+    while let Some(form) = reader.read_top()? {
+        file.observe(&form);
+        form.to_tokens(&mut tokens);
+    }
+    tokens.push(Token::Eof(crate::lexer::Span::dummy()));
+    Parser::new(tokens).parse()
 }
 
 #[cfg(test)]
@@ -2886,17 +2389,15 @@ mod tests {
 
     #[test]
     fn test_parse_list() {
+        // An operator form is a call, as any symbol-headed list.
         let exprs = parse_str("(+ 1 2)").unwrap();
         assert_eq!(exprs.len(), 1);
-
-        if let Expr::List(list) = &exprs[0] {
-            assert_eq!(list.len(), 3);
-            assert_eq!(list[0], Expr::Symbol("+".to_string()));
-            assert_eq!(list[1], Expr::Long(1));
-            assert_eq!(list[2], Expr::Long(2));
-        } else {
-            panic!("Expected list");
-        }
+        assert_eq!(
+            exprs[0],
+            Expr::Call { func: "+".to_string(), args: vec![Expr::Long(1), Expr::Long(2)], pos: Pos::NONE }
+        );
+        // A list headed by something else stays a list.
+        assert!(matches!(parse_str("(1 2)").unwrap()[0], Expr::List(_, ..)));
     }
 
     #[test]
@@ -3037,6 +2538,18 @@ mod tests {
         } else {
             panic!("Expected Ns expression");
         }
+    }
+
+    #[test]
+    fn a_rust_import_takes_only_and_rename_as_a_require_does() {
+        let exprs = parse_str("(ns app (:rust [counters :as c :only [add checked-counter] :rename {checked-counter make-counter}]))").unwrap();
+        let Expr::Ns { rust_imports, .. } = &exprs[0] else { panic!("Expected Ns expression") };
+        assert_eq!(rust_imports[0].only, Some(vec!["add".to_string(), "checked-counter".to_string()]));
+        assert_eq!(rust_imports[0].rename, vec![("checked-counter".to_string(), "make-counter".to_string())]);
+        let error = parse_str("(ns app (:rust [counters :refer [add]]))").unwrap_err();
+        assert!(error.contains("counters: a Rust import takes :as, :only and :rename, not :refer"), "{error}");
+        let error = parse_str("(ns app (:rust [counters :rename [a b]]))").unwrap_err();
+        assert!(error.contains("counters: :rename takes a map"), "{error}");
     }
 
     #[test]
@@ -3189,7 +2702,7 @@ mod tests {
         if let Expr::Do { exprs } = &exprs[0] {
             assert_eq!(exprs.len(), 3);
             assert!(matches!(exprs[0], Expr::Def { .. }));
-            assert!(matches!(exprs[1], Expr::List(_)));
+            assert!(matches!(exprs[1], Expr::Call { .. }));
             assert!(matches!(exprs[2], Expr::Symbol(_)));
         } else {
             panic!("Expected Do expression");
@@ -3210,124 +2723,57 @@ mod tests {
         }
     }
 
+    /// The parameters and rest parameter of the `#()` in `source`, with
+    /// each name's unique number replaced by `N`: the reader names them as
+    /// Clojure's does, `p1__12#` and `rest__13#`.
+    fn shorthand_params(source: &str) -> (Vec<String>, Option<String>) {
+        let general = |name: &str| {
+            let (base, rest) = name.split_once("__").expect("a numbered name");
+            assert!(rest.ends_with('#') && rest[..rest.len() - 1].chars().all(|c| c.is_ascii_digit()), "{name}");
+            format!("{base}__N#")
+        };
+        let exprs = parse_str(source).unwrap();
+        let [Expr::Fn { params, rest_param, .. }] = exprs.as_slice() else {
+            panic!("expected one fn, got {exprs:?}");
+        };
+        let params = params
+            .iter()
+            .map(|p| match p {
+                crate::ast::Pattern::Symbol(name) => general(name),
+                other => panic!("unexpected parameter {other:?}"),
+            })
+            .collect();
+        (params, rest_param.as_deref().map(general))
+    }
+
     #[test]
-    fn test_parse_shorthand_fn_simple() {
-        // #(* % 2) => (fn [%] (* % 2))
-        eprintln!("\n=== TEST: test_parse_shorthand_fn_simple ===");
+    fn shorthand_fn_takes_the_highest_numbered_argument() {
+        assert_eq!(shorthand_params("#(* % 2)"), (vec!["p1__N#".to_string()], None));
+        assert_eq!(shorthand_params("#(+ %1 %2)"), (vec!["p1__N#".to_string(), "p2__N#".to_string()], None));
+        // Unused positions still take an argument, as in Clojure.
+        assert_eq!(shorthand_params("#(+ %3)").0.len(), 3);
+    }
+
+    #[test]
+    fn shorthand_fn_collects_the_rest_with_percent_ampersand() {
+        assert_eq!(shorthand_params("#(count %&)"), (vec![], Some("rest__N#".to_string())));
+        assert_eq!(shorthand_params("#(+ %1 (count %&))"), (vec!["p1__N#".to_string()], Some("rest__N#".to_string())));
+    }
+
+    #[test]
+    fn shorthand_fn_body_is_the_list_it_opens() {
         let exprs = parse_str("#(* % 2)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn { params, body, .. } = &exprs[0] {
-            assert_eq!(params, &vec![crate::ast::Pattern::Symbol("%".to_string())]);
-            // Body should be a list (* % 2)
-            match &**body {
-                Expr::List(elements) => {
-                    assert_eq!(elements.len(), 3);
-                    assert_eq!(elements[0], Expr::Symbol("*".to_string()));
-                    assert_eq!(elements[1], Expr::Symbol("%".to_string()));
-                    assert!(
-                        matches!(elements[2], Expr::Long(2))
-                            || matches!(elements[2], Expr::Double(2.0))
-                    );
-                }
-                Expr::Call { func, args } => {
-                    assert_eq!(func, "*");
-                    assert_eq!(args.len(), 2);
-                    assert_eq!(args[0], Expr::Symbol("%".to_string()));
-                    assert!(
-                        matches!(args[1], Expr::Long(2)) || matches!(args[1], Expr::Double(2.0))
-                    );
-                }
-                _ => {
-                    panic!("Expected list or call body");
-                }
-            }
-        } else {
-            panic!("Expected Fn expression, got: {:?}", exprs[0]);
-        }
+        let [Expr::Fn { params, body, .. }] = exprs.as_slice() else { panic!("{exprs:?}") };
+        let [crate::ast::Pattern::Symbol(p)] = params.as_slice() else { panic!("{params:?}") };
+        let Expr::Call { func, args, .. } = &**body else { panic!("{body:?}") };
+        assert_eq!(func, "*");
+        assert_eq!(args, &vec![Expr::Symbol(p.clone()), Expr::Long(2)]);
     }
 
     #[test]
-    fn test_parse_shorthand_fn_numbered() {
-        // #(+ %1 %2) => (fn [%1 %2] (+ %1 %2))
-        let exprs = parse_str("#(+ %1 %2)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn { params, .. } = &exprs[0] {
-            assert_eq!(
-                params,
-                &vec![
-                    crate::ast::Pattern::Symbol("%1".to_string()),
-                    crate::ast::Pattern::Symbol("%2".to_string())
-                ]
-            );
-        } else {
-            panic!("Expected Fn expression");
-        }
-    }
-
-    #[test]
-    fn test_parse_shorthand_fn_multiple_numbered() {
-        // #(+ %1 %2 %3) => (fn [%1 %2 %3] (+ %1 %2 %3))
-        let exprs = parse_str("#(+ %1 %2 %3)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn { params, .. } = &exprs[0] {
-            assert_eq!(params.len(), 3);
-            assert_eq!(params[0], crate::ast::Pattern::Symbol("%1".to_string()));
-            assert_eq!(params[1], crate::ast::Pattern::Symbol("%2".to_string()));
-            assert_eq!(params[2], crate::ast::Pattern::Symbol("%3".to_string()));
-        } else {
-            panic!("Expected Fn expression");
-        }
-    }
-
-    #[test]
-    fn test_parse_shorthand_fn_nested() {
-        // #(map #(* % 2) %1) => (fn [%1] (map (fn [%] (* % 2)) %1))
-        let exprs = parse_str("#(map #(* % 2) %1)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn { params, .. } = &exprs[0] {
-            // Outer function has %1 parameter
-            assert_eq!(params, &vec![crate::ast::Pattern::Symbol("%1".to_string())]);
-        } else {
-            panic!("Expected Fn expression");
-        }
-    }
-
-    #[test]
-    fn test_parse_shorthand_fn_rest_only() {
-        // #(count %&) => (fn [& %&] (count %&))
-        let exprs = parse_str("#(count %&)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn {
-            params, rest_param, ..
-        } = &exprs[0]
-        {
-            assert!(params.is_empty());
-            assert_eq!(rest_param, &Some("%&".to_string()));
-        } else {
-            panic!("Expected Fn expression");
-        }
-    }
-
-    #[test]
-    fn test_parse_shorthand_fn_numbered_with_rest() {
-        // #(+ %1 (count %&)) => (fn [%1 & %&] (+ %1 (count %&)))
-        let exprs = parse_str("#(+ %1 (count %&))").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        if let Expr::Fn {
-            params, rest_param, ..
-        } = &exprs[0]
-        {
-            assert_eq!(params, &vec![crate::ast::Pattern::Symbol("%1".to_string())]);
-            assert_eq!(rest_param, &Some("%&".to_string()));
-        } else {
-            panic!("Expected Fn expression");
-        }
+    fn nested_shorthand_fns_are_an_error_as_in_clojure() {
+        let error = parse_str("#(map #(* % 2) %1)").unwrap_err();
+        assert!(error.contains("Nested #()s are not allowed"), "{error}");
     }
 
     #[test]
@@ -3438,8 +2884,8 @@ mod tests {
 
         if let Expr::Recur { args } = &exprs[0] {
             assert_eq!(args.len(), 2);
-            // First arg should be a list (+ x 1)
-            assert!(matches!(args[0], Expr::List(_)));
+            // First arg is the call (+ x 1)
+            assert!(matches!(args[0], Expr::Call { .. }));
             // Second arg should be symbol y
             assert_eq!(args[1], Expr::Symbol("y".to_string()));
         } else {
@@ -3478,8 +2924,9 @@ mod tests {
             assert_eq!(params.len(), 1);
             assert_eq!(params[0], "test");
             assert_eq!(rest_param, &Some("body".to_string()));
-            // Body should be a syntax-quoted expression
-            assert!(matches!(**body, Expr::SyntaxQuote { .. }));
+            // The reader expands the syntax-quoted body, as Clojure's does,
+            // into the calls that build the form.
+            assert!(matches!(&**body, Expr::Call { func, .. } if func == "clojure.core/seq"), "{body:?}");
         } else {
             panic!("Expected Defmacro expression, got: {:?}", exprs[0]);
         }
@@ -3527,7 +2974,7 @@ mod tests {
             assert_eq!(catch_clauses.len(), 1);
             assert_eq!(
                 catch_clauses[0].exception_type,
-                Some("Exception".to_string())
+                "Exception".to_string()
             );
             assert_eq!(catch_clauses[0].binding, "e");
 
@@ -3536,6 +2983,52 @@ mod tests {
         } else {
             panic!("Expected Try expression, got: {:?}", exprs[0]);
         }
+    }
+
+    #[test]
+    fn test_parse_try_multiple_body_forms() {
+        // Clojure: try, catch and finally each take any number of forms.
+        let exprs = parse_str(
+            "(try (a) (b) :c (catch Exception e (log e) :caught) (finally (x) (y)))",
+        )
+        .unwrap();
+        let Expr::Try { body, catch_clauses, finally_block } = &exprs[0] else {
+            panic!("Expected Try expression, got: {:?}", exprs[0]);
+        };
+        assert!(matches!(&**body, Expr::Do { exprs } if exprs.len() == 3));
+        assert!(matches!(&*catch_clauses[0].handler, Expr::Do { exprs } if exprs.len() == 2));
+        assert!(matches!(finally_block.as_deref(), Some(Expr::Do { exprs }) if exprs.len() == 2));
+    }
+
+    #[test]
+    fn test_body_forms_are_implicit_do_everywhere() {
+        // Every body-taking form accepts several forms, as in Clojure.
+        for src in [
+            "(defn f [x] (println x) (inc x))",
+            "(defn f ([] (a) 0) ([x] (b) x))",
+            "(fn [x] (a) x)",
+            "(fn ([] (a) 0) ([x] (b) x))",
+            "(loop [i 0] (a) (b))",
+            "(defmacro m [x] (a) x)",
+            "(defmethod area :sq [s] (a) (b))",
+        ] {
+            let exprs = parse_str(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let text = format!("{:?}", exprs[0]);
+            assert!(text.contains("Do {"), "{src} should have an implicit do: {text}");
+        }
+    }
+
+    #[test]
+    fn test_parse_try_without_clauses_or_body() {
+        let exprs = parse_str("(try)").unwrap();
+        assert!(matches!(&exprs[0], Expr::Try { body, catch_clauses, finally_block: None }
+            if matches!(**body, Expr::Nil) && catch_clauses.is_empty()));
+        let exprs = parse_str("(try (f) (catch Exception e))").unwrap();
+        let Expr::Try { catch_clauses, .. } = &exprs[0] else { panic!() };
+        assert!(matches!(*catch_clauses[0].handler, Expr::Nil));
+        // As Clojure's: a catch names its class, so (catch e ...) is an error.
+        let error = parse_str("(try (f) (catch e :caught))").unwrap_err();
+        assert!(error.starts_with("Unable to resolve classname: e"), "{error}");
     }
 
     #[test]
@@ -3600,13 +3093,44 @@ mod tests {
                     .iter()
                     .any(|(k, v)| *k == Expr::Keyword("dynamic".to_string())
                         && *v == Expr::Bool(true)));
+                // As Clojure: ^"T" is {:tag "T"}.
                 assert!(meta
                     .iter()
-                    .any(|(k, v)| *k == Expr::Keyword("doc".to_string())
+                    .any(|(k, v)| *k == Expr::Keyword("tag".to_string())
                         && *v == Expr::String("doc".to_string())));
             }
             other => panic!("Expected def, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn defprotocol_takes_metadata_on_its_name_and_methods() {
+        // As Clojure's clojure.data writes it.
+        let exprs = parse_str(r#"(defprotocol ^{:added "1.3"} Diff "doc" (^{:added "1.3"} diff-similar [a b] "d"))"#).unwrap();
+        match &exprs[0] {
+            Expr::Defprotocol { name, doc, methods, .. } => {
+                assert_eq!(name, "Diff");
+                assert_eq!(doc.as_deref(), Some("doc"));
+                assert_eq!(methods.len(), 1);
+                assert_eq!(methods[0].name, "diff-similar");
+            }
+            other => panic!("Expected defprotocol, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn defprotocol_takes_extend_via_metadata() {
+        let via = |source: &str| match &parse_str(source).unwrap()[0] {
+            Expr::Defprotocol { via_metadata, methods, .. } => (*via_metadata, methods.len()),
+            other => panic!("Expected defprotocol, got {other:?}"),
+        };
+        assert_eq!(via("(defprotocol P :extend-via-metadata true (m [x]))"), (true, 1));
+        assert_eq!(via("(defprotocol P \"doc\" :extend-via-metadata false (m [x]))"), (false, 1));
+        assert_eq!(via("(defprotocol P (m [x]))"), (false, 1));
+        let unknown = parse_str("(defprotocol P :other true (m [x]))").unwrap_err();
+        assert!(unknown.contains(":other"), "{unknown}");
+        let bad = parse_str("(defprotocol P :extend-via-metadata 1 (m [x]))").unwrap_err();
+        assert!(bad.contains("true or false"), "{bad}");
     }
 
     #[test]
@@ -3633,7 +3157,7 @@ mod tests {
         assert_eq!(exprs.len(), 1);
 
         match &exprs[0] {
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 assert_eq!(func, "with-meta");
                 assert_eq!(args.len(), 2);
                 match &args[1] {
@@ -3655,19 +3179,18 @@ mod tests {
         assert_eq!(exprs.len(), 1);
 
         match &exprs[0] {
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 assert_eq!(func, "with-meta");
                 assert_eq!(args.len(), 2);
                 match &args[1] {
                     Expr::Map(entries) => {
-                        assert!(entries.iter().any(|(k, v)| {
-                            *k == Expr::Keyword("tag".to_string())
-                                && *v == Expr::String("A".to_string())
-                        }));
-                        assert!(entries.iter().any(|(k, v)| {
-                            *k == Expr::Keyword("tag".to_string())
-                                && *v == Expr::String("B".to_string())
-                        }));
+                        // As Clojure: the outer (leftmost) :tag wins.
+                        let tags: Vec<_> = entries
+                            .iter()
+                            .filter(|(k, _)| *k == Expr::Keyword("tag".to_string()))
+                            .collect();
+                        assert_eq!(tags.len(), 1);
+                        assert_eq!(tags[0].1, Expr::String("A".to_string()));
                         assert!(entries.iter().any(|(k, v)| {
                             *k == Expr::Keyword("private".to_string()) && *v == Expr::Bool(true)
                         }));
@@ -3680,28 +3203,16 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_metadata_prefix_merges_with_explicit_with_meta_map() {
+    fn test_parse_metadata_prefix_on_a_call_is_for_the_compiler() {
+        // As Clojure's: reader metadata on a call does not change its value.
         let exprs = parse_str("^:private (with-meta [1] {:doc \"d\"})").unwrap();
         assert_eq!(exprs.len(), 1);
-
         match &exprs[0] {
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 assert_eq!(func, "with-meta");
-                assert_eq!(args.len(), 2);
-                match &args[1] {
-                    Expr::Map(entries) => {
-                        assert!(entries.iter().any(|(k, v)| {
-                            *k == Expr::Keyword("doc".to_string())
-                                && *v == Expr::String("d".to_string())
-                        }));
-                        assert!(entries.iter().any(|(k, v)| {
-                            *k == Expr::Keyword("private".to_string()) && *v == Expr::Bool(true)
-                        }));
-                    }
-                    _ => panic!("Expected merged metadata map"),
-                }
+                assert_eq!(args[1], Expr::Map(vec![(Expr::Keyword("doc".to_string()), Expr::String("d".to_string()))]));
             }
-            _ => panic!("Expected with-meta call"),
+            other => panic!("Expected the with-meta call unchanged, got {other:?}"),
         }
     }
 
@@ -3798,51 +3309,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_prefer_method() {
-        let exprs = parse_str("(prefer-method area :square :rectangle)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        match &exprs[0] {
-            Expr::PreferMethod {
-                name,
-                preferred_dispatch,
-                over_dispatch,
-            } => {
-                assert_eq!(name, "area");
-                assert_eq!(
-                    preferred_dispatch.as_ref(),
-                    &Expr::Keyword("square".to_string())
-                );
-                assert_eq!(
-                    over_dispatch.as_ref(),
-                    &Expr::Keyword("rectangle".to_string())
-                );
-            }
-            other => panic!("Expected prefer-method, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_parse_remove_method() {
-        let exprs = parse_str("(remove-method area :square)").unwrap();
-        assert_eq!(exprs.len(), 1);
-
-        match &exprs[0] {
-            Expr::RemoveMethod {
-                name,
-                dispatch_value,
-            } => {
-                assert_eq!(name, "area");
-                assert_eq!(
-                    dispatch_value.as_ref(),
-                    &Expr::Keyword("square".to_string())
-                );
-            }
-            other => panic!("Expected remove-method, got {:?}", other),
-        }
-    }
-
-    #[test]
     fn test_parse_metadata_prefix_on_defn_form_merges_into_var_metadata() {
         let exprs = parse_str("^:private (defn foo [x] x)").unwrap();
         assert_eq!(exprs.len(), 1);
@@ -3865,7 +3331,7 @@ mod tests {
         let exprs = parse_str("(throw (new Error \"Something went wrong\"))").unwrap();
         assert_eq!(exprs.len(), 1);
 
-        if let Expr::Throw { expr } = &exprs[0] {
+        if let Expr::Throw { expr, .. } = &exprs[0] {
             // Expression should be a function call
             assert!(matches!(**expr, Expr::Call { .. }));
         } else {
@@ -3911,13 +3377,7 @@ mod tests {
     fn test_parse_regex_reader_literal() {
         let exprs = parse_str(r#"#"\d+\s\w""#).unwrap();
         assert_eq!(exprs.len(), 1);
-        assert_eq!(
-            exprs[0],
-            Expr::Call {
-                func: "re-pattern".to_string(),
-                args: vec![Expr::String(r#"\d+\s\w"#.to_string())],
-            }
-        );
+        assert_eq!(exprs[0], Expr::Regex(r#"\d+\s\w"#.to_string()));
     }
 
     #[test]
@@ -3926,13 +3386,7 @@ mod tests {
         assert_eq!(exprs.len(), 1);
         assert_eq!(
             exprs[0],
-            Expr::Vector(vec![
-                Expr::Call {
-                    func: "re-pattern".to_string(),
-                    args: vec![Expr::String(r#"\d+"#.to_string())],
-                },
-                Expr::Long(1),
-            ])
+            Expr::Vector(vec![Expr::Regex(r#"\d+"#.to_string()), Expr::Long(1)])
         );
     }
 
@@ -3980,7 +3434,7 @@ mod tests {
             if let Pattern::Vector { elements, rest, .. } = &bindings[0].0 {
                 assert_eq!(elements.len(), 1);
                 assert_eq!(elements[0], Pattern::Symbol("first".to_string()));
-                assert_eq!(rest, &Some("rest".to_string()));
+                assert_eq!(rest.as_deref(), Some(&Pattern::Symbol("rest".to_string())));
             } else {
                 panic!("Expected Vector pattern with rest");
             }
@@ -4028,7 +3482,7 @@ mod tests {
     #[test]
     fn test_parse_map_pattern_keys() {
         // Test map destructuring with :keys: (let [{:keys [x y]} point] x)
-        use crate::ast::{MapPatternKey, Pattern};
+        use crate::ast::Pattern;
 
         let exprs = parse_str("(let [{:keys [x y]} point] x)").unwrap();
         assert_eq!(exprs.len(), 1);
@@ -4045,12 +3499,12 @@ mod tests {
                 assert_eq!(map_bindings.len(), 2);
 
                 // Check first binding
-                assert_eq!(map_bindings[0].0, MapPatternKey::Symbol("x".to_string()));
-                assert_eq!(map_bindings[0].1, Pattern::Symbol("x".to_string()));
+                assert_eq!(map_bindings[0].0, Pattern::Symbol("x".to_string()));
+                assert_eq!(map_bindings[0].1, Expr::Keyword("x".to_string()));
 
                 // Check second binding
-                assert_eq!(map_bindings[1].0, MapPatternKey::Symbol("y".to_string()));
-                assert_eq!(map_bindings[1].1, Pattern::Symbol("y".to_string()));
+                assert_eq!(map_bindings[1].0, Pattern::Symbol("y".to_string()));
+                assert_eq!(map_bindings[1].1, Expr::Keyword("y".to_string()));
             } else {
                 panic!("Expected Map pattern");
             }
@@ -4070,11 +3524,11 @@ mod tests {
         if let Expr::Let { bindings, .. } = &exprs[0] {
             assert_eq!(bindings.len(), 1);
 
-            // Check pattern has ignore in the middle
+            // `_` is an ordinary symbol, as in Clojure
             if let Pattern::Vector { elements, .. } = &bindings[0].0 {
                 assert_eq!(elements.len(), 3);
                 assert_eq!(elements[0], Pattern::Symbol("a".to_string()));
-                assert_eq!(elements[1], Pattern::Ignore);
+                assert_eq!(elements[1], Pattern::Symbol("_".to_string()));
                 assert_eq!(elements[2], Pattern::Symbol("c".to_string()));
             } else {
                 panic!("Expected Vector pattern");

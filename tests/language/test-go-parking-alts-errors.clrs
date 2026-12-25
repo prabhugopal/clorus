@@ -1,0 +1,41 @@
+(ns tests.language.test-go-parking-alts-errors (:require [clojure.core.async :refer [chan go <! >! <!! >!! alts! close!]]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn throws? [f]
+  (try (do (f) false) (catch Throwable error true)))
+
+(defn -main [& _args]
+  (do
+    (let [task (go (alts! []))]
+      (assert-eq "direct select error" (throws? (fn [] (<!! task))) true))
+
+    (let [task (go (let [choice (alts! [])] 42))]
+      (assert-eq "select error before binding body" (throws? (fn [] (<!! task))) true))
+
+    (let [effects (chan 1)
+          task (go (alts! []) (>!! effects :ran) 42)]
+      (assert-eq "select error before ordinary suffix" (throws? (fn [] (<!! task))) true)
+      (close! effects)
+      (assert-eq "ordinary suffix did not execute" (<!! effects) nil))
+
+    (let [gate (chan)
+          effects (chan 1)
+          task (go (<! gate) (alts! []) (>! effects :ran) 42)]
+      (>!! gate :start)
+      (assert-eq "chained select error" (throws? (fn [] (<!! task))) true)
+      (close! effects)
+      (assert-eq "parking suffix did not execute" (<!! effects) nil)
+      (close! gate))
+
+    (let [input (chan 1)
+          _ (>!! input 87)
+          task (go (alts! [input 1]))]
+      (assert-eq "malformed alternative fails" (throws? (fn [] (<!! task))) true)
+      (assert-eq "validate all choices before consuming" (<!! input) 87)
+      (close! input))
+
+    (println "go parking alts errors test passed")))

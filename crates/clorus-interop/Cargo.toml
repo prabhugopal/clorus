@@ -1,0 +1,25 @@
+[package]
+name = "clorus-interop"
+version = "0.1.0"
+edition = "2021"
+description = "The boundary between Clorus values and Rust: what generated Rust adapters convert values through"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# `Stream`, for a bridge whose crates use it (see `streams`): the bridge
+# turns this on when one of them depends on futures-core.
+futures-core = { version = "0.3", optional = true }
+# Clorus data as serde data, for a bridge whose crates use serde (see
+# `data`): the bridge turns this on when one of them depends on serde.
+serde = { version = "1", optional = true }
+# tokio's runtime, for a bridge whose crates use tokio (see `run_on_tokio`):
+# the bridge turns this on when one of them depends on tokio.
+tokio = { version = "1", optional = true, features = ["rt-multi-thread"] }
+
+[features]
+streams = ["dep:futures-core"]
+serde = ["dep:serde"]
+tokio = ["dep:tokio"]

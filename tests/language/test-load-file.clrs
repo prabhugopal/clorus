@@ -1,0 +1,53 @@
+;; ENGINES: jit
+;; load-file, load and requiring-resolve, which compile what they load and
+;; so need the compiler: `clorus run` and the REPL have it (a program built
+;; ahead of time does not; see test-eval-aot.clrs). Loading a file is as
+;; requiring it: its ns form, its forms in order, *file* while it loads;
+;; *ns* and *file* are as they were after, as in Clojure.
+
+(ns tests.language.test-load-file
+  (:require [clojure.string :as str]))
+
+(defn- check [label expected actual]
+  (when-not (= expected actual)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn- message [f]
+  (try (f) nil (catch Exception e (ex-message e))))
+
+(defn- load-error
+  "What loading `path` throws: where Clojure's error data says it is, in
+  which phase, and whether it says what went wrong."
+  [path says]
+  (let [e (try (load-file path) nil (catch Exception e e))
+        data (ex-data e)]
+    {:compiler-exception (instance? clojure.lang.Compiler$CompilerException e)
+     :phase (:clojure.error/phase data)
+     :at [(:clojure.error/line data) (:clojure.error/column data)]
+     :source (str/ends-with? (str (:clojure.error/source data)) path)
+     :says (str/includes? (str (ex-message e) " " (some-> e ex-cause ex-message)) says)}))
+
+(defn -main [& _]
+  (check "load-file returns the last value" 42 (load-file "fixtures/loaded_by_load.clrs"))
+  (check "its vars are defined" 42 @(resolve 'fixtures.loaded-by-load/answer))
+  (check "its functions can be called" 10 ((resolve 'fixtures.loaded-by-load/twice) 5))
+  (check "*ns* is as before" "user" (str *ns*))
+  (check "*file* is as before" "NO_SOURCE_PATH" *file*)
+  (check "it is a loaded lib" true (contains? (loaded-libs) 'fixtures.loaded-by-load))
+  (check "a file that is not there" "fixtures/not_there.clrs (No such file or directory)"
+         (message #(load-file "fixtures/not_there.clrs")))
+  (check "a compile error while loading"
+         {:compiler-exception true :phase :compile-syntax-check :at [5 3] :source true :says true}
+         (load-error "fixtures/compile_error_at_load.clrs" "Unable to resolve symbol: no-such-function"))
+  (check "a read error while loading"
+         {:compiler-exception true :phase :read-source :at [6 1] :source true :says true}
+         (load-error "fixtures/unreadable_at_load.clrs" "EOF"))
+  (check "load from the source paths" nil (load "/fixtures/loaded_by_load"))
+  (check "load relative to *ns*" nil
+         (binding [*ns* (the-ns 'fixtures.loaded-by-load)] (load "loaded_by_load")))
+  (check "load what is not there"
+         "Could not locate fixtures/not_there.clrs or fixtures/not_there.clr in the source paths"
+         (message #(load "/fixtures/not_there")))
+  (check "requiring-resolve requires" 7 @(requiring-resolve 'fixtures.required-lazily/thing))
+  (check "requiring-resolve's namespace is loaded" true (contains? (loaded-libs) 'fixtures.required-lazily))
+  (println "PASS load-file, load and requiring-resolve"))

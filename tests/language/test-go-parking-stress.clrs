@@ -1,0 +1,32 @@
+;; End-to-end parking stress: register substantially more suspended takes than
+;; the go scheduler has workers, then drain every result through the compiler
+;; generated continuation ABI.
+
+(ns tests.language.test-go-parking-stress (:require [clojure.core.async :refer [chan go <! <!! >!!]]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn -main [& _args]
+  (let [task-count 128
+        input (chan)
+        tasks (loop [index 0
+                     tasks []]
+                (if (< index task-count)
+                  (recur (+ index 1) (conj tasks (go (<! input))))
+                  tasks))]
+    (loop [index 0]
+      (if (< index task-count)
+        (do
+          (>!! input index)
+          (recur (+ index 1)))
+        true))
+    (let [sum (loop [index 0
+                     sum 0]
+                (if (< index task-count)
+                  (recur (+ index 1) (+ sum (<!! (nth tasks index))))
+                  sum))]
+      (assert-eq "all parked tasks resumed" sum 8128)
+      (println "go parking stress test passed"))))

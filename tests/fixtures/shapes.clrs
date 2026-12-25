@@ -1,0 +1,8 @@
+;; Fixture for tests/language/test-imports.clrs: a namespace defining a
+;; record and a type, which another namespace imports.
+(ns fixtures.shapes)
+
+(defrecord Circle [r])
+(deftype Tag [label])
+
+(defn make [r] (Circle. r))

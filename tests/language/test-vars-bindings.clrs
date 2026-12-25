@@ -1,0 +1,142 @@
+;; Vars and thread bindings as Clojure 1.12 has them: intern, bound?,
+;; thread-bound?, var-set, with-local-vars, push/pop-thread-bindings,
+;; get-thread-bindings, with-bindings, bound-fn, test, definline,
+;; special-symbol?, find-keyword, *assert* and the version vars. Every
+;; expected value is what Clojure gives; the file runs unchanged on it.
+
+(ns tests.language.test-vars-bindings
+  (:require [clojure.string :as str]))
+
+(def ^:dynamic *d* 1)
+(def ^:dynamic *e2* :root)
+(def plain 1)
+
+(defn- check [label expected actual]
+  (when-not (= expected actual)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn- kind
+  "What f throws, by the class Clojure throws: :illegal-state,
+  :illegal-argument, :class-cast, or :none."
+  [f]
+  (try (f) :none
+       (catch IllegalStateException _ :illegal-state)
+       (catch IllegalArgumentException _ :illegal-argument)
+       (catch ClassCastException _ :class-cast)))
+
+(defn- message [f]
+  (try (f) nil (catch Exception e (ex-message e))))
+
+(definline sq [x] `(* ~x ~x))
+
+(def ^{:test (fn [] :ran)} with-a-test 1)
+
+(defn -main [& _]
+  (binding [*ns* (the-ns 'tests.language.test-vars-bindings)]
+    ;; intern
+    (let [v (intern 'tests.language.test-vars-bindings 'interned 42)]
+      (check "intern makes a var" true (var? v))
+      (check "intern sets its root" 42 @v)
+      (check "intern prints the var" "#'tests.language.test-vars-bindings/interned" (pr-str v))
+      (check "intern again is the same var" true
+             (identical? v (intern 'tests.language.test-vars-bindings 'interned 43)))
+      (check "intern again sets the root" 43 @v)
+      (check "resolve finds it" true (= v (resolve 'interned))))
+    (check "intern with no value is unbound" false
+           (bound? (intern 'tests.language.test-vars-bindings 'unbound-one)))
+    (check "intern into a namespace value" 7
+           @(intern (the-ns 'tests.language.test-vars-bindings) 'by-ns 7))
+    (check "intern into a namespace that does not exist" "No namespace: no.such.namespace.here found"
+           (message #(intern 'no.such.namespace.here 'x 1)))
+    ;; bound? and thread-bound?
+    (check "bound? root" true (bound? #'*d*))
+    (check "bound? several" true (bound? #'*d* #'plain))
+    (check "bound? one unbound" false (bound? #'*d* (intern 'tests.language.test-vars-bindings 'unbound-one)))
+    (check "thread-bound? outside" false (thread-bound? #'*d*))
+    (check "thread-bound? inside binding" true (binding [*d* 2] (thread-bound? #'*d*)))
+    (check "thread-bound? one of two" false (binding [*d* 2] (thread-bound? #'*d* #'*e2*)))
+    ;; var-set
+    (check "var-set sets the binding" 5 (binding [*d* 2] (var-set #'*d* 5) *d*))
+    (check "var-set returns the value" 6 (binding [*d* 2] (var-set #'*d* 6)))
+    (check "var-set leaves the root" 1 (do (binding [*d* 2] (var-set #'*d* 5)) *d*))
+    (check "var-set unbound kind" :illegal-state (kind #(var-set #'plain 5)))
+    (check "var-set unbound message" "Can't change/establish root binding of: plain with set"
+           (message #(var-set #'plain 5)))
+    ;; with-local-vars
+    (check "with-local-vars" 12 (with-local-vars [a 1 b 2] (var-set a 10) (+ (var-get a) @b)))
+    (check "with-local-vars vars are vars" true (with-local-vars [a 1] (var? a)))
+    (check "with-local-vars prints" "#<Var: --unnamed-->" (with-local-vars [a 1] (pr-str a)))
+    (check "with-local-vars thread-bound" true (with-local-vars [a 1] (thread-bound? a)))
+    ;; push-thread-bindings and pop-thread-bindings
+    (check "push and pop" 9
+           (do (push-thread-bindings {#'*d* 9})
+               (try *d* (finally (pop-thread-bindings)))))
+    (check "pop restores" 1
+           (do (push-thread-bindings {#'*d* 9}) (pop-thread-bindings) *d*))
+    (check "push several as one frame" [3 :x 1 :root]
+           (let [inside (do (push-thread-bindings {#'*d* 3 #'*e2* :x})
+                            (try [*d* *e2*] (finally (pop-thread-bindings))))]
+             (into inside [*d* *e2*])))
+    (check "push nests with binding" [4 5 4 1]
+           (let [seen (atom [])]
+             (push-thread-bindings {#'*d* 4})
+             (try
+               (swap! seen conj *d*)
+               (binding [*d* 5] (swap! seen conj *d*))
+               (swap! seen conj *d*)
+               (finally (pop-thread-bindings)))
+             (conj @seen *d*)))
+    (check "push a non-dynamic var" :illegal-state (kind #(push-thread-bindings {#'plain 2})))
+    (check "push a non-dynamic var message"
+           "Can't dynamically bind non-dynamic var: tests.language.test-vars-bindings/plain"
+           (message #(push-thread-bindings {#'plain 2})))
+    ;; get-thread-bindings
+    (check "get-thread-bindings has none of ours outside" false
+           (contains? (get-thread-bindings) #'*d*))
+    (check "get-thread-bindings inside" 3 (binding [*d* 3] (get (get-thread-bindings) #'*d*)))
+    (check "get-thread-bindings innermost" 4
+           (binding [*d* 3] (binding [*d* 4] (get (get-thread-bindings) #'*d*))))
+    ;; with-bindings and with-bindings*
+    (check "with-bindings" 7 (with-bindings {#'*d* 7} *d*))
+    (check "with-bindings*" 9 (with-bindings* {#'*d* 8} (fn [x] (+ *d* x)) 1))
+    (check "with-bindings restores" 1 (do (with-bindings {#'*d* 7} *d*) *d*))
+    (check "with-bindings on a throw restores" 1
+           (do (try (with-bindings {#'*d* 7} (throw (ex-info "x" {}))) (catch Exception _ nil)) *d*))
+    ;; bound-fn and bound-fn*
+    (check "bound-fn" 4 (let [f (binding [*d* 4] (bound-fn [] *d*))] (f)))
+    (check "bound-fn with arguments" 6 (let [f (binding [*d* 4] (bound-fn [x y] (+ *d* x y)))] (f 1 1)))
+    (check "bound-fn*" 6 (let [f (binding [*d* 5] (bound-fn* (fn [x] (+ *d* x))))] (f 1)))
+    (check "bound-fn in a future" 6 (let [f (binding [*d* 6] (bound-fn [] *d*))] @(future (f))))
+    (check "a plain fn does not keep bindings" 1 (let [f (binding [*d* 6] (fn [] *d*))] (f)))
+    ;; test
+    (check "test with no test" :no-test (test #'plain))
+    (check "test with a test" :ok (test #'with-a-test))
+    ;; definline
+    (check "definline defines a function" 9 (sq 3))
+    (check "definline as a value" [1 4 9] (mapv sq [1 2 3]))
+    (check "definline keeps its template" true (fn? (:inline (meta #'sq))))
+    ;; special-symbol?
+    (check "special-symbol? if" true (special-symbol? 'if))
+    (check "special-symbol? fn*" true (special-symbol? 'fn*))
+    (check "special-symbol? let*" true (special-symbol? 'let*))
+    (check "special-symbol? &" true (special-symbol? '&))
+    (check "special-symbol? map" false (special-symbol? 'map))
+    (check "special-symbol? let" false (special-symbol? 'let))
+    (check "special-symbol? a string" false (special-symbol? "if"))
+    ;; find-keyword
+    (check "find-keyword existing" :dynamic (find-keyword "dynamic"))
+    (check "find-keyword qualified existing" ::here (find-keyword "tests.language.test-vars-bindings" "here"))
+    (check "find-keyword never made" nil (find-keyword "never-made-by-anyone-at-all-xyz"))
+    (check "find-keyword makes none" nil
+           (do (find-keyword "still-never-made-xyz") (find-keyword "still-never-made-xyz")))
+    ;; The version and reader vars.
+    (check "*clojure-version* keys" #{:major :minor :incremental :qualifier} (set (keys *clojure-version*)))
+    (check "*clojure-version* major" 1 (:major *clojure-version*))
+    (check "clojure-version starts with it" true
+           (str/starts-with? (clojure-version) (str (:major *clojure-version*) "." (:minor *clojure-version*))))
+    (check "*assert*" true *assert*)
+    (check "*read-eval*" true *read-eval*)
+    (check "*repl* outside the REPL" false *repl*)
+    (check "*suppress-read*" nil *suppress-read*)
+    (check "*command-line-args* with none" nil *command-line-args*)
+    (println "PASS vars and thread bindings")))

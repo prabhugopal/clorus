@@ -1,409 +1,341 @@
-/// Transactional references (refs) for coordinated state management
-///
-/// Refs enable Software Transactional Memory (STM) - coordinated, synchronous
-/// updates to multiple values within atomic transactions.
-///
-/// Unlike atoms (single-value updates), refs allow multiple values to be
-/// updated atomically within a dosync transaction block.
-///
-/// Example:
-/// ```clojure
-/// (def account-a (ref 1000))
-/// (def account-b (ref 500))
-///
-/// (dosync
-///   (alter account-a - 100)
-///   (alter account-b + 100))
-/// ```
+//! Refs, as Clojure's: references changed only inside a transaction
+//! (`dosync`), all of a transaction's changes made at once or not at all.
+//!
+//! A ref holds its committed value and a version, which each commit
+//! increments. A transaction (crate::transaction) records the version of
+//! each ref it reads and stages what it writes; its commit checks that no
+//! ref it read has changed since, then writes every ref it changed.
+//!
+//! ```clojure
+//! (def from (ref 1000))
+//! (def to (ref 500))
+//! (dosync
+//!   (alter from - 100)
+//!   (alter to + 100))
+//! ```
 
-use crate::value::{Value, ValueTag};
-use std::sync::{Arc, Mutex};
+use crate::transaction as tx;
+use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
 
-/// A transactional reference
-///
-/// Refs use MVCC (Multi-Version Concurrency Control) for optimistic concurrency:
-/// - Each ref has a version counter
-/// - Reads create snapshots
-/// - Writes create new versions
-/// - Commits validate that read versions haven't changed
 pub struct ClorusRef {
-    /// Current value with version tracking
-    value: Arc<Mutex<RefValue>>,
+    /// The committed value and its version.
+    value: Box<Mutex<RefValue>>,
+    /// Its validator and watches.
+    pub(crate) reference: crate::reference::Reference,
+    /// `ref-min-history` and `ref-max-history`. (Clorus keeps no history
+    /// of past values: a transaction that conflicts runs again.)
+    min_history: AtomicI64,
+    max_history: AtomicI64,
 }
 
-/// Internal ref value with versioning
+/// A ref's committed value (owned) and its version.
 pub struct RefValue {
-    /// Current value pointer
     pub value: *mut Value,
-    /// Version number (incremented on each write)
     pub version: u64,
 }
 
+// The value is only touched under the mutex; reference counts are atomic.
+unsafe impl Send for RefValue {}
+
 impl ClorusRef {
-    /// Create a new ref with initial value
+    /// A ref of `initial` (borrowed).
     pub fn new(initial: *mut Value) -> Self {
-        unsafe {
-            // Retain the initial value
-            (*initial).header().retain();
-        }
-
-        ClorusRef {
-            value: Arc::new(Mutex::new(RefValue {
-                value: initial,
-                version: 0,
-            })),
-        }
-    }
-
-    /// Dereference the ref - read current value
-    ///
-    /// This is a non-transactional read. For transactional reads,
-    /// use within a dosync block.
-    pub fn deref(&self) -> *mut Value {
-        let guard = self.value.lock().unwrap();
-        let val = guard.value;
-
-        unsafe {
-            // Retain the value before returning
-            (*val).header().retain();
-        }
-
-        val
-    }
-
-    /// Get current version (for transaction validation)
-    pub fn version(&self) -> u64 {
-        let guard = self.value.lock().unwrap();
-        guard.version
-    }
-
-    /// Set value and increment version (called during transaction commit)
-    ///
-    /// Returns the old value for cleanup
-    pub fn set_versioned(&self, new_value: *mut Value) -> *mut Value {
-        let mut guard = self.value.lock().unwrap();
-
-        unsafe {
-            // Retain new value
-            (*new_value).header().retain();
-        }
-
-        let old_value = guard.value;
-        guard.value = new_value;
-        guard.version += 1;
-
-        old_value
-    }
-
-    /// Get ref ID for transaction tracking
-    pub fn id(&self) -> usize {
-        Arc::as_ptr(&self.value) as usize
-    }
-}
-
-fn current_value_without_tracking(ref_ptr: *mut ClorusRef) -> *mut Value {
-    unsafe {
-        let guard = (*ref_ptr).value.lock().unwrap();
-        let value = guard.value;
-        crate::value::clorus_retain(value);
-        value
-    }
-}
-
-unsafe fn apply_commute_function(
-    base_value: *mut Value,
-    func_val: *mut Value,
-    args_vec: *mut Value,
-) -> *mut Value {
-    // args_vec is nil, not an empty vector, when `(commute r f)` is called
-    // with no extra args (real Clojure's `& rest` binds to nil when
-    // empty -- see clorus_vector_rest's doc comment) -- the raw
-    // clorus_vector_count/clorus_vector_nth assume their input is always
-    // an actual PersistentVector and crash on anything else, including
-    // nil, so this uses the generic, nil-safe clorus_count/clorus_nth
-    // (also correct for a list/etc. extra-args collection, not just a
-    // vector).
-    let extra_count = crate::collections::clorus_count(args_vec) as usize;
-    let mut args: Vec<*mut Value> = Vec::with_capacity(extra_count + 1);
-    args.push(base_value);
-    for i in 0..extra_count {
-        let arg = crate::collections::clorus_nth(args_vec, i as i64);
-        args.push(arg);
-    }
-    crate::function::clorus_function_call(func_val, args.as_ptr(), args.len() as i32)
-}
-
-// ============================================================================
-// FFI Functions
-// ============================================================================
-
-/// Create a new ref with initial value
-///
-/// (ref initial-value) => Ref
-#[no_mangle]
-pub extern "C" fn clorus_ref(initial: *mut Value) -> *mut Value {
-    if initial.is_null() {
-        return Value::nil();
-    }
-
-    let ref_obj = Box::new(ClorusRef::new(initial));
-    Value::from_ptr(ValueTag::Ref, Box::into_raw(ref_obj) as *mut u8)
-}
-
-/// Dereference a ref - read current value
-///
-/// @ref or (deref ref) => value
-#[no_mangle]
-pub extern "C" fn clorus_ref_deref(ref_val: *mut Value) -> *mut Value {
-    if ref_val.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        if (*ref_val).header().tag() != ValueTag::Ref {
-            return Value::nil();
-        }
-
-        let ref_ptr = (*ref_val).as_ptr() as *mut ClorusRef;
-        let ref_id = (*ref_ptr).id();
-
-        if let Some(staged_value) = crate::transaction::tx_get_write(ref_id) {
-            crate::value::clorus_retain(staged_value);
-            return staged_value;
-        }
-
-        if let Some(commute_value) = crate::transaction::tx_get_commute_value(ref_id) {
-            crate::value::clorus_retain(commute_value);
-            return commute_value;
-        }
-
-        let version = (*ref_ptr).version();
-        let value = (*ref_ptr).deref();
-        crate::transaction::tx_record_read(ref_id, version);
-        value
-    }
-}
-
-/// Set ref value directly within a transaction
-///
-/// (ref-set ref value) => value
-/// Must be called within a dosync block
-#[no_mangle]
-pub extern "C" fn clorus_ref_set(
-    ref_val: *mut Value,
-    new_value: *mut Value,
-) -> *mut Value {
-    if ref_val.is_null() || new_value.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        if (*ref_val).header().tag() != ValueTag::Ref {
-            // Not a ref - return nil
-            // TODO: Better error handling
-            return Value::nil();
-        }
-
-        // Check if we're in a transaction
-        if !crate::transaction::clorus_tx_active() {
-            // Error: ref-set must be in dosync
-            // For now, return nil
-            // TODO: Proper error handling
-            return Value::nil();
-        }
-
-        let ref_ptr = (*ref_val).as_ptr() as *mut ClorusRef;
-        let ref_id = (*ref_ptr).id();
-
-        crate::transaction::tx_stage_write(ref_id, new_value);
-
-        crate::value::clorus_retain(new_value);
-        new_value
-    }
-}
-
-/// Alter ref by applying a function within a transaction
-///
-/// (alter ref func & args) => new-value
-/// Must be called within a dosync block
-///
-/// Note: func and args must be pre-applied by the caller.
-/// This function receives the result of applying func to the current value.
-#[no_mangle]
-pub extern "C" fn clorus_alter(
-    ref_val: *mut Value,
-    new_value: *mut Value,
-) -> *mut Value {
-    // For now, alter works the same as ref-set
-    // The function application happens in the codegen layer
-    clorus_ref_set(ref_val, new_value)
-}
-
-/// Commute ref by applying a commutative function within a transaction.
-///
-/// (commute ref func & args) => new-value
-/// Must be called within a dosync block.
-///
-/// The function and extra arguments are recorded in the transaction and replayed
-/// at commit time against the latest committed value for the ref.
-#[no_mangle]
-pub extern "C" fn clorus_commute(
-    ref_val: *mut Value,
-    func_val: *mut Value,
-    args_vec: *mut Value,
-) -> *mut Value {
-    if ref_val.is_null() || func_val.is_null() || args_vec.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        if (*ref_val).header().tag() != ValueTag::Ref {
-            return Value::nil();
-        }
-
-        if !crate::transaction::clorus_tx_active() {
-            return Value::nil();
-        }
-
-        let ref_ptr = (*ref_val).as_ptr() as *mut ClorusRef;
-        let ref_id = (*ref_ptr).id();
-
-        let (base_value, release_base) = if let Some(staged_value) = crate::transaction::tx_get_write(ref_id) {
-            (staged_value, false)
-        } else if let Some(commute_value) = crate::transaction::tx_get_commute_value(ref_id) {
-            (commute_value, false)
-        } else {
-            (current_value_without_tracking(ref_ptr), true)
+        let initial = if initial.is_null() { Value::nil() } else {
+            clorus_retain(initial);
+            initial
         };
-
-        let new_value = apply_commute_function(base_value, func_val, args_vec);
-
-        if release_base {
-            crate::value::clorus_release(base_value);
+        ClorusRef {
+            value: Box::new(Mutex::new(RefValue { value: initial, version: 0 })),
+            reference: Default::default(),
+            min_history: AtomicI64::new(0),
+            max_history: AtomicI64::new(10),
         }
+    }
 
-        if crate::transaction::tx_has_write(ref_id) {
-            crate::transaction::tx_stage_write(ref_id, new_value);
-        } else {
-            crate::transaction::tx_stage_commute(ref_id, func_val, args_vec, new_value);
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, RefValue> {
+        self.value.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The committed value, owned.
+    pub fn deref(&self) -> *mut Value {
+        self.snapshot().0
+    }
+
+    /// The committed value (owned) and its version, read together; from
+    /// the commit holding it locked, when this thread is committing it.
+    /// Retained under the lock, so a commit on another thread cannot free
+    /// it between the read and the retain.
+    pub(crate) fn snapshot(&self) -> (*mut Value, u64) {
+        if let Some((value, version)) = tx::held(self.id()) {
+            clorus_retain(value);
+            return (value, version);
         }
+        let guard = self.lock();
+        clorus_retain(guard.value);
+        (guard.value, guard.version)
+    }
 
-        crate::value::clorus_retain(new_value);
-        new_value
+    /// Makes `new_value` (borrowed) the committed value, a new version;
+    /// returns the old value, owned. For tests, which commit around a
+    /// transaction to make it conflict.
+    pub fn set_versioned(&self, new_value: *mut Value) -> *mut Value {
+        let mut guard = self.lock();
+        clorus_retain(new_value);
+        guard.version += 1;
+        std::mem::replace(&mut guard.value, new_value)
+    }
+
+    pub fn version(&self) -> u64 {
+        self.lock().version
+    }
+
+    /// What a transaction knows this ref by: the address of its lock.
+    pub fn id(&self) -> usize {
+        &*self.value as *const Mutex<RefValue> as usize
     }
 }
-
-/// Ensure ref is protected in transaction
-///
-/// (ensure ref) => ref-value
-/// Must be called within a dosync block
-///
-/// Ensures that a ref is part of the transaction's read set, even if
-/// it's not being modified. This prevents write skew anomalies.
-#[no_mangle]
-pub extern "C" fn clorus_ensure(ref_val: *mut Value) -> *mut Value {
-    if ref_val.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        if (*ref_val).header().tag() != ValueTag::Ref {
-            return Value::nil();
-        }
-
-        // Check if we're in a transaction
-        if !crate::transaction::clorus_tx_active() {
-            // ensure must be in dosync
-            return Value::nil();
-        }
-
-        let ref_ptr = (*ref_val).as_ptr() as *mut ClorusRef;
-        let ref_id = (*ref_ptr).id();
-
-        // If not already in write set, record a read
-        if !crate::transaction::tx_has_write(ref_id) {
-            let version = (*ref_ptr).version();
-            crate::transaction::tx_record_read(ref_id, version);
-        }
-
-        // Return the current value
-        clorus_ref_deref(ref_val)
-    }
-}
-
-// ============================================================================
-// Cleanup
-// ============================================================================
 
 impl Drop for ClorusRef {
     fn drop(&mut self) {
-        unsafe {
-            let guard = self.value.lock().unwrap();
-            let val = guard.value;
+        clorus_release(self.lock().value);
+    }
+}
 
-            if !val.is_null() {
-                // Release the stored value
-                crate::value::clorus_release(val);
+/// The ref `val` is (borrowed), or the cast error to raise.
+pub(crate) unsafe fn ref_of<'a>(val: *mut Value) -> Result<&'a ClorusRef, *mut Value> {
+    if val.is_null() || crate::value::tag_of(val) != ValueTag::Ref {
+        return Err(crate::protocols::cast_error(val, "clojure.lang.Ref"));
+    }
+    Ok(&*((*val).as_ptr() as *const ClorusRef))
+}
+
+/// The error of a ref changed outside a transaction.
+fn no_transaction() -> *mut Value {
+    crate::error::raise(crate::error::Kind::IllegalState, "No transaction running")
+}
+
+/// `(f value args...)` (all borrowed): the result, or its exception.
+unsafe fn apply(f: *mut Value, value: *mut Value, args: &[*mut Value]) -> Result<*mut Value, *mut Value> {
+    let mut call = Vec::with_capacity(args.len() + 1);
+    call.push(value);
+    call.extend_from_slice(args);
+    let result = crate::function::clorus_function_call(f, call.as_ptr(), call.len() as i32);
+    if crate::error::is_exception(result) {
+        Err(result)
+    } else {
+        Ok(result)
+    }
+}
+
+/// The items of `args`, a seqable (nil for none), owned.
+unsafe fn items(args: *mut Value) -> Result<Vec<*mut Value>, *mut Value> {
+    crate::function::realize_items(args)
+}
+
+fn release_all(values: Vec<*mut Value>) {
+    values.into_iter().for_each(|v| clorus_release(v));
+}
+
+// ============================================================================
+// FFI
+// ============================================================================
+
+/// `(ref x)`: a ref of `x`. Borrows it.
+#[no_mangle]
+pub extern "C" fn clorus_ref(initial: *mut Value) -> *mut Value {
+    let r = Box::new(ClorusRef::new(initial));
+    Value::from_ptr(ValueTag::Ref, Box::into_raw(r) as *mut u8)
+}
+
+/// `@ref`: in a transaction, the value it has there (what it wrote, or
+/// the committed value, its version recorded); else the committed value.
+#[no_mangle]
+pub extern "C" fn clorus_ref_deref(ref_val: *mut Value) -> *mut Value {
+    unsafe {
+        match ref_of(ref_val) {
+            Ok(r) => tx::read(ref_val, r).unwrap_or_else(|| r.deref()),
+            Err(e) => e,
+        }
+    }
+}
+
+/// `(ref-set ref x)` in a transaction: returns x. Borrows both.
+#[no_mangle]
+pub extern "C" fn clorus_ref_set(ref_val: *mut Value, new_value: *mut Value) -> *mut Value {
+    unsafe {
+        let r = match ref_of(ref_val) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        if !tx::running() {
+            return no_transaction();
+        }
+        if let Err(e) = tx::write(ref_val, r, new_value) {
+            return e;
+        }
+        clorus_retain(new_value);
+        new_value
+    }
+}
+
+/// `(alter ref f & args)` in a transaction: the ref becomes
+/// `(f value args...)`, which it returns. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_alter(ref_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
+    unsafe {
+        let r = match ref_of(ref_val) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        if !tx::running() {
+            return no_transaction();
+        }
+        let args = match items(args) {
+            Ok(args) => args,
+            Err(e) => return e,
+        };
+        let current = clorus_ref_deref(ref_val);
+        let result = apply(f, current, &args);
+        clorus_release(current);
+        release_all(args);
+        let new_value = match result {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        match tx::write(ref_val, r, new_value) {
+            Ok(()) => new_value,
+            Err(e) => {
+                clorus_release(new_value);
+                e
             }
         }
     }
 }
 
-// ============================================================================
-// Tests
-// ============================================================================
+/// `(commute ref f & args)` in a transaction: the ref becomes
+/// `(f value args...)` here, and at commit `f` is applied again to the
+/// value committed by then, so concurrent commutes never conflict.
+/// Returns the value here. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_commute(ref_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
+    unsafe {
+        let r = match ref_of(ref_val) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        if !tx::running() {
+            return no_transaction();
+        }
+        let args = match items(args) {
+            Ok(args) => args,
+            Err(e) => return e,
+        };
+        let current = tx::value_for_commute(ref_val, r);
+        let result = apply(f, current, &args);
+        clorus_release(current);
+        let new_value = match result {
+            Ok(v) => v,
+            Err(e) => {
+                release_all(args);
+                return e;
+            }
+        };
+        tx::commute(ref_val, r, f, args, new_value);
+        new_value
+    }
+}
+
+/// `(ensure ref)` in a transaction: its value there, and no other
+/// transaction may change it before this one commits.
+#[no_mangle]
+pub extern "C" fn clorus_ensure(ref_val: *mut Value) -> *mut Value {
+    unsafe {
+        if let Err(e) = ref_of(ref_val) {
+            return e;
+        }
+        if !tx::running() {
+            return no_transaction();
+        }
+        clorus_ref_deref(ref_val)
+    }
+}
+
+/// `(ref-min-history ref)` and `(ref-max-history ref)` (max true): the
+/// setting, when `n` is nil; else it becomes `n`, and the ref is returned.
+#[no_mangle]
+pub extern "C" fn clorus_ref_history(ref_val: *mut Value, max: *mut Value, n: *mut Value) -> *mut Value {
+    unsafe {
+        let r = match ref_of(ref_val) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        let setting = if crate::value::clorus_is_truthy(max) != 0 { &r.max_history } else { &r.min_history };
+        if n.is_null() || crate::value::tag_of(n) == ValueTag::Nil {
+            return Value::long(setting.load(Ordering::Relaxed));
+        }
+        if crate::value::tag_of(n) != ValueTag::Long {
+            return crate::protocols::cast_error(n, "java.lang.Number");
+        }
+        setting.store(crate::value::long_of(n), Ordering::Relaxed);
+        clorus_retain(ref_val);
+        ref_val
+    }
+}
+
+/// `(ref-history-count ref)`: how many past values it keeps, always 0
+/// (see `ClorusRef::min_history`).
+#[no_mangle]
+pub extern "C" fn clorus_ref_history_count(ref_val: *mut Value) -> *mut Value {
+    unsafe {
+        match ref_of(ref_val) {
+            Ok(_) => Value::long(0),
+            Err(e) => e,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_ref_create_and_deref() {
+    fn ref_holds_its_value_and_counts_versions() {
         unsafe {
-            let val = Value::double(42.0);
-            let ref_val = clorus_ref(val);
-
-            assert!(!ref_val.is_null());
-            assert_eq!((*ref_val).header().tag(), ValueTag::Ref);
-
-            let deref_val = clorus_ref_deref(ref_val);
-            assert_eq!((*deref_val).as_double(), 42.0);
-
-            crate::value::clorus_release(deref_val);
-            crate::value::clorus_release(ref_val);
+            let initial = Value::double(10.0);
+            let ref_val = clorus_ref(initial);
+            clorus_release(initial);
+            let r = ref_of(ref_val).unwrap();
+            let value = clorus_ref_deref(ref_val);
+            assert_eq!((*value).as_double(), 10.0);
+            clorus_release(value);
+            assert_eq!(r.version(), 0);
+            let new_value = Value::double(20.0);
+            clorus_release(r.set_versioned(new_value));
+            clorus_release(new_value);
+            assert_eq!(r.version(), 1);
+            clorus_release(ref_val);
         }
     }
 
     #[test]
-    fn test_ref_version() {
-        unsafe {
-            let val = Value::double(10.0);
-            let ref_val = clorus_ref(val);
-            let ref_ptr = (*ref_val).as_ptr() as *mut ClorusRef;
-
-            assert_eq!((*ref_ptr).version(), 0);
-
-            // Update value (simulating transaction commit)
-            let new_val = Value::double(20.0);
-            let old_val = (*ref_ptr).set_versioned(new_val);
-
-            assert_eq!((*ref_ptr).version(), 1);
-
-            crate::value::clorus_release(old_val);
-            crate::value::clorus_release(ref_val);
-        }
+    fn deref_of_a_non_ref_is_the_cast_error() {
+        let num = Value::double(99.0);
+        let result = clorus_ref_deref(num);
+        assert!(crate::error::is_exception(result));
+        clorus_release(result);
+        clorus_release(num);
     }
 
     #[test]
-    fn test_ref_deref_non_ref() {
-        unsafe {
-            let num = Value::double(99.0);
-            let result = clorus_ref_deref(num);
-
-            assert_eq!((*result).header().tag(), ValueTag::Nil);
-
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(num);
-        }
+    fn changes_need_a_transaction() {
+        let ref_val = clorus_ref(Value::nil());
+        let one = Value::long(1);
+        let result = clorus_ref_set(ref_val, one);
+        assert!(crate::error::is_exception(result));
+        clorus_release(result);
+        clorus_release(one);
+        clorus_release(ref_val);
     }
 }

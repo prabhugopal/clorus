@@ -1,0 +1,703 @@
+;; clojure.core.async, as core.async's: channels, buffers, go blocks and
+;; the functions over them, with the same names and behaviour.
+;;
+;; Channels, their buffers and transducers are the runtime's
+;; (clorus-runtime/src/channel.rs). A go block is compiled to a state
+;; machine that parks at <!, >! and alts! without holding a thread: `go`
+;; and those three expand to the compiler's own forms. It differs from
+;; core.async's where that does better:
+;;
+;; - <!, >! and alts! outside a go block are a compile error, at the
+;;   form, not an AssertionError when the code runs.
+;; - Channels are values of the class Channel.
+
+(ns clojure.core.async)
+
+;; ---------------------------------------------------------------------------
+;; Buffers
+;; ---------------------------------------------------------------------------
+
+(deftype FixedBuffer [n])
+(deftype SlidingBuffer [n])
+(deftype DroppingBuffer [n])
+(deftype PromiseBuffer [])
+
+(defn buffer
+  "A fixed buffer of size n: when it is full, puts wait."
+  [n]
+  (assert (pos? n) "fixed buffers must have size > 0")
+  (FixedBuffer. n))
+
+(defn sliding-buffer
+  "A buffer of size n that drops its oldest value to take a new one when
+  it is full: puts never wait."
+  [n]
+  (SlidingBuffer. n))
+
+(defn dropping-buffer
+  "A buffer of size n that drops a new value when it is full: puts never
+  wait."
+  [n]
+  (DroppingBuffer. n))
+
+(defn unblocking-buffer?
+  "Whether puts to buff never wait: a sliding or dropping buffer."
+  [buff]
+  (or (instance? SlidingBuffer buff) (instance? DroppingBuffer buff)))
+
+(defn- buffer-spec
+  "The runtime's [size kind] for buf-or-n."
+  [buf-or-n]
+  (cond
+    (nil? buf-or-n) [nil :fixed]
+    (number? buf-or-n) [(.-n (buffer buf-or-n)) :fixed]
+    (instance? FixedBuffer buf-or-n) [(.-n buf-or-n) :fixed]
+    (instance? SlidingBuffer buf-or-n) [(.-n buf-or-n) :sliding]
+    (instance? DroppingBuffer buf-or-n) [(.-n buf-or-n) :dropping]
+    (instance? PromiseBuffer buf-or-n) [1 :promise]
+    :else (throw (IllegalArgumentException. (str "Not a buffer: " (pr-str buf-or-n))))))
+
+;; ---------------------------------------------------------------------------
+;; Channels
+;; ---------------------------------------------------------------------------
+
+(defn- report-handler
+  "core.async's handler for an exception in a channel's transducer: it is
+  reported, and nothing is added."
+  [e]
+  (binding [*out* *err*]
+    (println (__clorus_exception_report e)))
+  nil)
+
+(defn- transducer-fns
+  "The runtime's step and completion functions for a channel's xform: the
+  step gives [values finished?] for a value put, the completion the values
+  a close flushes. An exception goes to ex-handler, whose value, unless
+  nil, is added."
+  [xform ex-handler]
+  (let [add (fn ([acc] acc) ([acc v] (if (nil? v) acc (conj acc v))))
+        rf (xform add)
+        handled (fn [e] (let [v (ex-handler e)] (if (nil? v) [] [v])))]
+    [(fn [v]
+       (let [r (try (rf [] v) (catch Throwable e (handled e)))]
+         (if (reduced? r) [@r true] [r false])))
+     (fn []
+       (try (rf []) (catch Throwable e (handled e))))]))
+
+(defn chan
+  "A channel, with a buffer when buf-or-n is one or a size, else
+  unbuffered: a put waits for a take. Values put go through xform, a
+  transducer, when given (it needs a buffer); an exception there goes to
+  ex-handler, whose value, unless nil, is put."
+  ([] (chan nil))
+  ([buf-or-n] (chan buf-or-n nil))
+  ([buf-or-n xform] (chan buf-or-n xform nil))
+  ([buf-or-n xform ex-handler]
+   (when xform
+     (assert buf-or-n "buffer must be supplied when transducer is"))
+   (let [[size kind] (buffer-spec buf-or-n)
+         [step complete] (if xform (transducer-fns xform (or ex-handler report-handler)) [nil nil])]
+     (__clorus_chan_new size kind step complete))))
+
+(defn promise-chan
+  "A channel that keeps the first value put for every take, after it is
+  closed too; later puts are dropped."
+  ([] (promise-chan nil))
+  ([xform] (promise-chan xform nil))
+  ([xform ex-handler] (chan (PromiseBuffer.) xform ex-handler)))
+
+(defn timeout
+  "A channel that closes after msecs milliseconds."
+  [msecs]
+  (__clorus_timeout msecs))
+
+(defn close!
+  "Close the channel: puts are refused, waiting and buffered puts are
+  still taken, and then takes get nil."
+  [chan]
+  (__clorus_chan_close chan))
+
+(defn- check-put [val]
+  (when (nil? val)
+    (throw (IllegalArgumentException. "Can't put nil on channel"))))
+
+(defn >!!
+  "Put val on port, waiting for room: true, or false when it is closed."
+  [port val]
+  (check-put val)
+  (__clorus_chan_put port val))
+
+(defn <!!
+  "A value taken from port, waiting for one: nil when it is closed."
+  [port]
+  (__clorus_chan_take port))
+
+(defn offer!
+  "Put val on port now if it has room: true, nil when it has none, false
+  when it is closed."
+  [port val]
+  (check-put val)
+  (cond
+    (__clorus_chan_closed port) false
+    (__clorus_chan_offer port val) true
+    :else nil))
+
+(defn poll!
+  "A value taken from port now, or nil when there is none."
+  [port]
+  (__clorus_chan_poll port))
+
+;; ---------------------------------------------------------------------------
+;; Go blocks
+;; ---------------------------------------------------------------------------
+
+(defmacro go
+  "Run body asynchronously, parking (not blocking a thread) at <!, >! and
+  alts!. Returns a channel that gets body's value, unless nil, and then
+  closes."
+  [& body]
+  `(clojure.core/__clorus-go ~@body))
+
+(defmacro go-loop
+  "(go (loop bindings body...))."
+  [bindings & body]
+  `(go (loop ~bindings ~@body)))
+
+(defmacro <!
+  "In a go block, a value taken from port, parking until there is one: nil
+  when it is closed."
+  [port]
+  `(clojure.core/__clorus-park-take ~port))
+
+(defmacro >!
+  "In a go block, put val on port, parking until there is room: true, or
+  false when it is closed."
+  [port val]
+  `(let [v# ~val]
+     (when (nil? v#)
+       (throw (IllegalArgumentException. "Can't put nil on channel")))
+     (clojure.core/__clorus-park-put ~port v#)))
+
+(defmacro alts!
+  "In a go block, the first of ports (channels to take from, [channel
+  value] to put) to complete, as [value port]: a take's value, or a put's
+  true or false. With :default, its value as [value :default] when none
+  can complete now; with :priority true, ports are tried in order."
+  [ports & opts]
+  `(let [opts# (hash-map ~@opts)
+         ports# (if (:priority opts#) (vec ~ports) (vec (shuffle ~ports)))]
+     (if (contains? opts# :default)
+       (or (clojure.core/__clorus_chan_alts_now ports#) [(:default opts#) :default])
+       (clojure.core/__clorus-park-alts ports#))))
+
+(defn alts!!
+  "As alts!, waiting for a port instead of parking."
+  [ports & {:as opts}]
+  (let [ports (if (:priority opts) (vec ports) (vec (shuffle ports)))]
+    (or (__clorus_chan_alts_now ports)
+        (if (contains? opts :default)
+          [(:default opts) :default]
+          (<!! (go (clojure.core/__clorus-park-alts ports)))))))
+
+(defn- alt-clauses
+  "alt!'s clauses as [[[port-form ...] result-form] ...] and its options."
+  [clauses]
+  (loop [cs (seq clauses) out [] opts {}]
+    (if cs
+      (let [[k v] cs]
+        (if (keyword? k)
+          (recur (nnext cs) out (assoc opts k v))
+          (recur (nnext cs) (conj out [(if (vector? k) k [k]) v]) opts)))
+      [out opts])))
+
+(defn- alt-expand
+  "The code of alt! (alts-sym 'alts!) or alt!! ('alts!!)."
+  [alts-sym clauses]
+  (let [[cls opts] (alt-clauses clauses)
+        val-sym (gensym "val")
+        port-sym (gensym "port")
+        ;; Each port is bound once: its channel, and a put's value.
+        bound (vec (for [[ports result] cls]
+                     [(vec (for [p ports]
+                             (if (vector? p)
+                               [(gensym "ch") (first p) (gensym "v") (second p)]
+                               [(gensym "ch") p])))
+                      result]))
+        bindings (vec (mapcat (fn [[ports _]]
+                                (mapcat (fn [[c c-form v v-form]]
+                                          (if v [c c-form v v-form] [c c-form]))
+                                        ports))
+                              bound))
+        port-ops (vec (mapcat (fn [[ports _]]
+                                (map (fn [[c _ v]] (if v [c v] c)) ports))
+                              bound))
+        result-of (fn [result]
+                    (if (and (seq? result) (vector? (first result)))
+                      (let [[params & body] result]
+                        `(let [~@(interleave params [val-sym port-sym])] ~@body))
+                      result))]
+    `(let [~@bindings
+           [~val-sym ~port-sym] (~alts-sym ~port-ops ~@(mapcat identity opts))]
+       (cond
+         ~@(when (contains? opts :default)
+             [`(= ~port-sym :default) (result-of (:default opts))])
+         ~@(mapcat (fn [[ports result]]
+                     [`(or ~@(map (fn [[c]] `(= ~port-sym ~c)) ports))
+                      (result-of result)])
+                   bound)))))
+
+(defmacro alt!
+  "In a go block, as alts! over the clauses' ports, then the result of the
+  clause whose port completed: each clause is a port (or a vector of
+  ports, [channel value] for a put) and an expression, or ([v] body) or
+  ([v port] body) to bind the value and port."
+  [& clauses]
+  (alt-expand `alts! clauses))
+
+(defmacro alt!!
+  "As alt!, waiting instead of parking."
+  [& clauses]
+  (alt-expand `alts!! clauses))
+
+;; ---------------------------------------------------------------------------
+;; Threads and callbacks
+;; ---------------------------------------------------------------------------
+
+(defn thread-call
+  "Run f on a thread of its own. Returns a channel that gets f's value,
+  unless nil, and then closes."
+  [f]
+  (let [c (chan 1)]
+    (future
+      (try
+        (let [r (f)]
+          (when-not (nil? r) (>!! c r)))
+        (catch Throwable e (report-handler e))
+        (finally (close! c))))
+    c))
+
+(defmacro thread
+  "(thread-call (fn [] body...))."
+  [& body]
+  `(thread-call (fn [] ~@body)))
+
+(defn put!
+  "Put val on port asynchronously; fn1, when given, is called with the
+  put's result. True, or false when port is closed."
+  ([port val] (put! port val nil true))
+  ([port val fn1] (put! port val fn1 true))
+  ([port val fn1 on-caller?]
+   (check-put val)
+   (if (__clorus_chan_closed port)
+     (do (when fn1 (fn1 false)) false)
+     (do (go (let [r (clojure.core/__clorus-park-put port val)]
+               (when fn1 (fn1 r))))
+         true))))
+
+(defn take!
+  "Take a value from port asynchronously, calling fn1 with it (nil when
+  port is closed)."
+  ([port fn1] (take! port fn1 true))
+  ([port fn1 on-caller?]
+   (go (fn1 (clojure.core/__clorus-park-take port)))
+   nil))
+
+;; ---------------------------------------------------------------------------
+;; Collections and channels
+;; ---------------------------------------------------------------------------
+
+(defn onto-chan!
+  "Put coll's items on ch, then close it unless close? is false. Returns a
+  channel that closes when they are all put."
+  ([ch coll] (onto-chan! ch coll true))
+  ([ch coll close?]
+   (go-loop [vs (seq coll)]
+     (if (and vs (>! ch (first vs)))
+       (recur (next vs))
+       (when close? (close! ch))))))
+
+(defn to-chan!
+  "A channel that gets coll's items and then closes."
+  [coll]
+  (let [n (bounded-count 100 coll)]
+    (if (pos? n)
+      (let [ch (chan n)]
+        (onto-chan! ch coll)
+        ch)
+      (doto (chan) (close!)))))
+
+(defn onto-chan!!
+  "As onto-chan!, on a thread: for a coll that may block."
+  ([ch coll] (onto-chan!! ch coll true))
+  ([ch coll close?]
+   (thread
+     (loop [vs (seq coll)]
+       (if (and vs (>!! ch (first vs)))
+         (recur (next vs))
+         (when close? (close! ch)))))))
+
+(defn to-chan!!
+  "As to-chan!, on a thread: for a coll that may block."
+  [coll]
+  (let [ch (chan (max 1 (bounded-count 100 coll)))]
+    (onto-chan!! ch coll)
+    ch))
+
+(defn reduce
+  "f reduced over the values taken from ch until it closes, from init.
+  Returns a channel that gets the result."
+  [f init ch]
+  (go-loop [ret init]
+    (let [v (<! ch)]
+      (if (nil? v)
+        ret
+        (let [ret (f ret v)]
+          (if (reduced? ret) @ret (recur ret)))))))
+
+(defn transduce
+  "As reduce, through xform, finishing with (f result)."
+  [xform f init ch]
+  (let [f (xform f)]
+    (go (f (<! (reduce f init ch))))))
+
+(defn into
+  "A channel that gets coll with the values taken from ch conj'd onto it,
+  once ch closes."
+  [coll ch]
+  (reduce conj coll ch))
+
+(defn pipe
+  "Put the values taken from from onto to; close to when from closes,
+  unless close? is false. Returns to."
+  ([from to] (pipe from to true))
+  ([from to close?]
+   (go-loop []
+     (let [v (<! from)]
+       (if (nil? v)
+         (when close? (close! to))
+         (when (>! to v) (recur)))))
+   to))
+
+(defn take
+  "A channel that gets the first n values taken from ch and then closes."
+  ([n ch] (take n ch nil))
+  ([n ch buf-or-n]
+   (let [out (chan buf-or-n)]
+     (go (loop [x 0]
+           (when (< x n)
+             (let [v (<! ch)]
+               (when-not (nil? v)
+                 (>! out v)
+                 (recur (inc x))))))
+         (close! out))
+     out)))
+
+(defn split
+  "[true-chan false-chan]: the values taken from ch, each on the first when
+  (p value), else the second; both close when ch does."
+  ([p ch] (split p ch nil nil))
+  ([p ch t-buf-or-n f-buf-or-n]
+   (let [tc (chan t-buf-or-n)
+         fc (chan f-buf-or-n)]
+     (go-loop []
+       (let [v (<! ch)]
+         (if (nil? v)
+           (do (close! tc) (close! fc))
+           (when (>! (if (p v) tc fc) v) (recur)))))
+     [tc fc])))
+
+(defn merge
+  "A channel that gets the values taken from every channel of chs, and
+  closes once they all have."
+  ([chs] (merge chs nil))
+  ([chs buf-or-n]
+   (let [out (chan buf-or-n)]
+     (go-loop [cs (vec chs)]
+       (if (pos? (count cs))
+         (let [[v c] (alts! cs)]
+           (if (nil? v)
+             (recur (filterv #(not= c %) cs))
+             (do (>! out v) (recur cs))))
+         (close! out)))
+     out)))
+
+(defn map
+  "A channel that gets f applied to one value taken from each of chs, in
+  turn; it closes when any of them does."
+  ([f chs] (map f chs nil))
+  ([f chs buf-or-n]
+   (let [chs (vec chs)
+         out (chan buf-or-n)]
+     (go-loop []
+       (let [vs (loop [i 0 acc []]
+                  (if (< i (count chs))
+                    (let [v (<! (nth chs i))]
+                      (if (nil? v) nil (recur (inc i) (conj acc v))))
+                    acc))]
+         (if (nil? vs)
+           (close! out)
+           (do (>! out (apply f vs)) (recur)))))
+     out)))
+
+(defn- run-pipeline
+  "Take from from, start (job v result-chan) for each value, which puts
+  the outputs on result-chan and closes it, at most n at a time, and put
+  the outputs on to in from's order."
+  [n to from close? job]
+  (let [results (chan n)]
+    (go-loop []
+      (let [v (<! from)]
+        (if (nil? v)
+          (close! results)
+          (let [res (chan 1)]
+            (job v res)
+            (>! results res)
+            (recur)))))
+    (go-loop []
+      (let [res (<! results)]
+        (if (nil? res)
+          (when close? (close! to))
+          (let [ok (loop []
+                     (let [v (<! res)]
+                       (if (nil? v) true (if (>! to v) (recur) false))))]
+            (when ok (recur))))))
+    to))
+
+(defn- xform-job
+  "A pipeline job running xform over one value on a thread."
+  [xf ex-handler]
+  (fn [v res]
+    (thread
+      (try
+        (doseq [out (clojure.core/into [] xf [v])]
+          (>!! res out))
+        (catch Throwable e
+          (let [r ((or ex-handler report-handler) e)]
+            (when-not (nil? r) (>!! res r)))))
+      (close! res))))
+
+(defn pipeline
+  "Take values from from, run them through xf with parallelism n, and put
+  the results on to, in order; close to when from closes, unless close? is
+  false."
+  ([n to xf from] (pipeline n to xf from true))
+  ([n to xf from close?] (pipeline n to xf from close? nil))
+  ([n to xf from close? ex-handler]
+   (run-pipeline n to from close? (xform-job xf ex-handler))))
+
+(defn pipeline-blocking
+  "As pipeline, for an xf that blocks."
+  ([n to xf from] (pipeline-blocking n to xf from true))
+  ([n to xf from close?] (pipeline-blocking n to xf from close? nil))
+  ([n to xf from close? ex-handler]
+   (run-pipeline n to from close? (xform-job xf ex-handler))))
+
+(defn pipeline-async
+  "As pipeline, with af an asynchronous function of a value and a channel
+  that puts the results on it and closes it."
+  ([n to af from] (pipeline-async n to af from true))
+  ([n to af from close?]
+   (run-pipeline n to from close? af)))
+
+;; ---------------------------------------------------------------------------
+;; Mult, pub and sub
+;; ---------------------------------------------------------------------------
+
+(defprotocol Mux
+  (muxch* [_]))
+
+(defprotocol Mult
+  (tap* [m ch close?])
+  (untap* [m ch])
+  (untap-all* [m]))
+
+(deftype MultImpl [ch taps]
+  Mux
+  (muxch* [_] ch)
+  Mult
+  (tap* [_ c close?] (swap! taps assoc c close?) nil)
+  (untap* [_ c] (swap! taps dissoc c) nil)
+  (untap-all* [_] (reset! taps {}) nil))
+
+(defn mult
+  "A mult of ch: every value taken from ch is put on every channel tapped
+  to it, all of them taking it before the next; with no taps, values are
+  dropped. Taps close when ch does, unless tapped with close? false."
+  [ch]
+  (let [taps (atom {})
+        m (MultImpl. ch taps)]
+    (go-loop []
+      (let [v (<! ch)]
+        (if (nil? v)
+          (doseq [[c close?] @taps]
+            (when close? (close! c)))
+          (do (loop [cs (keys @taps)]
+                (when (seq cs)
+                  (let [c (first cs)]
+                    (when-not (>! c v)
+                      (untap* m c))
+                    (recur (next cs)))))
+              (recur)))))
+    m))
+
+(defn tap
+  "Tap ch to the mult: it gets mult's values. Returns ch."
+  ([mult ch] (tap mult ch true))
+  ([mult ch close?] (tap* mult ch close?) ch))
+
+(defn untap
+  "Untap ch from the mult."
+  [mult ch]
+  (untap* mult ch))
+
+(defn untap-all
+  "Untap every channel from the mult."
+  [mult]
+  (untap-all* mult))
+
+(defprotocol Pub
+  (sub* [p v ch close?])
+  (unsub* [p v ch])
+  (unsub-all* [p] [p v]))
+
+(deftype PubImpl [ch mults buf-fn]
+  Mux
+  (muxch* [_] ch)
+  Pub
+  (sub* [_ topic c close?]
+    (let [m (or (get @mults topic)
+                (get (swap! mults (fn [ms] (if (contains? ms topic) ms (assoc ms topic (mult (chan (buf-fn topic)))))))
+                     topic))]
+      (tap m c close?)))
+  (unsub* [_ topic c]
+    (when-let [m (get @mults topic)]
+      (untap m c)))
+  (unsub-all* [_] (reset! mults {}))
+  (unsub-all* [_ topic] (swap! mults dissoc topic)))
+
+(defn pub
+  "A pub of ch: each value taken from ch goes to the channels subscribed
+  to its topic, (topic-fn value); buf-fn gives a topic's buffer."
+  ([ch topic-fn] (pub ch topic-fn (constantly nil)))
+  ([ch topic-fn buf-fn]
+   (let [mults (atom {})
+         p (PubImpl. ch mults buf-fn)]
+     (go-loop []
+       (let [v (<! ch)]
+         (if (nil? v)
+           (doseq [m (vals @mults)]
+             (close! (muxch* m)))
+           (let [topic (topic-fn v)
+                 m (get @mults topic)]
+             (when m
+               (when-not (>! (muxch* m) v)
+                 (swap! mults dissoc topic)))
+             (recur)))))
+     p)))
+
+(defn sub
+  "Subscribe ch to topic of the pub. Returns ch."
+  ([p topic ch] (sub p topic ch true))
+  ([p topic ch close?] (sub* p topic ch close?)))
+
+(defn unsub
+  "Unsubscribe ch from topic of the pub."
+  [p topic ch]
+  (unsub* p topic ch))
+
+(defn unsub-all
+  "Unsubscribe every channel from the pub, or from topic of it."
+  ([p] (unsub-all* p))
+  ([p topic] (unsub-all* p topic)))
+
+;; ---------------------------------------------------------------------------
+;; Mix
+;; ---------------------------------------------------------------------------
+
+(defprotocol Mix
+  (admix* [m ch])
+  (unmix* [m ch])
+  (unmix-all* [m])
+  (toggle* [m state-map])
+  (solo-mode* [m mode]))
+
+(deftype MixImpl [out cs mode change]
+  Mux
+  (muxch* [_] out)
+  Mix
+  (admix* [_ ch] (swap! cs assoc ch {}) (>!! change true) nil)
+  (unmix* [_ ch] (swap! cs dissoc ch) (>!! change true) nil)
+  (unmix-all* [_] (reset! cs {}) (>!! change true) nil)
+  (toggle* [_ state-map]
+    (doseq [[ch state] state-map]
+      (assert (every? #{:solo :mute :pause} (keys state))
+              "mix state keys must be :solo, :mute or :pause"))
+    (swap! cs (fn [m] (clojure.core/merge-with clojure.core/merge m state-map)))
+    (>!! change true)
+    nil)
+  (solo-mode* [_ m]
+    (assert (#{:mute :pause} m) "mode must be one of: #{:mute :pause}")
+    (reset! mode m)
+    (>!! change true)
+    nil))
+
+(defn- mix-ports
+  "The channels a mix reads, and those of them whose values it drops: with
+  channels soloed, only those, the others muted or paused as the solo
+  mode says; else every channel not paused, dropping the muted ones'."
+  [state mode]
+  (let [solo (set (clojure.core/map key (filter #(:solo (val %)) state)))
+        paused (set (clojure.core/map key (filter #(:pause (val %)) state)))
+        muted (set (clojure.core/map key (filter #(:mute (val %)) state)))]
+    (if (seq solo)
+      (if (= mode :pause)
+        [(vec solo) #{}]
+        [(vec (remove paused (keys state))) (set (remove solo (keys state)))])
+      [(vec (remove paused (keys state))) muted])))
+
+(defn mix
+  "A mix onto out: the values taken from the channels added to it (admix)
+  are put on out; toggle solos, mutes (reads, drops) or pauses (stops
+  reading) channels."
+  [out]
+  (let [cs (atom {})
+        mode (atom :mute)
+        change (chan (sliding-buffer 1))
+        m (MixImpl. out cs mode change)]
+    ;; A change is taken before any value ready with it, so a toggle,
+    ;; admix or solo-mode made before a put applies to the value put.
+    (go-loop []
+      (let [[reads dropped] (mix-ports @cs @mode)
+            [v c] (alts! (clojure.core/into [change] reads) :priority true)]
+        (cond
+          (= c change) (recur)
+          (nil? v) (do (swap! cs dissoc c) (recur))
+          (contains? dropped c) (recur)
+          :else (when (>! out v) (recur)))))
+    m))
+
+(defn admix
+  "Add ch to the mix."
+  [mix ch]
+  (admix* mix ch))
+
+(defn unmix
+  "Remove ch from the mix."
+  [mix ch]
+  (unmix* mix ch))
+
+(defn unmix-all
+  "Remove every channel from the mix."
+  [mix]
+  (unmix-all* mix))
+
+(defn toggle
+  "Set the :solo, :mute and :pause states of the mix's channels, as a map
+  of channel to state map; channels not in the mix are added."
+  [mix state-map]
+  (toggle* mix state-map))
+
+(defn solo-mode
+  "Whether channels not soloed are :mute'd or :pause'd while any is."
+  [mix mode]
+  (solo-mode* mix mode))

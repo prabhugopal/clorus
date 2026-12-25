@@ -2,8 +2,13 @@
 name = "clorus-syntax"
 version = "0.1.0"
 edition = "2024"
-description = "Syntax parsing for Clorus language (lexer, parser, AST)"
+description = "The Clorus reader and parser: source text to forms, forms to the AST"
 license = "MIT"
 
 [dependencies]
-# No external dependencies - pure Rust
+# The AST is serialized to cache the expanded standard library.
+serde = { version = "1.0", features = ["derive"] }
+# Reading BigInt and ratio literals exactly (see lexer::number).
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"

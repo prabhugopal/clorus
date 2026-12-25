@@ -1,0 +1,100 @@
+;; Arrays of longs and doubles read and written in place, as Clojure 1.12
+;; compiles them: a ^doubles or ^longs parameter or local, or an array
+;; that long-array/double-array made, has aget, aset and alength compiled to
+;; a load or store, checked as Clojure checks them (the index in bounds, the
+;; array of the hinted kind when it is used). A hint is about the value:
+;; unused, a wrong one is never checked. Every expected value is what
+;; Clojure printed for the same expression, and this file runs unchanged on
+;; Clojure. (nil as an array fails in both; Clojure's message is the JVM's
+;; NullPointerException text, so those cases are checked for failing.)
+(ns tests.language.test-primitive-arrays)
+
+(defn get-d [^doubles a i] (aget a i))
+(defn get-l [^longs a i] (aget a i))
+(defn len [^doubles a] (alength a))
+(defn mk [] (double-array [1 2 3]))
+
+(defn fill! [^doubles a]
+  (let [n (alength a)]
+    (loop [i 0] (when (< i n) (aset a i (* 0.5 i)) (recur (inc i)))))
+  a)
+
+(defn sum ^double [^doubles a]
+  (let [n (alength a)]
+    (loop [i 0 acc 0.0] (if (< i n) (recur (inc i) (+ acc (aget a i))) acc))))
+
+(defn count-up! [^longs a]
+  (dotimes [i (alength a)] (aset a i (* i i)))
+  (vec a))
+
+(defn fails [f] (try (f) :returned (catch Throwable _ :failed)))
+
+(def cases
+  [["get-d" #(get-d (double-array [1.5 2]) 1)]
+   ["get-d double index" #(get-d (double-array [1.5 2]) 1.7)]
+   ["get-d out of bounds" #(get-d (double-array 2) 2)]
+   ["get-d negative index" #(get-d (double-array 2) -1)]
+   ["get-d wrong kind" #(get-d (long-array 2) 0)]
+   ["get-d vector" #(get-d [1.0] 0)]
+   ["get-d nil fails" #(fails (fn [] (get-d nil 0)))]
+   ["get-l" #(get-l (long-array [7 8]) 0)]
+   ["len" #(len (double-array 5))]
+   ["len nil fails" #(fails (fn [] (len nil)))]
+   ["fill!" #(vec (fill! (double-array 4)))]
+   ["sum" #(sum (double-array [1 2 3.5]))]
+   ["count-up!" #(count-up! (long-array 4))]
+   ["let hint sum" #(let [^doubles a (mk)] (loop [i 0 s 0.0] (if (< i (alength a)) (recur (inc i) (+ s (aget a i))) s)))]
+   ["let hint nil" #(let [^doubles a nil] :ok)]
+   ["let hint wrong, unused" #(let [^doubles a (long-array 2)] (count a))]
+   ["let hint wrong, used" #(let [^doubles a (long-array 2)] (aget a 0))]
+   ["let hint longs" #(let [^longs a (long-array [5 6])] (+ (aget a 0) (aget a 1)))]
+   ["inferred local" #(let [a (double-array 3)] (aset a 1 2.5) (aget a 1))]
+   ["hinted expression" #(aget ^doubles (mk) 1)]
+   ["casts of nil" #(mapv pr-str [(doubles nil) (longs nil) (ints nil)])]])
+
+(def expected
+  {"get-d" "2.0"
+   "get-d double index" "2.0"
+   "get-d out of bounds" "ERR :index"
+   "get-d negative index" "ERR :index"
+   "get-d wrong kind" "ERR :cast"
+   "get-d vector" "ERR :cast"
+   "get-d nil fails" ":failed"
+   "get-l" "7"
+   "len" "5"
+   "len nil fails" ":failed"
+   "fill!" "[0.0 0.5 1.0 1.5]"
+   "sum" "6.5"
+   "count-up!" "[0 1 4 9]"
+   "let hint sum" "6.0"
+   "let hint nil" ":ok"
+   "let hint wrong, unused" "2"
+   "let hint wrong, used" "ERR :cast"
+   "let hint longs" "11"
+   "inferred local" "2.5"
+   "hinted expression" "2.0"
+   "casts of nil" "[\"nil\" \"nil\" \"nil\"]"})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (outcome f)]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

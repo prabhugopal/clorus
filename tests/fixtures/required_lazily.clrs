@@ -1,0 +1,5 @@
+;; Required only by requiring-resolve, at run time
+;; (tests/language/test-load-file.clrs).
+(ns fixtures.required-lazily)
+
+(def thing 7)

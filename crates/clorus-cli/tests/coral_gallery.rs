@@ -32,16 +32,16 @@ fn coral_gallery_main_does_not_crash() {
     let timeout = get_timeout();
 
     let mut child = Command::new(clorus_bin)
-        .args(["run", "--jit"])
+        .args(["run"])
         .current_dir(&gallery_path)
         .spawn()
-        .expect("Failed to spawn clorus run --jit");
+        .expect("Failed to spawn clorus run");
 
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait().expect("Failed to poll clorus process") {
             if !status.success() {
-                panic!("clorus run --jit exited with status: {}", status);
+                panic!("clorus run exited with status: {}", status);
             }
             break;
         }
@@ -49,7 +49,7 @@ fn coral_gallery_main_does_not_crash() {
         if start.elapsed() >= timeout {
             let _ = child.kill();
             panic!(
-                "clorus run --jit did not exit within {}ms (close the window or increase CORAL_GALLERY_TIMEOUT_MS)",
+                "clorus run did not exit within {}ms (close the window or increase CORAL_GALLERY_TIMEOUT_MS)",
                 timeout.as_millis()
             );
         }

@@ -3,170 +3,185 @@
 /// Provides print, println, and other I/O functions
 
 use crate::value::Value;
-use std::io::{self, Write};
 
-/// Convert a Value* to a Rust String for display.
-///
-/// This used to be a second, separate implementation duplicating
-/// crate::string::value_to_rust_string, except it was missing List and
-/// HashSet entirely (falling through to a generic "#<Tag>") and had
-/// HashMap literally stubbed as "{...}" -- so println/print never
-/// actually showed the contents of a map, set, or list, silently, this
-/// whole time. Delegating to the one correct, already-complete
-/// implementation instead of maintaining a second copy that can drift
-/// out of sync with it again.
-unsafe fn value_to_display_string(val: *mut Value) -> String {
-    crate::string::value_to_rust_string(val)
+/// Write the items of `args` (any sequential collection, or nil) separated
+/// by spaces, each in `mode`, as Clojure's `pr` and `print` do.
+/// An exception a `print-method` method threw is the error.
+pub(crate) unsafe fn join_printed(args: *mut Value, mode: crate::string::PrintMode) -> Result<String, *mut Value> {
+    let mut out = String::new();
+    if args.is_null() {
+        return Ok(out);
+    }
+    let count = crate::collections::clorus_count(args);
+    for i in 0..count {
+        if i > 0 {
+            out.push(' ');
+        }
+        let item = crate::collections::clorus_nth(args, i);
+        let printed = crate::printer::print(item, mode);
+        crate::value::clorus_release(item);
+        out.push_str(&printed?);
+    }
+    Ok(out)
 }
 
-/// Print a value to stdout without a newline
-/// Returns nil
+/// `text` to `*out*` (and a newline), or the exception printing threw.
+fn write_printed(text: Result<String, *mut Value>, newline: bool) -> *mut Value {
+    match text {
+        Ok(text) => write_stdout(&text, newline),
+        Err(exception) => exception,
+    }
+}
+
+/// `text` as a string Value, or the exception printing threw.
+fn printed_string(text: Result<String, *mut Value>) -> *mut Value {
+    match text {
+        Ok(text) => Value::string(&text),
+        Err(exception) => exception,
+    }
+}
+
+/// Write `text` (and a newline) to `*out*`: nil, or the exception its
+/// writer threw.
+fn write_stdout(text: &str, newline: bool) -> *mut Value {
+    if newline {
+        crate::writer::write_out(&format!("{text}\n"))
+    } else {
+        crate::writer::write_out(text)
+    }
+}
+
+/// `(print x)`: x in display form, no newline.
+/// Nanoseconds on a monotonic clock, from an arbitrary origin: for
+/// measuring elapsed time, as the JVM's `System/nanoTime`.
+/// `(Thread/sleep ms)`: this thread waits `ms` milliseconds (borrowed).
+#[no_mangle]
+pub extern "C" fn clorus_sleep(ms: *mut Value) -> *mut Value {
+    unsafe {
+        let ms = match (!ms.is_null()).then(|| crate::value::tag_of(ms)) {
+            Some(crate::value::ValueTag::Long) => crate::value::long_of(ms) as f64,
+            Some(crate::value::ValueTag::Double) => (*ms).as_double(),
+            _ => return crate::error::cast(ms, "java.lang.Number"),
+        };
+        if ms < 0.0 {
+            return crate::error::raise(crate::error::Kind::IllegalArgument, "timeout value is negative");
+        }
+        std::thread::sleep(std::time::Duration::from_secs_f64(ms / 1000.0));
+        Value::nil()
+    }
+}
+
+/// `(System/currentTimeMillis)`: milliseconds since the Unix epoch.
+#[no_mangle]
+pub extern "C" fn clorus_current_time_millis() -> *mut Value {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    Value::long(since.as_millis() as i64)
+}
+
+#[no_mangle]
+pub extern "C" fn clorus_nano_time() -> *mut Value {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let origin = *ORIGIN.get_or_init(std::time::Instant::now);
+    Value::long(origin.elapsed().as_nanos() as i64)
+}
+
 #[no_mangle]
 pub extern "C" fn clorus_print(val: *mut Value) -> *mut Value {
-    unsafe {
-        let s = value_to_display_string(val);
-        print!("{}", s);
-        io::stdout().flush().unwrap_or(());
-        Value::nil()
-    }
+    unsafe { write_printed(crate::printer::print(val, crate::string::PrintMode::Display), false) }
 }
 
-/// Print a value to stdout with a newline
-/// Returns nil
+/// `(println x)`: x in display form, then a newline.
 #[no_mangle]
 pub extern "C" fn clorus_println(val: *mut Value) -> *mut Value {
-    unsafe {
-        let s = value_to_display_string(val);
-        println!("{}", s);
-        Value::nil()
-    }
+    unsafe { write_printed(crate::printer::print(val, crate::string::PrintMode::Display), true) }
 }
 
-/// Print multiple values with spaces between them and a newline (variadic)
-/// Takes a vector of values
+/// `(print a b ...)` with the arguments in a vector (nil for none).
+#[no_mangle]
+pub extern "C" fn clorus_print_variadic(args: *mut Value) -> *mut Value {
+    unsafe { write_printed(join_printed(args, crate::string::PrintMode::Display), false) }
+}
+
+/// `(println a b ...)` with the arguments in a vector (nil for none).
 #[no_mangle]
 pub extern "C" fn clorus_println_variadic(args: *mut Value) -> *mut Value {
-    unsafe {
-        if args.is_null() {
-            println!();
-            return Value::nil();
-        }
-
-        // Get vector count
-        let count = crate::collections::clorus_count(args);
-
-        for i in 0..count {
-            if i > 0 {
-                print!(" ");
-            }
-            let idx_fn = std::mem::transmute::<_, extern "C" fn(*mut Value, i64) -> *mut Value>(
-                crate::collections::clorus_nth as *const ()
-            );
-            let val = idx_fn(args, i as i64);
-            let s = value_to_display_string(val);
-            print!("{}", s);
-        }
-        println!();
-        Value::nil()
-    }
+    unsafe { write_printed(join_printed(args, crate::string::PrintMode::Display), true) }
 }
 
-/// Print multiple values with spaces between them, no newline
-/// Takes a vector of values
+/// `(pr a b ...)`: readable forms separated by spaces, no newline.
 #[no_mangle]
 pub extern "C" fn clorus_pr(args: *mut Value) -> *mut Value {
-    unsafe {
-        if args.is_null() {
-            return Value::nil();
-        }
-
-        // Get vector count
-        let count = crate::collections::clorus_count(args);
-
-        for i in 0..count {
-            if i > 0 {
-                print!(" ");
-            }
-
-            // Get element at index i
-            let elem = crate::collections::clorus_nth(args, i);
-
-            // Print readable representation (with quotes for strings, etc.)
-            let s_val = crate::string::clorus_pr_str(elem);
-            if !s_val.is_null() {
-                // Extract string from Value*
-                let rust_str = value_to_display_string(s_val);
-                print!("{}", rust_str);
-                crate::value::clorus_release(s_val);
-            }
-        }
-
-        io::stdout().flush().unwrap_or(());
-        Value::nil()
-    }
+    unsafe { write_printed(join_printed(args, crate::string::PrintMode::Readable), false) }
 }
 
-/// Print multiple values with spaces between them, with newline
-/// Takes a vector of values
+/// `(prn a b ...)`: as `pr`, then a newline.
 #[no_mangle]
 pub extern "C" fn clorus_prn(args: *mut Value) -> *mut Value {
-    clorus_pr(args);
-    println!();
-    Value::nil()
+    unsafe { write_printed(join_printed(args, crate::string::PrintMode::Readable), true) }
 }
 
-/// Read a line from stdin
-/// Returns a string Value
+/// `(pr-str a b ...)` without the newline handling: the readable forms of
+/// `args` joined by spaces, as a string.
 #[no_mangle]
-pub extern "C" fn clorus_read_line() -> *mut Value {
-    let mut input = String::new();
-    match io::stdin().read_line(&mut input) {
-        Ok(_) => {
-            // Remove trailing newline
-            if input.ends_with('\n') {
-                input.pop();
-                if input.ends_with('\r') {
-                    input.pop();
-                }
-            }
+pub extern "C" fn clorus_pr_str_args(args: *mut Value) -> *mut Value {
+    unsafe { printed_string(join_printed(args, crate::string::PrintMode::Readable)) }
+}
 
-            // Create a C string
-            let c_str = std::ffi::CString::new(input).unwrap_or_default();
-            crate::string::clorus_string(c_str.as_ptr())
-        }
-        Err(_) => Value::nil(),
-    }
+/// `(print-str a b ...)`: the display forms of `args` joined by spaces.
+#[no_mangle]
+pub extern "C" fn clorus_print_str_args(args: *mut Value) -> *mut Value {
+    unsafe { printed_string(join_printed(args, crate::string::PrintMode::Display)) }
 }
 
 /// Flush stdout
 #[no_mangle]
 pub extern "C" fn clorus_flush() -> *mut Value {
-    io::stdout().flush().unwrap_or(());
-    Value::nil()
+    crate::writer::flush_out()
 }
 
 /// Print to stderr with newline
 #[no_mangle]
 pub extern "C" fn clorus_eprintln(val: *mut Value) -> *mut Value {
     unsafe {
-        let s = value_to_display_string(val);
-        eprintln!("{}", s);
-        Value::nil()
+        match crate::printer::print(val, crate::string::PrintMode::Display) {
+            Ok(s) => crate::writer::write_err(&format!("{s}\n")),
+            Err(exception) => exception,
+        }
     }
 }
 
-/// Print a single value to stdout with "=> " prefix and newline
-/// Used by compiler for printing results
+/// `(slurp path)`'s work for a file: the whole text of the file at `path`
+/// (a string); a FileNotFoundException when it cannot be read, as Java's.
+/// Borrows `path`.
 #[no_mangle]
-pub extern "C" fn clorus_print_value(val: *mut Value) -> *mut Value {
+pub extern "C" fn clorus_slurp(path: *mut Value) -> *mut Value {
     unsafe {
-        let s = value_to_display_string(val);
-        println!("=> {}", s);
-        Value::nil()
+        let Some(path) = crate::host::string_arg(path) else {
+            return crate::error::expected_but(path, "a file path");
+        };
+        match std::fs::read_to_string(path) {
+            Ok(content) => Value::string(&content),
+            Err(error) => crate::file::not_found(path, &error),
+        }
     }
 }
 
-// Helper to get module symbol (for dynamic linking)
-fn module_symbol<T>(_name: &str) -> Option<T> {
-    None // Placeholder - in full implementation would use libloading
+/// The program's command-line arguments after the executable name, as a
+/// vector of strings: what `-main` is applied to. Arguments that are not
+/// valid UTF-8 are converted lossily.
+///
+/// # Safety
+/// `argv` must point to `argc` valid NUL-terminated strings, as passed to a
+/// C `main`.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_command_line_args(
+    argc: i32,
+    argv: *const *const std::os::raw::c_char,
+) -> *mut Value {
+    let mut args = crate::vector::clorus_vector_empty();
+    for index in 1..argc.max(0) as usize {
+        let arg = std::ffi::CStr::from_ptr(*argv.add(index)).to_string_lossy();
+        args = crate::vector::clorus_vector_conj(args, Value::string(&arg));
+    }
+    args
 }

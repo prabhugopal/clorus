@@ -1,0 +1,100 @@
+;; At a local's last read, conj and assoc get its only reference and change
+;; the collection in place when nothing else refers to it. Each case here
+;; keeps another way to reach the collection (an alias, a closure, an atom,
+;; a later read, another argument) and checks that what it reaches is the
+;; value from before: the results must be exactly Clojure's.
+(ns tests.language.test-in-place-reuse)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn build [n]
+  (loop [v [] i 0]
+    (if (< i n) (recur (conj v i) (inc i)) v)))
+
+(defn build-map [n]
+  (loop [m {} i 0]
+    (if (< i n) (recur (assoc m i (* i i)) (inc i)) m)))
+
+(defn -main [& _]
+  ;; The plain loops, across the tail and trie boundaries.
+  (assert-eq "loop conj 0" (build 0) [])
+  (assert-eq "loop conj 33" (build 33) (vec (range 33)))
+  (assert-eq "loop conj 1100" (build 1100) (vec (range 1100)))
+  (assert-eq "loop assoc 20" (build-map 20) (zipmap (range 20) (map #(* % %) (range 20))))
+  (assert-eq "loop assoc 300" (build-map 300) (zipmap (range 300) (map #(* % %) (range 300))))
+
+  ;; Read again after the conj: not a last read.
+  (assert-eq "let alias" (let [a [1 2] b (conj a 3)] [a b]) [[1 2] [1 2 3]])
+  (assert-eq "read after" (let [a [1 2] b (conj a 3)] (count a)) 2)
+  (assert-eq "same call" (let [a [1]] (conj a a)) [1 [1]])
+  (assert-eq "assoc itself" (let [m {:a 1}] (assoc m :self m)) {:a 1 :self {:a 1}})
+
+  ;; Held elsewhere: an alias, an atom, a closure, a map, a lazy seq.
+  (let [held (atom [])
+        out (loop [v [] i 0]
+              (when (= i 2) (reset! held v))
+              (if (< i 5) (recur (conj v i) (inc i)) v))]
+    (assert-eq "atom keeps its value" @held [0 1])
+    (assert-eq "atom loop result" out [0 1 2 3 4]))
+  (let [fs (loop [v [] i 0 fs []]
+             (if (< i 3)
+               (let [f (fn [] v)]
+                 (recur (conj v i) (inc i) (conj fs f)))
+               fs))]
+    (assert-eq "closures keep their values" (mapv #(%) fs) [[] [0] [0 1]]))
+  (let [v0 [1 2]
+        box {:v v0}
+        v1 (conj v0 3)]
+    (assert-eq "map keeps its value" box {:v [1 2]})
+    (assert-eq "map conj result" v1 [1 2 3]))
+  (let [v [1 2]
+        s (lazy-seq (conj v 3))]
+    (assert-eq "lazy seq" (vec s) [1 2 3]))
+  (let [snapshots (loop [m {} i 0 seen []]
+                    (if (< i 4)
+                      (let [seen (conj seen m)]
+                        (recur (assoc m i i) (inc i) seen))
+                      seen))]
+    (assert-eq "assoc snapshots" snapshots [{} {0 0} {0 0 1 1} {0 0 1 1 2 2}]))
+
+  ;; Branches, nested lets and chains.
+  (assert-eq "if branches"
+             (loop [v [] i 0]
+               (if (< i 6) (recur (if (even? i) (conj v i) (conj v (- i))) (inc i)) v))
+             [0 -1 2 -3 4 -5])
+  (assert-eq "nested let" (let [m {} m2 (assoc m :a 1) m3 (assoc m2 :b 2)] m3) {:a 1 :b 2})
+  (assert-eq "chain" (let [v [] w (conj v 1 2 3)] w) [1 2 3])
+  (assert-eq "assoc chain" (let [m {} n (assoc m :a 1 :b 2 :c 3)] n) {:a 1 :b 2 :c 3})
+  (assert-eq "shadowed" (let [v [1] v (conj v 2) v (conj v 3)] v) [1 2 3])
+  (assert-eq "nested conj" (let [v [1]] (conj (conj v 2) 3)) [1 2 3])
+
+  ;; Sets keep one of equal elements; maps take [k v] pairs; metadata stays.
+  (assert-eq "set" (loop [s #{} i 0] (if (< i 10) (recur (conj s (mod i 3)) (inc i)) s)) #{0 1 2})
+  (assert-eq "map conj pair" (loop [m {} i 0] (if (< i 3) (recur (conj m [i (inc i)]) (inc i)) m)) {0 1 1 2 2 3})
+  (assert-eq "metadata"
+             (meta (loop [v (with-meta [] {:tag :kept}) i 0] (if (< i 40) (recur (conj v i) (inc i)) v)))
+             {:tag :kept})
+  (assert-eq "vector assoc" (loop [v [0 0 0] i 0] (if (< i 3) (recur (assoc v i i) (inc i)) v)) [0 1 2])
+
+  ;; A def'd collection is held by its var.
+  (def shared [1 2])
+  (assert-eq "def" (let [v shared w (conj v 3)] w) [1 2 3])
+  (assert-eq "def kept" shared [1 2])
+
+  ;; A raise among the other arguments leaves the local whole.
+  (assert-eq "raise in argument"
+             (let [v [1 2]]
+               (try (conj v (throw (ex-info "boom" {})))
+                    (catch clojure.lang.ExceptionInfo _ :caught)))
+             :caught)
+  (assert-eq "raise in assoc"
+             (loop [m {} i 0]
+               (if (< i 3)
+                 (recur (try (assoc m i (if (= i 1) (throw (ex-info "x" {})) i))
+                             (catch clojure.lang.ExceptionInfo _ m))
+                        (inc i))
+                 m))
+             {0 0 2 2})
+  (println "in-place reuse passed"))

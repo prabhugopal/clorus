@@ -1,0 +1,887 @@
+//! Arrays, as Java's that Clojure uses: fixed-length, mutable, compared by
+//! identity, each holding one element type. Primitive arrays (`long-array`,
+//! `double-array`, ...) store their elements unboxed and contiguous, as
+//! `[i64]`, `[f64]`, `[f32]` and so on: the flat data typed code reads
+//! without allocating. An object array holds values, and remembers the
+//! class it was made for (`(into-array String xs)`), for its class name.
+//!
+//! As Java arrays, they are not synchronized: elements are read and written
+//! without locking, and concurrent writers must coordinate themselves.
+
+use crate::interfaces::{Counted, ILookup, Indexed, Raises, Seqable, ValueType};
+use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
+use std::cell::UnsafeCell;
+
+/// An array's element type, as Java's primitive types and `Object`. The
+/// discriminants are part of the array header compiled code reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Kind {
+    Boolean,
+    Byte,
+    Char,
+    Short,
+    Int,
+    Long,
+    Float,
+    Double,
+    Object,
+}
+
+impl Kind {
+    /// The kind a type names: a primitive (`long`, or `Long/TYPE`'s symbol)
+    /// or, for anything else, `Object`.
+    pub(crate) fn named(name: &str) -> Kind {
+        match name {
+            "boolean" => Kind::Boolean,
+            "byte" => Kind::Byte,
+            "char" => Kind::Char,
+            "short" => Kind::Short,
+            "int" => Kind::Int,
+            "long" => Kind::Long,
+            "float" => Kind::Float,
+            "double" => Kind::Double,
+            _ => Kind::Object,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Boolean => "boolean",
+            Kind::Byte => "byte",
+            Kind::Char => "char",
+            Kind::Short => "short",
+            Kind::Int => "int",
+            Kind::Long => "long",
+            Kind::Float => "float",
+            Kind::Double => "double",
+            Kind::Object => "java.lang.Object",
+        }
+    }
+
+    /// The JVM descriptor letter of a primitive kind (`[J` is `long[]`).
+    pub(crate) fn descriptor(self) -> char {
+        match self {
+            Kind::Boolean => 'Z',
+            Kind::Byte => 'B',
+            Kind::Char => 'C',
+            Kind::Short => 'S',
+            Kind::Int => 'I',
+            Kind::Long => 'J',
+            Kind::Float => 'F',
+            Kind::Double => 'D',
+            Kind::Object => 'L',
+        }
+    }
+
+    /// Java's widening order of the numeric kinds: a value of a kind widens
+    /// to every kind of a higher rank (`char` widens to `int` and up).
+    fn widens_to(self, to: Kind) -> bool {
+        let rank = |k: Kind| match k {
+            Kind::Byte => Some(1),
+            Kind::Short => Some(2),
+            Kind::Char => Some(2),
+            Kind::Int => Some(3),
+            Kind::Long => Some(4),
+            Kind::Float => Some(5),
+            Kind::Double => Some(6),
+            _ => None,
+        };
+        self == to
+            || match (rank(self), rank(to)) {
+                (Some(a), Some(b)) => a < b && !(self == Kind::Byte && to == Kind::Char) && to != Kind::Char,
+                _ => false,
+            }
+    }
+}
+
+/// An array's elements, unboxed for the primitive kinds; an object array's
+/// values are owned.
+enum Elements {
+    Boolean(Box<[bool]>),
+    Byte(Box<[i8]>),
+    Char(Box<[char]>),
+    Short(Box<[i16]>),
+    Int(Box<[i32]>),
+    Long(Box<[i64]>),
+    Float(Box<[f32]>),
+    Double(Box<[f64]>),
+    Object(Box<[*mut Value]>),
+}
+
+/// An array. Its header comes first and is laid out as C lays it out, so
+/// compiled code reads it directly: `aget` and `aset` on an array known to
+/// hold longs or doubles check the kind and the bounds and load or store
+/// the element in place (see the compiler's primitives).
+#[repr(C)]
+pub(crate) struct Array {
+    /// The first element. An array's size is fixed, so its elements never
+    /// move.
+    data: *mut u8,
+    /// The number of elements.
+    len: usize,
+    /// The element kind, as `Kind`'s discriminant (`Kind::Long as u8`).
+    kind: u8,
+    elements: UnsafeCell<Elements>,
+    /// For an object array, the class of its elements (`java.lang.String`).
+    element_class: Option<String>,
+}
+
+/// Byte offsets in an array's header, which compiled code reads.
+pub const ARRAY_DATA_OFFSET: usize = std::mem::offset_of!(Array, data);
+pub const ARRAY_LEN_OFFSET: usize = std::mem::offset_of!(Array, len);
+pub const ARRAY_KIND_OFFSET: usize = std::mem::offset_of!(Array, kind);
+
+// Elements are read and written unsynchronized, as Java's arrays are;
+// object elements are thread-safe values.
+unsafe impl Send for Array {}
+unsafe impl Sync for Array {}
+
+impl Drop for Array {
+    fn drop(&mut self) {
+        if let Elements::Object(items) = self.elements.get_mut() {
+            items.iter().for_each(|&v| clorus_release(v));
+        }
+    }
+}
+
+/// Java's `(int)` of a double: truncated, saturating, NaN as 0.
+fn double_to_int(d: f64) -> i32 {
+    d as i32
+}
+
+/// A float element as a value: the double whose decimal is the float's
+/// shortest one, so `(aget (float-array [0.1]) 0)` is `0.1`, as Clojure
+/// prints a Float.
+fn float_value(f: f32) -> f64 {
+    format!("{f}").parse().unwrap_or(f as f64)
+}
+
+fn error(message: impl Into<String>) -> *mut Value {
+    crate::error::raise(crate::error::Kind::IllegalArgument, &message.into())
+}
+
+fn type_mismatch() -> *mut Value {
+    error("argument type mismatch")
+}
+
+impl Array {
+    fn elements(&self) -> &Elements {
+        unsafe { &*self.elements.get() }
+    }
+
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn elements_mut(&self) -> &mut Elements {
+        &mut *self.elements.get()
+    }
+
+    pub(crate) fn kind(&self) -> Kind {
+        match self.elements() {
+            Elements::Boolean(_) => Kind::Boolean,
+            Elements::Byte(_) => Kind::Byte,
+            Elements::Char(_) => Kind::Char,
+            Elements::Short(_) => Kind::Short,
+            Elements::Int(_) => Kind::Int,
+            Elements::Long(_) => Kind::Long,
+            Elements::Float(_) => Kind::Float,
+            Elements::Double(_) => Kind::Double,
+            Elements::Object(_) => Kind::Object,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self.elements() {
+            Elements::Boolean(e) => e.len(),
+            Elements::Byte(e) => e.len(),
+            Elements::Char(e) => e.len(),
+            Elements::Short(e) => e.len(),
+            Elements::Int(e) => e.len(),
+            Elements::Long(e) => e.len(),
+            Elements::Float(e) => e.len(),
+            Elements::Double(e) => e.len(),
+            Elements::Object(e) => e.len(),
+        }
+    }
+
+    /// An array of `kind` of `len` default elements (zero, false, nil).
+    fn zeroed(kind: Kind, len: usize, element_class: Option<String>) -> Array {
+        let elements = match kind {
+            Kind::Boolean => Elements::Boolean(vec![false; len].into()),
+            Kind::Byte => Elements::Byte(vec![0; len].into()),
+            Kind::Char => Elements::Char(vec!['\0'; len].into()),
+            Kind::Short => Elements::Short(vec![0; len].into()),
+            Kind::Int => Elements::Int(vec![0; len].into()),
+            Kind::Long => Elements::Long(vec![0; len].into()),
+            Kind::Float => Elements::Float(vec![0.0; len].into()),
+            Kind::Double => Elements::Double(vec![0.0; len].into()),
+            // Each element owns its own nil (`Value::nil` allocates).
+            Kind::Object => Elements::Object((0..len).map(|_| Value::nil()).collect()),
+        };
+        let element_class = (kind == Kind::Object).then(|| element_class.unwrap_or_else(|| "java.lang.Object".into()));
+        Array::with(elements, element_class)
+    }
+
+    /// An array of `elements`, with its header.
+    fn with(mut elements: Elements, element_class: Option<String>) -> Array {
+        let (data, len, kind) = match &mut elements {
+            Elements::Boolean(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Boolean),
+            Elements::Byte(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Byte),
+            Elements::Char(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Char),
+            Elements::Short(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Short),
+            Elements::Int(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Int),
+            Elements::Long(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Long),
+            Elements::Float(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Float),
+            Elements::Double(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Double),
+            Elements::Object(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Object),
+        };
+        Array { data, len, kind: kind as u8, elements: UnsafeCell::new(elements), element_class }
+    }
+
+    /// Java's class name: `[J` for `long[]`, `[Ljava.lang.String;`, and
+    /// `[[J` for an array of `long[]`s.
+    pub(crate) fn class_name(&self) -> String {
+        match &self.element_class {
+            Some(array) if array.starts_with('[') => format!("[{array}"),
+            Some(class) => format!("[L{class};"),
+            None => format!("[{}", self.kind().descriptor()),
+        }
+    }
+
+    /// The class as Clojure 1.12 names it, with Clorus's class names: the
+    /// element class and the dimensions, `long/1`, `String/1`, `long/2`.
+    pub(crate) fn class_symbol(&self) -> &'static str {
+        let name = self.class_name();
+        let element = name.trim_start_matches('[');
+        let dimensions = name.len() - element.len();
+        let element = match element.strip_prefix('L').and_then(|c| c.strip_suffix(';')) {
+            Some(class) => class,
+            None => match element.chars().next() {
+                Some('Z') => "boolean",
+                Some('B') => "byte",
+                Some('C') => "char",
+                Some('S') => "short",
+                Some('I') => "int",
+                Some('J') => "long",
+                Some('F') => "float",
+                _ => "double",
+            },
+        };
+        let element = clorus_syntax::classes::find(element).map_or(element, |class| class.name);
+        crate::protocols::interned(format!("{element}/{dimensions}"))
+    }
+
+    /// Element `i` as a value, owned; `None` past the end.
+    unsafe fn get(&self, i: usize) -> Option<*mut Value> {
+        if i >= self.len() {
+            return None;
+        }
+        Some(match self.elements() {
+            Elements::Boolean(e) => Value::boolean(e[i]),
+            Elements::Byte(e) => Value::long(e[i] as i64),
+            Elements::Char(e) => Value::char(e[i]),
+            Elements::Short(e) => Value::long(e[i] as i64),
+            Elements::Int(e) => Value::long(e[i] as i64),
+            Elements::Long(e) => Value::long(e[i]),
+            Elements::Float(e) => Value::double(float_value(e[i])),
+            Elements::Double(e) => Value::double(e[i]),
+            Elements::Object(e) => {
+                clorus_retain(e[i]);
+                e[i]
+            }
+        })
+    }
+
+    /// Store `val` (already of a type the element kind accepts, see
+    /// `stored`) at `i`, which is in bounds. Borrows `val`.
+    unsafe fn put(&self, i: usize, val: Stored) {
+        match (self.elements_mut(), val) {
+            (Elements::Boolean(e), Stored::Boolean(b)) => e[i] = b,
+            (Elements::Byte(e), Stored::Long(n)) => e[i] = n as i8,
+            (Elements::Char(e), Stored::Char(c)) => e[i] = c,
+            (Elements::Short(e), Stored::Long(n)) => e[i] = n as i16,
+            (Elements::Int(e), Stored::Long(n)) => e[i] = n as i32,
+            (Elements::Long(e), Stored::Long(n)) => e[i] = n,
+            (Elements::Float(e), Stored::Double(d)) => e[i] = d as f32,
+            (Elements::Double(e), Stored::Double(d)) => e[i] = d,
+            (Elements::Object(e), Stored::Object(v)) => {
+                clorus_retain(v);
+                clorus_release(std::mem::replace(&mut e[i], v));
+            }
+            _ => unreachable!("a stored value matches its array's kind"),
+        }
+    }
+}
+
+/// A value converted for an array of some kind.
+#[derive(Clone, Copy)]
+enum Stored {
+    Boolean(bool),
+    Char(char),
+    Long(i64),
+    Double(f64),
+    Object(*mut Value),
+}
+
+/// A value's primitive kind, if it is one Clorus has (`Long`, `Double`,
+/// `Character`, `Boolean`).
+unsafe fn kind_of(val: *mut Value) -> Option<Kind> {
+    if val.is_null() {
+        return None;
+    }
+    match crate::value::tag_of(val) {
+        ValueTag::Long => Some(Kind::Long),
+        ValueTag::Double => Some(Kind::Double),
+        ValueTag::Char => Some(Kind::Char),
+        ValueTag::Bool => Some(Kind::Boolean),
+        _ => None,
+    }
+}
+
+/// `val` converted to `kind` as an array constructor converts the items of
+/// its seq (Java's `Number.longValue()`, `intValue()`, ...): numbers narrow
+/// by truncation and wrapping; chars and booleans must be ones.
+unsafe fn converted(kind: Kind, val: *mut Value) -> Raises<Stored> {
+    let number = |val: *mut Value| -> Raises<f64> {
+        match kind_of(val) {
+            Some(Kind::Long) => Ok(crate::value::long_of(val) as f64),
+            Some(Kind::Double) => Ok((*val).as_double()),
+            _ => Err(crate::protocols::cast_error(val, "java.lang.Number")),
+        }
+    };
+    let integral = |val: *mut Value| -> Raises<i64> {
+        match kind_of(val) {
+            Some(Kind::Long) => Ok(crate::value::long_of(val)),
+            Some(Kind::Double) => Ok((*val).as_double() as i64),
+            _ => Err(crate::protocols::cast_error(val, "java.lang.Number")),
+        }
+    };
+    Ok(match kind {
+        Kind::Object => Stored::Object(val),
+        Kind::Boolean => match kind_of(val) {
+            Some(Kind::Boolean) => Stored::Boolean((*val).as_bool()),
+            _ => return Err(crate::protocols::cast_error(val, "java.lang.Boolean")),
+        },
+        Kind::Char => match kind_of(val) {
+            Some(Kind::Char) => Stored::Char((*val).as_char()),
+            _ => return Err(crate::protocols::cast_error(val, "java.lang.Character")),
+        },
+        Kind::Long => Stored::Long(integral(val)?),
+        // intValue() of a Double truncates to int first, then narrows.
+        Kind::Int | Kind::Short | Kind::Byte => Stored::Long(match kind_of(val) {
+            Some(Kind::Double) => double_to_int((*val).as_double()) as i64,
+            _ => integral(val)?,
+        }),
+        Kind::Float | Kind::Double => Stored::Double(number(val)?),
+    })
+}
+
+/// `val` converted to `kind` as `aset` stores it: integral values into the
+/// integral kinds, checked to fit (as Clojure's `int` is); numbers into the
+/// floating kinds; a char or boolean into its own; anything into an object
+/// array.
+unsafe fn stored(kind: Kind, val: *mut Value) -> Raises<Stored> {
+    let range = |n: i64, min: i64, max: i64, name: &str| -> Raises<Stored> {
+        if (min..=max).contains(&n) {
+            Ok(Stored::Long(n))
+        } else {
+            Err(error(format!("Value out of range for {name}: {n}")))
+        }
+    };
+    match (kind, kind_of(val)) {
+        (Kind::Object, _) => Ok(Stored::Object(val)),
+        (Kind::Boolean, Some(Kind::Boolean)) => Ok(Stored::Boolean((*val).as_bool())),
+        (Kind::Char, Some(Kind::Char)) => Ok(Stored::Char((*val).as_char())),
+        (Kind::Long, Some(Kind::Long)) => Ok(Stored::Long(crate::value::long_of(val))),
+        (Kind::Int, Some(Kind::Long)) => range(crate::value::long_of(val), i32::MIN as i64, i32::MAX as i64, "int"),
+        (Kind::Short, Some(Kind::Long)) => range(crate::value::long_of(val), i16::MIN as i64, i16::MAX as i64, "short"),
+        (Kind::Byte, Some(Kind::Long)) => range(crate::value::long_of(val), i8::MIN as i64, i8::MAX as i64, "byte"),
+        (Kind::Float | Kind::Double, Some(Kind::Long)) => Ok(Stored::Double(crate::value::long_of(val) as f64)),
+        (Kind::Float | Kind::Double, Some(Kind::Double)) => Ok(Stored::Double((*val).as_double())),
+        _ => Err(type_mismatch()),
+    }
+}
+
+/// `val` cast to `kind` as Clojure's `int`, `short`, `byte`, `float` and
+/// `char` cast it (`RT.intCast`, ...): a number truncated and checked to
+/// fit, a char code to its char. `into-array` of those types casts its
+/// items so.
+unsafe fn cast(kind: Kind, val: *mut Value) -> Raises<Stored> {
+    let (min, max, name) = match kind {
+        Kind::Int => (i32::MIN as i64, i32::MAX as i64, "int"),
+        Kind::Short => (i16::MIN as i64, i16::MAX as i64, "short"),
+        Kind::Byte => (i8::MIN as i64, i8::MAX as i64, "byte"),
+        Kind::Char => (0, u16::MAX as i64, "char"),
+        Kind::Float => {
+            return match kind_of(val) {
+                Some(Kind::Long) => Ok(Stored::Double(crate::value::long_of(val) as f64)),
+                Some(Kind::Double) => {
+                    let d = (*val).as_double();
+                    if d.is_finite() && d.abs() > f32::MAX as f64 {
+                        Err(error(format!("Value out of range for float: {d}")))
+                    } else {
+                        Ok(Stored::Double(d))
+                    }
+                }
+                _ => Err(crate::protocols::cast_error(val, "java.lang.Number")),
+            };
+        }
+        _ => return converted(kind, val),
+    };
+    let n = match kind_of(val) {
+        Some(Kind::Long) => crate::value::long_of(val),
+        Some(Kind::Double) => {
+            let d = (*val).as_double();
+            if d.is_nan() || d < min as f64 || d > max as f64 {
+                return Err(error(format!("Value out of range for {name}: {d}")));
+            }
+            d as i64
+        }
+        Some(Kind::Char) if kind == Kind::Char => return Ok(Stored::Char((*val).as_char())),
+        Some(Kind::Char) => (*val).as_char() as i64,
+        _ => return Err(crate::protocols::cast_error(val, "java.lang.Number")),
+    };
+    if !(min..=max).contains(&n) {
+        return Err(error(format!("Value out of range for {name}: {n}")));
+    }
+    Ok(match kind {
+        Kind::Char => Stored::Char(char::from_u32(n as u32).unwrap_or('\u{fffd}')),
+        _ => Stored::Long(n),
+    })
+}
+
+/// The array `val` is, borrowed.
+pub(crate) unsafe fn array_of<'a>(val: *mut Value) -> Option<&'a Array> {
+    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Array).then(|| &*((*val).as_ptr() as *const Array))
+}
+
+pub(crate) unsafe fn release_array_value(val: *mut Value) {
+    drop(Box::from_raw((*val).as_ptr() as *mut Array));
+}
+
+/// A char array of `chars`, as String's toCharArray.
+pub(crate) fn char_array(chars: Vec<char>) -> *mut Value {
+    new_value(Array::with(Elements::Char(chars.into()), None))
+}
+
+/// A byte array of `bytes`, as Java's (signed) bytes.
+pub(crate) fn byte_array(bytes: &[u8]) -> *mut Value {
+    new_value(Array::with(Elements::Byte(bytes.iter().map(|b| *b as i8).collect()), None))
+}
+
+/// An array of `values` (owned), of objects of `element_class`.
+pub(crate) fn object_array(values: Vec<*mut Value>, element_class: &str) -> *mut Value {
+    new_value(Array::with(Elements::Object(values.into()), Some(element_class.to_string())))
+}
+
+fn new_value(array: Array) -> *mut Value {
+    Value::from_ptr(ValueTag::Array, Box::into_raw(Box::new(array)) as *mut u8)
+}
+
+/// The array `val` is, or Java's error for what is not one.
+unsafe fn array_or_error<'a>(val: *mut Value) -> Raises<&'a Array> {
+    array_of(val).ok_or_else(|| error("Argument is not an array"))
+}
+
+/// An array length or index argument: a number, truncated to an int.
+unsafe fn index_arg(val: *mut Value) -> Raises<i64> {
+    match kind_of(val) {
+        Some(Kind::Long) => Ok(crate::value::long_of(val) as i32 as i64),
+        Some(Kind::Double) => Ok(double_to_int((*val).as_double()) as i64),
+        Some(Kind::Char) => Ok((*val).as_char() as i64),
+        _ => Err(crate::protocols::cast_error(val, "java.lang.Number")),
+    }
+}
+
+fn out_of_bounds(index: i64, len: usize) -> *mut Value {
+    crate::error::index(index, len as i64)
+}
+
+unsafe fn checked_index(array: &Array, index: *mut Value) -> Raises<usize> {
+    let i = index_arg(index)?;
+    if (0..array.len() as i64).contains(&i) {
+        Ok(i as usize)
+    } else {
+        Err(out_of_bounds(i, array.len()))
+    }
+}
+
+fn kind_arg(kind: *mut Value) -> Kind {
+    unsafe { Kind::named(&crate::string::value_to_rust_string(kind)) }
+}
+
+/// An array of `kind` from `items`, converted as a constructor converts
+/// them, padded with default elements to `len` when given.
+unsafe fn from_items(kind: Kind, items: &[*mut Value], len: Option<usize>, element_class: Option<String>) -> Raises<Array> {
+    let array = Array::zeroed(kind, len.unwrap_or(items.len()), element_class);
+    for (i, &item) in items.iter().take(array.len()).enumerate() {
+        array.put(i, converted(kind, item)?);
+    }
+    Ok(array)
+}
+
+unsafe fn length_arg(size: *mut Value) -> Raises<usize> {
+    let n = index_arg(size)?;
+    if n < 0 {
+        Err(error(format!("negative array size: {n}")))
+    } else {
+        Ok(n as usize)
+    }
+}
+
+unsafe fn owned_items(coll: *mut Value) -> Raises<Vec<*mut Value>> {
+    crate::interfaces::items(coll)
+}
+
+fn release_all(items: Vec<*mut Value>) {
+    items.into_iter().for_each(|v| clorus_release(v));
+}
+
+/// `(long-array size-or-seq)` and the others: `size` default elements, or
+/// the items of a seq converted to `kind` (a type name: `"long"`).
+#[no_mangle]
+pub extern "C" fn clorus_array_new(kind: *mut Value, size_or_seq: *mut Value) -> *mut Value {
+    unsafe {
+        let kind = kind_arg(kind);
+        let result = if matches!(kind_of(size_or_seq), Some(Kind::Long | Kind::Double)) {
+            length_arg(size_or_seq).map(|len| Array::zeroed(kind, len, None))
+        } else {
+            owned_items(size_or_seq).and_then(|items| {
+                let array = from_items(kind, &items, None, None);
+                release_all(items);
+                array
+            })
+        };
+        result.map_or_else(|e| e, new_value)
+    }
+}
+
+/// `(long-array size init-or-seq)`: `size` elements, each `init` when it
+/// is a value of the kind, else the first items of a seq, then defaults.
+#[no_mangle]
+pub extern "C" fn clorus_array_new_init(kind: *mut Value, size: *mut Value, init: *mut Value) -> *mut Value {
+    unsafe {
+        let kind = kind_arg(kind);
+        let fill = match kind {
+            Kind::Object => false,
+            Kind::Boolean => kind_of(init) == Some(Kind::Boolean),
+            Kind::Char => kind_of(init) == Some(Kind::Char),
+            _ => matches!(kind_of(init), Some(Kind::Long | Kind::Double)),
+        };
+        let result = length_arg(size).and_then(|len| {
+            if fill {
+                let array = Array::zeroed(kind, len, None);
+                let value = converted(kind, init)?;
+                (0..len).for_each(|i| array.put(i, value));
+                Ok(array)
+            } else {
+                let items = owned_items(init)?;
+                let array = from_items(kind, &items, Some(len), None);
+                release_all(items);
+                array
+            }
+        });
+        result.map_or_else(|e| e, new_value)
+    }
+}
+
+/// `(into-array type coll)`: an array of `type` (a primitive name, or a
+/// class for an object array) of coll's items; with a nil type, an object
+/// array of the first item's class, each item an instance of it.
+#[no_mangle]
+pub extern "C" fn clorus_into_array(class: *mut Value, coll: *mut Value) -> *mut Value {
+    unsafe {
+        let result = owned_items(coll).and_then(|items| {
+            let array = if crate::interfaces::is_nil(class) {
+                let first = items.iter().copied().find(|&v| !crate::interfaces::is_nil(v));
+                let element_class = match first {
+                    Some(v) => crate::protocols::class_name(v),
+                    None => "java.lang.Object".to_string(),
+                };
+                let mismatched = items
+                    .iter()
+                    .any(|&v| !crate::interfaces::is_nil(v) && crate::protocols::class_name(v) != element_class);
+                if mismatched {
+                    Err(error("array element type mismatch"))
+                } else {
+                    from_items(Kind::Object, &items, None, Some(element_class))
+                }
+            } else {
+                let name = crate::string::value_to_rust_string(class);
+                let kind = Kind::named(&name);
+                match kind {
+                    // As Clojure's `seqToTypedArray`: int, short, byte, float
+                    // and char arrays cast each item; the other primitive
+                    // kinds take items of their kind or one that widens to it.
+                    Kind::Int | Kind::Short | Kind::Byte | Kind::Float | Kind::Char => {
+                        let array = Array::zeroed(kind, items.len(), None);
+                        let mut result = Ok(array);
+                        for (i, &item) in items.iter().enumerate() {
+                            match cast(kind, item) {
+                                Ok(value) => result.as_ref().map(|a| a.put(i, value)).unwrap_or(()),
+                                Err(e) => {
+                                    result = Err(e);
+                                    break;
+                                }
+                            }
+                        }
+                        result
+                    }
+                    Kind::Object => from_items(kind, &items, None, Some(host_class(&name))),
+                    _ if items.iter().all(|&v| kind_of(v).is_some_and(|k| k.widens_to(kind))) => {
+                        from_items(kind, &items, None, None)
+                    }
+                    _ => Err(type_mismatch()),
+                }
+            };
+            release_all(items);
+            array
+        });
+        result.map_or_else(|e| e, new_value)
+    }
+}
+
+/// A class symbol's Java name: `String` is `java.lang.String`.
+fn host_class(name: &str) -> String {
+    if name.contains('.') {
+        name.to_string()
+    } else {
+        format!("java.lang.{name}")
+    }
+}
+
+/// `(make-array type dim)`: an array of `dim` default elements of `type`
+/// (a primitive name or a class).
+#[no_mangle]
+pub extern "C" fn clorus_make_array(class: *mut Value, dim: *mut Value) -> *mut Value {
+    unsafe {
+        let name = crate::string::value_to_rust_string(class);
+        let kind = Kind::named(&name);
+        let element_class = (kind == Kind::Object).then(|| host_class(&name));
+        length_arg(dim).map_or_else(|e| e, |len| new_value(Array::zeroed(kind, len, element_class)))
+    }
+}
+
+/// An object array of the arrays in `items`, for `make-array` of several
+/// dimensions, its class that of an array of theirs (`[[J`).
+#[no_mangle]
+pub extern "C" fn clorus_array_of_arrays(items: *mut Value) -> *mut Value {
+    unsafe {
+        let result = owned_items(items).and_then(|items| {
+            let element_class = items.first().and_then(|&a| array_of(a)).map(|a| a.class_name());
+            let array = from_items(Kind::Object, &items, None, element_class);
+            release_all(items);
+            array
+        });
+        result.map_or_else(|e| e, new_value)
+    }
+}
+
+/// `(aget array index)`: the element, owned.
+#[no_mangle]
+pub extern "C" fn clorus_aget(array: *mut Value, index: *mut Value) -> *mut Value {
+    unsafe {
+        let result = array_or_error(array).and_then(|a| {
+            let i = checked_index(a, index)?;
+            Ok(a.get(i).expect("an index in bounds"))
+        });
+        result.unwrap_or_else(|e| e)
+    }
+}
+
+/// The error compiled code raises when a value it knows to be an array of
+/// `kind` (a `Kind` discriminant, from a hint or the array's constructor)
+/// is not one: Clojure's cast error, naming the array class (`[D`).
+/// Borrows `val`.
+#[no_mangle]
+pub extern "C" fn clorus_array_cast_error(val: *mut Value, kind: i64) -> *mut Value {
+    let class = [Kind::Long, Kind::Double, Kind::Boolean, Kind::Byte, Kind::Char, Kind::Short, Kind::Int, Kind::Float]
+        .into_iter()
+        .find(|k| *k as i64 == kind)
+        .map_or_else(|| "[Ljava.lang.Object;".to_string(), |k| format!("[{}", k.descriptor()));
+    crate::protocols::cast_error(if val.is_null() { Value::nil() } else { val }, &class)
+}
+
+/// The error for `index` outside an array of `len` elements, as compiled
+/// code raises it.
+#[no_mangle]
+pub extern "C" fn clorus_array_index_error(index: i64, len: i64) -> *mut Value {
+    out_of_bounds(index, len as usize)
+}
+
+/// The error for a value an array cannot hold (a double stored into a long
+/// array), as compiled code raises it: Java's `Array.set` error.
+#[no_mangle]
+pub extern "C" fn clorus_array_store_error() -> *mut Value {
+    type_mismatch()
+}
+
+/// `(aset array index val)`: stores val, converted as `stored` does, and
+/// returns it. Borrows its arguments.
+#[no_mangle]
+pub extern "C" fn clorus_aset(array: *mut Value, index: *mut Value, val: *mut Value) -> *mut Value {
+    unsafe {
+        let result = array_or_error(array).and_then(|a| {
+            let i = checked_index(a, index)?;
+            a.put(i, stored(a.kind(), val)?);
+            Ok(crate::interfaces::retained(val))
+        });
+        result.unwrap_or_else(|e| e)
+    }
+}
+
+/// `(aset-long array index val)` and the others: val, already converted to
+/// the setter's kind (`kind`, a type name), stored if that kind widens to
+/// the array's, as Java's `Array.setLong`.
+#[no_mangle]
+pub extern "C" fn clorus_aset_kind(kind: *mut Value, array: *mut Value, index: *mut Value, val: *mut Value) -> *mut Value {
+    unsafe {
+        let kind = kind_arg(kind);
+        let result = array_or_error(array).and_then(|a| {
+            let i = checked_index(a, index)?;
+            if !kind.widens_to(a.kind()) {
+                return Err(type_mismatch());
+            }
+            a.put(i, converted(a.kind(), val)?);
+            Ok(crate::interfaces::retained(val))
+        });
+        result.unwrap_or_else(|e| e)
+    }
+}
+
+/// `(alength array)`.
+#[no_mangle]
+pub extern "C" fn clorus_alength(array: *mut Value) -> *mut Value {
+    unsafe { array_or_error(array).map_or_else(|e| e, |a| Value::long(a.len() as i64)) }
+}
+
+/// `(aclone array)`: a new array with the same elements.
+#[no_mangle]
+pub extern "C" fn clorus_aclone(array: *mut Value) -> *mut Value {
+    unsafe {
+        let result = array_or_error(array).map(|a| {
+            let elements = match a.elements() {
+                Elements::Boolean(e) => Elements::Boolean(e.clone()),
+                Elements::Byte(e) => Elements::Byte(e.clone()),
+                Elements::Char(e) => Elements::Char(e.clone()),
+                Elements::Short(e) => Elements::Short(e.clone()),
+                Elements::Int(e) => Elements::Int(e.clone()),
+                Elements::Long(e) => Elements::Long(e.clone()),
+                Elements::Float(e) => Elements::Float(e.clone()),
+                Elements::Double(e) => Elements::Double(e.clone()),
+                Elements::Object(e) => {
+                    e.iter().for_each(|&v| clorus_retain(v));
+                    Elements::Object(e.clone())
+                }
+            };
+            new_value(Array::with(elements, a.element_class.clone()))
+        });
+        result.unwrap_or_else(|e| e)
+    }
+}
+
+/// `(longs x)`, `(bytes? x)` and the others ask for this: the name of an
+/// array's element type (`"long"`, `"java.lang.Object"`), or nil for what
+/// is not an array.
+#[no_mangle]
+pub extern "C" fn clorus_array_kind(x: *mut Value) -> *mut Value {
+    unsafe {
+        match array_of(x) {
+            Some(a) => Value::string(a.element_class.as_deref().unwrap_or(a.kind().name())),
+            None => Value::nil(),
+        }
+    }
+}
+
+pub(crate) static ARRAY: ArrayType = ArrayType;
+
+/// What an array is to Clojure's `RT`: it counts, has items by index and
+/// as a seq, and `get` looks up an index; but it is none of Clojure's
+/// collection interfaces (`counted?`, `coll?` and `sequential?` are false).
+pub(crate) struct ArrayType;
+
+unsafe fn array(this: *mut Value) -> &'static Array {
+    array_of(this).expect("an array")
+}
+
+impl ValueType for ArrayType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn indexed(&self) -> Option<&dyn Indexed> {
+        Some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        Some(self)
+    }
+}
+
+impl Seqable for ArrayType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        let a = array(this);
+        if a.len() == 0 {
+            return Ok(Value::nil());
+        }
+        let items: Vec<*mut Value> = (0..a.len()).map(|i| a.get(i).expect("in bounds")).collect();
+        let seq = crate::interfaces::list_seq(&items);
+        release_all(items);
+        Ok(seq)
+    }
+}
+
+impl Counted for ArrayType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok(array(this).len() as i64)
+    }
+}
+
+impl Indexed for ArrayType {
+    unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
+        let a = array(this);
+        if index < 0 {
+            return Ok(None);
+        }
+        Ok(a.get(index as usize))
+    }
+}
+
+impl ILookup for ArrayType {
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+        match kind_of(key) {
+            Some(Kind::Long) if crate::value::long_of(key) >= 0 => Ok(array(this).get(crate::value::long_of(key) as usize)),
+            _ => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primitive_arrays_store_unboxed_and_convert_as_java() {
+        unsafe {
+            let kind = Value::string("int");
+            let items = crate::interfaces::list_seq(&[Value::long(3_000_000_000), Value::double(2.9)]);
+            let array = clorus_array_new(kind, items);
+            let a = array_of(array).unwrap();
+            assert_eq!(a.kind(), Kind::Int);
+            assert!(matches!(a.elements(), Elements::Int(e) if e[..] == [-1_294_967_296, 2]));
+            let overflow = clorus_aset(array, Value::long(0), Value::long(3_000_000_000));
+            assert_eq!(crate::value::tag_of(overflow), ValueTag::Exception);
+            clorus_release(array);
+        }
+    }
+
+    #[test]
+    fn widening_follows_java() {
+        assert!(Kind::Int.widens_to(Kind::Long));
+        assert!(Kind::Long.widens_to(Kind::Double));
+        assert!(Kind::Char.widens_to(Kind::Int));
+        assert!(!Kind::Long.widens_to(Kind::Int));
+        assert!(!Kind::Double.widens_to(Kind::Long));
+        assert!(!Kind::Byte.widens_to(Kind::Char));
+    }
+}

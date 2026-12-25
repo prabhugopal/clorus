@@ -1,0 +1,82 @@
+;; ENGINES: jit
+;; eval and load-string, as Clojure 1.12 has them: code built as data is
+;; compiled in the namespace *ns* names and run. Every expected value is
+;; Clojure's own output; this file runs unchanged on Clojure. eval needs
+;; the compiler, which a program built ahead of time does not include:
+;; test-eval-aot covers that engine.
+(ns tests.language.test-eval)
+
+(defn outcome [f]
+  (try
+    (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.Compiler$CompilerException _ :compile)
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
+(def evaluated 7)
+
+;; -main runs with *ns* bound to user, as in Clojure: code that eval
+;; compiles in this namespace binds *ns* to it.
+(defmacro here [& body]
+  `(binding [*ns* (the-ns 'tests.language.test-eval)] ~@body))
+
+(defmacro unless [test then] `(if ~test nil ~then))
+
+(def cases
+  [["eval add" #(eval '(+ 1 2)) "3"]
+   ["eval read" #(eval (read-string "(* 6 7)")) "42"]
+   ["eval def" #(do (eval '(def evx 5)) (eval 'evx)) "5"]
+   ["eval fn" #(let [f (eval '(fn [x] (* x 2)))] (f 4)) "8"]
+   ["eval let" #(eval '(let [a 1 b 2] (+ a b))) "3"]
+   ["eval data" #(eval [1 '(+ 1 1) {:a '(inc 1)}]) "[1 2 {:a 2}]"]
+   ["eval keyword" #(eval :k) ":k"]
+   ["eval string" #(eval "s") "\"s\""]
+   ["eval symbol core" #(eval '(map inc [1 2])) "(2 3)"]
+   ["eval unresolved" #(eval 'nope-nope) :compile]
+   ["eval throws" #(eval '(throw (ex-info "boom" {}))) "ERR boom"]
+   ["eval data of throw" #(try (eval '(throw (ex-info "boom" {:a 1})))
+                               (catch clojure.lang.ExceptionInfo e (ex-data e)))
+    {:a 1}]
+   ["eval macro" #(eval '(when true :yes)) ":yes"]
+   ["eval own macro" #(here (eval '(unless false :ran))) ":ran"]
+   ["eval own macro outside" #(eval '(unless false :ran)) :compile]
+   ["eval defmacro" #(do (eval '(defmacro twice [x] `(do ~x ~x))) (eval '(twice 3))) "3"]
+   ["eval defn then call" #(do (eval '(defn evf [x] (+ x 100))) ((resolve 'evf) 1)) "101"]
+   ["eval sees vars" #(here (eval '(* evaluated 2))) "14"]
+   ["eval in *ns*" #(eval '(str *ns*)) "\"user\""]
+   ["eval in bound *ns*" #(here (eval '(str *ns*))) "\"tests.language.test-eval\""]
+   ["eval defines in *ns*" #(here (eval '(def defined-here 3)) (eval 'tests.language.test-eval/defined-here)) "3"]
+   ["eval nil" #(eval nil) "nil"]
+   ["eval quoted list" #(eval ''(1 2)) "(1 2)"]
+   ["eval closure over local" #(let [n 10] (eval (list '+ n 1))) "11"]
+   ["eval nested" #(eval '(eval '(+ 1 1))) "2"]
+   ["eval after failure" #(do (try (eval 'nope-nope) (catch Exception _ nil))
+                              (eval '(+ 1 1)))
+    "2"]
+   ["load-string" #(load-string "(def lsx 1) (+ lsx 1)") "2"]
+   ["load-string empty" #(load-string "") "nil"]
+   ["load-string wraps a throw" #(load-string "(def lsy 1) (throw (ex-info \"stop\" {})) (def lsy 2)") :compile]
+   ["load-string throw is the cause" #(try (load-string "(throw (ex-info \"stop\" {:a 1}))")
+                                           (catch Exception e (ex-data (ex-cause e))))
+    {:a 1}]
+   ["load-string ran before throw" #(do (try (load-string "(def lsz 1) (throw (ex-info \"x\" {}))")
+                                             (catch Exception _ nil))
+                                        (eval 'lsz))
+    "1"]
+   ["load-string syntax quote" #(load-string "`a") "user/a"]
+   ["load-string in bound *ns*" #(here (load-string "`a")) "tests.language.test-eval/a"]
+   ["load-string ns form" #(do (load-string "(ns tests.language.eval-loaded) (def made 9)")
+                               (eval 'tests.language.eval-loaded/made))
+    "9"]
+   ["load-string unresolved" #(load-string "(+ 1 nope-nope)") :compile]])
+
+(defn -main []
+  (let [failures (remove (fn [[_ f expected]]
+                           (let [got (outcome f)]
+                             (= got (if (map? expected) (pr-str expected) expected))))
+                         cases)]
+    (doseq [[label f expected] failures]
+      (println "FAIL" label "expected" (pr-str expected) "got" (pr-str (outcome f))))
+    (if (empty? failures)
+      (println "PASS" (count cases) "eval cases")
+      (throw (ex-info "eval cases failed" {:failed (count failures)})))))

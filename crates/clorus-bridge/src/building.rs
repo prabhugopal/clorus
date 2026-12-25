@@ -1,0 +1,270 @@
+//! Building the bridge with Cargo: for the JIT, for an executable, and to
+//! check probes; the cache keys that let a build be reused, and the files
+//! it keeps.
+
+use crate::*;
+
+/// Build `spec`'s bridge in `target` (the project's target directory), or
+/// reuse the last build when nothing it depends on changed: the adapters'
+/// library, linking the dependency library, which is built once for the
+/// project's dependencies.
+pub fn build(spec: &BridgeSpec, target: &Path, verbose: bool) -> Result<Bridge, BuildError> {
+    let dir = bridge_dir(target);
+    let written = write_crate(spec, &dir)?;
+    let key = cache_key(spec, &dir, &written.cargo_toml, &written.lib_rs)?;
+    let (kept, deps) = (kept_library(&dir, &key), kept_deps(&dir, &written.deps_key));
+    if kept.is_file() && deps.is_file() {
+        if verbose {
+            eprintln!("   Rust bridge {key}: current, Cargo not run");
+        }
+        return Ok(Bridge { dynamic_lib: kept, deps_lib: deps, built: false });
+    }
+
+    clorus::status::status("Compiling", format!("Rust bridge ({} adapters)", spec.adapters.len()));
+    let output = cargo(spec, &dir, &["build", "--release", "--lib", "--features", "shared", "--message-format=json"])?;
+    if !output.status.success() {
+        return Err(rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &written.lib_rs, &written.lines));
+    }
+    let built_dir = dir.join("target/release");
+    let (dynamic, built_deps) = (built_dir.join(dynamic_name(CRATE)), built_dir.join(dynamic_name(DEPS_CRATE)));
+    for path in [&dynamic, &built_deps] {
+        if !path.is_file() {
+            return Err(format!("cargo built the Rust bridge but left no {}", path.display()).into());
+        }
+    }
+    // The dependency library under the name it was linked as, where the
+    // adapters' run path finds it; once, as a process may have it loaded.
+    if !deps.is_file() {
+        fs::create_dir_all(deps.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
+        copy_atomically(&built_deps, &deps)?;
+    }
+    let key = cache_key(spec, &dir, &written.cargo_toml, &written.lib_rs)?;
+    let kept = kept_library(&dir, &key);
+    fs::create_dir_all(kept.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
+    copy_atomically(&dynamic, &kept)?;
+    Ok(Bridge { dynamic_lib: kept, deps_lib: deps, built: true })
+}
+
+/// Build `spec`'s bridge as a static library holding the project's crates
+/// itself, for an executable to link (which has every call the program
+/// makes, so no other library), or reuse the last such build.
+pub fn build_static(spec: &BridgeSpec, target: &Path) -> Result<crate::native::StaticLibrary, BuildError> {
+    let dir = bridge_dir(target);
+    let written = write_crate(spec, &dir)?;
+    let key = cache_key(spec, &dir, &written.cargo_toml, &written.lib_rs)?;
+    let kept = kept_static(&dir, &key);
+    let list = crate::native::list_file(&kept);
+    if kept.is_file() && list.is_file() {
+        let native = fs::read_to_string(&list).map_err(|e| BuildError::from(e.to_string()))?;
+        return Ok(crate::native::StaticLibrary { path: kept, native: native.lines().map(str::to_string).collect() });
+    }
+    clorus::status::status("Compiling", format!("Rust bridge for the executable ({} adapters)", spec.adapters.len()));
+    // `rustc` says what native libraries the crates need linked with it.
+    let output = cargo(
+        spec,
+        &dir,
+        &["rustc", "--release", "--lib", "--crate-type", "staticlib", "--message-format=json", "--", "--print", "native-static-libs"],
+    )?;
+    if !output.status.success() {
+        return Err(rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &written.lib_rs, &written.lines));
+    }
+    let built = dir.join("target/release").join(format!("lib{CRATE}.a"));
+    if !built.is_file() {
+        return Err(format!("cargo built the Rust bridge but left no {}", built.display()).into());
+    }
+    fs::create_dir_all(kept.parent().expect("kept libraries have a directory")).map_err(|e| BuildError::from(e.to_string()))?;
+    copy_atomically(&built, &kept)?;
+    let native = crate::native::parse(&String::from_utf8_lossy(&output.stdout));
+    fs::write(&list, native.join("\n")).map_err(|e| BuildError::from(e.to_string()))?;
+    Ok(crate::native::StaticLibrary { path: kept, native })
+}
+
+pub fn check(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path) -> Result<BTreeMap<String, Rejected>, String> {
+    let dir = bridge_dir(target);
+    fs::create_dir_all(dir.join("src")).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let mut adapters = spec.adapters.clone();
+    adapters.extend(probes.iter().map(|(name, source)| (name.clone(), source.clone())));
+    let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters, registrations: Vec::new() };
+    let Written { lib_rs, lines, .. } = write_crate(&probing, &dir)?;
+    let output = cargo(spec, &dir, &["check", "--release", "--lib", "--message-format=json"])?;
+    keep_probes(&lib_rs, &output.stdout);
+    if output.status.success() {
+        return Ok(BTreeMap::new());
+    }
+    let error = rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines);
+    if error.adapters.is_empty() {
+        return Err(error.to_string());
+    }
+    Ok(error.adapters.into_iter().filter(|(name, _)| probes.contains_key(name)).collect())
+}
+
+/// Run Cargo in the bridge crate at `dir`, its output under its own
+/// directory (wherever the environment would put Cargo's: a
+/// `CARGO_TARGET_DIR` of the user's, or of a build running Clorus). When
+/// every dependency is a local crate, offline first, so a run whose crates
+/// are all at hand never touches the network; again online when Cargo says
+/// it needs to fetch one (a local crate's own dependencies).
+pub(crate) fn cargo(spec: &BridgeSpec, dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    let run = |offline: bool| {
+        // Cargo's own flags go before a `--`, after which are rustc's.
+        let (own, passed) = args.split_at(args.iter().position(|a| *a == "--").unwrap_or(args.len()));
+        let mut cargo = Command::new("cargo");
+        cargo.args(own).current_dir(dir);
+        cargo.env("CARGO_TARGET_DIR", dir.join("target")).env_remove("CARGO_BUILD_TARGET_DIR");
+        if offline {
+            cargo.arg("--offline");
+        }
+        cargo.args(passed);
+        cargo.output().map_err(|e| cannot_run("cargo", &e))
+    };
+    if spec.dependencies.values().all(|d| d.get_path().is_some()) {
+        let output = run(true)?;
+        if output.status.success() || !needs_network(&String::from_utf8_lossy(&output.stderr)) {
+            return Ok(output);
+        }
+    }
+    run(false)
+}
+
+/// Whether Cargo, run `--offline`, failed for want of what it would fetch.
+pub(crate) fn needs_network(stderr: &str) -> bool {
+    stderr.contains("--offline") || stderr.contains("offline mode")
+}
+
+/// The cache key of a build: what its library depends on.
+pub(crate) fn cache_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str, lib_rs: &str) -> Result<String, String> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(dependencies_key(spec, dir, cargo_toml)?.as_bytes());
+    hasher.update(lib_rs.as_bytes());
+    Ok(hasher.finalize().to_hex()[..16].to_string())
+}
+
+/// What a build depends on besides its adapters: the dependencies (their
+/// specs, the lock file, path dependencies' sources), the boundary crate,
+/// the Rust compiler and the bridge ABI. What `rustc` settled holds while
+/// this does.
+pub(crate) fn dependencies_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str) -> Result<String, String> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(format!("bridge-abi {}\n", clorus_interop::ABI_VERSION).as_bytes());
+    hasher.update(rust_compiler_version(dir)?.as_bytes());
+    hasher.update(cargo_toml.as_bytes());
+    if let Ok(lock) = fs::read(dir.join("Cargo.lock")) {
+        hasher.update(&lock);
+    }
+    for (name, dependency) in &spec.dependencies {
+        if let Some(path) = dependency.get_path() {
+            hasher.update(name.as_bytes());
+            source_fingerprint(Path::new(path), &mut hasher);
+        }
+    }
+    // The boundary crate is a path dependency too: a Clorus whose
+    // boundary changed rebuilds the bridge.
+    hasher.update(b"clorus-interop");
+    source_fingerprint(&clorus::toolchain::interop_crate_dir()?, &mut hasher);
+    Ok(hasher.finalize().to_hex()[..16].to_string())
+}
+
+/// Why `tool` (`cargo`, `rustc`) did not run: when it is not installed,
+/// what to install. Rust interop needs the Rust toolchain; nothing else in
+/// Clorus does.
+pub fn cannot_run(tool: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "calling Rust needs Cargo and rustc, and `{tool}` is not installed (or not on PATH): \
+             install them with rustup, from https://rustup.rs"
+        )
+    } else {
+        format!("cannot run {tool}: {error}")
+    }
+}
+
+/// The Rust compiler's version, as `rustc -vV` reports it: a bridge built
+/// by another compiler is rebuilt. It runs in `dir`, where the build runs,
+/// so rustup picks the toolchain the build uses (and the process's own
+/// directory may be gone).
+pub(crate) fn rust_compiler_version(dir: &Path) -> Result<String, String> {
+    let output = Command::new("rustc").arg("-vV").current_dir(dir).output().map_err(|e| cannot_run("rustc", &e))?;
+    if !output.status.success() {
+        return Err(format!("rustc -vV failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// What a path dependency's build depends on: every file under it but its
+/// own build output, by name, size and modification time.
+pub(crate) fn source_fingerprint(root: &Path, hasher: &mut blake3::Hasher) {
+    let mut files = Vec::new();
+    collect_files(root, root, &mut files);
+    files.sort();
+    for (relative, size, modified) in files {
+        hasher.update(relative.as_bytes());
+        hasher.update(&size.to_le_bytes());
+        hasher.update(&modified.to_le_bytes());
+    }
+}
+
+pub(crate) fn collect_files(root: &Path, dir: &Path, files: &mut Vec<(String, u64, u128)>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == "target" || name == ".git" {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            collect_files(root, &path, files);
+        } else {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
+            files.push((relative, meta.len(), modified));
+        }
+    }
+}
+
+/// Where the build with `key` keeps its library, for the JIT.
+pub(crate) fn kept_library(dir: &Path, key: &str) -> PathBuf {
+    dir.join("lib").join(dynamic_name(&format!("{CRATE}_{key}")))
+}
+
+/// Where the static build with `key` keeps its library, for an executable.
+pub(crate) fn kept_static(dir: &Path, key: &str) -> PathBuf {
+    dir.join("lib").join(format!("lib{CRATE}_{key}.a"))
+}
+
+/// The dependency library's name for dependencies of `deps_key`, which it
+/// is linked as: a library of other dependencies is another library.
+pub(crate) fn deps_stem(deps_key: &str) -> String {
+    format!("{DEPS_CRATE}_{deps_key}")
+}
+
+/// Where the dependency library of `deps_key` is kept, which the adapters'
+/// run path names.
+pub(crate) fn kept_deps_dir(dir: &Path, deps_key: &str) -> PathBuf {
+    dir.join("lib").join(format!("deps-{deps_key}"))
+}
+
+pub(crate) fn kept_deps(dir: &Path, deps_key: &str) -> PathBuf {
+    kept_deps_dir(dir, deps_key).join(dynamic_name(&deps_stem(deps_key)))
+}
+
+pub(crate) fn dynamic_name(stem: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("lib{stem}.dylib")
+    } else if cfg!(windows) {
+        format!("{stem}.dll")
+    } else {
+        format!("lib{stem}.so")
+    }
+}
+
+/// Copy `from` to `to` so that a reader never sees half a file.
+pub(crate) fn copy_atomically(from: &Path, to: &Path) -> Result<(), String> {
+    let partial = to.with_extension("partial");
+    fs::copy(from, &partial).map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+    fs::rename(&partial, to).map_err(|e| format!("cannot write {}: {e}", to.display()))
+}

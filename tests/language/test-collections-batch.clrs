@@ -1,0 +1,212 @@
+;; The collections and sequences of Clojure 1.12's core: any?, list*,
+;; distinct?, bounded-count, rand-nth, shuffle, random-sample, replicate,
+;; partitionv, partitionv-all, splitv-at, iteration, sequence, eduction,
+;; halt-when, seq-to-map-for-destructuring and keyword-argument
+;; destructuring (with a trailing map), the hash functions (hash-ordered-coll,
+;; hash-unordered-coll, mix-collection-hash, hash-combine), the transducer
+;; arities of distinct, dedupe, interpose, partition-all and replace,
+;; reduced as Clojure's type, find, and into's 0 and 1 arities. Every expected
+;; value is what Clojure printed for the same expression; this file runs
+;; unchanged on Clojure.
+(ns tests.language.test-collections-batch)
+
+(def cases
+  [["any? nil" #(any? nil)] ["any? 1" #(any? 1)]
+   ["list* 1" #(list* [1 2])] ["list* 2" #(list* 0 [1 2])] ["list* nil" #(list* nil)] ["list* 3" #(list* 0 1 [2])] ["list* 5" #(list* 1 2 3 4 [5 6])]
+   ["list* empty" #(list* 0 [])] ["list* type" #(seq? (list* 0 [1]))]
+   ["distinct? 1" #(distinct? 1)] ["distinct? 2" #(distinct? 1 2)] ["distinct? dup" #(distinct? 1 2 1)] ["distinct? many" #(distinct? 1 2 3 4)]
+   ["distinct? none" #(distinct?)]
+   ["bounded-count vec" #(bounded-count 2 [1 2 3])] ["bounded-count lazy" #(bounded-count 2 (map inc (range)))]
+   ["bounded-count short" #(bounded-count 5 (map inc [1 2]))] ["bounded-count nil" #(bounded-count 3 nil)]
+   ["rand-nth 1" #(rand-nth [7])] ["rand-nth empty" #(rand-nth [])] ["rand-nth list" #(rand-nth '(9))]
+   ["shuffle" #(sort (shuffle [3 1 2]))] ["shuffle type" #(vector? (shuffle '(1 2)))] 
+   ["random-sample 1" #(random-sample 1.0 [1 2 3])] ["random-sample 0" #(random-sample 0.0 [1 2 3])]
+   ["random-sample xf" #(into [] (random-sample 1.0) [1 2])]
+   ["replicate" #(replicate 3 :x)] ["replicate 0" #(replicate 0 :x)]
+   ["partitionv" #(partitionv 2 [1 2 3 4 5])] ["partitionv step" #(partitionv 2 1 [1 2 3])] ["partitionv pad" #(partitionv 2 2 [:p] [1 2 3])]
+   ["partitionv types" #(map vector? (partitionv 2 [1 2 3 4]))]
+   ["partitionv-all" #(partitionv-all 2 [1 2 3])] ["partitionv-all step" #(partitionv-all 2 1 [1 2 3])] ["partitionv-all xf" #(into [] (partitionv-all 2) [1 2 3])]
+   ["splitv-at" #(splitv-at 2 [1 2 3 4])] ["splitv-at types" #(map vector? (splitv-at 1 '(1 2)))]
+   ["iteration" #(vec (iteration (fn [k] (when (< k 3) {:v k :next (inc k)})) :initk 0 :vf :v :kf :next))]
+   ["iteration somef" #(vec (iteration (fn [k] {:v k}) :initk 0 :somef (fn [r] (< (:v r) 2)) :vf :v :kf (fn [r] (inc (:v r)))))]
+   ["iteration reduce" #(reduce + 0 (iteration (fn [k] (when (< k 4) k)) :initk 0 :kf inc))]
+   ["sequence coll" #(sequence [1 2])] ["sequence nil" #(sequence nil)] ["sequence xf" #(sequence (map inc) [1 2])]
+   ["sequence xf2" #(sequence (map +) [1 2] [10 20])] ["sequence take" #(sequence (take 2) (range))] ["sequence type" #(seq? (sequence [1]))]
+   ["eduction" #(into [] (eduction (map inc) [1 2]))] ["eduction comp" #(vec (eduction (filter odd?) (map inc) [1 2 3]))]
+   ["eduction reduce" #(reduce + (eduction (map inc) [1 2]))] ["eduction seq" #(seq (eduction (map inc) [1 2]))]
+   ["halt-when" #(into [] (halt-when neg?) [1 2 -3 4])] ["halt-when none" #(into [] (halt-when neg?) [1 2])]
+   ["halt-when retf" #(transduce (halt-when neg? (fn [r i] [:halted r i])) conj [1 -2 3])]
+   ["s2m" #(seq-to-map-for-destructuring '(:a 1 :b 2))] ["s2m single" #(seq-to-map-for-destructuring (list {:a 1}))]
+   ["hash-ordered" #(hash-ordered-coll [1 2 3])] ["hash-ordered eq" #(= (hash-ordered-coll [1 2 3]) (hash [1 2 3]))]
+   ["hash-unordered" #(hash-unordered-coll #{1 2 3})] ["hash-unordered eq" #(= (hash-unordered-coll [1 2 3]) (hash #{1 2 3}))]
+   ["hash-combine" #(hash-combine 1 2)] ["mix" #(mix-collection-hash 42 3)]
+   ["distinct xf" #(into [] (distinct) [1 2 1 3 2])] ["dedupe xf" #(into [] (dedupe) [1 1 2 1])]
+   ["interpose xf" #(into [] (interpose 0) [1 2 3])] ["interpose xf empty" #(into [] (interpose 0) [])]
+   ["partition-all xf" #(into [] (partition-all 2) [1 2 3])] ["partition-all xf take" #(into [] (comp (partition-all 2) (take 1)) [1 2 3])]
+   ["replace xf" #(into [] (replace {1 :a}) [1 2])] ["replace vec" #(replace [:a :b] [0 1 5])]
+   ["replace nil smap" #(replace nil [1 2])] ["replace nils" #(seq (replace nil nil))]
+   ["replace nil val" #(replace {1 :one 2 nil} [1 2 3])] ["replace list" #(replace {1 :a} '(1 2))]
+   ["replace lazy" #(take 3 (replace {0 :z} (range)))] ["replace list smap" #(vec (replace '(1 2) [0]))]
+   ["find string" #(find "abc" 0)] ["find tvec" #(find (transient [5 6]) 1)] ["find tset" #(find (transient #{1}) 1)] ["find vec miss" #(find [1] 3)] ["sequence 3 colls" #(sequence (map vector) [1 2] [:a :b] [:x])]
+   ["interleave 0" #(interleave)] ["interleave 1" #(interleave [1 2])] ["interleave 2" #(interleave [1 2 3] [:a :b])] ["interleave 3" #(interleave [1 2] [:a :b] [:x :y])]
+   ["concat" #(concat [1] '(2) nil [3])]
+   ["reduced deref" #(deref (reduced 1))] ["reduced?" #(reduced? (reduced 1))] ["reduced? no" #(reduced? 1)]
+   ["ensure-reduced" #(deref (ensure-reduced 1))] ["ensure-reduced r" #(deref (ensure-reduced (reduced 2)))]
+   ["unreduced" #(unreduced (reduced 3))] ["reduced twice" #(reduced? (deref (reduced (reduced 1))))]
+   ["reduce reduced" #(reduce (fn [a x] (if (> x 2) (reduced a) (+ a x))) 0 (range 10))]])
+
+(def more-cases
+  [["cat take" #(into [] (comp cat (take 2)) [[1 2 3] [4 5]])]
+   ["into 0" #(into)] ["into 1" #(into [1])]
+   ["kwargs" #((fn [& {:keys [a b] :or {b 2}}] [a b]) :a 1)]
+   ["kwargs map" #((fn [& {:keys [a]}] a) {:a 5})]
+   ["kwargs none" #((fn [x & {:as opts}] [x opts]) 1)]
+   ["kwargs odd" #((fn [& {:keys [a]}] a) :a 1 :b)]
+   ["kwargs trailing" #((fn [& {:keys [a b]}] [a b]) :a 1 {:b 2})]
+   ["s2m trailing wins" #(seq-to-map-for-destructuring '(:a 1 {:a 9}))]
+   ["s2m later pair" #(seq-to-map-for-destructuring '(:a 1 :a 2))]
+   ["s2m trailing nil" #(seq-to-map-for-destructuring '(:a 1 nil))]
+   ["s2m single nil" #(seq-to-map-for-destructuring '(nil))]
+   ["s2m single kw" #(seq-to-map-for-destructuring '(:a))]
+   ["s2m empty" #(seq-to-map-for-destructuring '())]
+   ["s2m vector" #(seq-to-map-for-destructuring [:a 1])]
+   ["rest vector" #((fn [& [x y]] [x y]) 1 2 3)]
+   ["defn kwargs" #(letfn [(f [n & {:keys [step] :or {step 1}}] (* n step))] [(f 2) (f 2 :step 3)])]])
+
+(def expected
+  {
+"any? nil" "true"
+   "any? 1" "true"
+   "list* 1" "(1 2)"
+   "list* 2" "(0 1 2)"
+   "list* nil" "nil"
+   "list* 3" "(0 1 2)"
+   "list* 5" "(1 2 3 4 5 6)"
+   "list* empty" "(0)"
+   "list* type" "true"
+   "distinct? 1" "true"
+   "distinct? 2" "true"
+   "distinct? dup" "false"
+   "distinct? many" "true"
+   "distinct? none" "ERR :arity"
+   "bounded-count vec" "3"
+   "bounded-count lazy" "2"
+   "bounded-count short" "2"
+   "bounded-count nil" "0"
+   "rand-nth 1" "7"
+   "rand-nth empty" "ERR :index"
+   "rand-nth list" "9"
+   "shuffle" "(1 2 3)"
+   "shuffle type" "true"
+   "random-sample 1" "(1 2 3)"
+   "random-sample 0" "()"
+   "random-sample xf" "[1 2]"
+   "replicate" "(:x :x :x)"
+   "replicate 0" "()"
+   "partitionv" "([1 2] [3 4])"
+   "partitionv step" "([1 2] [2 3])"
+   "partitionv pad" "([1 2] [3 :p])"
+   "partitionv types" "(true true)"
+   "partitionv-all" "([1 2] [3])"
+   "partitionv-all step" "([1 2] [2 3] [3])"
+   "partitionv-all xf" "[[1 2] [3]]"
+   "splitv-at" "[[1 2] (3 4)]"
+   "splitv-at types" "(true false)"
+   "iteration" "[0 1 2]"
+   "iteration somef" "[0 1]"
+   "iteration reduce" "6"
+   "sequence coll" "(1 2)"
+   "sequence nil" "()"
+   "sequence xf" "(2 3)"
+   "sequence xf2" "(11 22)"
+   "sequence take" "(0 1)"
+   "sequence type" "true"
+   "eduction" "[2 3]"
+   "eduction comp" "[2 4]"
+   "eduction reduce" "5"
+   "eduction seq" "(2 3)"
+   "halt-when" "-3"
+   "halt-when none" "[1 2]"
+   "halt-when retf" "[:halted [1] -2]"
+   "s2m" "{:a 1, :b 2}"
+   "s2m single" "{:a 1}"
+   "hash-ordered" "736442005"
+   "hash-ordered eq" "true"
+   "hash-unordered" "439094965"
+   "hash-unordered eq" "true"
+   "hash-combine" "-1640531462"
+   "mix" "-1396984212"
+   "distinct xf" "[1 2 3]"
+   "dedupe xf" "[1 2 1]"
+   "interpose xf" "[1 0 2 0 3]"
+   "interpose xf empty" "[]"
+   "partition-all xf" "[[1 2] [3]]"
+   "partition-all xf take" "[[1 2]]"
+   "replace xf" "[:a 2]"
+   "replace vec" "[:a :b 5]"
+   "replace nil smap" "[1 2]"
+   "replace nils" "nil"
+   "replace nil val" "[:one nil 3]"
+   "replace list" "(:a 2)"
+   "replace lazy" "(:z 1 2)"
+   "replace list smap" "ERR :illegal-argument"
+   "find string" "ERR :illegal-argument"
+   "find tvec" "[1 6]"
+   "find tset" "ERR :illegal-argument"
+   "find vec miss" "nil"
+   "sequence 3 colls" "([1 :a :x])"
+   "interleave 0" "()"
+   "interleave 1" "(1 2)"
+   "interleave 2" "(1 :a 2 :b)"
+   "interleave 3" "(1 :a :x 2 :b :y)"
+   "concat" "(1 2 3)"
+   "reduced deref" "1"
+   "reduced?" "true"
+   "reduced? no" "false"
+   "ensure-reduced" "1"
+   "ensure-reduced r" "2"
+   "unreduced" "3"
+   "reduced twice" "true"
+   "reduce reduced" "3"
+   "cat take" "[1 2]"
+   "into 0" "[]"
+   "into 1" "[1]"
+   "kwargs" "[1 2]"
+   "kwargs map" "5"
+   "kwargs none" "[1 nil]"
+   "kwargs odd" "ERR :illegal-argument"
+   "kwargs trailing" "[1 2]"
+   "s2m trailing wins" "{:a 9}"
+   "s2m later pair" "{:a 2}"
+   "s2m trailing nil" "{:a 1}"
+   "s2m single nil" "nil"
+   "s2m single kw" ":a"
+   "s2m empty" "{}"
+   "s2m vector" "{:a 1}"
+   "rest vector" "[1 2]"
+   "defn kwargs" "[2 6]"})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
+(defn -main [& _]
+  (let [all (concat cases more-cases)]
+    (doseq [[label f] all]
+      (let [actual (outcome f)]
+        (when-not (= actual (expected label))
+          (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+    (println "PASS" (count all))))

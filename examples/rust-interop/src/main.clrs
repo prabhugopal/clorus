@@ -1,0 +1,40 @@
+;; Calling plain Rust from Clorus: rust-lib/ is an ordinary crate, called
+;; through the bridge with no wrappers (see docs/RUST_INTEROP.md).
+(ns main
+  (:rust [counters :as c]
+         [counters::Counter]))
+
+;; Inline Rust, an escape hatch for what has no Clojure spelling: a
+;; function whose body is Rust, called as any Clojure function is.
+(rust/defn histogram
+  "Each word's length as that many #s, one line each."
+  ^String [^"Vec<String>" words]
+  "words.iter().map(|w| format!(\"{:<6} {}\", w, \"#\".repeat(w.len()))).collect::<Vec<_>>().join(\"\\n\")")
+
+(defn -main [& _]
+  ;; Functions, with Clorus's numbers, strings and booleans.
+  (println (c/add 10 20) (c/factorial 5) (c/negate true))
+  (println (c/greet "Clorus") (c/shout "seamless rust interop"))
+
+  ;; A Rust value: made by an associated function, changed and read by its
+  ;; methods, printed through its Display.
+  (let [counter (Counter/new 0)]
+    (.bump counter)
+    (.bump counter)
+    (println (.peek counter) (str counter))
+    (.reset counter 10)
+    (println (.peek counter)))
+
+  ;; Option is a value or nil; Result a value or an exception, holding the
+  ;; Rust error in its data.
+  (println (str (c/counter-from 5)) (c/counter-from -1))
+  (println (try
+             (c/checked-counter 0)
+             (catch Exception e [(ex-message e) (:rust/error (ex-data e))])))
+
+  ;; Or, with rust/try, the Result as data: {:ok value} or {:err error}.
+  (println (rust/try (c/checked-counter 0)) (str (:ok (rust/try (c/checked-counter 3)))))
+  (let [{:keys [ok err]} (rust/try (rust/std::fs::read-to-string "/no/such/file"))]
+    (println ok (str err)))
+
+  (println (histogram ["rust" "and" "clorus"])))

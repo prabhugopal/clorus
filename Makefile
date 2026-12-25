@@ -15,7 +15,7 @@ help:
 	@echo "  make build          - Build debug binaries"
 	@echo "  make build-release  - Build release binaries (default)"
 	@echo "  make install        - Install to ~/.clorus (or INSTALL_DIR)"
-	@echo "  make test           - Run tests"
+	@echo "  make test           - Run the Rust tests and the language suite"
 	@echo "  make clean          - Clean build artifacts"
 	@echo "  make help           - Show this help"
 	@echo ""
@@ -23,44 +23,22 @@ help:
 	@echo "  INSTALL_DIR         - Installation directory (default: ~/.clorus)"
 	@echo ""
 
-# Build all components in debug mode
+# Build the toolchain (the clorus binary and the runtime archive)
 build:
-	@echo "Building Clorus (debug)..."
-	cargo build --bin clorus
-	cargo build -p clorus-runtime --lib
-	cargo build -p clorus-std --lib
-	@echo "✅ Debug build complete"
+	./scripts/build/build.sh --debug
 
-# Build all components in release mode
 build-release:
-	@echo "Building Clorus (release)..."
-	cargo build --release --bin clorus
-	cargo build --release -p clorus-runtime --lib
-	cargo build --release -p clorus-std --lib
-	@echo "✅ Release build complete"
-	@echo ""
-	@echo "Binaries:"
-	@ls -lh target/release/clorus 2>/dev/null || true
-	@echo ""
-	@echo "Libraries:"
-	@ls -lh target/release/libclorus_runtime.* 2>/dev/null | grep -v ".d" || true
-	@echo ""
+	./scripts/build/build.sh
 
-# Install to INSTALL_DIR (default: ~/.clorus)
-install: build-release
-	@chmod +x scripts/install/install.sh
-	@./scripts/install/install.sh $(INSTALL_DIR)
+# Build, install to INSTALL_DIR (default: ~/.clorus) and check the install
+install:
+	./scripts/install/install.sh $(INSTALL_DIR)
 
-# Run tests
-test:
-	cargo test --workspace
+# Run the Rust tests and the language suite on both engines
+test: build-release
+	cargo test --workspace --release
+	./tests/run_all_tests.sh
 
 # Clean build artifacts
 clean:
 	cargo clean
-	@echo "✅ Cleaned build artifacts"
-
-# Quick install for development (installs without rebuilding)
-install-dev:
-	@chmod +x scripts/install/install.sh
-	@./scripts/install/install.sh $(INSTALL_DIR)

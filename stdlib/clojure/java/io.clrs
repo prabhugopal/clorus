@@ -1,0 +1,82 @@
+;; clojure.java.io, as Clojure's: files, and the readers and writers of
+;; them. Clorus has no byte streams, URLs or classpath, so input-stream,
+;; output-stream, as-url and resource are not here.
+(ns clojure.java.io)
+
+(defn as-file
+  "x as a file: the file a string names, a file as is; nil for nil."
+  [x]
+  (when-not (nil? x)
+    (__clorus_file x)))
+
+(defn as-relative-path
+  "The path of x, a string or a file, which must be relative."
+  [x]
+  (let [f (as-file x)]
+    (if (.isAbsolute f)
+      (throw (IllegalArgumentException. (str f " is not a relative path")))
+      (.getPath f))))
+
+(defn file
+  "The file arg names (a string or a file); with more, the file each
+  further (relative) path names inside the one before."
+  ([arg] (as-file arg))
+  ([parent child]
+   (if (nil? parent)
+     (as-file (as-relative-path child))
+     (__clorus_file_child (as-file parent) (as-relative-path child))))
+  ([parent child & more]
+   (reduce file (file parent child) more)))
+
+(defn reader
+  "A reader of x: a reader as is, else the file x names (a string or a
+  file), opened. Text is UTF-8; opts such as :encoding are accepted."
+  [x & opts]
+  (if (instance? java.io.Reader x)
+    x
+    (__clorus_file_reader (__clorus_file_path x))))
+
+(defn writer
+  "A writer to x: a writer as is, else the file x names (a string or a
+  file), opened from its start, or at its end with :append true."
+  [x & opts]
+  (if (instance? java.io.Writer x)
+    x
+    (__clorus_file_writer (__clorus_file_path x) (:append (apply hash-map opts)))))
+
+(defn copy
+  "Copies input (a string, a reader, or a file) to output (a writer, or
+  a file, which is replaced)."
+  [input output & opts]
+  (let [to-writer? (instance? java.io.Writer output)
+        out (writer output)]
+    (try
+      (cond
+        (string? input) (.write out input)
+        (instance? java.io.Reader input)
+        (loop []
+          (let [c (.read input)]
+            (when-not (neg? c)
+              (.write out (int c))
+              (recur))))
+        :else (.write out (slurp (.getPath (as-file input)))))
+      nil
+      (finally
+        (if to-writer?
+          (.flush out)
+          (.close out))))))
+
+(defn make-parents
+  "Makes the directories the file f (with more, as file) is in; true
+  when it made them."
+  [f & more]
+  (when-let [parent (.getParentFile (apply file f more))]
+    (.mkdirs parent)))
+
+(defn delete-file
+  "Deletes the file f; an error when it cannot, unless silently is true,
+  when it gives silently."
+  [f & [silently]]
+  (or (.delete (file f))
+      silently
+      (throw (java.io.IOException. (str "Couldn't delete " f)))))

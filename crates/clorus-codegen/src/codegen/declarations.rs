@@ -8,27 +8,43 @@ impl<'ctx> CodeGen<'ctx> {
 
         // malloc for closure environments
         let i64_type = self.context.i64_type();
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let malloc_type = i8_ptr_type.fn_type(&[i64_type.into()], false);
         self.module.add_function("malloc", malloc_type, None);
+
+        // clorus_command_line_args(argc: i32, argv: char**) -> Value*
+        let args_type = i8_ptr_type.fn_type(&[self.context.i32_type().into(), i8_ptr_type.into()], false);
+        self.module.add_function("clorus_command_line_args", args_type, None);
 
         // ===== Vector Functions =====
         self.declare_no_arg_value_fn("clorus_vector_empty");
         self.declare_value_fn("clorus_vector_conj", 2);
+        self.declare_value_fn("clorus_nth_value", 2);
+        self.declare_value_fn("clorus_nth_or", 3);
+        // Collection literals: (values, count) -> the collection
+        for constructor in [
+            "clorus_vector_of",
+            "clorus_set_of",
+            "clorus_map_of",
+            "clorus_list_of",
+        ] {
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let count = self.context.i32_type();
+            self.module.add_function(constructor, ptr.fn_type(&[ptr.into(), count.into()], false), None);
+        }
         self.declare_value_fn("clorus_conj", 2); // Generic, dispatches by type
         self.declare_value_i64_fn("clorus_vector_nth");
         self.declare_value_to_i64_fn("clorus_vector_count");
-        self.declare_value_i64_fn("clorus_vector_rest");
 
         // ===== List Functions =====
         self.declare_no_arg_value_fn("clorus_list_empty");
         self.declare_value_fn("clorus_list_cons", 2);
         self.declare_value_fn("clorus_vector_to_list", 1);
-        self.declare_value_fn("clorus_list_to_vector", 1);
 
         // ===== Map Functions =====
         self.declare_no_arg_value_fn("clorus_map_empty");
         self.declare_value_fn("clorus_map_assoc", 3);
+        self.declare_value_fn("clorus_assoc", 3);
         self.declare_value_fn("clorus_map_get", 2);
         self.declare_value_to_i64_fn("clorus_map_count");
 
@@ -40,43 +56,19 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_contains", 2);
         self.declare_value_to_i64_fn("clorus_set_count");
 
-        // ===== Atom Functions =====
-        self.declare_value_fn("clorus_atom", 1);
+        // ===== References (the rest are runtime primitives) =====
         self.declare_value_fn("clorus_deref", 1);
-        self.declare_value_fn("clorus_reset", 2);
-        self.declare_value_fn("clorus_swap", 3);
-
-        // ===== Ref Functions (STM) =====
-        self.declare_value_fn("clorus_ref", 1);
-        self.declare_value_fn("clorus_ref_deref", 1);
-        self.declare_value_fn("clorus_ref_set", 2);
-        self.declare_value_fn("clorus_alter", 2);
-        self.declare_value_fn("clorus_commute", 3);
-        self.declare_value_fn("clorus_ensure", 1);
-
-        // ===== Transaction Functions =====
-        self.declare_no_arg_bool_fn("clorus_tx_begin");
-        self.declare_no_arg_bool_fn("clorus_tx_commit");
-        self.declare_no_arg_void_fn("clorus_tx_abort");
-        self.declare_no_arg_bool_fn("clorus_tx_active");
-
-        // ===== Agent Functions =====
-        self.declare_value_fn("clorus_agent", 1);
-        self.declare_value_fn("clorus_agent_deref", 1);
-        self.declare_value_fn("clorus_send", 3);
-        self.declare_value_fn("clorus_agent_error", 1);
-        self.declare_value_fn("clorus_await", 1);
-        self.declare_value_i64_fn("clorus_await_for");
 
         // ===== Channel Functions =====
-        self.declare_i64_to_value_fn("clorus_chan");
-        self.declare_value_fn("clorus_chan_put", 2);
-        self.declare_value_fn("clorus_chan_take", 1);
-        self.declare_value_fn("clorus_chan_close", 1);
-        self.declare_value_fn("clorus_alts", 1);
+        // Parking continuations use the same opaque Value* representation for
+        // the channel, compiled function pointer, captures, and result channel.
+        self.declare_value_fn("clorus_chan_park_take", 4);
+        self.declare_value_fn("clorus_chan_park_put", 5);
+        self.declare_value_fn("clorus_chan_park_alts", 4);
 
         // ===== Go Block Functions =====
         self.declare_value_fn("clorus_go", 2);
+        self.declare_value_fn("clorus_go_start", 2);
 
         // ===== Value Creation Functions =====
         self.declare_i64_to_value_fn("clorus_value_long");
@@ -86,9 +78,13 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_f64_fn("clorus_value_as_double");
         self.declare_value_to_f64_fn("clorus_value_as_number"); // Handles both Long and Double
         self.declare_value_fn("clorus_value_string", 1);
+        self.declare_value_fn("clorus_string_literal", 2);
         self.declare_value_fn("clorus_value_as_cstring", 1);
         self.declare_void_fn("clorus_free_cstring", 1);
         self.declare_value_fn("clorus_keyword", 1);
+        self.declare_value_fn("clorus_keyword_literal", 2);
+        self.declare_value_fn("clorus_symbol_literal", 2);
+        self.declare_value_fn("clorus_number_literal", 1);
         self.declare_value_fn("clorus_symbol", 1);
         self.declare_value_fn("clorus_namespace", 1);
         self.declare_value_fn("clorus_gensym", 1);
@@ -96,16 +92,52 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_f64_to_value_fn("clorus_value_bool");
         self.declare_value_to_i32_fn("clorus_is_truthy");
         self.declare_bool_to_value_fn("clorus_value_boolean");
+        self.declare_no_arg_value_fn("clorus_long_overflow");
+        // The errors compiled array access raises (see primitives).
+        {
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let i64_type = self.context.i64_type();
+            self.module.add_function("clorus_array_cast_error", ptr.fn_type(&[ptr.into(), i64_type.into()], false), None);
+            self.module.add_function("clorus_array_index_error", ptr.fn_type(&[i64_type.into(), i64_type.into()], false), None);
+            self.declare_no_arg_value_fn("clorus_array_store_error");
+        }
 
         // Opaque pointer boxing/unboxing (for FFI pointers like window handles)
-        self.declare_ptr_to_value_fn("clorus_value_opaque_pointer");
-        self.declare_value_to_ptr_fn("clorus_extract_opaque_pointer");
         self.declare_value_fn("clorus_value_exception", 1);
+        self.declare_value_fn("clorus_stack_check", 0);
         self.declare_value_fn("clorus_exception_payload", 1);
         self.declare_value_to_i32_fn("clorus_is_exception_i32");
         self.declare_value_to_i32_fn("clorus_report_uncaught_exception");
+        // clorus_catches(payload, class) -> i32: whether a catch of an
+        // exception class catches what was thrown.
+        let catches = self.context.i32_type().fn_type(
+            &[self.context.ptr_type(AddressSpace::default()).into(), self.context.i32_type().into()],
+            false,
+        );
+        self.module.add_function("clorus_catches", catches, None);
+        // clorus_trace(exception, thrown, function, file, line, column)
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let i32_type = self.context.i32_type();
+        let trace = self.context.void_type().fn_type(
+            &[ptr.into(), i32_type.into(), ptr.into(), ptr.into(), i32_type.into(), i32_type.into()],
+            false,
+        );
+        let trace = self.module.add_function("clorus_trace", trace, None);
+        // Only exceptions reach it: LLVM keeps its calls out of hot code.
+        let cold = inkwell::attributes::Attribute::get_named_enum_kind_id("cold");
+        trace.add_attribute(inkwell::attributes::AttributeLoc::Function, self.context.create_enum_attribute(cold, 0));
         self.declare_value_fn("clorus_var_new", 2);
-        self.declare_value_fn("clorus_var_get", 1);
+        {
+            // (slot, name, value, meta, line, column, file) -> var
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let i64_type = self.context.i64_type();
+            let params = [ptr.into(), ptr.into(), ptr.into(), ptr.into(), i64_type.into(), i64_type.into(), ptr.into()];
+            self.module.add_function("clorus_define_var", ptr.fn_type(&params, false), None);
+        }
+        self.declare_void_fn("clorus_var_track_direct", 2);
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let arity_error = ptr.fn_type(&[ptr.into(), ptr.into(), self.context.i32_type().into()], false);
+        self.module.add_function("clorus_arity_error", arity_error, None);
         self.declare_value_fn("clorus_var_set", 2);
         self.declare_void_fn("clorus_var_push_binding", 2);
         self.declare_void_fn("clorus_var_pop_binding", 1);
@@ -116,38 +148,23 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_deref_var_value", 1);
         self.declare_value_fn("clorus_meta", 1);
         self.declare_value_fn("clorus_with_meta", 2);
-        self.declare_value_fn("clorus_derive", 2);
-        self.declare_value_fn("clorus_underive", 2);
-        self.declare_value2_to_i32_fn("clorus_isa_i32");
-        self.declare_value_fn("clorus_parents", 1);
-        self.declare_value_fn("clorus_ancestors", 1);
-        self.declare_value_fn("clorus_descendants", 1);
 
         // ===== Value Comparison =====
         self.declare_value2_to_bool_fn("clorus_equals"); // General equality function
         self.declare_value_fn("clorus_eq", 2); // Same, boxed as a Value (parity with clorus_lt/clorus_gt/etc)
 
-        // ===== Variadic arithmetic/comparison wrappers =====
-        // Used only when +/-/*//=/<// etc. are captured as first-class
-        // function values (e.g. `(reduce + coll)`, `(def f +)`) rather than
-        // applied directly -- direct call sites are folded at compile time
-        // by compile_add et al. and never reach these. Each takes a single
-        // pre-collected args Vector plus an environment pointer, matching
-        // clorus_function_call's variadic (fixed_count=0) calling convention.
-        self.declare_value_fn("clorus_add_variadic", 2);
-        self.declare_value_fn("clorus_sub_variadic", 2);
-        self.declare_value_fn("clorus_mul_variadic", 2);
-        self.declare_value_fn("clorus_div_variadic", 2);
-        self.declare_value_fn("clorus_eq_variadic", 2);
-        self.declare_value_fn("clorus_lt_variadic", 2);
-        self.declare_value_fn("clorus_gt_variadic", 2);
-        self.declare_value_fn("clorus_lte_variadic", 2);
-        self.declare_value_fn("clorus_gte_variadic", 2);
+        // ===== Variadic arithmetic/comparison =====
+        // Any call but a two-argument one, and the operators as values: in
+        // the call-frame convention, (args array, count, environment).
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let frame_type = ptr.fn_type(&[ptr.into(), self.context.i32_type().into(), ptr.into()], false);
+        for (_, _, variadic) in Self::NUMERIC_OPS {
+            self.module.add_function(variadic, frame_type, None);
+        }
 
         // ===== Collection Access Functions =====
         self.declare_value_fn("clorus_get", 2);
         self.declare_value_fn("clorus_get_or", 3);
-        self.declare_value_i64_fn("clorus_nth");
         self.declare_value_fn("clorus_first", 1);
         self.declare_value_fn("clorus_seq", 1);
         self.declare_value_fn("clorus_lazy_seq_new", 1);
@@ -157,25 +174,16 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_i64_fn("clorus_count");
         self.declare_value_fn("clorus_count_value", 1);
         self.declare_value_fn("clorus_seq_cons", 2);
-        self.declare_value_to_i32_fn("clorus_value_is_nil");
-
-        // ===== TCP socket primitives (crate::net in clorus-runtime) =====
-        self.declare_value_fn("clorus_tcp_listen", 1);
-        self.declare_value_fn("clorus_tcp_connect", 2);
-        self.declare_value_fn("clorus_tcp_accept", 1);
-        self.declare_value_fn("clorus_tcp_read", 2);
-        self.declare_value_fn("clorus_tcp_write", 2);
-        self.declare_value_fn("clorus_tcp_close", 1);
 
         // ===== Function-Related (Complex signatures - declared manually) =====
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
 
         // clorus_function_new(func_ptr: *const u8, arity: i32, env: *const *mut Value, env_size: u32) -> *mut Value
         let function_new_type = i8_ptr_type.fn_type(
             &[
                 i8_ptr_type.into(),
                 self.context.i32_type().into(),
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
                 self.context.i32_type().into(),
             ],
             false,
@@ -192,7 +200,7 @@ impl<'ctx> CodeGen<'ctx> {
         let function_call_type = i8_ptr_type.fn_type(
             &[
                 i8_ptr_type.into(),
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
                 self.context.i32_type().into(),
             ],
             false,
@@ -205,7 +213,7 @@ impl<'ctx> CodeGen<'ctx> {
             &[
                 i8_ptr_type.into(),             // arities pointer (treated as opaque)
                 self.context.i32_type().into(), // arity_count
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(), // env pointer
+                self.context.ptr_type(AddressSpace::default()).into(), // env pointer
                 self.context.i32_type().into(), // env_size
             ],
             false,
@@ -225,7 +233,7 @@ impl<'ctx> CodeGen<'ctx> {
         //                        arg_count: i32) -> *mut Value
         let call_frame_rest_type = i8_ptr_type.fn_type(
             &[
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
                 self.context.i32_type().into(),
                 self.context.i32_type().into(),
             ],
@@ -238,7 +246,7 @@ impl<'ctx> CodeGen<'ctx> {
         let multi_arity_function_call_type = i8_ptr_type.fn_type(
             &[
                 i8_ptr_type.into(),
-                i8_ptr_type.ptr_type(AddressSpace::default()).into(),
+                self.context.ptr_type(AddressSpace::default()).into(),
                 self.context.i32_type().into(),
             ],
             false,
@@ -272,47 +280,28 @@ impl<'ctx> CodeGen<'ctx> {
 
         // ===== Map Operations =====
         self.declare_value_fn("clorus_map_dissoc", 2);
-        self.declare_value_fn("clorus_map_keys", 1);
-        self.declare_value_fn("clorus_map_vals", 1);
-        self.declare_value_fn("clorus_map_merge", 1);
         self.declare_value_fn("clorus_map_get_in", 2);
         self.declare_value_fn("clorus_map_get_in_or", 3);
-        self.declare_value_fn("clorus_map_assoc_in", 3);
-        self.declare_value_fn("clorus_map_update", 3);
 
         // ===== Sequential Operations =====
-        self.declare_value_i64_fn("clorus_take");
-        self.declare_value_i64_fn("clorus_drop");
-        self.declare_value_i64_fn("clorus_destructure_rest");
-        self.declare_value_fn("clorus_concat", 1);
-        self.declare_value_fn("clorus_interleave", 1);
-        self.declare_value_fn("clorus_interpose", 2);
 
         // ===== Deduplication =====
-        self.declare_value_fn("clorus_distinct", 1);
-        self.declare_value_fn("clorus_dedupe", 1);
 
         // ===== Flattening =====
-        self.declare_value_fn("clorus_flatten", 1);
 
         // ===== String Operations =====
         self.declare_value_fn("clorus_str", 1);
+        // conj and assoc given the only reference to their collection (see
+        // `last_use`).
+        self.declare_value_fn("clorus_conj_owned", 2);
+        self.declare_value_fn("clorus_assoc_owned", 3);
+        self.declare_value_fn("clorus_rest_seq", 1);
+        self.declare_value_fn("clorus_print_variadic", 1);
+        for (_, runtime_name, arity) in Self::RUNTIME_PRIMITIVES {
+            self.declare_value_fn(runtime_name, *arity);
+        }
         self.declare_value_i64_fn("clorus_subs2");
         self.declare_value_i64_i64_fn("clorus_subs3");
-        self.declare_value_fn("clorus_split", 2);
-        self.declare_value_fn("clorus_join", 2);
-        self.declare_value_fn("clorus_upper_case", 1);
-        self.declare_value_fn("clorus_lower_case", 1);
-        self.declare_value_fn("clorus_trim", 1);
-        self.declare_value_fn("clorus_trim_left", 1);
-        self.declare_value_fn("clorus_trim_right", 1);
-        self.declare_value_fn("clorus_replace", 3);
-        self.declare_value_fn("clorus_replace_first", 3);
-        self.declare_value_fn("clorus_re_find", 2);
-        self.declare_value_fn("clorus_re_matches", 2);
-        self.declare_value_fn("clorus_re_seq", 2);
-        self.declare_value_fn("clorus_re_replace", 3);
-        self.declare_value_fn("clorus_re_replace_first", 3);
         self.declare_value_to_bool_fn("clorus_is_string");
         self.declare_value_to_bool_fn("clorus_is_char");
         self.declare_value_to_bool_fn("clorus_is_number");
@@ -342,9 +331,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_i32_fn("clorus_is_coll_i32");
         self.declare_value_to_i32_fn("clorus_is_fn_i32");
         self.declare_value_to_i32_fn("clorus_is_var_i32");
-        self.declare_value_to_i32_fn("clorus_regex_valid_i32");
-        self.declare_value2_to_i32_fn("clorus_starts_with");
-        self.declare_value2_to_i32_fn("clorus_ends_with");
 
         // clorus_string_data(Value*) -> *const c_char
         // Extract C string from String Value* for protocol dispatch
@@ -352,53 +338,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.module
             .add_function("clorus_string_data", string_data_type, None);
 
-        // ===== Protocol Dispatch =====
-        // clorus_register_protocol_method(type_name: *const c_char, protocol_name: *const c_char,
-        //                                  method_name: *const c_char, fn_ptr: usize) -> void
-        let register_proto_type = self.context.void_type().fn_type(
-            &[
-                i8_ptr_type.into(),             // type_name
-                i8_ptr_type.into(),             // protocol_name
-                i8_ptr_type.into(),             // method_name
-                self.context.i64_type().into(), // fn_ptr
-            ],
-            false,
-        );
-        self.module
-            .add_function("clorus_register_protocol_method", register_proto_type, None);
-
-        // clorus_lookup_protocol_method(type_name: *const c_char, protocol_name: *const c_char,
-        //                                method_name: *const c_char) -> usize
-        let lookup_proto_type = self.context.i64_type().fn_type(
-            &[
-                i8_ptr_type.into(), // type_name
-                i8_ptr_type.into(), // protocol_name
-                i8_ptr_type.into(), // method_name
-            ],
-            false,
-        );
-        self.module
-            .add_function("clorus_lookup_protocol_method", lookup_proto_type, None);
-        let protocol_satisfies_type = self.context.i32_type().fn_type(
-            &[
-                i8_ptr_type.into(), // type_name
-                i8_ptr_type.into(), // protocol_name
-            ],
-            false,
-        );
-        self.module.add_function(
-            "clorus_protocol_satisfies_type_i32",
-            protocol_satisfies_type,
-            None,
-        );
-        self.declare_value2_to_i32_fn("clorus_includes");
-        self.declare_value2_to_i64_fn("clorus_compare_strings");
-        self.declare_value2_to_i64_fn("clorus_compare_values");
-
         // String utility functions
-        self.declare_value_and_i64_to_value_fn("clorus_char_at");
-        self.declare_value2_to_value_fn("clorus_index_of");
-        self.declare_value2_to_value_fn("clorus_last_index_of");
 
         // ===== Arithmetic Operations =====
         self.declare_value_fn("clorus_add", 2);
@@ -410,6 +350,7 @@ impl<'ctx> CodeGen<'ctx> {
         // ===== Comparison Operations =====
         self.declare_value_fn("clorus_lt", 2);
         self.declare_value_fn("clorus_lte", 2);
+        self.declare_value_fn("clorus_num_eq", 2);
         self.declare_value_fn("clorus_gt", 2);
         self.declare_value_fn("clorus_gte", 2);
 
@@ -422,54 +363,17 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_fn("clorus_bit_not", 1);
 
         // ===== I/O Operations =====
-        self.declare_value_fn("clorus_print_value", 1);
 
-        // ===== Transducer Support =====
-        self.declare_value_fn("clorus_reduced", 1); // Wrap value as reduced
-        self.declare_value_to_bool_fn("clorus_is_reduced"); // Check if value is reduced
+        // ===== Truthiness =====
         self.declare_value_to_bool_fn("clorus_value_as_bool"); // Extract bool from a Bool-tagged Value
-        self.declare_value_fn("clorus_deref_reduced", 1); // Extract value from reduced
-        self.declare_value_fn("clorus_ensure_reduced", 1); // Ensure value is reduced
     }
 
-    /// Declare clorus.core module functions (Clojure-style)
+    /// Functions the `clojure.core` namespace needs. Safe to call more than
+    /// once (an explicit `(:require [clojure.core])` calls it again).
     pub(super) fn declare_core_functions(&mut self) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let i32_type = self.context.i32_type();
-
-        // clorus_slurp(path: *const c_char) -> *mut c_char
-        let slurp_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function("clorus_slurp", slurp_type, None);
-
-        // clorus_name(val: *mut Value) -> *mut c_char
-        let name_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function("clorus_name", name_type, None);
-
-        // clorus_spit(path: *const c_char, content: *const c_char) -> i32
-        let spit_type = i32_type.fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
-        self.module.add_function("clorus_spit", spit_type, None);
-
-        // clorus_free_string(s: *mut c_char)
-        let free_string_type = self
-            .context
-            .void_type()
-            .fn_type(&[i8_ptr_type.into()], false);
-        self.module
-            .add_function("clorus_free_string", free_string_type, None);
-
-        // clorus_print(val: *mut Value) -> *mut Value
-        let print_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function("clorus_print", print_type, None);
-
-        // clorus_println(val: *mut Value) -> *mut Value
-        let println_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module
-            .add_function("clorus_println", println_type, None);
-
-        // clorus_println_variadic(args: *mut Value) -> *mut Value (takes vector of args)
-        let println_variadic_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module
-            .add_function("clorus_println_variadic", println_variadic_type, None);
+        for name in ["clorus_print", "clorus_println", "clorus_println_variadic"] {
+            self.declare_value_fn(name, 1);
+        }
     }
 
     /// Helper: Create a Value from an f64
@@ -517,56 +421,44 @@ impl<'ctx> CodeGen<'ctx> {
         self.create_value_from_float(float_val)
     }
 
-    /// Helper: Unbox a Bool-tagged Value* to an i1. Must NOT go through
-    /// unbox_number/clorus_value_as_number: that function returns 0.0 for
-    /// any non-Long/Double tag (including Bool), which silently collapses
-    /// both true and false to "false" -- exactly the bug this avoids.
-    pub(super) fn extract_bool_from_value(
-        &self,
-        value_ptr: PointerValue<'ctx>,
-    ) -> inkwell::values::IntValue<'ctx> {
-        let as_bool_fn = self
-            .module
-            .get_function("clorus_value_as_bool")
-            .expect("clorus_value_as_bool not declared - runtime functions not initialized");
-        let call_result = self
-            .builder
-            .build_call(as_bool_fn, &[value_ptr.into()], "bool_from_value")
-            .expect("Failed to build call to clorus_value_as_bool");
-        let i8_val = call_result
-            .try_as_basic_value()
-            .left()
-            .expect("clorus_value_as_bool should return i8, got void")
-            .into_int_value();
-        self.builder
-            .build_int_compare(
-                inkwell::IntPredicate::NE,
-                i8_val,
-                self.context.i8_type().const_zero(),
-                "bool_from_value_i1",
-            )
-            .expect("Failed to build bool truncation compare")
-    }
-
     /// Helper: Unbox a Value* to f64 (alias for consistency)
     pub(super) fn unbox_number(&self, value_ptr: PointerValue<'ctx>) -> FloatValue<'ctx> {
         self.extract_float_from_value(value_ptr)
     }
 
-    /// Helper: Box a C string pointer into Value*
-    pub(super) fn box_string(&self, str_ptr: PointerValue<'ctx>) -> PointerValue<'ctx> {
-        let value_string_fn = self
-            .module
-            .get_function("clorus_value_string")
-            .expect("clorus_value_string not declared - runtime functions not initialized");
-        let call_result = self
-            .builder
-            .build_call(value_string_fn, &[str_ptr.into()], "box_string")
-            .expect("Failed to build call to clorus_value_string");
-        call_result
+    /// The value of the string literal `text`: a constant, kept in a slot
+    /// of this module's own (see `clorus_string_literal`).
+    pub(super) fn string_literal(&self, text: &str) -> PointerValue<'ctx> {
+        let ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
+        let slot = self.module.add_global(ptr_type, None, "strlit");
+        slot.set_linkage(inkwell::module::Linkage::Internal);
+        slot.set_initializer(&ptr_type.const_null());
+        let c_str = self.builder.build_global_string_ptr(text, "str").unwrap();
+        let literal_fn = self.module.get_function("clorus_string_literal").expect("clorus_string_literal declared");
+        self.builder
+            .build_call(literal_fn, &[slot.as_pointer_value().into(), c_str.as_pointer_value().into()], "literal")
+            .expect("call clorus_string_literal")
             .try_as_basic_value()
             .left()
-            .expect("clorus_value_string should return pointer, got void")
+            .expect("clorus_string_literal returns a pointer")
+            .into_pointer_value()
+    }
+
+    /// The keyword literal `name`: interned on first evaluation and kept in
+    /// a slot of this module's own (see `clorus_keyword_literal`).
+    pub(super) fn keyword_literal(&self, name: &str) -> PointerValue<'ctx> {
+        let ptr_type = self.context.ptr_type(inkwell::AddressSpace::default());
+        let slot = self.module.add_global(ptr_type, None, "kwlit");
+        slot.set_linkage(inkwell::module::Linkage::Internal);
+        slot.set_initializer(&ptr_type.const_null());
+        let c_str = self.builder.build_global_string_ptr(name, "keyword").unwrap();
+        let literal_fn = self.module.get_function("clorus_keyword_literal").expect("clorus_keyword_literal declared");
+        self.builder
+            .build_call(literal_fn, &[slot.as_pointer_value().into(), c_str.as_pointer_value().into()], "keyword")
+            .expect("call clorus_keyword_literal")
+            .try_as_basic_value()
+            .left()
+            .expect("clorus_keyword_literal returns a pointer")
             .into_pointer_value()
     }
 
@@ -604,28 +496,6 @@ impl<'ctx> CodeGen<'ctx> {
             .into_pointer_value()
     }
 
-    /// Helper: Free a heap C string previously produced by `extract_cstring_from_value`
-    /// or returned by a Rust FFI wrapper via `CString::into_raw()`. Must never be called
-    /// on a static/global string pointer (e.g. `build_global_string_ptr` output).
-    pub(super) fn free_c_string(&self, str_ptr: PointerValue<'ctx>) {
-        let free_fn = self
-            .module
-            .get_function("clorus_free_cstring")
-            .expect("clorus_free_cstring not declared - runtime functions not initialized");
-        self.builder
-            .build_call(free_fn, &[str_ptr.into()], "free_c_string")
-            .expect("Failed to build call to clorus_free_cstring");
-    }
-
-    /// Helper: Box a heap-allocated C string (owned via `CString::into_raw()`) into a
-    /// Value*, then free the original C string. `clorus_value_string` copies the bytes
-    /// into a Clorus-managed string, so the source buffer would otherwise leak.
-    pub(super) fn box_owned_c_string(&self, str_ptr: PointerValue<'ctx>) -> PointerValue<'ctx> {
-        let boxed = self.box_string(str_ptr);
-        self.free_c_string(str_ptr);
-        boxed
-    }
-
     /// Helper: Call a runtime function and return pointer result
     /// This encapsulates the common pattern: get_function + build_call + type conversion
     /// Eliminates unwrap/expect boilerplate
@@ -654,35 +524,25 @@ impl<'ctx> CodeGen<'ctx> {
             .map(|v| v.into_pointer_value())
     }
 
-    /// Helper: Call a runtime function (non-Result version with expect for infallible calls)
-    /// Use this when the function call is guaranteed to succeed (helper functions)
-    pub(super) fn call_runtime_fn_unchecked(
-        &self,
-        fn_name: &str,
-        args: &[inkwell::values::BasicMetadataValueEnum<'ctx>],
-        call_name: &str,
-    ) -> PointerValue<'ctx> {
-        self.call_runtime_fn(fn_name, args, call_name)
-            .expect(&format!(
-                "Infallible call to {} failed - this is a compiler bug",
-                fn_name
-            ))
-    }
-
     // ===== Function Declaration Helpers =====
     // These reduce boilerplate in declare_runtime_functions()
 
     /// Declare a function that takes Value* args and returns void
     pub(super) fn declare_void_fn(&mut self, name: &str, num_args: usize) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let args: Vec<_> = (0..num_args).map(|_| i8_ptr_type.into()).collect();
         let fn_type = self.context.void_type().fn_type(&args, false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes Value* args and returns Value*
+    /// Declare `name(Value*, ...) -> Value*`; a no-op if already declared,
+    /// since adding a name twice makes LLVM rename the second (`name.1`).
     pub(super) fn declare_value_fn(&mut self, name: &str, num_args: usize) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        if self.module.get_function(name).is_some() {
+            return;
+        }
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let args: Vec<_> = (0..num_args).map(|_| i8_ptr_type.into()).collect();
         let fn_type = i8_ptr_type.fn_type(&args, false);
         self.module.add_function(name, fn_type, None);
@@ -690,7 +550,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes Value* and returns i64
     pub(super) fn declare_value_to_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .i64_type()
@@ -700,7 +560,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes Value* and i64, returns Value*
     pub(super) fn declare_value_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let i64_type = self.context.i64_type();
         let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into(), i64_type.into()], false);
         self.module.add_function(name, fn_type, None);
@@ -708,49 +568,36 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes no args and returns Value*
     pub(super) fn declare_no_arg_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes i64 and returns Value*
     pub(super) fn declare_i64_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[self.context.i64_type().into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes f64 and returns Value*
     pub(super) fn declare_f64_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[self.context.f64_type().into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes bool and returns Value*
     pub(super) fn declare_bool_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[self.context.bool_type().into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes i8* pointer and returns Value*
-    pub(super) fn declare_ptr_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes Value* and returns i8* pointer
     pub(super) fn declare_value_to_ptr_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes no args and returns bool
-    pub(super) fn declare_no_arg_bool_fn(&mut self, name: &str) {
-        let fn_type = self.context.bool_type().fn_type(&[], false);
         self.module.add_function(name, fn_type, None);
     }
 
@@ -762,7 +609,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes Value* and returns f64
     pub(super) fn declare_value_to_f64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .f64_type()
@@ -772,7 +619,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Declare a function that takes Value* and returns i32 (typically bool)
     pub(super) fn declare_value_to_i32_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .i32_type()
@@ -783,34 +630,14 @@ impl<'ctx> CodeGen<'ctx> {
     /// Declare a function that takes Value* and returns C bool (i8)
     /// Rust `extern "C" fn(...) -> bool` uses C `_Bool` ABI, which is byte-sized.
     pub(super) fn declare_value_to_bool_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self.context.i8_type().fn_type(&[i8_ptr_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes 2 Value* args and returns i32 (typically bool)
-    pub(super) fn declare_value2_to_i32_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let fn_type = self
-            .context
-            .i32_type()
-            .fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes 2 Value* args and returns i64
-    pub(super) fn declare_value2_to_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let fn_type = self
-            .context
-            .i64_type()
-            .fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
         self.module.add_function(name, fn_type, None);
     }
 
     /// Declare a function that takes 2 Value* args and returns C bool (i8)
     pub(super) fn declare_value2_to_bool_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = self
             .context
             .i8_type()
@@ -818,24 +645,9 @@ impl<'ctx> CodeGen<'ctx> {
         self.module.add_function(name, fn_type, None);
     }
 
-    /// Declare a function that takes 2 Value* args and returns Value*
-    pub(super) fn declare_value2_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into(), i8_ptr_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
-    /// Declare a function that takes Value* and i64, returns Value*
-    pub(super) fn declare_value_and_i64_to_value_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
-        let i64_type = self.context.i64_type();
-        let fn_type = i8_ptr_type.fn_type(&[i8_ptr_type.into(), i64_type.into()], false);
-        self.module.add_function(name, fn_type, None);
-    }
-
     /// Declare a function that takes Value* and 2 i64s, returns Value*
     pub(super) fn declare_value_i64_i64_fn(&mut self, name: &str) {
-        let i8_ptr_type = self.context.i8_type().ptr_type(AddressSpace::default());
+        let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let i64_type = self.context.i64_type();
         let fn_type = i8_ptr_type.fn_type(
             &[i8_ptr_type.into(), i64_type.into(), i64_type.into()],

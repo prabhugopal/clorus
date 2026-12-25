@@ -1,0 +1,6 @@
+; EXPECT_COMPILE_ERROR: rust/try takes a call, as (rust/try (f args...)), not 5
+
+(ns tests.compiler.test-rust-try-takes-a-call)
+
+(defn -main []
+  (rust/try 5))

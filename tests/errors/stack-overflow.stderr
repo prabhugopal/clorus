@@ -1,0 +1,7 @@
+error: StackOverflowError
+ --> errors/stack-overflow.clrs:4:22
+  |
+4 | (defn depth [n] (inc (depth (inc n))))
+  |                      ^^^^^^^^^^^^^^^
+  |
+  = in user/depth ← top level of user (errors/stack-overflow.clrs:5:1)

@@ -1,0 +1,162 @@
+;; A small HTTP/1.1 server, in Clorus over clorus.net's sockets, with
+;; Ring's contract: a handler is a function of a request map to a response
+;; map.
+;;
+;;   request:  {:request-method :get (the method, lower-cased, a keyword)
+;;              :uri "/path" (without the query string)
+;;              :query-string "a=1&b=2" or nil
+;;              :headers {"host" "..."} (names lower-cased, as Ring's)
+;;              :body "..." ("" when there is none)}
+;;   response: {:status 200
+;;              :headers {"Content-Type" "text/plain"} (optional)
+;;              :body "..." (optional)}
+;;
+;; Each connection is served on a thread of its own, so requests are
+;; served concurrently. Every response closes its connection (no
+;; keep-alive); request bodies need a Content-Length (no chunked
+;; encoding); bodies are text, UTF-8.
+
+(ns clorus.http
+  (:require [clojure.string :as str]
+            [clorus.net :as net]))
+
+(def ^:private crlf "\r\n")
+(def ^:private header-end "\r\n\r\n")
+
+(def max-request-bytes
+  "The most bytes of a request (headers and body) a server reads."
+  1048576)
+
+;; ---------------------------------------------------------------------
+;; Requests
+;; ---------------------------------------------------------------------
+
+(defn- parse-request-line [line]
+  (let [[method target] (str/split line #" ")]
+    (if (and method target)
+      (let [q (str/index-of target "?")]
+        {:request-method (keyword (str/lower-case method))
+         :uri (if q (subs target 0 q) target)
+         :query-string (when q (subs target (inc q)))})
+      {:request-method :get :uri "/" :query-string nil})))
+
+(defn- parse-headers [lines]
+  (into {}
+        (keep (fn [line]
+                (when-let [colon (str/index-of line ":")]
+                  [(str/lower-case (str/trim (subs line 0 colon)))
+                   (str/trim (subs line (inc colon)))])))
+        lines))
+
+(defn- content-length [headers]
+  (or (some-> (get headers "content-length") str/trim parse-long) 0))
+
+(defn parse-http-request
+  "The Ring request map of raw, a whole HTTP/1.1 request."
+  [raw]
+  (if-let [end (str/index-of raw header-end)]
+    (let [[request-line & header-lines] (str/split (subs raw 0 end) #"\r\n")]
+      (assoc (parse-request-line (or request-line ""))
+             :headers (parse-headers header-lines)
+             :body (subs raw (+ end (count header-end)))))
+    {:request-method :get :uri "/" :query-string nil :headers {} :body ""}))
+
+(defn- read-request
+  "The text of the request on conn: its headers, then as much body as its
+  Content-Length says, at most max-bytes in all; less when the client
+  stops sending."
+  [conn max-bytes]
+  (loop [buf ""]
+    (if-let [end (str/index-of buf header-end)]
+      (let [body-start (+ end (count header-end))
+            wanted (+ body-start (content-length (:headers (parse-http-request buf))))]
+        (loop [buf buf]
+          (if (or (>= (count buf) wanted) (>= (count buf) max-bytes))
+            buf
+            (if-let [chunk (net/read conn)]
+              (recur (str buf chunk))
+              buf))))
+      (if (>= (count buf) max-bytes)
+        buf
+        (if-let [chunk (net/read conn)]
+          (recur (str buf chunk))
+          buf)))))
+
+;; ---------------------------------------------------------------------
+;; Responses
+;; ---------------------------------------------------------------------
+
+(def ^:private reasons
+  {200 "OK" 201 "Created" 204 "No Content" 301 "Moved Permanently"
+   302 "Found" 304 "Not Modified" 400 "Bad Request" 401 "Unauthorized"
+   403 "Forbidden" 404 "Not Found" 405 "Method Not Allowed"
+   500 "Internal Server Error"})
+
+(defn render-http-response
+  "The HTTP/1.1 text of a Ring response map."
+  [{:keys [status headers body] :or {status 200 headers {} body ""}}]
+  (let [body (str body)
+        headers (assoc headers
+                       "Content-Length" (count (.getBytes body "UTF-8"))
+                       "Connection" "close")]
+    (str "HTTP/1.1 " status " " (get reasons status "Unknown") crlf
+         (str/join crlf (map (fn [[k v]] (str k ": " v)) headers))
+         header-end
+         body)))
+
+(defn- error-response [status]
+  {:status status
+   :headers {"Content-Type" "text/plain"}
+   :body (get reasons status "Error")})
+
+;; ---------------------------------------------------------------------
+;; The server
+;; ---------------------------------------------------------------------
+
+(defn- respond
+  "The response of handler to the request raw: a 500 when it throws or
+  gives no response map, the error reported on *err*."
+  [handler raw]
+  (try
+    (let [response (handler (parse-http-request raw))]
+      (if (map? response)
+        response
+        (do (binding [*out* *err*]
+              (println "clorus.http: the handler gave no response map:" (pr-str response)))
+            (error-response 500))))
+    (catch Throwable e
+      (binding [*out* *err*]
+        (println "clorus.http: the handler threw:" (ex-message e)))
+      (error-response 500))))
+
+(defn- serve-connection
+  "Serve the request on conn. A client gone before its response is sent
+  (a reset connection) is no error of the server's."
+  [conn handler]
+  (try
+    (let [raw (read-request conn max-request-bytes)]
+      (when-not (str/blank? raw)
+        (net/write conn (render-http-response (respond handler raw)))))
+    (catch java.io.IOException _ nil)
+    (finally
+      (net/close conn))))
+
+(defn start-server
+  "Start an HTTP server on port, calling handler (a function of a Ring
+  request map to a response map) for every request, each connection on a
+  thread of its own. Returns the server, for stop-server."
+  [port handler]
+  (let [server (net/listen port)]
+    (future
+      (loop []
+        ;; Stopping the server makes accept throw, which ends the loop.
+        (when-let [conn (try (net/accept server) (catch java.net.SocketException _ nil))]
+          (future (serve-connection conn handler))
+          (recur))))
+    server))
+
+(defn stop-server
+  "Stop a server started with start-server: it accepts no more
+  connections; those it accepted are still served."
+  [server]
+  (net/close server))

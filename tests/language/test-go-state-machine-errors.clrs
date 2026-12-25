@@ -1,0 +1,45 @@
+(ns tests.language.test-go-state-machine-errors (:require [clojure.core.async :refer [chan go <! >! <!! >!! close!]]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected) true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn throws? [f] (try (do (f) false) (catch Throwable error true)))
+
+(defn -main [& _args]
+  (do
+    (let [gate (chan)
+          effects (chan 1)
+          task (go (<! gate)
+                   (let [first (throw "failed binding")
+                         later (>! effects :ran)] later))]
+      (>!! gate :start)
+      (assert-eq "binding error propagated" (throws? (fn [] (<!! task))) true)
+      (assert-eq "error result closes" (<!! task) nil)
+      (close! effects)
+      (assert-eq "later binding not executed" (<!! effects) nil))
+
+    (let [effects (chan 1)
+          task (go (if (throw "failed condition") (>! effects :ran) :false))]
+      (assert-eq "condition error propagated" (throws? (fn [] (<!! task))) true)
+      (close! effects)
+      (assert-eq "neither branch executed" (<!! effects) nil))
+
+    (let [effects (chan 1)
+          task (go (loop [index 0 value 0]
+                     (recur (throw "failed recur argument") (>! effects :ran))))]
+      (assert-eq "recur error propagated" (throws? (fn [] (<!! task))) true)
+      (close! effects)
+      (assert-eq "later recur argument not evaluated" (<!! effects) nil))
+
+    (let [input (chan)
+          trace (chan 4)
+          task (go [(do (>!! trace :before) 10)
+                    (+ (<! input) (do (>!! trace :after) 20))])]
+      (>!! input 7)
+      (assert-eq "compound expression result" (<!! task) [10 27])
+      (assert-eq "first effect once" (<!! trace) :before)
+      (assert-eq "second effect after suspension" (<!! trace) :after)
+      (close! trace)
+      (assert-eq "no replay of prefix effects" (<!! trace) nil))
+    (println "go state machine errors test passed")))

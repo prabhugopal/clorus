@@ -1,0 +1,45 @@
+(ns test-satisfies)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed: " label " actual=" actual " expected=" expected))))
+
+(defprotocol P
+  (ping [this] "ping implementation"))
+
+(deftype Impl [v]
+  P
+  ;; A deftype's fields are locals in its methods; it has no keyword
+  ;; lookup, as in Clojure, where (:v this) is nil.
+  (ping [this]
+    v))
+
+(deftype Other [v])
+
+;; Callable through IFn's invoke, with arities for one and two arguments.
+(deftype Adder [n]
+  clojure.lang.IFn
+  (invoke [this x] (+ n x))
+  (invoke [this x y] (+ n x y)))
+
+(defn -main []
+  (do
+    (let [ok (->Impl 10)
+          no (->Other 20)]
+      (assert-eq "impl ping" (ping ok) 10)
+      (assert-eq "satisfies? protocol symbol" (satisfies? P ok) true)
+      (assert-eq "satisfies? qualified symbol" (satisfies? test-satisfies/P ok) true)
+      (assert-eq "other does not satisfy" (satisfies? P no) false)
+      (assert-eq "map does not satisfy" (satisfies? P {:v 1}) false)
+      ;; Calling with an arity the type lacks names the caller's argument
+      ;; count and the type, as Clojure's ArityException (Clojure's own
+      ;; message here is the JVM's AbstractMethodError text).
+      (assert-eq "invoke arity error"
+                 (try ((->Adder 1)) (catch Exception e (ex-message e)))
+                 "Wrong number of args (0) passed to: test_satisfies.Adder")
+      (assert-eq "invoke arity error, three" (try ((->Adder 1) 1 2 3) (catch Exception e (ex-message e)))
+                 "Wrong number of args (3) passed to: test_satisfies.Adder")
+      (println "satisfies? passed")
+      0)))
+

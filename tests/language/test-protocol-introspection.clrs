@@ -1,0 +1,29 @@
+;; extends? and satisfies?, as Clojure (expected values from JVM Clojure 1.12).
+
+(ns test-protocol-introspection)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed: " label " actual=" actual " expected=" expected))))
+
+(defprotocol Q
+  (q [this] "q"))
+
+(deftype QImpl [v]
+  Q
+  (q [this] v))
+
+(deftype QOther [v])
+
+(defn -main []
+  (let [ok (->QImpl 7)
+        no (->QOther 8)]
+    (assert-eq "extends? a type" (extends? Q QImpl) true)
+    (assert-eq "extends? false" (extends? Q QOther) false)
+    (assert-eq "satisfies? a value" (satisfies? Q ok) true)
+    (assert-eq "satisfies? false" (satisfies? Q no) false)
+    (assert-eq "a type itself does not satisfy" (satisfies? Q QImpl) false)
+    (assert-eq "fields are locals in methods" (q ok) 7)
+    (println "protocol introspection passed")
+    0))

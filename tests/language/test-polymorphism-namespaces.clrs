@@ -1,0 +1,46 @@
+;; Protocols, records and multimethods belong to their namespace, as in
+;; Clojure: two namespaces defining the same names do not share them.
+
+(ns tests.language.test-polymorphism-namespaces
+  (:require [fixtures.poly-a :as a]
+            [fixtures.poly-b :as b]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defprotocol Shape
+  (area [s]))
+
+(extend-type String
+  a/Shape
+  (area [s] [:local-ext-a s]))
+
+;; What an error is, as Clojure and Clorus agree on it: an ex-info's
+;; message, or for any other error its kind, as the class Clojure throws
+;; for it (the two word such errors differently; see docs/design/ERRORS.md).
+(defn error-kind [f]
+  (try (f) :no-error
+    (catch clojure.lang.ExceptionInfo e (ex-message e))
+    (catch clojure.lang.ArityException _ :arity)
+    (catch ClassCastException _ :cast)
+    (catch NullPointerException _ :nil)
+    (catch ArithmeticException _ :arithmetic)
+    (catch IndexOutOfBoundsException _ :index)
+    (catch IllegalArgumentException _ :illegal-argument)
+    (catch IllegalStateException _ :illegal-state)
+    (catch UnsupportedOperationException _ :unsupported)
+    (catch Throwable e (ex-message e))))
+
+(defn -main [& _]
+  (assert-eq "each protocol has its own record impl" [(a/area (a/->P 1)) (b/area (b/->P 2))] [[:a 1] [:b 2]])
+  (assert-eq "records of the same name are distinct types" (= (a/->P 1) (b/->P 1)) false)
+  (assert-eq "record names are qualified" (pr-str (a/->P 1)) "#fixtures.poly_a.P{:w 1}")
+  (assert-eq "b's String impl is its own" (b/area "s") [:b "s"])
+  (assert-eq "extending a/Shape through an alias replaces only a's impl" (a/area "s") [:local-ext-a "s"])
+  (assert-eq "a local protocol of the same name is distinct"
+             (error-kind #(area "s")) :illegal-argument)
+  (assert-eq "satisfies? is per protocol" [(satisfies? a/Shape (b/->P 1)) (satisfies? b/Shape (b/->P 1))] [false true])
+  (assert-eq "multimethods of the same name are distinct" [(a/kind {:k :one}) (b/kind {:k :one})] [:a-one :b-one])
+  "PASS")

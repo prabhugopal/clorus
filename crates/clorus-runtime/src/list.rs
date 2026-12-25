@@ -19,6 +19,9 @@ pub struct ListNode {
     head: *mut Value,
     /// The rest of the list (may be null for empty list)
     tail: *mut ListNode,
+    /// The number of items from this node to the end, so a list counts
+    /// itself in constant time, as Clojure's does.
+    count: u64,
 }
 
 impl ListNode {
@@ -26,7 +29,7 @@ impl ListNode {
     fn new(head: *mut Value, tail: *mut ListNode) -> *mut Self {
         // Retain head value
         if !head.is_null() {
-            unsafe { (*head).header().retain(); }
+            unsafe { crate::value::header_of(head).retain(); }
         }
 
         // Retain tail
@@ -36,16 +39,18 @@ impl ListNode {
             }
         }
 
+        let count = if tail.is_null() { 1 } else { unsafe { (*tail).count + 1 } };
         let node = Box::new(ListNode {
             refcount: AtomicU64::new(1),
             head,
             tail,
+            count,
         });
 
         Box::into_raw(node)
     }
 
-    #[inline]
+    #[cfg(test)]
     fn refcount(&self) -> u64 {
         self.refcount.load(Ordering::Relaxed)
     }
@@ -117,15 +122,7 @@ impl PersistentList {
     ///
     /// O(n) operation - walks the entire list.
     pub fn count(&self) -> u64 {
-        let mut count = 0;
-        let mut current = self.head;
-        while !current.is_null() {
-            count += 1;
-            unsafe {
-                current = (*current).tail;
-            }
-        }
-        count
+        if self.head.is_null() { 0 } else { unsafe { (*self.head).count } }
     }
 }
 
@@ -150,50 +147,28 @@ impl Drop for PersistentList {
     }
 }
 
-/// Structural hash for lists (order-dependent)
-pub(crate) unsafe fn list_hash(list: *mut PersistentList) -> u64 {
-    if list.is_null() {
-        return 0;
-    }
-
-    let mut state: u64 = 0;
-    let mut node = (*list).head;
-
+/// A list's hash: ordered, as every sequential collection's.
+pub(crate) unsafe fn list_hash(list: *mut PersistentList) -> i32 {
+    let mut hash = crate::hash::Ordered::new();
+    let mut node = if list.is_null() { std::ptr::null_mut() } else { (*list).head };
     while !node.is_null() {
-        let val = (*node).head;
-        let h = crate::hash::clorus_hash(val);
-        state = crate::hash::hash_combine(state, h);
+        hash.add((*node).head);
         node = (*node).tail;
     }
-
-    state
+    hash.finish()
 }
 
-/// Release a list node (decrement refcount, free if zero)
-///
-/// This is called from the Value deallocation code.
-pub(crate) unsafe fn release_list(node: *mut ListNode) {
-    if node.is_null() {
-        return;
-    }
-
-    if (*node).refcount.fetch_sub(1, Ordering::Relaxed) == 1 {
-        // Last reference - deallocate
-        let head = (*node).head;
-        let tail = (*node).tail;
-
-        // Release head value
-        if !head.is_null() {
-            crate::value::clorus_release(head);
+/// Release a list node, freeing it, and each following node it held the
+/// last reference to, once unreferenced. A loop, not recursion, so freeing
+/// a long list takes constant stack.
+pub(crate) unsafe fn release_list(mut node: *mut ListNode) {
+    while !node.is_null() {
+        if !crate::value::last_reference(&(*node).refcount) {
+            return;
         }
-
-        // Release tail (recursive)
-        if !tail.is_null() {
-            release_list(tail);
-        }
-
-        // Free the node itself
-        drop(Box::from_raw(node));
+        let ListNode { head, tail, .. } = *Box::from_raw(node);
+        crate::value::clorus_release(head);
+        node = tail;
     }
 }
 
@@ -220,7 +195,7 @@ pub extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value) -> *m
 
     unsafe {
         // Check if it's nil
-        if (*list_val).header().tag() == ValueTag::Nil {
+        if crate::value::header_of(list_val).tag() == ValueTag::Nil {
             // Create single-element list
             let empty = PersistentList::empty();
             let new_list = empty.cons(elem);
@@ -228,7 +203,7 @@ pub extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value) -> *m
             return Value::from_ptr(ValueTag::List, new_ptr);
         }
 
-        if (*list_val).header().tag() != ValueTag::List {
+        if crate::value::header_of(list_val).tag() != ValueTag::List {
             // `cons` works on any seq-able collection (vector, set, map,
             // ...), not just lists -- (*list_val).as_ptr() is only a valid
             // PersistentList* when the tag actually is List; blindly
@@ -278,7 +253,7 @@ pub extern "C" fn clorus_list_first(list_val: *mut Value) -> *mut Value {
             Value::nil()
         } else {
             // Retain before returning
-            (*first).header().retain();
+            crate::value::header_of(first).retain();
             first
         }
     }
@@ -323,52 +298,17 @@ pub extern "C" fn clorus_list_count(list_val: *mut Value) -> u64 {
 /// polymorphic accessors used elsewhere for cross-type sequence ops.
 #[no_mangle]
 pub extern "C" fn clorus_vector_to_list(coll_val: *mut Value) -> *mut Value {
-    unsafe {
-        let count = crate::collections::clorus_count(coll_val);
-        let mut result = PersistentList::empty();
-        for i in (0..count).rev() {
-            let item = crate::collections::clorus_nth(coll_val, i);
-            result = result.cons(item);
-            if !item.is_null() {
-                crate::value::clorus_release(item);
-            }
+    let count = crate::collections::clorus_count(coll_val);
+    let mut result = PersistentList::empty();
+    for i in (0..count).rev() {
+        let item = crate::collections::clorus_nth(coll_val, i);
+        result = result.cons(item);
+        if !item.is_null() {
+            crate::value::clorus_release(item);
         }
-        let new_ptr = Box::into_raw(Box::new(result)) as *mut u8;
-        Value::from_ptr(ValueTag::List, new_ptr)
     }
-}
-
-/// Materialize a list as a vector.
-///
-/// This is an implementation primitive for code-generation paths such as
-/// syntax-quote that need a vector accumulator. Public `concat` deliberately
-/// returns a List sequence, so keeping this conversion explicit prevents that
-/// internal requirement from changing the language-level result type.
-#[no_mangle]
-pub extern "C" fn clorus_list_to_vector(list_val: *mut Value) -> *mut Value {
-    if list_val.is_null() {
-        return crate::vector::clorus_vector_empty();
-    }
-
-    unsafe {
-        if (*list_val).header().tag() != ValueTag::List {
-            return crate::vector::clorus_vector_empty();
-        }
-
-        let list_ptr = (*list_val).as_ptr() as *mut PersistentList;
-        let mut current = (*list_ptr).clone();
-        let mut result = crate::vector::clorus_vector_empty();
-
-        while !current.is_empty() {
-            let elem = current.first();
-            let next = crate::vector::clorus_vector_conj(result, elem);
-            crate::value::clorus_release(result);
-            result = next;
-            current = current.rest();
-        }
-
-        result
-    }
+    let new_ptr = Box::into_raw(Box::new(result)) as *mut u8;
+    Value::from_ptr(ValueTag::List, new_ptr)
 }
 
 #[cfg(test)]
@@ -469,5 +409,115 @@ mod tests {
         crate::value::clorus_release(empty);
         crate::value::clorus_release(list1);
         crate::value::clorus_release(first);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{Counted, IPersistentCollection, ISeq, ILookup, Raises, Seqable, ValueType};
+
+/// nil: the empty seq, with no items, keys or count.
+pub(crate) struct NilType;
+pub(crate) static NIL: NilType = NilType;
+
+impl ValueType for NilType {
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        Some(self)
+    }
+}
+
+impl Seqable for NilType {
+    unsafe fn seq(&self, _this: *mut Value) -> Raises<*mut Value> {
+        Ok(Value::nil())
+    }
+}
+
+impl Counted for NilType {
+    unsafe fn count(&self, _this: *mut Value) -> Raises<i64> {
+        Ok(0)
+    }
+}
+
+impl ILookup for NilType {
+    unsafe fn val_at(&self, _this: *mut Value, _key: *mut Value) -> Raises<Option<*mut Value>> {
+        Ok(None)
+    }
+}
+
+/// A list, Clojure's PersistentList: its own seq.
+pub(crate) struct ListType;
+pub(crate) static LIST: ListType = ListType;
+
+impl crate::interfaces::IObj for ListType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let list = &*((*this).as_ptr() as *const PersistentList);
+        if !list.head.is_null() {
+            (*list.head).refcount.fetch_add(1, Ordering::Relaxed);
+        }
+        let shared = Box::into_raw(Box::new(PersistentList { head: list.head }));
+        Ok(Value::from_ptr(ValueTag::List, shared as *mut u8))
+    }
+}
+
+unsafe fn list_of<'a>(this: *mut Value) -> &'a PersistentList {
+    &*((*this).as_ptr() as *const PersistentList)
+}
+
+impl ValueType for ListType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn iseq(&self) -> Option<&dyn ISeq> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+    fn sequential(&self) -> bool {
+        true
+    }
+}
+
+impl Seqable for ListType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(if list_of(this).is_empty() { Value::nil() } else { crate::interfaces::retained(this) })
+    }
+}
+
+impl ISeq for ListType {
+    unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_list_first(this))
+    }
+    unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_list_rest(this))
+    }
+}
+
+impl Counted for ListType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok(list_of(this).count() as i64)
+    }
+}
+
+impl IPersistentCollection for ListType {
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_list_cons(this, item))
+    }
+    unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_list_empty())
     }
 }

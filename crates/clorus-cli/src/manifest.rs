@@ -236,25 +236,17 @@ impl ClorusDependency {
                         dep_name
                     ))?;
 
-                // Recursively resolve in case workspace dep also needs resolution
-                ws_dep.resolve_with_workspace(dep_name, workspace_manifest, workspace_root)
-            }
-            ClorusDependency::Path { path } => {
-                // If path is relative and we have workspace root, make it absolute from workspace root
-                if let Some(ws_root) = workspace_root {
-                    let path_buf = PathBuf::from(path);
-                    if path_buf.is_relative() {
-                        let absolute = ws_root.join(&path_buf);
-                        Ok(ClorusDependency::Path {
-                            path: absolute.to_string_lossy().to_string(),
-                        })
-                    } else {
-                        Ok(self.clone())
+                // A path in the workspace manifest is relative to the workspace root.
+                match (ws_dep, workspace_root) {
+                    (ClorusDependency::Path { path }, Some(root)) if Path::new(path).is_relative() => {
+                        Ok(ClorusDependency::Path { path: root.join(path).to_string_lossy().into_owned() })
                     }
-                } else {
-                    Ok(self.clone())
+                    _ => ws_dep.resolve_with_workspace(dep_name, workspace_manifest, workspace_root),
                 }
             }
+            // A path is relative to the manifest that declares it, as in
+            // Cargo: a member's own dependencies to the member.
+            ClorusDependency::Path { .. } => Ok(self.clone()),
             _ => Ok(self.clone()),
         }
     }
@@ -267,102 +259,8 @@ pub enum GitRef {
     Rev(String),
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
-#[serde(untagged)]
-pub enum RustDependency {
-    WithInterface {
-        path: String,
-        #[serde(deserialize_with = "deserialize_interface")]
-        interface: InterfaceSpec,
-    },
-    WithVersionInterface {
-        version: String,
-        #[serde(deserialize_with = "deserialize_interface")]
-        interface: InterfaceSpec,
-    },
-    Path {
-        path: String,
-    },
-    Version {
-        version: String,
-    },
-    Simple(String),
-}
+pub use clorus_bridge::{InterfaceSpec, RustDependency};
 
-#[derive(Debug, Clone)]
-pub enum InterfaceSpec {
-    Path(String),
-    Auto,
-    Disabled,
-}
-
-impl serde::Serialize for InterfaceSpec {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            InterfaceSpec::Path(s) => serializer.serialize_str(s),
-            InterfaceSpec::Auto => serializer.serialize_bool(true),
-            InterfaceSpec::Disabled => serializer.serialize_bool(false),
-        }
-    }
-}
-
-fn deserialize_interface<'de, D>(deserializer: D) -> Result<InterfaceSpec, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::Deserialize;
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum InterfaceValue {
-        Bool(bool),
-        String(String),
-    }
-
-    match InterfaceValue::deserialize(deserializer)? {
-        InterfaceValue::Bool(true) => Ok(InterfaceSpec::Auto),
-        InterfaceValue::Bool(false) => Ok(InterfaceSpec::Disabled),
-        InterfaceValue::String(s) => Ok(InterfaceSpec::Path(s)),
-    }
-}
-
-impl RustDependency {
-    pub fn get_path(&self) -> Option<&str> {
-        match self {
-            RustDependency::WithInterface { path, .. } => Some(path),
-            RustDependency::Path { path } => Some(path),
-            RustDependency::WithVersionInterface { .. } => None,
-            RustDependency::Version { .. } => None,
-            RustDependency::Simple(_) => None,
-        }
-    }
-
-    pub fn get_version(&self) -> Option<&str> {
-        match self {
-            RustDependency::Simple(version) => Some(version),
-            RustDependency::Version { version } => Some(version),
-            RustDependency::WithVersionInterface { version, .. } => Some(version),
-            _ => None,
-        }
-    }
-
-    pub fn get_interface(&self) -> Option<InterfaceSpec> {
-        match self {
-            RustDependency::WithInterface { interface, .. } => match interface {
-                InterfaceSpec::Disabled => None,
-                _ => Some(interface.clone()),
-            },
-            RustDependency::WithVersionInterface { interface, .. } => match interface {
-                InterfaceSpec::Disabled => None,
-                _ => Some(interface.clone()),
-            },
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Package {
@@ -376,16 +274,22 @@ pub struct Package {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Build {
-    /// Entry point for applications (e.g., "src/main.clrs")
+    /// Entry point for applications (e.g., "src/my_app/core.clrs")
     /// For libraries, omit this and use src/lib.clrs or lib.clrs instead
     #[serde(default)]
     pub entry: Option<String>,
     /// Multiple source directories (like deps.edn src = ["src" "resources"])
     #[serde(default)]
     pub src: Vec<String>,
-    /// Whether to auto-load stdlib (core.clr + transducers.clr) during compile
-    #[serde(default = "default_true")]
-    pub stdlib: bool,
+    /// Directories `clorus test` finds test namespaces in, on the source
+    /// path while it runs (default `test`), as a deps.edn `:test` alias's
+    /// `:extra-paths`.
+    #[serde(default)]
+    pub test: Vec<String>,
+    /// No longer has an effect: clojure.core is always loaded, as in
+    /// Clojure (see `deps::warn_if_no_stdlib`).
+    #[serde(default)]
+    pub stdlib: Option<bool>,
 }
 
 impl Default for Build {
@@ -393,16 +297,32 @@ impl Default for Build {
         Build {
             entry: None,  // Applications: use entry, Libraries: use src/lib.clrs
             src: Vec::new(),
-            stdlib: true,
+            test: Vec::new(),
+            stdlib: None,
         }
     }
 }
 
-fn default_true() -> bool {
-    true
-}
-
 impl Manifest {
+    /// The directories `clorus test` looks in: `build.test`, or `test`.
+    pub fn test_dirs(&self) -> Vec<String> {
+        if self.build.test.is_empty() {
+            vec!["test".to_string()]
+        } else {
+            self.build.test.clone()
+        }
+    }
+
+    /// The directories project namespaces are loaded from: `build.src`, or
+    /// the default.
+    pub fn source_dirs(&self) -> Vec<String> {
+        if self.build.src.is_empty() {
+            clorus::toolchain::DEFAULT_SOURCE_DIRS.iter().map(|d| d.to_string()).collect()
+        } else {
+            self.build.src.clone()
+        }
+    }
+
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Failed to read Clorus.toml: {}", e))?;
@@ -651,24 +571,54 @@ demo-lib = { path = "../demo-lib", interface = false }
     }
 
     #[test]
-    fn rust_dependency_with_interface_disabled_returns_none_for_get_interface() {
-        let dep = RustDependency::WithInterface {
-            path: "../demo-lib".to_string(),
-            interface: InterfaceSpec::Disabled,
-        };
+    fn rust_dependency_keeps_cargo_keys_and_drops_interface_for_cargo() {
+        let toml = r#"
+[package]
+name = "demo"
+version = "0.1.0"
 
-        assert_eq!(dep.get_path(), Some("../demo-lib"));
-        assert!(dep.get_interface().is_none());
+[rust-dependencies]
+uuid = { version = "1", features = ["v4", "serde"], default-features = false, interface = true }
+web = { git = "https://example.com/web.git", branch = "main", package = "web-core" }
+"#;
+        let manifest: Manifest = toml::from_str(toml).expect("manifest should parse");
+        let uuid = &manifest.rust_dependencies["uuid"];
+        assert_eq!(uuid.get_version(), Some("1"));
+        assert!(matches!(uuid.get_interface(), Some(InterfaceSpec::Auto)));
+        let cargo = uuid.cargo_spec();
+        let cargo = cargo.as_table().expect("a table");
+        assert!(cargo.get("interface").is_none());
+        assert_eq!(cargo["features"].as_array().map(|a| a.len()), Some(2));
+        assert_eq!(cargo["default-features"].as_bool(), Some(false));
+        let web = &manifest.rust_dependencies["web"];
+        assert_eq!(web.get_git(), Some("https://example.com/web.git"));
+        assert_eq!(web.get_version(), None);
+        assert_eq!(web.cargo_spec().as_table().unwrap()["package"].as_str(), Some("web-core"));
     }
 
     #[test]
-    fn rust_dependency_with_version_interface_disabled_returns_none_for_get_interface() {
-        let dep = RustDependency::WithVersionInterface {
-            version: "0.2".to_string(),
-            interface: InterfaceSpec::Disabled,
-        };
+    fn rust_dependency_rejects_a_spec_cargo_would_not_take() {
+        let toml = r#"
+[package]
+name = "demo"
+version = "0.1.0"
 
-        assert_eq!(dep.get_version(), Some("0.2"));
-        assert!(dep.get_interface().is_none());
+[rust-dependencies]
+uuid = 1
+"#;
+        let error = toml::from_str::<Manifest>(toml).expect_err("a number is no dependency spec");
+        assert!(error.to_string().contains("version string or a table"), "{error}");
+    }
+
+    #[test]
+    fn rust_dependency_rebased_reads_its_paths_from_the_declaring_project() {
+        let dep = RustDependency::from_spec(toml::Value::Table(toml::toml! {
+            path = "rust-lib"
+            interface = "lib.clri"
+        }))
+        .unwrap();
+        let rebased = dep.rebased(Path::new("/work/lib"));
+        assert_eq!(rebased.get_path(), Some("/work/lib/rust-lib"));
+        assert!(matches!(rebased.get_interface(), Some(InterfaceSpec::Path(ref p)) if p == "/work/lib/lib.clri"));
     }
 }

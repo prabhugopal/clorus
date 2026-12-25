@@ -1,0 +1,38 @@
+     Testing shapes v0.2.0
+
+Testing shapes.core-test
+
+FAIL in (areas) (test/shapes/core_test.clrs:8)
+rectangles
+expected: (= 7 (s/area (s/->Rect 2 3)))
+  actual: (not (= 7 6))
+
+Ran 1 tests containing 2 assertions.
+1 failures, 0 errors.
+    Finished testing shapes in Ns
+error: tests failed: 1 failures, 0 errors
+exit 1
+     Testing app v0.1.0
+
+Testing app.main-test
+
+Ran 1 tests containing 3 assertions.
+0 failures, 0 errors.
+    Finished testing app in Ns
+exit 0
+   Compiling app v0.1.0
+    Finished parsing in Ns
+     Running `src/app/main.clrs`
+7 4X5 (a b)
+no newline
+exit 0
+7 4X5 nil
+no newline
+exit 0
+exit 0
+   Compiling app v0.1.0
+    Finished parsing in Ns
+     Running `src/app/main.clrs`
+7 4X5 nil
+no newline
+exit 0

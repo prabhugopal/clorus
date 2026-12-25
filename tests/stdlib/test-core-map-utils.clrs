@@ -1,0 +1,31 @@
+(ns tests.stdlib.test-core-map-utils
+  (:require [clojure.set :as set]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn -main [& _args]
+  (do
+    ;; select-keys
+    (assert-eq "select-keys keeps existing nil values"
+               (select-keys {:a 1 :b nil :c 3} [:b :z])
+               {:b nil})
+    (assert-eq "select-keys missing only"
+               (select-keys {:a 1} [:x :y])
+               {})
+
+    ;; rename-keys
+    (assert-eq "rename-keys basic"
+               (set/rename-keys {:a 1 :b 2} {:a :x :b :y})
+               {:x 1 :y 2})
+    (assert-eq "rename-keys chained overlap uses original map values"
+               (set/rename-keys {:a 1 :b 2} {:a :b :b :c})
+               {:b 1 :c 2})
+    (assert-eq "rename-keys ignores missing old key"
+               (set/rename-keys {:a 1} {:z :x})
+               {:a 1})
+
+    "PASS"))
+

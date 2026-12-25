@@ -19,24 +19,10 @@ static FORCE_LINK_CHAN_TAKE: unsafe extern "C" fn(*mut Value) -> *mut Value = cl
 #[used]
 static FORCE_LINK_CHAN_CLOSE: unsafe extern "C" fn(*mut Value) -> *mut Value = clorus_runtime::channel::clorus_chan_close;
 #[used]
-static FORCE_LINK_ALTS: unsafe extern "C" fn(*mut Value) -> *mut Value = clorus_runtime::channel::clorus_alts;
-#[used]
 static FORCE_LINK_GO: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value = clorus_runtime::go_block::clorus_go;
 #[used]
-static FORCE_LINK_DERIVE: extern "C" fn(*mut Value, *mut Value) -> *mut Value = clorus_runtime::hierarchy::clorus_derive;
-#[used]
-static FORCE_LINK_UNDERIVE: extern "C" fn(*mut Value, *mut Value) -> *mut Value = clorus_runtime::hierarchy::clorus_underive;
-#[used]
-static FORCE_LINK_ISA_I32: extern "C" fn(*mut Value, *mut Value) -> i32 = clorus_runtime::hierarchy::clorus_isa_i32;
-#[used]
-static FORCE_LINK_PARENTS: extern "C" fn(*mut Value) -> *mut Value = clorus_runtime::hierarchy::clorus_parents;
-#[used]
-static FORCE_LINK_ANCESTORS: extern "C" fn(*mut Value) -> *mut Value = clorus_runtime::hierarchy::clorus_ancestors;
-#[used]
-static FORCE_LINK_DESCENDANTS: extern "C" fn(*mut Value) -> *mut Value = clorus_runtime::hierarchy::clorus_descendants;
-#[used]
-static FORCE_LINK_PROTOCOL_SATISFIES: extern "C" fn(*const std::ffi::c_char, *const std::ffi::c_char) -> i32 =
-    clorus_runtime::protocols::clorus_protocol_satisfies_type_i32;
+static FORCE_LINK_PROTOCOL_INVOKE: extern "C" fn(*mut Value, *mut Value) -> *mut Value =
+    clorus_runtime::protocols::clorus_protocol_invoke;
 #[used]
 static FORCE_LINK_GENSYM: extern "C" fn(*const std::ffi::c_char) -> *mut Value =
     clorus_runtime::value::clorus_gensym;
@@ -49,6 +35,10 @@ static FORCE_LINK_GENSYM: extern "C" fn(*const std::ffi::c_char) -> *mut Value =
     after_help = "See https://github.com/prabhugopal/clorus for more information"
 )]
 struct Cli {
+    /// Print no status lines (Compiling, Running, ...), only the
+    /// program's output and errors
+    #[arg(short, long, global = true)]
+    quiet: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -78,28 +68,34 @@ enum Command {
         /// Build all workspace members
         #[arg(long)]
         workspace: bool,
-        /// Enable debug mode (memory tracking)
+        /// Print what the build does: the Rust libraries it links, the
+        /// forms it compiles
         #[arg(short, long)]
-        debug: bool,
+        verbose: bool,
     },
-    /// Run the current project (JIT by default)
-    #[command(after_help = "EXAMPLES:\n    clorus run                  Run with JIT (default)\n    clorus run --legacy-run     Run with legacy compile+execute path\n    clorus run arg1 arg2        Run with arguments passed to -main\n    clorus run --debug          Run with memory tracking")]
+    /// Run the current project, compiled by the JIT
+    #[command(after_help = "EXAMPLES:\n    clorus run                  Run with the JIT\n    clorus run --aot            Build a native executable, then run it\n    clorus run arg1 arg2        Run with arguments passed to -main\n    clorus run src/other.clrs    Run another entry file\n    clorus run -- --port 80     Pass flags to -main")]
     Run {
-        /// Enable debug mode (memory tracking)
+        /// Print what the run does: the Rust libraries it loads, the
+        /// entry point it calls
         #[arg(short, long)]
-        debug: bool,
-        /// Use legacy compile+run path instead of JIT
-        #[arg(long = "legacy-run")]
-        legacy_run: bool,
-        /// Force JIT (the default; kept for backward compatibility)
+        verbose: bool,
+        /// Build a native executable, as `clorus build` does, and run it
         #[arg(long)]
-        jit: bool,
-        /// Entry file override and/or arguments passed to -main
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        aot: bool,
+        /// Entry file override and/or arguments passed to -main: after
+        /// the first, flags pass through too; after `--`, anything does
+        #[arg(trailing_var_arg = true)]
         args: Vec<String>,
     },
     /// Check syntax without building
     Check,
+    /// Run the project's tests (clojure.test)
+    #[command(after_help = "EXAMPLES:\n    clorus test                  Run every namespace ending in -test under test/\n    clorus test app.core-test    Run the given namespaces")]
+    Test {
+        /// Namespaces to test (default: every one ending in -test)
+        namespaces: Vec<String>,
+    },
     /// Remove build artifacts (target/)
     Clean {
         /// Clean all workspace members
@@ -107,17 +103,7 @@ enum Command {
         workspace: bool,
     },
     /// Start an interactive REPL
-    Repl {
-        /// Run on main thread (for GUI on macOS)
-        #[arg(long = "main-thread")]
-        main_thread: bool,
-    },
-    /// Start extended REPL (smart, adaptive)
-    Replx {
-        /// --main-thread, --warn, --silent, --no-adapt, --no-gui-detach
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    Repl,
     /// Package project as a .clip library
     #[command(after_help = "WORKSPACE EXAMPLES:\n    clorus pack --workspace     Package all libraries to dist/")]
     Pack {
@@ -136,12 +122,35 @@ enum Command {
         #[arg(long)]
         local: bool,
     },
+    /// Add a Rust crate to [rust-dependencies], as `cargo add` adds one
+    #[command(
+        after_help = "Takes what `cargo add` takes; Cargo picks the version and checks the features.\n\nEXAMPLES:\n    clorus add uuid --features v4\n    clorus add serde_json\n    clorus add tokio --features full\n    clorus add mylib --path native/mylib\n    clorus add web --git https://github.com/me/web --branch main",
+        disable_help_flag = false
+    )]
+    Add {
+        /// The crate and `cargo add`'s options
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Remove Rust crates from [rust-dependencies]
+    Remove {
+        /// The crates to remove
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Write a Rust crate's contract (interfaces/NAME.clri) from what the
+    /// program calls of it
+    Interface {
+        /// The Rust dependency
+        name: String,
+    },
     /// Print version information
     Version,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    clorus_cli::status::set_quiet(cli.quiet);
 
     let command = match cli.command {
         Some(command) => command,
@@ -166,25 +175,16 @@ fn main() -> ExitCode {
             };
             commands::new_with_template(&name, resolved_template)
         }
-        Command::Build { workspace, debug } => {
+        Command::Build { workspace, verbose } => {
             if workspace {
-                commands::build_workspace(debug)
+                commands::build_workspace(verbose)
             } else {
-                commands::build()
+                commands::build_with_verbose(verbose)
             }
         }
-        Command::Run {
-            debug,
-            legacy_run,
-            jit: _,
-            args,
-        } => {
-            // JIT is the default execution path; --legacy-run forces the
-            // pre-JIT compile+execute path. --jit is accepted for backward
-            // compatibility but is a no-op (it was always the default).
-            commands::run(debug, !legacy_run, args)
-        }
+        Command::Run { verbose, aot, args } => commands::run(verbose, !aot, args),
         Command::Check => commands::check(),
+        Command::Test { namespaces } => commands::test(namespaces),
         Command::Clean { workspace } => {
             if workspace {
                 commands::clean_workspace()
@@ -192,8 +192,7 @@ fn main() -> ExitCode {
                 commands::clean()
             }
         }
-        Command::Repl { main_thread } => commands::repl(main_thread),
-        Command::Replx { args } => commands::replx(&args),
+        Command::Repl => commands::repl(),
         Command::Pack { workspace, output } => {
             if workspace {
                 commands::pack_workspace(output)
@@ -202,6 +201,9 @@ fn main() -> ExitCode {
             }
         }
         Command::Install { path, local } => pack::install(&path, local),
+        Command::Add { args } => clorus_cli::add::add(&args),
+        Command::Remove { names } => clorus_cli::add::remove(&names),
+        Command::Interface { name } => clorus_cli::add::interface(&name),
         Command::Version => {
             println!("clorus {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -209,7 +211,7 @@ fn main() -> ExitCode {
     };
 
     if let Err(e) = result {
-        eprintln!("Error: {}", e);
+        eprintln!("{}", clorus::diagnostic::shown(&e.to_string()));
         return ExitCode::FAILURE;
     }
 

@@ -1,0 +1,5 @@
+;; Does not read: test-load-file.clrs checks where its error says it is.
+(ns fixtures.unreadable-at-load)
+
+(defn broken []
+  (+ 1 2)

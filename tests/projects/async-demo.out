@@ -1,0 +1,26 @@
+   Compiling async-demo v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+    Checking Rust functions used as values (3)
+   Compiling Rust bridge (9 adapters)
+    Checking Rust methods (15 on 8 types)
+    Checking Rust methods (15 on 12 types)
+   Compiling Rust bridge (13 adapters)
+future true Hello from async world! true
+async calls [300 300 300] ran at once
+smol tasks [300 100 200] ran at once
+timeout :still-waiting
+results 42 negative: -1
+method hello, clorus
+cancel true true 1 at once the future was cancelled
+tally 8000 8000
+exit 0
+future true Hello from async world! true
+async calls [300 300 300] ran at once
+smol tasks [300 100 200] ran at once
+timeout :still-waiting
+results 42 negative: -1
+method hello, clorus
+cancel true true 1 at once the future was cancelled
+tally 8000 8000
+exit 0

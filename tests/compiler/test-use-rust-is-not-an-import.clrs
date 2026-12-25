@@ -1,0 +1,8 @@
+; EXPECT_COMPILE_ERROR: (use rust.fs) is not how Rust is imported: import it in the ns form, (ns ... (:rust [fs]))
+
+(ns tests.compiler.test-use-rust-is-not-an-import)
+
+(use rust.fs)
+
+(defn -main []
+  0)

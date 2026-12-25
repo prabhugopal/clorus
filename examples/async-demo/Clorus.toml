@@ -1,6 +1,9 @@
 [package]
-name = "async-demo-test"
+name = "async-demo"
 version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
 
 [rust-dependencies]
 async-demo = { path = "./rust-lib" }

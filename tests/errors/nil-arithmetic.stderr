@@ -1,0 +1,7 @@
+error: expected a number, got nil
+ --> errors/nil-arithmetic.clrs:5:3
+  |
+5 |   (inc (get {:a 1} s)))
+  |   ^^^^^^^^^^^^^^^^^^^^
+  |
+  = in user/parse ← user/run (errors/nil-arithmetic.clrs:6:14) ← top level of user (errors/nil-arithmetic.clrs:7:10)

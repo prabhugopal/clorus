@@ -1,0 +1,50 @@
+;; TCP sockets: a server socket to accept connections on, and connected
+;; sockets to read and write text on. Sockets are Java's ServerSocket and
+;; Socket (closeable, so with-open closes them); failures raise Java's
+;; exceptions with the OS's message: BindException, ConnectException and
+;; SocketException, all IOExceptions.
+
+(ns clorus.net)
+
+(defn listen
+  "A server socket listening on port, on every interface; port 0 takes
+  any free port ((.getLocalPort server) gives it)."
+  [port]
+  (__clorus_tcp_listen port))
+
+(defn accept
+  "A socket connected to the next client of server, waiting for one.
+  Throws SocketException once server is closed, which wakes an accept
+  waiting on it."
+  [server]
+  (__clorus_tcp_accept server))
+
+(defn connect
+  "A socket connected to port on host."
+  [host port]
+  (__clorus_tcp_connect host port))
+
+(defn read
+  "Up to max-bytes (4096 by default) read from socket, as text (UTF-8),
+  waiting for some; nil at the end of the stream."
+  ([socket] (read socket 4096))
+  ([socket max-bytes] (__clorus_tcp_read socket max-bytes)))
+
+(defn read-all
+  "Everything read from socket until the end of the stream, as text."
+  [socket]
+  (loop [sb []]
+    (if-let [chunk (read socket)]
+      (recur (conj sb chunk))
+      (apply str sb))))
+
+(defn write
+  "Write text to socket, all of it, UTF-8."
+  [socket text]
+  (__clorus_tcp_write socket text))
+
+(defn close
+  "Close socket, or a server socket; closing again does nothing. Wakes a
+  read or accept waiting on it."
+  [socket]
+  (__clorus_tcp_close socket))

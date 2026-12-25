@@ -1,0 +1,42 @@
+;; clojure.set and clojure.walk, as Clojure's (their source is Clojure's
+;; own): each answer is what Clojure 1.12 gives, printed.
+(ns tests.stdlib.test-clojure-set-walk
+  (:require [clojure.set :as s] [clojure.walk :as w]))
+
+(defrecord R [a])
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " expected ", got " actual) {}))))
+
+(defn -main [& _]
+  (assert-eq "union" (pr-str (s/union #{1 2} #{2 3} #{4})) "#{1 4 3 2}")
+  (assert-eq "union none" (pr-str (s/union)) "#{}")
+  (assert-eq "union nil" (pr-str (s/union nil #{1})) "#{1}")
+  (assert-eq "intersection" (pr-str (s/intersection #{1 2 3} #{2 3 4} #{3 2})) "#{3 2}")
+  (assert-eq "difference" (pr-str (s/difference #{1 2 3} #{2} #{3})) "#{1}")
+  (assert-eq "select" (pr-str (s/select odd? #{1 2 3})) "#{1 3}")
+  (assert-eq "project" (pr-str (s/project #{{:a 1 :b 2} {:a 3 :b 4}} [:a])) "#{{:a 1} {:a 3}}")
+  (assert-eq "rename-keys" (pr-str (s/rename-keys {:a 1 :b 2} {:a :b :b :a})) "{:b 1, :a 2}")
+  (assert-eq "rename-keys overlap" (pr-str (s/rename-keys {:a 1 :b 2} {:a :c :b :a})) "{:c 1, :a 2}")
+  (assert-eq "rename" (pr-str (s/rename #{{:a 1}} {:a :x})) "#{{:x 1}}")
+  (assert-eq "index" (pr-str (s/index #{{:a 1 :b 2} {:a 1 :b 3}} [:a])) "{{:a 1} #{{:a 1, :b 2} {:a 1, :b 3}}}")
+  (assert-eq "map-invert" (pr-str (s/map-invert {:a 1 :b 2})) "{1 :a, 2 :b}")
+  (assert-eq "join natural" (pr-str (s/join #{{:a 1 :b 2}} #{{:b 2 :c 3} {:b 9 :c 4}})) "#{{:a 1, :b 2, :c 3}}")
+  (assert-eq "join keymap" (pr-str (s/join #{{:a 1}} #{{:x 1 :y 2}} {:a :x})) "#{{:a 1, :x 1, :y 2}}")
+  (assert-eq "join none" (pr-str (s/join #{{:a 1}} #{{:b 2}})) "#{{:a 1, :b 2}}")
+  (assert-eq "subset?" (pr-str [(s/subset? #{1} #{1 2}) (s/subset? #{3} #{1 2})]) "[true false]")
+  (assert-eq "superset?" (pr-str [(s/superset? #{1 2} #{1}) (s/superset? #{1} #{1 2})]) "[true false]")
+  (assert-eq "postwalk inc" (pr-str (w/postwalk #(if (number? %) (inc %) %) {:a [1 2 (list 3 4)] :b #{5}})) "{:a [2 3 (4 5)], :b #{6}}")
+  (assert-eq "prewalk" (pr-str (w/prewalk #(if (vector? %) (conj % :x) %) [[1] 2])) "[[1 :x] 2 :x]")
+  (assert-eq "walk list order" (pr-str (w/walk identity identity (cons 1 (list 2 3)))) "(1 2 3)")
+  (assert-eq "walk seq type" (pr-str (seq? (w/walk identity identity (map inc [1 2])))) "true")
+  (assert-eq "walk map entry" (pr-str (w/walk (fn [x] (if (keyword? x) (name x) x)) identity (first {:a 1}))) "[\"a\" 1]")
+  (assert-eq "walk keeps meta" (pr-str (meta (w/walk identity identity (with-meta [1] {:m 1})))) "{:m 1}")
+  (assert-eq "walk record" (pr-str (do (w/postwalk #(if (number? %) (* 10 %) %) (->R 2)))) "#tests.stdlib.test_clojure_set_walk.R{:a 20}")
+  (assert-eq "keywordize" (pr-str (w/keywordize-keys {"a" {"b" 1} :c 2})) "{:a {:b 1}, :c 2}")
+  (assert-eq "stringify" (pr-str (w/stringify-keys {:a {:b 1}})) "{\"a\" {\"b\" 1}}")
+  (assert-eq "postwalk-replace" (pr-str (w/postwalk-replace {:a :b} [:a {:a 1}])) "[:b {:b 1}]")
+  (assert-eq "prewalk-replace" (pr-str (w/prewalk-replace {[1] :one} [[1] 2])) "[:one 2]")
+  (assert-eq "macroexpand-all" (pr-str (w/macroexpand-all '(when a (when b c)))) "(if a (do (if b (do c))))")
+  (println "clojure.set and clojure.walk passed"))

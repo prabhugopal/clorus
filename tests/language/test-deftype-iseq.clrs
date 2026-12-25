@@ -1,0 +1,54 @@
+;; A deftype that implements Clojure's ISeq is a seq, as in Clojure: seq?,
+;; first and rest through its methods, printed as a list, and walked by
+;; every seq function. Its IPending and IReduceInit methods answer realized?
+;; and reduce. The reader classes wrap one another as Java's do.
+(ns tests.language.test-deftype-iseq)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(deftype Ones [n]
+  clojure.lang.ISeq
+  (first [_] 1)
+  (next [_] (when (> n 1) (Ones. (dec n))))
+  (more [_] (if (> n 1) (Ones. (dec n)) ()))
+  clojure.lang.Seqable
+  (seq [this] this)
+  clojure.lang.IPending
+  (isRealized [_] true)
+  clojure.lang.Sequential
+  clojure.lang.IReduceInit
+  (reduce [_ f init]
+    (loop [i 0 acc init]
+      (if (or (= i n) (reduced? acc)) (unreduced acc) (recur (inc i) (f acc 1))))))
+
+(defn -main [& _]
+  (let [o (Ones. 3)]
+    (assert-eq "seq?" (seq? o) true)
+    (assert-eq "sequential?" (sequential? o) true)
+    (assert-eq "realized?" (realized? o) true)
+    (assert-eq "first" (first o) 1)
+    (assert-eq "vec" (vec o) [1 1 1])
+    (assert-eq "take" (take 2 o) '(1 1))
+    (assert-eq "reduce" (reduce + 0 o) 3)
+    (assert-eq "pr-str" (pr-str o) "(1 1 1)")
+    (assert-eq "map" (map inc o) '(2 2 2))
+    (assert-eq "into" (into [] o) [1 1 1])
+    (assert-eq "next" (vec (next o)) [1 1])
+    (assert-eq "rest of one" (rest (Ones. 1)) ()))
+  (assert-eq "line-seq"
+             (with-open [r (java.io.BufferedReader. (java.io.StringReader. "a\nb"))]
+               (doall (line-seq r)))
+             ["a" "b"])
+  (assert-eq "read pushback"
+             (read (java.io.PushbackReader. (java.io.StringReader. "(+ 1 2) :x")))
+             '(+ 1 2))
+  (assert-eq "slurp"
+             (slurp (java.io.StringReader. "abc"))
+             "abc")
+  (assert-eq "buffered readLine"
+             (let [r (java.io.BufferedReader. (java.io.StringReader. "x\ny"))]
+               [(.readLine r) (.readLine r) (.readLine r)])
+             ["x" "y" nil])
+  (println "deftype iseq passed"))

@@ -1,0 +1,204 @@
+(ns main
+  (:rust [geo :as g]
+         [geo::Point]
+         [geo::PathBuilder]
+         [geo::Handlers]
+         [std::collections::HashMap]
+         [std::collections::BinaryHeap]
+         [geo::Shape]
+         [geo::Source]
+         [geo::Tool]
+         [geo::Gauge]
+         [geo::View]
+         [geo::Badge]
+         [geo::Seal]
+         [geo::Scene]
+         [geo::Ui]
+         [geo::Screen]))
+
+;; Rust traits implemented with reify: passed as `impl Shape`, `&T`, `&dyn
+;; Shape` and `Box<dyn Shape>`, to functions and to a method; the trait's
+;; default methods are those a reify leaves out.
+;; Compiled before any reify defining label exists, called with one later:
+;; its call reaches the bridge rebuilt since, as a redefined var's does.
+(defn total-of [shapes] (g/total-area shapes))
+
+(def square (reify Shape (area [this] 4.0)))
+(def circle (reify Shape (area [this] 9.0) (name [this] "circle")))
+
+;; And with deftype, defrecord and extend-type, as Clojure implements an
+;; interface: the fields are the methods' locals; each value of the type is
+;; passed where Rust takes the trait, alone or with reifies.
+(deftype Rect [w h] Shape (area [this] (* w h)) (name [this] "rect"))
+(defrecord Disc [r] Shape (area [this] (* 3.0 r r)))
+(deftype Tri [b h])
+(extend-type Tri Shape (area [this] (/ (* (.-b this) (.-h this)) 2.0)) (name [this] "tri"))
+
+(defn area-sum [shapes] (reduce + (map #(.area %) shapes)))
+
+;; Methods returning impl Trait, their type said by a hint.
+(deftype Card [t]
+  View
+  (^String title [this] t)
+  (^Badge body [this depth] (Badge/new (str t depth))))
+
+(defn views []
+  (let [plain (reify View (^String title [this] "r") (^Badge body [this d] (Badge/new "rb")))]
+    ;; `draw` is a method of `geo::Widget`, which the program never imports.
+    (println "views" (g/show (Card. "card")) (g/show plain) (g/show-all [(Card. "a") plain]) (.draw (Badge/new "w")))))
+
+(defn typed-traits []
+  (let [r (->Rect 2.0 3.0) d (->Disc 1.0) t (Tri. 4.0 1.0)]
+    (println "typed traits" (g/area-of r) (g/describe r) (g/describe d) (g/boxed-name t)
+             (g/total-area [r d t square]) (g/names [d r circle]) (area-sum [r t]) (:r d))))
+
+(defn counting [n]
+  (let [left (atom n)]
+    (reify Source (pull [this] (when (pos? @left) (swap! left dec))))))
+
+(defn traits []
+  (println "traits" (g/area-of square) (g/describe square) (g/describe circle)
+           (g/dyn-area circle) (g/boxed-name square) (g/boxed-name circle)
+           (g/count-all (counting 3)))
+  (let [scene (Scene/new)]
+    (.add scene square)
+    (.add scene circle)
+    (println "trait errors" (.total scene)
+             (try (g/area-of 5) (catch Exception e (ex-message e)))
+             (try (g/area-of (reify Shape (area [this] (throw (ex-info "boom" {:at :area})))))
+                  (catch Exception e [(ex-message e) (ex-data e)]))
+             (try (g/area-of (reify Shape (area [this] "big"))) (catch Exception e (ex-message e)))))
+  ;; A collection of reifies, different ones, as a slice or Vec of them.
+  (let [shapes [square circle (reify Shape (area [this] 1.0) (label [this p] (str p "dot")))]]
+    (println "trait collections" (g/total-area shapes) (total-of shapes) (g/names shapes) (g/largest shapes)
+             (g/total-area '()) (g/describe (last shapes))
+             (try (g/total-area [square 5]) (catch Exception e (ex-message e))))))
+
+;; Windows opened as gpui opens them: the view type each `open-window` takes
+;; is found from what its closure's `.new` builds, two types in one program,
+;; the second returned through a local.
+(deftype Hello [text] Screen (render [this frame] (str "Hello, " text " at " (.width frame))))
+(deftype Bye [text] Screen (render [this frame] (str "Bye, " text)))
+
+(defn windows []
+  (let [ui (Ui/default)]
+    (println "windows"
+             (.open-window ui "one" (fn [frame ui] (.new ui (fn [_] (Hello. "World")))))
+             (.open-window ui "two" (fn [frame ui] (.new ui (fn [_] (let [view (Bye. "World")] view)))))
+             (count (.windows ui)))))
+
+;; Rust functions as values, as Clojure's are: mapped, applied, composed,
+;; held; a type's functions too.
+(defn values []
+  (let [div g/checked-div]
+    (println "values" (mapv g/words ["a b" "c"]) (mapv str (map Point/new [1.0 2.0] [3.0 4.0]))
+             (apply g/checked-div [7 2]) ((comp count g/words) "x y z") (div 9 3) (fn? div)
+             (try (div 1) (catch Exception e (ex-message e))))))
+
+(defn -main [& _]
+  (traits)
+  (typed-traits)
+  (views)
+  (values)
+  (windows)
+  (let [a (Point/new 3.0 4.0)
+        o (Point/origin)]
+    (println "point" (str a) (str (Point/scaled a 2)))
+    (println "distance" (Point/dist a o))
+    (println "equal" (= a (Point/new 3.0 4.0)) (= a o))
+    (println "sum" (g/sum [1 2 3 4]) (g/sum '(5 6)) (g/sum (range 5)))
+    (println "words" (g/words "a bb  ccc"))
+    (println "div" (g/checked-div 7 2)
+             (try (g/checked-div 1 0) (catch Exception e (ex-message e))))
+    (println "parse" (str (g/parse-point "1, 2"))
+             (try (g/parse-point "x") (catch Exception e (ex-message e))))
+    (println "find" (g/find [4 5 6] 6) (g/find [4 5 6] 9))
+    (println "shout" (g/shout "hi")
+             (try (g/shout 1) (catch Exception e (ex-message e))))
+    (println "std" (rust/std::cmp::max 3 9) (rust/std::cmp::max "a" "b")
+             (try (rust/std::env::var "CLORUS_NOT_SET_ANYWHERE") (catch Exception e (ex-message e))))
+    (println "bad arg" (try (g/sum "x") (catch Exception e (ex-message e))))
+    ;; Closures: a Clorus function where Rust takes one, its parameters and
+    ;; return as the Rust bound says; a predicate by truthiness, a
+    ;; comparator by sign; what it throws reaches the caller unchanged.
+    (println "closures" (g/twice inc 5) (g/keep-if [1 2 3 4] even?) (g/keep-if [1 2 3] #(when (> % 1) :yes))
+             (g/sorted-by ["pear" "fig" "banana"] #(compare (count %1) (count %2)))
+             (let [seen (atom [])] (g/each-below 3 #(swap! seen conj %)) @seen)
+             (g/once (fn [] {:made 1})) (g/on-thread #(* % 2)))
+    (println "closure errors"
+             (try (g/twice (fn [x] (throw (ex-info "inside" {:x x}))) 1) (catch Exception e [(ex-message e) (ex-data e)]))
+             (try (g/twice (fn [_] "no") 1) (catch Exception e (ex-message e)))
+             (try (g/twice 5 1) (catch Exception e (ex-message e))))
+    ;; A value that is not Clone, lent for the call: by &mut, its methods
+    ;; change it; by &, they read it; kept past the call, it is gone.
+    (println "lent" (g/with-counter (fn [c] (.bump c 5))) (g/peek-counter (fn [c] (.get c)))
+             (g/use-tool (reify Tool (apply [this c] (.bump c 2) (.get c))))
+             (g/gauge (reify Gauge (show [this m] (str "at " (.read m)))))
+             (let [kept (atom nil)]
+               (g/with-counter (fn [c] (reset! kept c)))
+               (try (.get @kept) (catch Exception e (ex-message e))))
+             (try (g/peek-counter (fn [c] (.bump c 1) 0)) (catch Exception e (ex-message e))))
+    ;; The project's crates are loaded once, however many bridge libraries
+    ;; the program grew to by now.
+    (println "crates loaded" (g/loads))
+    ;; A value that can be copied is lent by &mut too, so changes reach it;
+    ;; a number is copied, as Clojure code cannot change one.
+    (println "lent copyable" (g/with-tally (fn [t] (.add t 3))) (g/with-number (fn [n] (inc n))))
+    ;; What Rust caught of a callback is over: a later panic is raised as one.
+    (println "caught by Rust" (try (g/caught-then-panics (fn [] (throw (ex-info "first" {}))))
+                                   (catch Exception e (re-find #"panicked: after catching \(\w+\)" (ex-message e)))))
+    ;; In a box or behind a reference, as callback APIs keep them.
+    (println "boxed closures" (g/boxed inc 1) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
+             (let [seen (atom [])] (g/by-mut 3 #(swap! seen conj %)) @seen)
+             (g/shared #(> (count %) 3) ["pear" "fig" "banana"])
+             (let [h (Handlers/new)]
+               (.on h #(str "a:" %))
+               (.on h (fn [e] (str e "!")))
+               (.fire h "click")))
+    ;; Methods, as Clojure calls Java's.
+    (let [p (Point/new 1.0 2.0)
+          q (.scaled p 3.0)]
+      (println "method" (str q) (.dist p o) (.x-ref p) (.into-pair p) (str p))
+      (.translate p 1.0 1.0)
+      (.map-coords p #(* % 10.0))
+      (.map-coords p #(/ % 10.0))
+      (println "mutated" (str p) (.label p "at ")
+               (try (.label q 'p) (catch Exception e (ex-message e))))
+      (println "borrowing" (try (.coords p) (catch Exception e (ex-message e))))
+      (println "no method" (try (.fly p) (catch Exception e (ex-message e))))
+      (let [b (PathBuilder/new)]
+        (doseq [x (range 4)] (.push b (Point/new x 0.0)))
+        (let [path (.build b)]
+          (println "path" (.len path) (.length path))
+          (println "taken" (try (.push b p) (catch Exception e (ex-message e)))))
+        ;; A function taking a value that cannot be copied takes it too.
+        (let [b2 (doto (PathBuilder/new) (.push p))]
+          (println "taken argument" (.len (g/path-of b2)) (try (.push b2 p) (catch Exception e (ex-message e))))))
+      ;; Generic arguments, on the type or on the function.
+      ;; A Rust collection with a Clojure meaning is Clojure data.
+      (println "map" (HashMap/new :types [String i64]))
+      (let [h (BinaryHeap/new :types [i64])]
+        (doseq [x [5 1 9 3]] (.push h x))
+        (println "generic" (.len h) (.peek h) (.into-sorted-vec h) (.len h)
+                 (Point/coordinate p :types [f64])))
+      ;; From/Into is a call of the type's from; numbers are range-checked.
+      (println "from" (str (Point/from [5.0 6.0]))
+               (try (rust/std::char::from-u32 70000000000)
+                    (catch Exception e (ex-message e))))
+      ;; Clojure's functions on Rust values, through the types' traits.
+      (let [a (Point/new 1.0 2.0)
+            b (Point/new 4.0 6.0)]
+        (println "operators" (str (+ a b)) (str (* a 2.0)) (str (- a)) (.length (- b a))
+                 (str (+ a b a)) (str a)
+                 (try (+ a 1) (catch Exception e (ex-message e))))
+        (let [h (BinaryHeap/new :types [i64])
+              path (.build (doto (PathBuilder/new) (.push a) (.push b)))
+              ps (.points path)]
+          (doseq [x [5 1 9 3]] (.push h x))
+          (println "collections" (count h) (sort (seq h)) (count h) (reduce + h)
+                   (count ps) (str (get ps 1)) (get ps 7) (get ps -1)
+                   (mapv str ps) (seqable? a) (counted? h))
+          (let [c (rust/geo::countdown 3)]
+            (println "iterator" (vec c) (vec c) (first (rust/geo::countdown 5)) (take 2 (rust/geo::countdown 1000000000))
+                     (try (count a) (catch Exception e (ex-message e)))
+                     (try (seq a) (catch Exception e (ex-message e))))))))))

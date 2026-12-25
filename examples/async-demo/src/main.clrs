@@ -1,8 +1,55 @@
-; Async demo with smol runtime!
-(use rust.async-demo)
+;; Async Rust on smol, called from Clorus as it is: an async fn returns a
+;; Clorus future, running at once; deref waits for its value, and rethrows
+;; its error. Rust's own tasks, Clorus's futures and threads all mix.
+(ns main
+  (:rust [async-demo :as demo]
+         [async-demo::Greeter]
+         [async-demo::Tally]))
 
-; Call async function (blocking wrapper)
-(def greeting (async-demo/hello-blocking))
+(defn elapsed-ms [f]
+  (let [start (System/nanoTime)
+        result (f)]
+    [result (quot (- (System/nanoTime) start) 1000000)]))
 
-; Print the result
-greeting
+(defn at-once [ms]
+  (if (< ms 550) "ran at once" (str "ran one by one: " ms " ms")))
+
+;; Cancelling drops the Rust future at once: its timer and what it holds
+;; go, and deref throws, as Clojure's cancelled future does.
+(defn cancelled [guarded-sleep dropped]
+  (let [job (guarded-sleep 10000)
+        before (dropped)
+        start (System/nanoTime)]
+    (future-cancel job)
+    (while (and (= before (dropped)) (< (- (System/nanoTime) start) 5000000000))
+      (Thread/sleep 5))
+    (println "cancel" (future-cancelled? job) (future-done? job)
+             (- (dropped) before)
+             (if (< (quot (- (System/nanoTime) start) 1000000) 1000) "at once" "late")
+             (try @job (catch Exception e (ex-message e))))))
+
+(defn -main [& _]
+  (let [hello (demo/async-hello)]
+    (println "future" (future? hello) @hello (realized? hello)))
+
+  ;; Three async calls at once: about 300 ms, not 900.
+  (let [[delays ms] (elapsed-ms #(mapv deref (mapv demo/sleep-ms [300 300 300])))]
+    (println "async calls" delays (at-once ms)))
+
+  ;; Smol tasks inside one async call.
+  (let [[delays ms] (elapsed-ms #(deref (demo/sleep-all [300 100 200])))]
+    (println "smol tasks" delays (at-once ms)))
+
+  ;; A wait with a limit, an Err and an async method.
+  (println "timeout" (deref (demo/sleep-ms 2000) 50 :still-waiting))
+  (println "results" @(demo/checked-double 21)
+           (try @(demo/checked-double -1)
+                (catch Exception e (ex-message (ex-cause e)))))
+  (println "method" @(.greet (Greeter/new "clorus")))
+  (cancelled demo/guarded-sleep demo/dropped)
+
+  ;; One Rust value, changed by &mut self from 8 threads, 1000 times each.
+  (let [tally (Tally/new)
+        workers (mapv (fn [_] (future (dotimes [_ 1000] (.add tally 1)))) (range 8))]
+    (run! deref workers)
+    (println "tally" (.total tally) (.adds tally))))

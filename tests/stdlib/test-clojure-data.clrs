@@ -1,0 +1,29 @@
+;; clojure.data/diff, as Clojure's: what is only in a, only in b, and in
+;; both, recursing into maps and sequential collections by index; sets are
+;; compared whole, everything else is an atom.
+(ns tests.stdlib.test-clojure-data
+  (:require [clojure.data :as d]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn -main [& _]
+  (assert-eq "diff nums" (#(d/diff 1 2)) '[1 2 nil])
+  (assert-eq "diff same" (#(d/diff 1 1)) '[nil nil 1])
+  (assert-eq "diff maps" (#(d/diff {:a 1 :b 2 :c {:x 1 :y 2}} {:a 1 :b 3 :c {:x 1 :y 3} :d 4})) '({:c {:y 2}, :b 2} {:c {:y 3}, :b 3, :d 4} {:c {:x 1}, :a 1}))
+  (assert-eq "diff vecs" (#(d/diff [1 2 3] [1 5 3 4])) '[[nil 2] [nil 5 nil 4] [1 nil 3]])
+  (assert-eq "diff vec longer a" (#(d/diff [1 2 3 4] [1 2])) '[[nil nil 3 4] nil [1 2]])
+  (assert-eq "diff sets" (#(d/diff #{1 2 3} #{2 3 4})) '[#{1} #{4} #{3 2}])
+  (assert-eq "diff lists" (#(d/diff '(1 2) '(1 3))) '[[nil 2] [nil 3] [1]])
+  (assert-eq "diff list vs vec" (#(d/diff '(1 2) [1 2])) '[nil nil (1 2)])
+  (assert-eq "diff map vs vec" (#(d/diff {:a 1} [1])) '[{:a 1} [1] nil])
+  (assert-eq "diff nil" (#(d/diff nil {:a 1})) '[nil {:a 1} nil])
+  (assert-eq "diff strings" (#(d/diff "ab" "ac")) '["ab" "ac" nil])
+  (assert-eq "diff nested" (#(d/diff {:a [1 {:b 2}]} {:a [1 {:b 3}]})) '({:a [nil {:b 2}]} {:a [nil {:b 3}]} {:a [1]}))
+  (assert-eq "diff empty" (#(d/diff {} {})) '[nil nil {}])
+  (assert-eq "diff map nil vals" (#(d/diff {:a nil} {:a nil :b nil})) '(nil {:b nil} {:a nil}))
+  (assert-eq "diff keywords" (#(d/diff :a :b)) '[:a :b nil])
+  (assert-eq "diff seq" (#(d/diff (range 3) (range 4))) '[nil [nil nil nil 3] [0 1 2]])
+  (assert-eq "equality-partition" (#(mapv d/equality-partition [1 [1] {} #{} '(1) nil "s"])) '[:atom :sequential :map :set :sequential :atom :atom])
+  (println "clojure.data passed"))

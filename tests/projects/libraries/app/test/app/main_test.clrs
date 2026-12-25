@@ -1,0 +1,10 @@
+(ns app.main-test
+  (:require [clojure.test :refer [deftest is are]]
+            [app.main :as m]
+            [shapes.core :as s]))
+
+(deftest totals
+  (are [shapes n] (= n (m/total shapes))
+    [] 0
+    [(s/->Rect 1 2)] 2
+    [(s/->Rect 1 2) (s/->Rect 3 3)] 11))

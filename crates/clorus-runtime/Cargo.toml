@@ -2,13 +2,32 @@
 name = "clorus-runtime"
 version = "0.1.0"
 edition = "2021"
-description = "Runtime library for Clorus - persistent data structures with reference counting"
+description = "The Clorus runtime: values, persistent collections, seqs, concurrency and the rest of what compiled programs call"
+license = "MIT"
 
 [lib]
-crate-type = ["cdylib", "staticlib", "rlib"]
+# staticlib: what `clorus build` links into executables; rlib: the compiler
+# links it in, so the JIT calls into the same process.
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-once_cell = "1.19"
-regex-lite = "0.1"
+# Clojure's BigInt and Ratio (see crate::bignum).
+num-bigint = "0.4"
+num-integer = "0.1"
+num-rational = { version = "0.4", default-features = false, features = ["num-bigint-std", "std"] }
+num-traits = "0.2"
+# The reader, for read-string and clojure.edn: the one the compiler uses.
+clorus-syntax = { path = "../clorus-syntax" }
+fancy-regex = "0.22.0"
+# The table a Rust bridge library converts values through (see crate::bridge).
+clorus-interop = { path = "../clorus-interop" }
 
 [dev-dependencies]
+# The serde bridge's conversions, tested against the runtime's table.
+clorus-interop = { path = "../clorus-interop", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+
+[features]
+# Reference-count debugging: double-free detection with backtraces and
+# value tracing (see src/rc_debug.rs and docs/guides/DEBUGGING_MEMORY.md).
+debug-rc = []

@@ -1,0 +1,20 @@
+;; #(...) reads as (fn [args] (...)), as in Clojure. Expected values were
+;; produced by JVM Clojure 1.12.
+
+(ns tests.language.test-shorthand-fn-clojure)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (ex-info (str "assert failed [" label "]") {:expected expected :actual actual}))))
+
+(defn -main [& _]
+  (assert-eq "% with %2" (#(vector % %2) 1 2) [1 2])
+  (assert-eq "% is %1" (#(+ % %1) 3) 6)
+  (assert-eq "arity from highest %N" (#(vector %3) 1 2 3) [3])
+  (assert-eq "%& rest" (#(apply + %&) 1 2 3) 6)
+  (assert-eq "no parameters" (#(vector)) [])
+  (assert-eq "if body" (map #(if (odd? %) :o :e) [1 2]) '(:o :e))
+  (assert-eq "let body" (#(let [x %] (* x x)) 3) 9)
+  (assert-eq "single-form body is a call" (let [g (fn [] 7)] (#(g))) 7)
+  "PASS")

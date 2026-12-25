@@ -1,0 +1,55 @@
+(ns tests.language.test-go-state-machine-loop (:require [clojure.core.async :refer [chan go <! <!! >!!]]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected) true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn -main [& _args]
+  (do
+    (let [input (chan)
+          task (go (loop [index 0 sum 0]
+                     (if (< index 128)
+                       (let [value (<! input)]
+                         (recur (+ index 1) (+ sum value)))
+                       sum)))]
+      (loop [index 0]
+        (if (< index 128) (do (>!! input index) (recur (+ index 1))) true))
+      (assert-eq "repeated suspension in loop" (<!! task) 8128)
+      (assert-eq "loop result closes" (<!! task) nil))
+
+    (let [input (chan)
+          task (go (loop [remaining 3 left 1 right 2]
+                     (if (> remaining 0)
+                       (do (<! input) (recur (- remaining 1) right left))
+                       [left right])))]
+      (>!! input :tick)
+      (>!! input :tick)
+      (>!! input :tick)
+      (assert-eq "recur swaps simultaneously" (<!! task) [2 1]))
+
+    (let [input (chan)
+          task (go (loop [[left right] [1 2] count 0]
+                     (if (< count 2)
+                       (recur [(<! input) left] (+ count 1))
+                       [left right])))]
+      (>!! input 3)
+      (>!! input 4)
+      (assert-eq "destructuring repeated on recur" (<!! task) [4 3]))
+
+    (let [input (chan)
+          task (go (loop [outer 0 total 0]
+                     (if (< outer 2)
+                       (let [part (loop [inner 0 subtotal 0]
+                                    (if (< inner 3)
+                                      (recur (+ inner 1) (+ subtotal (<! input)))
+                                      subtotal))]
+                         (recur (+ outer 1) (+ total part)))
+                       total)))]
+      (loop [index 1]
+        (if (< index 7) (do (>!! input index) (recur (+ index 1))) true))
+      (assert-eq "nested loops have distinct recur targets" (<!! task) 21))
+
+    ;; Pure back-edges must remain LLVM branches rather than recursive calls.
+    (let [task (go (loop [i 0] (if (< i 10000) (recur (+ i 1)) i)))]
+      (assert-eq "nonparking loop uses bounded stack" (<!! task) 10000))
+    (println "go state machine loop test passed")))

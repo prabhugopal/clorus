@@ -1,0 +1,99 @@
+;; Parking selects use one continuation for all alternatives. Exercise direct,
+;; bound, chained, and conditional shapes in both JIT and AOT.
+(ns tests.language.test-go-parking-alts (:require [clojure.core.async :refer [chan go <! >! <!! >!! alts! close!]]))
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn -main [& _args]
+  (do
+    (let [a (chan)
+          b (chan)
+          task (go (alts! [a b]))]
+      (>!! b 41)
+      (let [choice (<!! task)]
+        (assert-eq "selected value" (nth choice 0) 41)
+        ;; The result must contain the actual winning channel, not a copy.
+        (close! (nth choice 1))
+        (assert-eq "selected channel identity" (>!! b 42) false))
+      (close! a))
+
+    (let [a (chan)
+          b (chan)
+          offset 7
+          task (go (let [choice (alts! [a b])] (+ (nth choice 0) offset)))]
+      (>!! a 5)
+      (assert-eq "select binding and capture" (<!! task) 12)
+      (close! a)
+      (close! b))
+
+    (let [a (chan)
+          b (chan)
+          task (go (alts! [[a 11] [b 22]]))]
+      (assert-eq "selected put value" (<!! b) 22)
+      (assert-eq "selected put acceptance" (nth (<!! task) 0) true)
+      (close! a)
+      (assert-eq "losing put leaves no message" (<!! a) nil)
+      (close! b))
+
+    (let [ch (chan)
+          task (go (alts! [ch [ch 33]]))]
+      (>!! ch 44)
+      (assert-eq "mixed select cannot match itself" (nth (<!! task) 0) 44)
+      (close! ch)
+      (assert-eq "mixed loser cancelled" (<!! ch) nil))
+
+    (let [a (chan)
+          b (chan)
+          output (chan)
+          gate (chan)
+          offset 8
+          task (go (let [choice (alts! [a b])]
+                     (>! output (+ offset (nth choice 0)))
+                     (alts! [a gate])
+                     (+ (nth choice 0) 1)))]
+      (>!! b 5)
+      (assert-eq "select to put chain" (<!! output) 13)
+      (>!! gate :continue)
+      (assert-eq "select resumes captured binding" (<!! task) 6)
+      (close! a)
+      (close! b)
+      (close! output)
+      (close! gate))
+
+    (let [a (chan)
+          b (chan)
+          unused (chan)
+          task (go (if true (alts! [a b]) (<! unused)))]
+      (close! unused)
+      (>!! a 71)
+      (assert-eq "conditional select ignores inactive branch" (nth (<!! task) 0) 71)
+      (close! a)
+      (close! b))
+
+    (let [a (chan)
+          b (chan)
+          task (go (alts! [a b]))]
+      (close! b)
+      (assert-eq "closed take select" (nth (<!! task) 0) nil)
+      (close! a))
+
+    ;; A put select on a channel closed before it: the put fails (false).
+    (let [a (chan)
+          b (chan)]
+      (close! b)
+      (assert-eq "closed put select" (nth (<!! (go (alts! [[a 1] [b 2]]))) 0) false)
+      (close! a))
+
+    ;; As core.async: a put already waiting when its channel closes stays
+    ;; pending, and a take still gets it.
+    (let [b (chan)
+          task (go (alts! [[b 2]]))
+          taken (<!! b)]
+      (close! b)
+      (assert-eq "pending put is taken" taken 2)
+      (assert-eq "and its select succeeds" (nth (<!! task) 0) true))
+
+    (println "go parking alts test passed")))

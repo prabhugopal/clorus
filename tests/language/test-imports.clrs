@@ -1,0 +1,50 @@
+;; Classes and imports, as Clojure's: java.lang is imported everywhere;
+;; (:import ...) and import make a class's simple name name it in the
+;; namespace; a record or type is imported into its own namespace, and
+;; another namespace imports it by its class name once it is loaded. The
+;; other ns clauses work too: :use, :refer-clojure, :gen-class; and
+;; :refer :all refers what a record defines.
+(ns tests.language.test-imports
+  "A docstring, and an attribute map, change nothing."
+  {:author "clorus"}
+  (:refer-clojure :exclude [update])
+  (:require [clojure.string :as str]
+            [fixtures.shapes :as shapes :refer :all])
+  (:use [clojure.set :only [union]])
+  (:import [java.io File StringWriter]
+           java.util.UUID
+           (fixtures.shapes Circle Tag))
+  (:gen-class))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+;; :refer-clojure :exclude lets the namespace define its own update.
+(defn update [x] [:own x])
+
+(defrecord Point [x y])
+
+(defn -main [& _]
+  (assert-eq "imported class" (instance? File (File. "a/b")) true)
+  (assert-eq "imported constructor" (.getName (File. "a/b")) "b")
+  (assert-eq "imported writer" (str (doto (StringWriter.) (.write "hi"))) "hi")
+  (assert-eq "qualified import" (instance? UUID (random-uuid)) true)
+  (assert-eq "java.lang everywhere" (instance? String "s") true)
+  (assert-eq "fully qualified always" (instance? java.io.File (java.io.File. "x")) true)
+  (assert-eq "imported record class" (instance? Circle (shapes/make 1)) true)
+  (assert-eq "imported record constructor" (:r (Circle. 2)) 2)
+  (assert-eq "imported type constructor" (.-label (Tag. "t")) "t")
+  (assert-eq "imported record is the class" (= Circle (class (shapes/make 1))) true)
+  (assert-eq "own record by its simple name" (:x (Point. 1 2)) 1)
+  (assert-eq "own record is imported" (= Point (class (->Point 1 2))) true)
+  (assert-eq ":refer :all refers a record's constructors" [(:r (->Circle 3)) (:r (map->Circle {:r 4}))] [3 4])
+  (assert-eq ":use :only" (union #{1} #{2}) #{1 2})
+  (assert-eq ":refer-clojure :exclude" (update 1) [:own 1])
+  (assert-eq "core's update still qualified" (clojure.core/update {:a 1} :a inc) {:a 2})
+  (assert-eq "ns-imports has an import" (contains? (ns-imports 'tests.language.test-imports) 'File) true)
+  (assert-eq "ns-imports has java.lang" (contains? (ns-imports 'tests.language.test-imports) 'String) true)
+  (assert-eq "ns-imports lacks what is not imported" (contains? (ns-imports 'tests.language.test-imports) 'Writer) false)
+  (assert-eq "import returns the class" (= (import '[java.io Writer]) java.io.Writer) true)
+  (assert-eq "import at run time is into *ns*" (contains? (ns-imports *ns*) 'Writer) true)
+  (println "imports passed in" (str *ns*)))

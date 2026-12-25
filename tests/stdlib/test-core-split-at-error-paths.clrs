@@ -1,0 +1,23 @@
+(ns tests.stdlib.test-core-split-at-error-paths)
+
+(defn assert-eq [label actual expected]
+  (if (= actual expected)
+    true
+    (throw (str "assert failed [" label "] expected=" expected " actual=" actual))))
+
+(defn throws? [f]
+  (try
+    (do
+      (f)
+      false)
+    (catch Throwable e
+      true)))
+
+(defn -main [& _args]
+  (do
+    (assert-eq "split-at non-number throws" (throws? (fn [] (split-at "x" [1 2 3]))) true)
+    ;; As Clojure's: a split is lazy, so a non-collection throws when realized.
+    (assert-eq "split-at of nil is two empty seqs" (split-at 2 nil) [() ()])
+    (assert-eq "split-at non-coll is lazy" (throws? (fn [] (split-at 2 1))) false)
+    (assert-eq "realizing split-at of a non-coll throws" (throws? (fn [] (doall (first (split-at 2 1))))) true)
+    "PASS"))

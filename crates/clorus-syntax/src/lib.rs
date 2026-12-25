@@ -9,25 +9,31 @@
 //! for syntax highlighting, linting, or other tooling.
 
 pub mod ast;
+pub mod classes;
+pub mod data_readers;
 pub mod lexer;
 pub mod parser;
-pub mod macros;
+pub mod pos;
+pub mod destructure;
+pub mod protocols;
+pub mod reader;
+pub mod source;
 
 // Re-export main types
-pub use ast::{Expr, RequireSpec, RustImport, Pattern, MapPatternKey};
+pub use ast::{Expr, RequireSpec, RustImport, Pattern};
 pub use lexer::{Lexer, Token};
 pub use parser::{parse_str, Parser};
-pub use macros::{expand_macros, expand_macros_sequence};
 
 /// Convenience function to parse source code
 pub fn parse(source: &str) -> Result<Vec<Expr>, String> {
     parse_str(source)
 }
 
-/// Convenience function to parse and expand macros
+/// Parse source code and lower destructuring, as the code generator takes
+/// forms. Macros are expanded on forms (read data) before parsing, where a
+/// program is loaded.
 pub fn parse_and_expand(source: &str) -> Result<Vec<Expr>, String> {
-    let exprs = parse_str(source)?;
-    Ok(expand_macros_sequence(&exprs))
+    Ok(parse_str(source)?.into_iter().map(destructure::lower).collect())
 }
 
 #[cfg(test)]

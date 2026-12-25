@@ -1,0 +1,250 @@
+//! An adapter's arguments: converted, copied, taken, or lent as `&` and
+//! `&mut` for the length of a call.
+
+use crate::*;
+
+/// An argument of a call, as an adapter converts it for its parameter.
+/// Made in the call's expression, it lives until the call has returned and
+/// its result has been converted, and holds what its conversion borrowed:
+/// a handle's value locked for a `&T` or `&mut T` parameter, or a `Vec` a
+/// `&[T]` parameter points into.
+pub struct Arg {
+    pub(crate) raw: RawValue,
+    pub(crate) position: usize,
+    pub(crate) callee: &'static str,
+    /// What conversions keep alive, their lifetimes erased: each borrows
+    /// the argument's value, which the caller keeps alive for the call.
+    pub(crate) held: RefCell<Vec<Box<dyn Held>>>,
+}
+
+/// Anything an [`Arg`] holds.
+pub trait Held {}
+impl<T: ?Sized> Held for T {}
+
+impl Arg {
+    /// The `position`th argument (from 1) of a call of `callee`.
+    ///
+    /// # Safety
+    /// `raw` is a live value for the call.
+    pub unsafe fn new(raw: RawValue, position: usize, callee: &'static str) -> Self {
+        Arg { raw, position, callee, held: RefCell::new(Vec::new()) }
+    }
+
+    /// The argument's value.
+    pub fn value<'b>(&'b self) -> Value<'b> {
+        // SAFETY: live for the call (see `new`), which outlives `self`.
+        unsafe { Value::from_raw(self.raw) }
+    }
+
+    /// Keep `held` until the call is over; `extended` is what it lends.
+    pub(crate) fn hold<'b, H: 'b, R: ?Sized>(&'b self, held: H, lent: impl FnOnce(&H) -> &R) -> &'b R {
+        let boxed = Box::new(held);
+        let lent: *const R = lent(&boxed);
+        let boxed: Box<dyn Held + 'b> = boxed;
+        // SAFETY: what is held borrows only the argument's value, live for
+        // the call; it is dropped with `self`, after every use of `lent`,
+        // which `'b` (a borrow of `self`) bounds. Boxed, it does not move.
+        let boxed: Box<dyn Held + 'static> = unsafe { std::mem::transmute(boxed) };
+        self.held.borrow_mut().push(boxed);
+        unsafe { &*lent }
+    }
+
+    /// Like [`Arg::hold`], lending mutably.
+    pub(crate) fn hold_mut<'b, H: 'b, R: ?Sized>(&'b self, held: H, lent: impl FnOnce(&mut H) -> &mut R) -> &'b mut R {
+        let mut boxed = Box::new(held);
+        let lent: *mut R = lent(&mut boxed);
+        let boxed: Box<dyn Held + 'b> = boxed;
+        // SAFETY: as in `hold`; nothing else lends from this box.
+        let boxed: Box<dyn Held + 'static> = unsafe { std::mem::transmute(boxed) };
+        self.held.borrow_mut().push(boxed);
+        unsafe { &mut *lent }
+    }
+
+    pub(crate) fn named(&self, error: Error) -> Error {
+        match error {
+            Error::New { kind, message } => {
+                Error::New { kind, message: format!("{}: argument {}: {message}", self.callee, self.position) }
+            }
+            raised => raised,
+        }
+    }
+}
+
+impl Drop for Arg {
+    fn drop(&mut self) {
+        // Most recent first: a lock is released before what it locked.
+        while let Some(held) = self.held.get_mut().pop() {
+            drop(held);
+        }
+    }
+}
+
+/// A parameter's Rust type from an [`Arg`]: every [`FromClorus`] type, and
+/// `&T`, `&mut T` and `&[T]`, which borrow through the argument.
+pub trait FromArg<'b>: Sized {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error>;
+}
+
+macro_rules! from_arg_by_value {
+    ($($t:ty),* $(,)?) => {$(
+        impl<'b> FromArg<'b> for $t {
+            fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+                <$t as FromClorus<'b>>::from_clorus(arg.value())
+            }
+        }
+    )*};
+}
+
+from_arg_by_value!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, bool, char,
+    &'b str, String, Keyword, Owned,
+);
+
+/// A parameter taking the Clorus value itself.
+impl<'b> FromArg<'b> for Value<'b> {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        Ok(arg.value())
+    }
+}
+
+/// A `Cow<str>` parameter: the string's text, borrowed.
+impl<'b> FromArg<'b> for std::borrow::Cow<'b, str> {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        <&'b str as FromClorus<'b>>::from_clorus(arg.value()).map(std::borrow::Cow::Borrowed)
+    }
+}
+
+macro_rules! from_arg_generic {
+    ($([$($p:tt)*] $t:ty),* $(,)?) => {$(
+        impl<'b, $($p)*> FromArg<'b> for $t where $t: FromClorus<'b> {
+            fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+                <$t as FromClorus<'b>>::from_clorus(arg.value())
+            }
+        }
+    )*};
+}
+
+from_arg_generic!(
+    [T] Option<T>,
+    [T] Vec<T>,
+    [T, S] HashSet<T, S>,
+    [T] BTreeSet<T>,
+    [K, V, S] HashMap<K, V, S>,
+    [K, V] BTreeMap<K, V>,
+    [A] (A,),
+    [A, B] (A, B),
+    [A, B, C] (A, B, C),
+    [A, B, C, D] (A, B, C, D),
+    [A, B, C, D, E] (A, B, C, D, E),
+    [A, B, C, D, E, F] (A, B, C, D, E, F),
+);
+
+/// A `&[T]` parameter: the items, collected for the call.
+impl<'b, T: FromClorus<'b> + 'b> FromArg<'b> for &'b [T] {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        let items = <Vec<T> as FromClorus<'b>>::from_clorus(arg.value())?;
+        Ok(arg.hold(items, |items| items.as_slice()))
+    }
+}
+
+/// A Rust value an owned conversion makes for a `&T` parameter given a
+/// Clorus value rather than a handle: `&String` given a string, `&Vec<i64>`
+/// given a vector.
+pub(crate) fn owned_for_reference<T: 'static>(value: Value<'_>) -> Option<Result<Box<T>, Error>> {
+    fn as_t<T: 'static, U: 'static>(made: Result<U, Error>) -> Option<Result<Box<T>, Error>> {
+        let made: Result<Box<dyn std::any::Any>, Error> = made.map(|u| Box::new(u) as Box<dyn std::any::Any>);
+        Some(made.map(|any| any.downcast::<T>().expect("the type was checked")))
+    }
+    macro_rules! owned {
+        ($($u:ty),*) => {$(
+            if TypeId::of::<T>() == TypeId::of::<$u>() {
+                return as_t::<T, $u>(<$u as FromClorus>::from_clorus(value));
+            }
+        )*};
+    }
+    owned!(String, Vec<String>, Vec<i64>, Vec<f64>, Vec<bool>, i64, f64, bool, char);
+    #[cfg(feature = "serde")]
+    owned!(data::Data);
+    None
+}
+
+/// A `&T` parameter: a handle of a `T`, its value borrowed `&` for the call;
+/// or, for a type with a Clojure meaning, a value converted for it.
+impl<'b, T: 'static> FromArg<'b> for &'b T {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        let value = arg.value();
+        if let Some(slot) = slot_of::<T>(value) {
+            let borrow = slot.read()?;
+            return Ok(arg.hold(borrow, |borrow| &**borrow));
+        }
+        match owned_for_reference::<T>(value) {
+            Some(made) => Ok(arg.hold(made?, |made| &**made)),
+            None => Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))),
+        }
+    }
+}
+
+/// A `&mut T` parameter: a handle of a `T`, its value borrowed `&mut` for
+/// the call.
+impl<'b, T: 'static> FromArg<'b> for &'b mut T {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        let value = arg.value();
+        let Some(slot) = slot_of::<T>(value) else {
+            return Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value)));
+        };
+        let borrow = slot.write()?;
+        Ok(arg.hold_mut(borrow, |borrow| &mut **borrow))
+    }
+}
+
+/// An argument converted for its parameter; an error names the call and
+/// the argument.
+pub fn arg_at<'b, T: FromArg<'b>>(arg: &'b Arg) -> Result<T, Error> {
+    T::from_arg(arg).map_err(|error| arg.named(error))
+}
+
+/// An argument for a parameter taking a `T` by value, given a handle of a
+/// `T` that cannot be copied: the value itself, as a method taking `self`
+/// takes it, so the handle holds it no more and using it again says so.
+pub fn taken<T: 'static>(arg: &Arg) -> Result<T, Error> {
+    let value = arg.value();
+    let taken = match slot_of::<T>(value) {
+        Some(slot) => slot.take(),
+        None => Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))),
+    };
+    taken.map_err(|error| arg.named(error))
+}
+
+/// An argument for a parameter taking a `T` by value, given a handle of a
+/// `T`: a copy of its value, as a Clojure value is never consumed.
+pub fn cloned<'b, T: Clone + 'static>(arg: &'b Arg) -> Result<T, Error> {
+    arg_at::<&T>(arg).map(T::clone)
+}
+
+/// A copy of the value a handle holds, of the type `ty` returns (never
+/// run): a value of a type the program has passed where Rust takes any
+/// type it converts from (`impl Into<Fill>` given an `Rgba`).
+pub fn cloned_like<'b, T: Clone + 'static>(arg: &'b Arg, _ty: impl FnOnce() -> T) -> Result<T, Error> {
+    cloned::<T>(arg)
+}
+
+/// Whether `raw` is a handle of the type `ty` returns (never run).
+///
+/// # Safety
+/// `raw` is a live value for the call.
+pub unsafe fn holds_like<T: 'static>(raw: RawValue, _ty: impl FnOnce() -> T) -> bool {
+    slot_of::<T>(Value::from_raw(raw)).is_some()
+}
+
+/// A value of the type `ty` returns, for code type-checked and never run.
+pub fn never_like<T>(_ty: impl FnOnce() -> T) -> T {
+    unreachable!("names a type; never called")
+}
+
+/// An argument, converted for the parameter it is passed to.
+///
+/// # Safety
+/// `raw` is a live value for the call.
+pub unsafe fn arg<'a, T: FromClorus<'a>>(raw: RawValue) -> Result<T, Error> {
+    T::from_clorus(Value::from_raw(raw))
+}

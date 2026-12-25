@@ -1,9 +1,0 @@
-[package]
-name = "rust-ffi-demo"
-version = "0.1.0"
-
-[build]
-entry = "src/main.clrs"
-
-[rust-dependencies]
-example-rust-lib = { path = "./rust-lib" }

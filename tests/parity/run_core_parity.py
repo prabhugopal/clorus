@@ -12,7 +12,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES_FILE = Path(__file__).resolve().parent / "core_cases.json"
-CLORUS_BIN = os.environ.get("CLORUS_BIN", str(ROOT / "target" / "debug" / "clorus"))
+# Same default as tests/run_all_tests.sh: the release build.
+# Absolute: clorus runs from tests/, so a path relative to where this
+# script was started (CI's ./target/release/clorus) would point nowhere.
+CLORUS_BIN = str(Path(os.environ.get("CLORUS_BIN", ROOT / "target" / "release" / "clorus")).resolve())
 
 
 def reference_clojure_command():
@@ -28,8 +31,8 @@ def reference_clojure_command():
     return None
 
 
-def run_cmd(cmd, env=None):
-    p = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=ROOT)
+def run_cmd(cmd, env=None, cwd=ROOT):
+    p = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=cwd)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -73,7 +76,7 @@ def clj_eval_all(cases):
 
 def clorus_eval_all(cases, expected_literals, engine: str):
     """Check all expressions in one Clorus process for the selected engine."""
-    with tempfile.NamedTemporaryFile("w", suffix=".clr", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", suffix=".clrs", delete=False) as f:
         for index, case in enumerate(cases):
             expected = expected_literals[index]
             # Clojure's printed list values are forms in Clorus source, so
@@ -94,8 +97,9 @@ def clorus_eval_all(cases, expected_literals, engine: str):
         env.setdefault("CLORUS_HOME", str(ROOT))
         cmd = [CLORUS_BIN, "run"]
         if engine == "aot":
-            cmd.append("--legacy-run")
-        code, out, err = run_cmd(cmd, env=env)
+            cmd.append("--aot")
+        # Run in the test suite's project (tests/Clorus.toml).
+        code, out, err = run_cmd(cmd, env=env, cwd=ROOT / "tests")
         if code != 0:
             msg = (out + "\n" + err).strip()
             return False, f"clorus failed: {msg}"

@@ -1,0 +1,84 @@
+;; Metadata as Clojure 1.12 has it. with-meta and vary-meta give a new
+;; value, equal to the old one, carrying the metadata; the old value keeps
+;; its own. Only values that take metadata do (collections, seqs, symbols,
+;; functions). In code, metadata on a collection literal or a fn stays with
+;; the value made; on a call or a symbol it is for the compiler only. Every
+;; expected value is what Clojure printed for the same expression, and this
+;; file runs unchanged on Clojure.
+(ns tests.language.test-metadata-values)
+
+(def xs [1 2])
+
+(def cases
+  [["vector keeps its own" #(let [v [1 2] w (with-meta v {:a 1})] [(meta v) (meta w) (= v w)])]
+   ["map keeps its own" #(let [v {:x 1} w (with-meta v {:a 1})] [(meta v) (meta w) (= v w)])]
+   ["set keeps its own" #(let [v #{1} w (with-meta v {:a 1})] [(meta v) (meta w)])]
+   ["list keeps its own" #(let [v (list 1 2) w (with-meta v {:a 1})] [(meta v) (meta w) (= v w)])]
+   ["seq keeps its own" #(let [v (seq [1 2 3]) w (with-meta v {:a 1})] [(meta v) (meta w) (= v w)])]
+   ["cons keeps its own" #(let [v (cons 0 [1]) w (with-meta v {:a 1})] [(meta v) (meta w) (= v w)])]
+   ["lazy seq" #(let [w (with-meta (map inc [1 2]) {:a 1})] [(meta w) w])]
+   ["empty lazy seq" #(let [w (with-meta (lazy-seq nil) {:a 1})] [(meta w) w])]
+   ["symbol keeps its own" #(let [v 'foo w (with-meta v {:a 1})] [(meta v) (meta w) (= v w)])]
+   ["symbol, read again" #(let [x (with-meta 'a {:tag 'longs}) y 'a] [(meta x) (meta y)])]
+   ["function keeps its own" #(let [f (fn [x] (inc x)) g (with-meta f {:a 1})] [(meta f) (meta g) (g 1)])]
+   ["vary-meta" #(let [v [1] w (vary-meta v assoc :k 2)] [(meta v) (meta w)])]
+   ["with-meta replaces" #(meta (with-meta (with-meta [1] {:a 1}) {:b 2}))]
+   ["string" #(with-meta "s" {:a 1})]
+   ["number" #(with-meta 1 {:a 1})]
+   ["keyword" #(with-meta :k {:a 1})]
+   ["code: call" #(meta ^:foo (vec [1]))]
+   ["code: symbol" #(meta ^:foo xs)]
+   ["code: hinted call value" #(^String str "a" "b")]
+   ["code: vector literal" #(meta ^:foo [1 2])]
+   ["code: map literal" #(meta ^{:a 1} {:x 1})]
+   ["code: set literal" #(meta ^:foo #{1})]
+   ["code: fn" #(meta ^:foo (fn [] 1))]])
+
+(def expected
+  {"vector keeps its own" "[nil {:a 1} true]"
+   "map keeps its own" "[nil {:a 1} true]"
+   "set keeps its own" "[nil {:a 1}]"
+   "list keeps its own" "[nil {:a 1} true]"
+   "seq keeps its own" "[nil {:a 1} true]"
+   "cons keeps its own" "[nil {:a 1} true]"
+   "lazy seq" "[{:a 1} (2 3)]"
+   "empty lazy seq" "[{:a 1} ()]"
+   "symbol keeps its own" "[nil {:a 1} true]"
+   "symbol, read again" "[{:tag longs} nil]"
+   "function keeps its own" "[nil {:a 1} 2]"
+   "vary-meta" "[nil {:k 2}]"
+   "with-meta replaces" "{:b 2}"
+   "string" "ERR :cast"
+   "number" "ERR :cast"
+   "keyword" "ERR :cast"
+   "code: call" "nil"
+   "code: symbol" "nil"
+   "code: hinted call value" "\"ab\""
+   "code: vector literal" "{:foo true}"
+   "code: map literal" "{:a 1}"
+   "code: set literal" "{:foo true}"
+   "code: fn" "{:foo true}"})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (the two word such errors differently; see
+;; docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch clojure.lang.ArityException _ "ERR :arity")
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch ArithmeticException _ "ERR :arithmetic")
+    (catch IndexOutOfBoundsException _ "ERR :index")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch IllegalStateException _ "ERR :illegal-state")
+    (catch UnsupportedOperationException _ "ERR :unsupported")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (outcome f)]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

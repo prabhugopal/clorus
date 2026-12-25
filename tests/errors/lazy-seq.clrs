@@ -1,0 +1,8 @@
+;; An error inside a lazy seq: the place is in the program, and the
+;; standard library frames between are counted, not listed.
+(ns user)
+(defn parse-all [xs]
+  (map (fn [x] (inc x)) xs))
+(defn total [xs]
+  (reduce + (parse-all xs)))
+(println (total [1 2 nil 4]))
