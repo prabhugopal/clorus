@@ -673,8 +673,9 @@ future, the way Clojure's Java interop gives a `CompletableFuture` to
   it, since the call itself succeeds; catch it at the `deref`.
 - **`realized?`, `future?`, `future-done?` and `deref` with a timeout** work
   as on any Clojure future.
-- **Where it runs:** each async call on a thread of its own by default, as
-  Clorus's `future` runs; when a crate the program uses depends on tokio
+- **Where it runs:** each async call on a thread of the runtime's cached
+  pool by default, as Clorus's `future` runs (an idle thread an earlier
+  call left, or a new one when none is idle, as Clojure's pool); when a crate the program uses depends on tokio
   (directly, or through a crate such as reqwest), on one tokio runtime per
   process, as tokio's futures need, its tasks sharing tokio's threads,
   however often the bridge is rebuilt. The bridge reads which from the

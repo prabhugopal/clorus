@@ -8,8 +8,8 @@ pub type Task = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 /// The same, for a future that is not `Send`, run on the calling thread.
 pub type LocalTask<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
 
-/// What runs the futures of async Rust calls. The default runs each on a
-/// thread of its own; a bridge whose crates use tokio installs tokio's
+/// What runs the futures of async Rust calls. The default runs each on the
+/// runtime's cached pool (see [`run_detached`]); a bridge whose crates use tokio installs tokio's
 /// runtime, as tokio's futures need (see [`set_executor`]).
 #[derive(Clone, Copy)]
 pub struct Executor {
@@ -60,12 +60,8 @@ pub fn run_on_tokio() {
 
 pub(crate) fn executor() -> &'static Executor {
     EXECUTOR.get_or_init(|| Executor {
-        spawn: |task| {
-            std::thread::Builder::new()
-                .name("clorus-async".to_string())
-                .spawn(move || block_on(task))
-                .expect("could not start a thread for an async call");
-        },
+        // On the cached pool, as a Clojure future runs.
+        spawn: |task| run_detached(move || block_on(task)),
         block_on: |task| block_on(task),
         enter: |call| call(),
     })
