@@ -22,6 +22,9 @@ pub(crate) struct Passing {
     /// ways of passing each returning that (see `returns`), tried before
     /// the others.
     pub(crate) returns: BTreeMap<usize, Vec<String>>,
+    /// The kinds of value the code says arguments are, by argument (see
+    /// `clorus::RustCall::known`): passed only in the ways of that kind.
+    pub(crate) known: BTreeMap<usize, String>,
 }
 
 /// The Rust types a Clorus value of each kind can be passed as, to a
@@ -33,6 +36,37 @@ pub(crate) const PASSED_AS: &[(&str, &str, &[&str])] = &[
     ("Double", "a double", &["f64", "f32"]),
     ("Bool", "a boolean", &["bool"]),
 ];
+
+/// The kind of value a collection way takes: a vector, list, seq or set,
+/// told by its guard (see `collection_guard`) from collections of other
+/// items.
+pub(crate) const COLLECTED: &str = "Collected";
+
+/// The types a collection is passed as to a generic parameter (`zip`'s
+/// `IntoIterator`): a `Vec` of its items' type, by the kind its items are
+/// and how an error names them.
+pub(crate) const COLLECTED_AS: &[(&str, &str, &str)] = &[
+    ("Long", "integers", "Vec<i64>"),
+    ("Double", "doubles", "Vec<f64>"),
+    ("String", "strings", "Vec<String>"),
+    ("Bool", "booleans", "Vec<bool>"),
+];
+
+fn collected(ty: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    COLLECTED_AS.iter().find(|(_, _, as_ty)| *as_ty == ty)
+}
+
+/// The guard of a collection way's arm: argument `i` is a collection whose
+/// items are all of the way's kind (an empty one is of any).
+pub(crate) fn collection_guard(ty: &str, i: usize) -> Option<String> {
+    collected(ty).map(|(kind, _, _)| format!("clorus_interop::items_are(a{i}, clorus_interop::Kind::{kind})"))
+}
+
+/// How an error names what a collection way takes: `a collection of
+/// integers`.
+pub(crate) fn collection_described(ty: &str) -> Option<String> {
+    collected(ty).map(|(_, items, _)| format!("a collection of {items}"))
+}
 
 /// The kind of value passed to a parameter taking a Rust type by value:
 /// a handle, whose value is copied.
@@ -301,7 +335,7 @@ pub(crate) fn named_types(said: &str) -> Vec<String> {
         let rest = &said[at + "expected `".len()..];
         let Some(end) = rest.find('`') else { continue };
         let ty = &rest[..end];
-        let passed_as = PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
+        let passed_as = PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty)) || collected(ty).is_some();
         if !uninferred(ty) && !passed_as && !ty.contains('&') && !named.iter().any(|n| n == ty) {
             named.push(ty.to_string());
         }
@@ -322,6 +356,7 @@ pub(crate) fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
             || ty.starts_with(CLOSURE)
             || ty.starts_with(LIKE)
             || traits::is_way(ty)
+            || collected(ty).is_some()
             || PASSED_AS.iter().any(|(_, _, candidates)| candidates.contains(&ty));
         if !known && !named.iter().any(|n| n == ty) {
             named.push(ty.to_string());
@@ -338,58 +373,10 @@ pub(crate) fn named_among(accepted: &[Vec<String>]) -> Vec<String> {
 /// passed as its data, and each combination is tried again with the
 /// call's value settled as data (see `SETTLED`).
 pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'static str>, Vec<String>)> {
-    let Passing { copied, named, reified, data, wrapped, likes, returns } = passing;
-    let data = *data;
     // Each combination: the kinds, and the types the open arguments get.
     let mut combinations: Vec<(Vec<&str>, Vec<String>)> = vec![(Vec::new(), Vec::new())];
     for i in open {
-        let mut ways: Vec<(&'static str, String)> = Vec::new();
-        if copied.contains(i) {
-            ways.push((COPIED.0, BY_COPY.to_string()));
-            if data {
-                ways.push((ANY_KIND, READ.to_string()));
-            }
-            // A value neither copied nor read, taken: tried last, as it
-            // uses the handle up.
-            ways.push((COPIED.0, BY_TAKING.to_string()));
-        } else {
-            for (kind, _, candidates) in PASSED_AS {
-                ways.extend(candidates.iter().map(|ty| (*kind, ty.to_string())));
-            }
-            // A reify of a Rust trait, as the struct implementing it: tried
-            // before the ways that take any kind of value, as its arm
-            // takes only its reify's values.
-            ways.extend(reified.iter().map(|ty| (traits::REIFIED.0, ty.clone())));
-            // A type `rustc` named takes a value converting to it, or a
-            // copy of a handle's value of it.
-            ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
-            ways.extend(named.iter().map(|ty| (COPIED.0, format!("{BY_COPY_OF}{ty}"))));
-            // A handle, as a copy of its value of its own type: each type
-            // the program's values have.
-            ways.extend(likes.iter().map(|expr| (COPIED.0, format!("{LIKE}{expr}"))));
-            // A function whose code says what it returns, as a closure
-            // returning that.
-            ways.extend(returns.get(i).into_iter().flatten().map(|ty| (CALLABLE.0, ty.clone())));
-            // A function, as a closure: of each number of parameters; in its
-            // box, or behind its reference, for a parameter taking one so.
-            match wrapped.get(i) {
-                Some(wrapper) => {
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_VALUE}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_PINNED}"))));
-                }
-                None => {
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_PINNED}"))));
-                    ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
-                }
-            }
-            if data {
-                ways.extend(AS_DATA.iter().map(|ty| (ANY_KIND, ty.to_string())));
-            }
-        }
+        let ways = ways_at(*i, passing);
         let mut next = Vec::new();
         for (kinds, types) in &combinations {
             for (kind, ty) in &ways {
@@ -401,7 +388,7 @@ pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'stat
         }
         combinations = next;
     }
-    if data {
+    if passing.data {
         let settled: Vec<_> = combinations
             .iter()
             .map(|(kinds, types)| (kinds.clone(), types.iter().cloned().chain([SETTLED.to_string()]).collect()))
@@ -409,6 +396,133 @@ pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'stat
         combinations.extend(settled);
     }
     combinations
+}
+
+/// The ways argument `i` may be passed, in the order they are tried: as
+/// `passing` says, each with the kind of value it takes.
+pub(crate) fn ways_at(i: usize, passing: &Passing) -> Vec<(&'static str, String)> {
+    let Passing { copied, named, reified, data, wrapped, likes, returns, known } = passing;
+    let data = *data;
+    let mut ways: Vec<(&'static str, String)> = Vec::new();
+    if copied.contains(&i) {
+        ways.push((COPIED.0, BY_COPY.to_string()));
+        if data {
+            ways.push((ANY_KIND, READ.to_string()));
+        }
+        // A value neither copied nor read, taken: tried last, as it
+        // uses the handle up.
+        ways.push((COPIED.0, BY_TAKING.to_string()));
+    } else {
+        for (kind, _, candidates) in PASSED_AS {
+            ways.extend(candidates.iter().map(|ty| (*kind, ty.to_string())));
+        }
+        // A reify of a Rust trait, as the struct implementing it: tried
+        // before the ways that take any kind of value, as its arm
+        // takes only its reify's values.
+        ways.extend(reified.iter().map(|ty| (traits::REIFIED.0, ty.clone())));
+        // A collection, as a `Vec` of its items' type.
+        ways.extend(COLLECTED_AS.iter().map(|(_, _, ty)| (COLLECTED, ty.to_string())));
+        // A type `rustc` named takes a value converting to it, or a
+        // copy of a handle's value of it.
+        ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
+        ways.extend(named.iter().map(|ty| (COPIED.0, format!("{BY_COPY_OF}{ty}"))));
+        // A handle, as a copy of its value of its own type: each type
+        // the program's values have.
+        ways.extend(likes.iter().map(|expr| (COPIED.0, format!("{LIKE}{expr}"))));
+        // A function whose code says what it returns, as a closure
+        // returning that.
+        ways.extend(returns.get(&i).into_iter().flatten().map(|ty| (CALLABLE.0, ty.clone())));
+        // A function, as a closure: of each number of parameters; in its
+        // box, or behind its reference, for a parameter taking one so.
+        match wrapped.get(&i) {
+            Some(wrapper) => {
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_VALUE}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{wrapper}:{n}{RETURNING_PINNED}"))));
+            }
+            None => {
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_VALUE}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_FUTURE}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{RETURNING_PINNED}"))));
+                ways.extend((0..=MOST_CLOSURE_PARAMETERS).map(|n| (CALLABLE.0, format!("{CLOSURE}{n}{ASYNC}"))));
+            }
+        }
+        if data {
+            ways.extend(AS_DATA.iter().map(|ty| (ANY_KIND, ty.to_string())));
+        }
+    }
+    match known.get(&i) {
+        Some(kind) => ways.into_iter().filter(|(way_kind, ty)| takes_kind(way_kind, ty, kind)).collect(),
+        None => ways,
+    }
+}
+
+/// Whether a way of passing a value, taking values of `way_kind` as `ty`,
+/// takes one the code says is of `kind` (see `clorus::RustCall::known`):
+/// a way taking any value does; a collection's, one whose items are of
+/// its kind, or any for an empty one.
+fn takes_kind(way_kind: &str, ty: &str, kind: &str) -> bool {
+    if way_kind == ANY_KIND {
+        return true;
+    }
+    match kind.strip_prefix(clorus::COLLECTED_KIND) {
+        Some(items) => way_kind == COLLECTED && (items.is_empty() || collected(ty).is_some_and(|(of, _, _)| *of == items)),
+        None => way_kind == kind,
+    }
+}
+
+
+/// The codes of errors saying only that `rustc` could not tell a type:
+/// of a probe whose other arguments are left for it to infer, they say
+/// nothing against the way the one argument is passed.
+pub(crate) const UNDECIDED: &[&str] = &["E0282", "E0283", "E0284"];
+
+/// Whether what `rustc` said of a way's probe (see `way_probe_source`)
+/// rules the way out: an error other than one saying a type could not be
+/// told. Without codes, it cannot tell, and does not.
+pub(crate) fn rules_out(said: &Rejected) -> bool {
+    said.codes.iter().any(|code| !UNDECIDED.contains(&code.as_str()))
+}
+
+/// The probe of argument `i` of `call` passed as `ty` alone, its other
+/// arguments left for `rustc` to infer: type-checked, never run. Whether
+/// `rustc` accepts the way for that argument whatever the others are
+/// (`zip`'s, each its own `IntoIterator`), or with others it infers to
+/// suit (`max`'s, one `T`).
+pub(crate) fn way_probe_source(name: &str, call: &clorus::RustCall, i: usize, ty: &str) -> String {
+    format!(
+        "#[allow(dead_code, unused)]\nfn {name}() {{\n    let _ = {target}({args});\n}}\n",
+        target = call.target(),
+        args = with_hints(call, &[i], typed_arguments(call.arity, &[i], &[ty]), true).join(", ")
+    )
+}
+
+/// The ways of `call`'s `open` arguments worth a probe of each on its own:
+/// none when one argument is open (its probes are the combinations); else
+/// each way of each argument not passed as a copy, by its probe's name.
+pub(crate) fn way_probes(call: &clorus::RustCall, open: &[usize], passing: &Passing) -> Vec<(String, usize, String)> {
+    if open.len() < 2 {
+        return Vec::new();
+    }
+    open.iter()
+        .filter(|i| !passing.copied.contains(i))
+        .flat_map(|i| {
+            ways_at(*i, passing).into_iter().enumerate().map(move |(j, (_, ty))| (format!("{}_way{i}_{j}", call.symbol), *i, ty))
+        })
+        .collect()
+}
+
+/// The indexes, among `combinations(open, passing)`, of those no ruled-out
+/// way (argument, type) is part of: the combinations still to probe, in
+/// the order they are tried.
+pub(crate) fn unruled(open: &[usize], passing: &Passing, ruled_out: &BTreeSet<(usize, String)>) -> BTreeSet<usize> {
+    combinations(open, passing)
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, types))| !open.iter().zip(types).any(|(i, ty)| ruled_out.contains(&(*i, ty.clone()))))
+        .map(|(at, _)| at)
+        .collect()
 }
 
 /// The probes of an adapter calling `call` whose `open` arguments' types
@@ -442,6 +556,24 @@ pub(crate) fn arguments<S: AsRef<str>>(callee: &str, arity: usize, open: &[usize
             }
         })
         .collect()
+}
+
+/// `args` (an adapter's, as `arguments` or `typed_arguments` makes them,
+/// `typed` for the latter) with each argument `call` hints a Rust type
+/// passed as that type (see `clorus::RustCall::hinted`): `rustc` infers a
+/// generic parameter from it, so it is never open.
+pub(crate) fn with_hints(call: &clorus::RustCall, open: &[usize], mut args: Vec<String>, typed: bool) -> Vec<String> {
+    for (i, ty) in &call.hinted {
+        if open.contains(i) || *i == 0 || *i > args.len() {
+            continue;
+        }
+        args[*i - 1] = if typed {
+            format!("clorus_interop::never::<{ty}>()")
+        } else {
+            format!("clorus_interop::arg_at::<{ty}>(&{ARG_NEW}{i}, {i}, {:?}))?", call.path)
+        };
+    }
+    args
 }
 
 /// The same arguments for code that is type-checked and never run, which
@@ -500,4 +632,117 @@ pub(crate) fn lent_exprs<S: AsRef<str>>(target: &str, arity: usize, open: &[usiz
         }
     }
     exprs
+}
+
+#[cfg(test)]
+mod narrowing_tests {
+    use super::*;
+
+    fn said(codes: &[&str]) -> Rejected {
+        Rejected { codes: codes.iter().map(|c| c.to_string()).collect(), ..Rejected::default() }
+    }
+
+    #[test]
+    fn a_hinted_argument_is_passed_as_its_hint_and_never_open() {
+        let mut zip = clorus::RustCall::function("std::iter::zip", 2);
+        zip.hinted = vec![(1, "Vec<i64>".to_string())];
+        let args = with_hints(&zip, &[2], arguments("std::iter::zip", 2, &[2], &["&str"]), false);
+        assert!(args[0].starts_with("clorus_interop::arg_at::<Vec<i64>>("), "{}", args[0]);
+        assert!(args[1].contains("arg_at::<&str>"), "{}", args[1]);
+        let typed = with_hints(&zip, &[], typed_arguments(2, &[], &[] as &[&str]), true);
+        assert_eq!(typed, vec!["clorus_interop::never::<Vec<i64>>()", "clorus_interop::never()"]);
+        // An argument being probed keeps the way it is probed as.
+        assert_eq!(with_hints(&zip, &[1], vec!["x".into(), "y".into()], false), vec!["x", "y"]);
+    }
+
+    #[test]
+    fn a_collection_is_passed_as_a_vec_of_its_items_kind() {
+        let ways = ways_at(1, &Passing::default());
+        assert!(ways.contains(&(COLLECTED, "Vec<i64>".to_string())) && ways.contains(&(COLLECTED, "Vec<String>".to_string())));
+        assert_eq!(collection_guard("Vec<i64>", 2).unwrap(), "clorus_interop::items_are(a2, clorus_interop::Kind::Long)");
+        assert_eq!(collection_described("Vec<String>").unwrap(), "a collection of strings");
+        assert_eq!(collection_guard("i64", 1), None);
+        // Not mistaken for a type rustc named.
+        assert!(named_among(&[vec!["Vec<f64>".to_string()]]).is_empty());
+    }
+
+    /// An argument whose kind the code says is passed only in that kind's
+    /// ways and those taking any value.
+    #[test]
+    fn a_known_kind_is_passed_only_in_its_ways() {
+        let kinds_at = |kind: &str| -> BTreeSet<(&'static str, String)> {
+            let passing = Passing { named: vec!["u8".to_string()], known: BTreeMap::from([(1, kind.to_string())]), ..Passing::default() };
+            ways_at(1, &passing).into_iter().collect()
+        };
+        let long = kinds_at("Long");
+        assert!(long.iter().all(|(kind, _)| *kind == "Long" || *kind == ANY_KIND), "{long:?}");
+        assert!(long.contains(&("Long", "i64".to_string())) && long.contains(&(ANY_KIND, "u8".to_string())));
+        let longs = kinds_at("Collected:Long");
+        assert_eq!(longs.iter().filter(|(kind, _)| *kind == COLLECTED).cloned().collect::<Vec<_>>(), vec![(COLLECTED, "Vec<i64>".to_string())]);
+        assert!(longs.iter().all(|(kind, _)| *kind == COLLECTED || *kind == ANY_KIND), "{longs:?}");
+        let empty = kinds_at("Collected:");
+        assert_eq!(empty.iter().filter(|(kind, _)| *kind == COLLECTED).count(), COLLECTED_AS.len());
+    }
+
+    /// Each collection way is its own arm, guarded by its items' kind; an
+    /// arm after one of the same kinds without a guard is never added.
+    #[test]
+    fn collection_arms_are_told_apart_by_their_guards() {
+        let zip = clorus::RustCall::function("std::iter::zip", 2);
+        let passing = Passing::default();
+        let accepted: BTreeSet<String> = probes_for(&zip, &[1, 2], &passing)
+            .into_iter()
+            .filter(|(_, _, types)| types.iter().all(|t| t.starts_with("Vec<")))
+            .map(|(name, _, _)| name)
+            .collect();
+        let (source, types) = crate::adapters::dispatching_adapter(&zip, &[1, 2], &passing, &accepted).unwrap();
+        assert_eq!(types.len(), COLLECTED_AS.len() * COLLECTED_AS.len(), "{types:?}");
+        assert!(source.contains("if clorus_interop::items_are(a1, clorus_interop::Kind::Long) && clorus_interop::items_are(a2, clorus_interop::Kind::String)"), "{source}");
+        assert!(source.contains("argument 1 must be a collection of integers, doubles, strings or booleans;"), "{source}");
+    }
+
+    #[test]
+    fn only_a_definite_error_rules_a_way_out() {
+        // `zip(i64, _)`: `i64` is not an iterator.
+        assert!(rules_out(&said(&["E0277"])));
+        // `zip(Vec<i64>, _)`: only the other argument's type is untold.
+        assert!(!rules_out(&said(&["E0283"])));
+        assert!(!rules_out(&said(&["E0282", "E0284"])));
+        // Nothing said of why: not ruled out.
+        assert!(!rules_out(&said(&[])));
+    }
+
+    #[test]
+    fn a_way_is_probed_with_the_other_arguments_left_to_rustc() {
+        let zip = clorus::RustCall::function("std::iter::zip", 2);
+        let source = way_probe_source("p", &zip, 1, "Vec<i64>");
+        assert!(source.contains("std::iter::zip(clorus_interop::never::<Vec<i64>>(), clorus_interop::never())"), "{source}");
+    }
+
+    #[test]
+    fn one_open_argument_needs_no_probe_of_its_ways_alone() {
+        let identity = clorus::RustCall::function("std::convert::identity", 1);
+        assert!(way_probes(&identity, &[1], &Passing::default()).is_empty());
+        let zip = clorus::RustCall::function("std::iter::zip", 2);
+        let ways = way_probes(&zip, &[1, 2], &Passing::default());
+        // Each way of each argument, by itself.
+        assert_eq!(ways.len(), 2 * ways_at(1, &Passing::default()).len());
+    }
+
+    /// Ruling ways out drops exactly the combinations holding one, and
+    /// keeps the others' order and indexes (the names the dispatcher
+    /// reads).
+    #[test]
+    fn combinations_without_a_ruled_out_way_keep_their_places() {
+        let passing = Passing::default();
+        let all = combinations(&[1, 2], &passing);
+        let ruled_out: BTreeSet<(usize, String)> = [(1, "i64".to_string()), (2, "&str".to_string())].into();
+        let kept = unruled(&[1, 2], &passing, &ruled_out);
+        for (at, (_, types)) in all.iter().enumerate() {
+            let has_ruled = types[0] == "i64" || types[1] == "&str";
+            assert_eq!(kept.contains(&at), !has_ruled, "{types:?}");
+        }
+        // Nothing ruled out: every combination.
+        assert_eq!(unruled(&[1, 2], &passing, &BTreeSet::new()).len(), all.len());
+    }
 }

@@ -2,8 +2,8 @@
 # first run, reused untouched by the next, linked into an executable; a
 # reify missing a method its trait requires, a generic function as a value,
 # a function passed where Rust takes a function pointer, a method returning
-# impl Trait without a hint or with hints that differ, and a call Rust
-# rejects are compile errors saying why.
+# impl Trait without a hint or with hints that differ, a hint that is no
+# Rust type, and a call Rust rejects are compile errors saying why.
 $CLORUS run; echo "exit $?"
 $CLORUS run; echo "exit $?"
 $CLORUS -q build; ./target/rust-bridge; echo "exit $?"
@@ -25,6 +25,10 @@ $CLORUS run; echo "exit $?"
 mv src/main.clrs.bak src/main.clrs
 # A function where Rust takes a function pointer.
 sed -i.bak 's#(g/boxed inc 1)#(g/by-pointer inc)#' src/main.clrs
+$CLORUS run; echo "exit $?"
+mv src/main.clrs.bak src/main.clrs
+# A hint that is no Rust type.
+sed -i.bak 's#\^"Vec<i64>" \[1 2\]#^"Vec<i64" [1 2]#' src/main.clrs
 $CLORUS run; echo "exit $?"
 mv src/main.clrs.bak src/main.clrs
 sed -i.bak 's#(g/sum \[1 2 3 4\])#(g/volume 1)#' src/main.clrs

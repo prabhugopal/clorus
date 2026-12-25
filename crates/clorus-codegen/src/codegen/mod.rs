@@ -16,7 +16,7 @@ mod patterns;
 mod primitives;
 mod quotes;
 mod rust_bridge;
-pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, RETURNING_MARK};
+pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, COLLECTED_KIND, RETURNING_MARK};
 mod symbols;
 #[cfg(test)]
 mod tests;

@@ -79,23 +79,97 @@ pub fn build_static(spec: &BridgeSpec, target: &Path) -> Result<crate::native::S
     Ok(crate::native::StaticLibrary { path: kept, native })
 }
 
+/// The most probes one `cargo check` is given (`CLORUS_PROBE_BATCH`
+/// overrides it): `rustc`'s memory grows with the code it checks, so more
+/// are checked in several runs, one after another.
+pub(crate) const PROBE_BATCH: usize = 512;
+
+/// The probe batch size: `CLORUS_PROBE_BATCH`, else `PROBE_BATCH`.
+fn probe_batch() -> usize {
+    std::env::var("CLORUS_PROBE_BATCH").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or(PROBE_BATCH)
+}
+
+/// Type-check `probes` beside `spec`'s adapters: the probes `rustc`
+/// rejects, with what it said of each. Checked in batches of at most
+/// `probe_batch()` probes, so `rustc`'s memory stays bounded; a batch whose
+/// `rustc` was killed (as for want of memory) is checked again as two
+/// halves, and an answer is only ever what `rustc` said in full.
 pub fn check(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path) -> Result<BTreeMap<String, Rejected>, String> {
+    let batch = probe_batch();
+    // A probe that is not Rust (a type in it made of what `rustc` said,
+    // say) is rejected without asking: in a check, it could stop `rustc`
+    // before it type-checks the others (an unclosed delimiter does), and
+    // they would look accepted.
+    let (probes, malformed) = well_formed(probes);
+    let mut rejected: BTreeMap<String, Rejected> = malformed.into_iter().map(|name| (name.clone(), Rejected::malformed())).collect();
+    for chunk in probes.chunks(batch.max(1)) {
+        rejected.extend(check_halving(spec, chunk, target)?);
+    }
+    Ok(rejected)
+}
+
+/// The probes that are Rust, and the names of those that are not.
+fn well_formed(probes: &BTreeMap<String, String>) -> (Vec<(&String, &String)>, Vec<&String>) {
+    let (rust, not): (Vec<_>, Vec<_>) = probes.iter().partition(|(_, source)| syn::parse_file(source).is_ok());
+    (rust, not.into_iter().map(|(name, _)| name).collect())
+}
+
+/// One batch, halved and checked again while its `rustc` is killed.
+fn check_halving(spec: &BridgeSpec, probes: &[(&String, &String)], target: &Path) -> Result<BTreeMap<String, Rejected>, String> {
+    match check_once(spec, probes, target)? {
+        Checked::Said(rejected) => Ok(rejected),
+        Checked::Killed if probes.len() > 1 => {
+            let (first, second) = probes.split_at(probes.len() / 2);
+            let mut rejected = check_halving(spec, first, target)?;
+            rejected.extend(check_halving(spec, second, target)?);
+            Ok(rejected)
+        }
+        Checked::Killed => Err("rustc was killed while checking one Rust call (out of memory?)".to_string()),
+    }
+}
+
+/// What one `cargo check` of a batch came to.
+enum Checked {
+    /// `rustc` ran to its end: the probes it rejected.
+    Said(BTreeMap<String, Rejected>),
+    /// `rustc` was killed by a signal before it said all it would.
+    Killed,
+}
+
+fn check_once(spec: &BridgeSpec, probes: &[(&String, &String)], target: &Path) -> Result<Checked, String> {
     let dir = bridge_dir(target);
     fs::create_dir_all(dir.join("src")).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let mut adapters = spec.adapters.clone();
-    adapters.extend(probes.iter().map(|(name, source)| (name.clone(), source.clone())));
+    adapters.extend(probes.iter().map(|(name, source)| ((*name).clone(), (*source).clone())));
     let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters, registrations: Vec::new() };
     let Written { lib_rs, lines, .. } = write_crate(&probing, &dir)?;
     let output = cargo(spec, &dir, &["check", "--release", "--lib", "--message-format=json"])?;
     keep_probes(&lib_rs, &output.stdout);
     if output.status.success() {
-        return Ok(BTreeMap::new());
+        return Ok(Checked::Said(BTreeMap::new()));
+    }
+    if killed(&output.status, &String::from_utf8_lossy(&output.stderr)) {
+        return Ok(Checked::Killed);
     }
     let error = rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines);
     if error.adapters.is_empty() {
         return Err(error.to_string());
     }
-    Ok(error.adapters.into_iter().filter(|(name, _)| probes.contains_key(name)).collect())
+    Ok(Checked::Said(error.adapters.into_iter().filter(|(name, _)| probes.iter().any(|(probe, _)| *probe == name)).collect()))
+}
+
+/// Whether Cargo, or the `rustc` it ran, was killed by a signal: Cargo by
+/// its own signal, `rustc` by what Cargo says of it ("process didn't exit
+/// successfully: ... (signal: 9, SIGKILL: kill)").
+pub(crate) fn killed(status: &std::process::ExitStatus, stderr: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal().is_some() {
+            return true;
+        }
+    }
+    stderr.lines().any(|line| line.contains("didn't exit successfully") && line.contains("(signal: "))
 }
 
 /// Run Cargo in the bridge crate at `dir`, its output under its own
@@ -267,4 +341,49 @@ pub(crate) fn copy_atomically(from: &Path, to: &Path) -> Result<(), String> {
     let partial = to.with_extension("partial");
     fs::copy(from, &partial).map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
     fs::rename(&partial, to).map_err(|e| format!("cannot write {}: {e}", to.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exited(code: i32) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code << 8)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(code as u32)
+        }
+    }
+
+    #[test]
+    fn a_probe_that_is_not_rust_is_not_checked_with_the_others() {
+        let probes = BTreeMap::from([
+            ("good".to_string(), "fn good() { let _ = std::cmp::max(1, 2); }\n".to_string()),
+            ("bad".to_string(), "fn bad() { let _ = never::<Foo{>(); }\n".to_string()),
+        ]);
+        let (rust, not) = well_formed(&probes);
+        assert_eq!(rust.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), vec!["good"]);
+        assert_eq!(not, vec!["bad"]);
+        assert!(crate::ways::rules_out(&Rejected::malformed()));
+    }
+
+    #[test]
+    fn a_rustc_killed_under_cargo_is_told_from_one_that_said_its_errors() {
+        let said_errors = "error: could not compile `clorus_bridge` (lib) due to 3 previous errors\n";
+        let killed_rustc = "error: could not compile `clorus_bridge` (lib)\n\nCaused by:\n  process didn't exit successfully: `rustc --crate-name clorus_bridge ...` (signal: 9, SIGKILL: kill)\n";
+        assert!(!killed(&exited(101), said_errors));
+        assert!(killed(&exited(101), killed_rustc));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_killed_itself_is_killed() {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(killed(&std::process::ExitStatus::from_raw(9), ""));
+    }
 }

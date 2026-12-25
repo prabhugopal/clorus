@@ -257,7 +257,7 @@ impl Methods {
         for (call, open, all_types) in functions {
             for types in all_types {
                 let types: Vec<&str> = types.iter().map(String::as_str).collect();
-                exprs.push(settled_call(open, &types, format!("{}({})", call.target(), typed_arguments(call.arity, open, &types).join(", "))));
+                exprs.push(settled_call(open, &types, format!("{}({})", call.target(), with_hints(call, open, typed_arguments(call.arity, open, &types), true).join(", "))));
                 // And the values its closures are lent.
                 exprs.extend(lent_exprs(&call.target(), call.arity, open, &types));
             }
@@ -392,7 +392,7 @@ fn entry_source(
         _ => format!("{type_name}.{}", call.path),
     };
     let invoke = |types: &[String]| {
-        let args = arguments(&label, call.arity, open, types);
+        let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
         format!("clorus_interop::returned!({})", settled_call(open, types, format!("{}.{}({})", receiver.from_slot(), call.path, args.join(", "))))
     };
     let body = if open.is_empty() {
@@ -412,11 +412,13 @@ fn entry_source(
             wrapped: wrapped_among(open, types),
             likes: likes_among(types),
             returns: returns::among(open, types),
+            // Accepted types are the known kinds' already.
+            known: BTreeMap::new(),
         };
         let arms: Vec<Arm> = combinations(open, &passing)
             .into_iter()
             .filter(|(_, t)| types.iter().any(|accepted| accepted == t))
-            .map(|(kinds, t)| Arm { kinds, expression: invoke(&t), types: t })
+            .map(|(kinds, t)| Arm::new(kinds, t.clone(), invoke(&t), open))
             .collect();
         dispatching_body(&label, open, &arms)
     };
@@ -533,17 +535,22 @@ impl BridgeHost {
         // ways of passing the value are probed next: most types have few of
         // the calls, so few are.
         let mut present: BTreeSet<(String, usize)> = BTreeSet::new();
-        // Said once for each set of types: a set takes two rounds, whether
-        // a type has a call and then how it is passed.
+        // Said once for each set of types: a set takes three rounds, what
+        // its types are, whether a type has a call, and how it is passed.
         let mut announced = None;
-        for _ in 0..MOST_ROUNDS * 2 {
+        for _ in 0..MOST_ROUNDS * 3 {
             self.methods.add_candidates(&functions, &methods, &lent);
             let unnamed: Vec<usize> = (0..self.methods.candidates.len()).filter(|k| self.methods.candidates[*k].name.is_none()).collect();
             let unsettled: Vec<(&clorus::RustCall, usize)> = methods
                 .iter()
                 .flat_map(|call| (0..self.methods.candidates.len()).map(move |k| (call, k)))
+                // Only a type a witness named a handle's has methods
+                // settled: most of the values calls return convert to
+                // Clorus's own (numbers, strings), and probing their
+                // methods before they are named would cost a probe per
+                // method on each.
                 .filter(|(call, k)| {
-                    !matches!(self.methods.candidates[*k].name, Some(Named::Not))
+                    self.methods.handle_name(*k).is_some()
                         && !self.methods.settled.get(&call.symbol).is_some_and(|s| s.contains_key(k))
                 })
                 .collect();

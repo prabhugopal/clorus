@@ -236,6 +236,27 @@ pub unsafe fn holds_like<T: 'static>(raw: RawValue, _ty: impl FnOnce() -> T) -> 
     slot_of::<T>(Value::from_raw(raw)).is_some()
 }
 
+/// Whether `raw` is a collection (a vector, seq, set or nil) whose items
+/// are all of `kind`: which of a generic argument's `Vec` ways it takes.
+/// An empty one takes any.
+///
+/// # Safety
+/// `raw` is a live value for the call.
+pub unsafe fn items_are(raw: RawValue, kind: Kind) -> bool {
+    let value = Value::from_raw(raw);
+    if !matches!(value.kind(), Kind::Vector | Kind::Seq | Kind::Set | Kind::Nil) {
+        return false;
+    }
+    // An item of another kind stops the walk. One that raises (a lazy seq
+    // throwing) leaves it taken, so converting it rethrows the exception.
+    let mut all = true;
+    let _ = value.each_item(|item| {
+        all = item.kind() == kind;
+        if all { Ok(()) } else { Err(Error::New { kind: ErrorKind::Cast, message: String::new() }) }
+    });
+    all
+}
+
 /// A value of the type `ty` returns, for code type-checked and never run.
 pub fn never_like<T>(_ty: impl FnOnce() -> T) -> T {
     unreachable!("names a type; never called")

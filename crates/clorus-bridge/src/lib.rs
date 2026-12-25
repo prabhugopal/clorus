@@ -218,13 +218,13 @@ mod tests {
         let open = [1];
         let ways = combinations(&open, &Passing { named: named_types(said), ..Passing::default() });
         let named: Vec<(&str, &str)> =
-            ways.iter().filter(|(k, _)| !["String", "Long", "Double", "Bool", CALLABLE.0].contains(&k[0])).map(|(k, t)| (k[0], t[0].as_str())).collect();
+            ways.iter().filter(|(k, _)| !["String", "Long", "Double", "Bool", CALLABLE.0, COLLECTED].contains(&k[0])).map(|(k, t)| (k[0], t[0].as_str())).collect();
         assert_eq!(named, vec![(ANY_KIND, "(f64, f64)"), ("Handle", "<copy>:(f64, f64)")]);
         // A named type takes any kind of value; a copy, a handle's value.
         let args = arguments("geo::Point::from", 1, &open, &["<copy>:Point"]);
         assert_eq!(args, vec![format!("clorus_interop::cloned::<Point>(&{ARG_NEW}1, 1, \"geo::Point::from\"))?")]);
         assert_eq!(named_among(&[vec!["<copy>:Point".to_string()], vec!["i64".to_string()]]), vec!["Point".to_string()]);
-        let body = dispatching_body("f", &open, &[Arm { kinds: vec![ANY_KIND], types: vec!["Point".into()], expression: "call()".into() }]);
+        let body = dispatching_body("f", &open, &[Arm::new(vec![ANY_KIND], vec!["Point".into()], "call()".into(), &open)]);
         assert!(body.contains("(_,) => call(),"), "{body}");
     }
 
@@ -472,7 +472,7 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         assert!(!call_expression::<&str>(&call, &[], &[]).contains("settled"));
         assert!(named_among(&[vec![READ.to_string(), SETTLED.to_string()], vec![AS_DATA[1].to_string()]]).is_empty());
         // With no argument to tell apart, the one way is the body.
-        let arm = Arm { kinds: Vec::new(), types: vec![SETTLED.into()], expression: "call()".into() };
+        let arm = Arm::new(Vec::new(), vec![SETTLED.into()], "call()".into(), &[]);
         assert_eq!(dispatching_body("f", &[], &[arm]), "call()");
     }
 

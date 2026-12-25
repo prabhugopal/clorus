@@ -44,6 +44,17 @@ pub struct RustCall {
     /// types be what Rust cannot tell without it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub untold: Vec<usize>,
+    /// Its arguments (from 1) hinted a Rust type (`(zip ^"Vec<i64>" xs
+    /// ys)`), with the type: each passed as that type, so `rustc` infers a
+    /// generic parameter from it and the argument is never probed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hinted: Vec<(usize, String)>,
+    /// Its arguments (from 1) whose kind of value the code says, being
+    /// literals (`(zip [1 2] ["a"])`), with the kind (see `known_kind`):
+    /// each passed only as a value of that kind is, the ways of passing
+    /// other kinds never tried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known: Vec<(usize, String)>,
     /// Whether they go on the function rather than its type: what the
     /// bridge settles when `rustc` rejects them on the type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -113,6 +124,35 @@ impl ClosureReturn {
     }
 }
 
+/// What tells a collection's kind apart from its items' in `known`:
+/// `Collected:Long`, a collection of integers; `Collected:`, an empty one.
+pub const COLLECTED_KIND: &str = "Collected:";
+
+/// The kind of value a literal is, as the runtime names kinds (`Long`,
+/// `String`): what it is whenever its code runs. A vector or set of
+/// literals of one kind is a collection of that kind (see
+/// `COLLECTED_KIND`). None for anything else, whose kind only running it
+/// tells, and for a hinted value, its hint saying more.
+pub fn known_kind(expr: &Expr) -> Option<String> {
+    let scalar = |expr: &Expr| match expr {
+        Expr::Long(_) => Some("Long"),
+        Expr::Double(_) => Some("Double"),
+        Expr::String(_) => Some("String"),
+        Expr::Bool(_) => Some("Bool"),
+        _ => None,
+    };
+    if let Some(kind) = scalar(expr) {
+        return Some(kind.to_string());
+    }
+    let (Expr::Vector(items) | Expr::Set(items)) = expr else { return None };
+    let kinds: Vec<&str> = items.iter().map(scalar).collect::<Option<_>>()?;
+    match kinds.split_first() {
+        None => Some(COLLECTED_KIND.to_string()),
+        Some((first, rest)) if rest.iter().all(|k| k == first) => Some(format!("{COLLECTED_KIND}{first}")),
+        Some(_) => None,
+    }
+}
+
 /// What follows a method's name for a call of its own (see
 /// `RustCall::returning`): the runtime finds `new#…` on a Rust value, and
 /// `new` on any other.
@@ -132,6 +172,49 @@ impl RustCall {
             self.method = Some(format!("{name}{RETURNING_MARK}{id:08x}"));
         }
         self.returns = returns;
+        self
+    }
+
+    /// The call with the Rust types `args` are hinted (see `hinted`): its
+    /// own adapter and, for a method, its own name in the runtime, as for
+    /// `returning`.
+    pub fn hinting(mut self, args: &[Expr]) -> Self {
+        let hinted: Vec<(usize, String)> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(at, arg)| match arg {
+                Expr::Hinted { tag, .. } if clorus_syntax::ast::rust_type_hint(tag) => Some((at + 1, tag.clone())),
+                _ => None,
+            })
+            .collect();
+        if hinted.is_empty() {
+            return self;
+        }
+        let shape: Vec<String> = hinted.iter().map(|(at, ty)| format!("{at}:{ty}")).collect();
+        let id = fnv1a(&format!("{} hinting {}", self.symbol, shape.join(", "))) as u32;
+        self.symbol = format!("{}_h{id:08x}", self.symbol);
+        if let Some(name) = &self.method {
+            self.method = Some(format!("{name}{RETURNING_MARK}h{id:08x}"));
+        }
+        self.hinted = hinted;
+        self
+    }
+
+    /// The call with the kinds of value its literal arguments are (see
+    /// `known`): its own adapter and, for a method, its own name in the
+    /// runtime, as for `hinting`.
+    pub fn knowing(mut self, args: &[Expr]) -> Self {
+        let known: Vec<(usize, String)> = args.iter().enumerate().filter_map(|(at, arg)| Some((at + 1, known_kind(arg)?))).collect();
+        if known.is_empty() {
+            return self;
+        }
+        let shape: Vec<String> = known.iter().map(|(at, kind)| format!("{at}:{kind}")).collect();
+        let id = fnv1a(&format!("{} knowing {}", self.symbol, shape.join(", "))) as u32;
+        self.symbol = format!("{}_k{id:08x}", self.symbol);
+        if let Some(name) = &self.method {
+            self.method = Some(format!("{name}{RETURNING_MARK}k{id:08x}"));
+        }
+        self.known = known;
         self
     }
 
@@ -166,6 +249,8 @@ impl RustCall {
             method: None,
             types: types.to_vec(),
             untold: Vec::new(),
+            hinted: Vec::new(),
+            known: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
@@ -232,6 +317,8 @@ impl RustCall {
             method: Some(name.to_string()),
             types: Vec::new(),
             untold: Vec::new(),
+            hinted: Vec::new(),
+            known: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: Vec::new(),
@@ -265,6 +352,8 @@ impl RustCall {
             method: None,
             types: Vec::new(),
             untold: Vec::new(),
+            hinted: Vec::new(),
+            known: Vec::new(),
             generics_on_function: false,
             source: None,
             reified: methods,
@@ -301,6 +390,8 @@ impl RustCall {
                 method: Some(name.to_string()),
                 types: Vec::new(),
                 untold: Vec::new(),
+                hinted: Vec::new(),
+                known: Vec::new(),
                 generics_on_function: false,
                 source: None,
                 reified: Vec::new(),
@@ -494,7 +585,7 @@ impl<'ctx> CodeGen<'ctx> {
             return None;
         }
         let [target, Expr::String(name), Expr::Vector(arguments)] = args else { return None };
-        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).untold_of(arguments);
+        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).hinting(arguments).knowing(arguments).untold_of(arguments);
         self.record_rust_call(&call);
         let own = call.method.filter(|method| method != name)?;
         Some(vec![target.clone(), Expr::String(own), Expr::Vector(arguments.clone())])
@@ -617,7 +708,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// adapter.
     pub(super) fn compile_rust_bridge_call(&mut self, path: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
         let (args, types) = self.rust_generic_arguments(path, args)?;
-        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args)).untold_of(args);
+        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args)).hinting(args).knowing(args).untold_of(args);
         self.compile_rust_adapter_call(call, args)
     }
 
@@ -818,6 +909,46 @@ mod tests {
         let returned: BTreeSet<Option<Returned>> = news.iter().map(|c| c.returns.first().map(|r| r.returned.clone())).collect();
         assert_eq!(returned, BTreeSet::from([Some(Returned::Call(flex)), None]), "{news:?}");
         assert!(!returned.contains(&Some(Returned::Call(grow))));
+    }
+
+    /// A call hinting an argument's Rust type is a call of its own: its
+    /// adapter passes the argument as that type.
+    #[test]
+    fn a_call_hinting_a_rust_type_has_its_own_adapter() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(&mut codegen, "(defn f [xs ys] [(rust/std::iter::zip ^\"Vec<i64>\" xs ys) (rust/std::iter::zip xs ys)])").unwrap();
+        let zips: Vec<RustCall> = codegen.rust_calls().into_iter().filter(|c| c.path == "std::iter::zip").collect();
+        assert_eq!(zips.len(), 2, "{zips:?}");
+        let hinted = zips.iter().find(|c| !c.hinted.is_empty()).expect("the hinted call");
+        let plain = zips.iter().find(|c| c.hinted.is_empty()).expect("the plain call");
+        assert_eq!(hinted.hinted, vec![(1, "Vec<i64>".to_string())]);
+        // Its own symbol: the plain call's adapter is not the hinted one's.
+        assert_ne!(hinted.symbol, plain.symbol);
+        assert!(hinted.symbol.starts_with(&plain.symbol), "{} {}", hinted.symbol, plain.symbol);
+    }
+
+    /// A call passing literals knows their kinds and is a call of its own;
+    /// one passing values only running tells the kinds of is the plain call.
+    #[test]
+    fn a_call_passing_literals_knows_their_kinds() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(&mut codegen, "(defn f [xs] [(rust/std::iter::zip [1 2] #{\"a\"}) (rust/std::iter::zip xs []) (rust/std::iter::zip xs [1 \"a\"])])").unwrap();
+        let zips: Vec<RustCall> = codegen.rust_calls().into_iter().filter(|c| c.path == "std::iter::zip").collect();
+        let known: BTreeSet<Vec<(usize, String)>> = zips.iter().map(|c| c.known.clone()).collect();
+        let kinds = |k: &[(usize, &str)]| k.iter().map(|(at, kind)| (*at, kind.to_string())).collect::<Vec<_>>();
+        assert_eq!(
+            known,
+            BTreeSet::from([kinds(&[(1, "Collected:Long"), (2, "Collected:String")]), kinds(&[(2, "Collected:")]), Vec::new()]),
+            "{zips:?}"
+        );
+        let symbols: BTreeSet<&str> = zips.iter().map(|c| c.symbol.as_str()).collect();
+        assert_eq!(symbols.len(), 3, "{zips:?}");
+        assert_eq!(known_kind(&Expr::Double(1.5)).as_deref(), Some("Double"));
+        assert_eq!(known_kind(&Expr::Symbol("x".into())), None);
     }
 
     /// A call records which of its functions do not say what they return,

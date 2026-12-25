@@ -434,6 +434,7 @@ dependencies = [
  "libloading",
  "serde",
  "serde_json",
+ "syn",
  "tempfile",
  "toml",
 ]
