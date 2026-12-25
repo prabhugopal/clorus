@@ -68,13 +68,14 @@ fn cannot_settle(call: &clorus::RustCall, message: String, calls: &BTreeMap<Stri
 }
 
 impl Receiver {
-    /// The receiver, from the handle's slot `receiver`.
-    fn from_slot(self) -> &'static str {
+    /// The receiver, from the handle's slot `receiver`, for the method
+    /// `label` (what a value it takes names as having taken it).
+    fn from_slot(self, label: &str) -> String {
         match self {
-            Receiver::Shared => "(&*receiver.read()?)",
-            Receiver::Exclusive => "(&mut *receiver.write()?)",
-            Receiver::Copied => "(*receiver.read()?).clone()",
-            Receiver::Taken => "receiver.take()?",
+            Receiver::Shared => "(&*receiver.read()?)".to_string(),
+            Receiver::Exclusive => "(&mut *receiver.write()?)".to_string(),
+            Receiver::Copied => "(*receiver.read()?).clone()".to_string(),
+            Receiver::Taken => format!("receiver.take(clorus_interop::Taker::Receiver {{ method: {label:?} }})?"),
         }
     }
 
@@ -393,7 +394,7 @@ fn entry_source(
     };
     let invoke = |types: &[String]| {
         let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
-        format!("clorus_interop::returned!({})", settled_call(open, types, format!("{}.{}({})", receiver.from_slot(), call.path, args.join(", "))))
+        format!("clorus_interop::returned!({})", settled_call(open, types, format!("{}.{}({})", receiver.from_slot(&label), call.path, args.join(", "))))
     };
     let body = if open.is_empty() {
         invoke(&[] as &[String])

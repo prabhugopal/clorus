@@ -133,10 +133,29 @@ mod tests {
         let slot = Slot::lent(&mut n as *mut i64, true);
         *slot.write().unwrap() += 1;
         assert_eq!(*slot.read().unwrap(), 42);
-        assert!(refused(slot.take()).contains("cannot take it by value"));
+        assert!(refused(slot.take(Taker::Returned)).contains("cannot take it by value"));
         drop(lease);
         assert!(refused(slot.read()).contains("by a call that has returned"));
         assert_eq!(n, 42);
+    }
+
+    /// A value taken by value is gone from its handle, and using the
+    /// handle again names what took it, as Rust's "value moved here" does.
+    #[test]
+    fn a_taken_value_names_what_took_it() {
+        let cases = [
+            (Taker::Argument { callee: "geo::path_of", position: 1 }, "taken by geo::path_of, which takes its argument 1 by value: this handle holds nothing now"),
+            (Taker::Receiver { method: "PathBuilder.build" }, "taken by PathBuilder.build, which takes self by value: this handle holds nothing now"),
+            (Taker::Returned, "taken by Rust, as a value Clorus code returned to it: this handle holds nothing now"),
+        ];
+        for (taker, says) in cases {
+            let slot = Slot::shared(String::from("held"), true);
+            assert_eq!(slot.take(taker).unwrap(), "held");
+            for message in [refused(slot.read()), refused(slot.write()), refused(slot.take(Taker::Returned))] {
+                assert!(message.starts_with("the alloc::string::String was "), "{message}");
+                assert!(message.contains(says), "{message}");
+            }
+        }
     }
 
     #[test]

@@ -431,7 +431,9 @@ settled:
   otherwise), and keeps the first `rustc` accepts. So `&mut self` methods
   change the handle's value, and a `Clone` value is never used up by a
   method taking `self`, as a Clojure value is never consumed; a builder
-  that cannot be copied is taken by `.build`, and using it again says so.
+  that cannot be copied is taken by `.build`, and using it again says what
+  took it: "the geo::PathBuilder was taken by PathBuilder.build, which
+  takes self by value: this handle holds nothing now".
 - **A trait's methods need no import.** `(.bg div color)` calls gpui's
   `Styled::bg` though the program never names `Styled`: when `rustc` says
   a method is a trait's that is not in scope, the bridge brings that trait
@@ -799,7 +801,8 @@ error, never a deadlock. A parameter `&T` borrows a handle's value for the
 call; a parameter `T` of a type Clorus does not convert to gets a copy of
 it, or, when it cannot be copied (nor read from data), the value itself:
 the handle is used up, as by a method taking `self`, and using it again
-says it was taken.
+names the call that took it, as Rust's "value moved here" does ("taken by
+geo::path_of, which takes its argument 1 by value").
 
 ### Values Rust lends
 
