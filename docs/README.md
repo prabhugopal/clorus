@@ -10,6 +10,7 @@ var, measured from the code by `scripts/core-coverage.sh`.
 - [The `clorus` command](guides/CLI_REFERENCE.md): projects, `Clorus.toml`, run, build, test, the REPL
 - [Language reference](reference/LANGUAGE_SPEC.md): Clojure as Clorus implements it, and where it differs
 - [Rust interop](RUST_INTEROP.md): calling Rust crates, closures, contracts, inline Rust
+- [Interop build costs](benchmarks/interop-build.md): what Rust interop costs a build, measured, and what follows
 - [Libraries and packages](guides/PACKAGES.md)
 - [Linking system libraries](guides/LINKING.md)
 - [Debugging memory](guides/DEBUGGING_MEMORY.md): the reference-count checking build
