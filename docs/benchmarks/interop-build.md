@@ -114,6 +114,38 @@ build, so they understate a truly cold build; the "after adding one
 function" column compares fairly. A lower `opt-level` is slower and
 bigger, so the bridge keeps `opt-level = 3`.
 
+That table misleads. The function added was a plain one; a program's new
+call adds an adapter, and then incremental compilation saves almost
+nothing. Measured on 2026-12-25 in the settled `rust-bridge` bridge
+(about 200 adapters), each step's build of the bridge crate alone:
+
+| Change, then build with `incremental = true` | Build |
+|---|---:|
+| a comment | 1.6 s |
+| a plain or a trivial `#[no_mangle]` function | 2.0 s |
+| one more adapter | 16.6 s |
+| one more adapter, each adapter in a module of its own | 17.0 s |
+| one more adapter, ThinLTO off (`-C lto=off`) | 13.0 s |
+
+`rustc -Z time-passes` on the adapter build: 14.1 of 16.7 s are LLVM,
+ThinLTO 7.1 s and its optimization passes 7.2 s. A new adapter has
+`rustc` optimize nearly the whole crate again, whatever its modules. A
+`cargo check` between builds, as probing runs, costs no reuse (1.7 s
+after one). Whole runs, `main` against the bridge built incrementally for
+`clorus run` and the REPL:
+
+| Step | `main` | incremental |
+|---|---:|---:|
+| `rust-bridge`: run after adding one Rust call | 29.7 s | 27.2 s |
+| `rust-bridge`: REPL, a new Rust call | 18.4 s | 18.2 s |
+| `rust-serde`: run after adding one Rust call | 6.0 s | 5.7 s |
+| `rust-serde`: REPL, a new Rust call | 3.4 s | 3.0–3.7 s |
+
+So the bridge is not built incrementally: a setting that saves nothing
+measurable is not kept. A new REPL call in `rust-bridge` is two builds of
+the whole bridge (17.6 s and 20.8 s) around four method checks (1.3–1.6 s
+each).
+
 ## What follows
 
 1. Done in PR #4: each generic argument is settled on its own where
@@ -139,6 +171,10 @@ bigger, so the bridge keeps `opt-level = 3`.
    crate), so a change during a run is refused, now saying what may have
    changed; judging sources by content, a checkout that changes nothing no
    longer counts as a change.
-5. Build the bridge incrementally for `clorus run` and the REPL, scoped to
-   the bridge package (`[profile.release.package.clorus_bridge]`);
-   executables are built as now.
+5. Not done: building the bridge incrementally, measured to save nothing
+   once a build adds an adapter (see The bridge's own build). What would:
+   build only the new adapters, into a small library of their own beside
+   the ones loaded (the JIT already loads each build's library beside the
+   last), so a new call compiles its own few adapters instead of all of
+   them. Parked: a restart then needs the small libraries kept, or one
+   built whole; an executable still links one whole library.
