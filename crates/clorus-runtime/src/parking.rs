@@ -30,10 +30,10 @@ impl ParkedTask {
         result_channel: *mut Value,
     ) -> Self {
         if !captures.is_null() {
-            crate::value::header_of(captures).retain();
+            (unsafe { crate::value::header_of(captures) }).retain();
         }
         if !result_channel.is_null() {
-            crate::value::header_of(result_channel).retain();
+            (unsafe { crate::value::header_of(result_channel) }).retain();
         }
         Self {
             continuation,
@@ -64,17 +64,17 @@ impl ParkedTask {
             let _lease_scope = crate::go_block::CompiledGoLeaseScope::enter(
                 self.compiled_code_lease.clone(),
             );
-            (self.continuation)(self.captures, value, self.result_channel)
+            unsafe { (self.continuation)(self.captures, value, self.result_channel) }
         };
         if !value.is_null() {
-            clorus_release(value);
+            unsafe { clorus_release(value) };
         }
         if !completed.is_null() {
             // No generated instructions execute after publication. A caller
             // awaiting the result can now proceed without racing the native
             // continuation's own cleanup or return into JIT code.
             crate::go_block::complete_go(self.result_channel, completed);
-            clorus_release(completed);
+            unsafe { clorus_release(completed) };
         }
     }
 }

@@ -129,14 +129,14 @@ impl Cancelled {
     /// wakes the task, whose next poll ends it.
     pub(crate) fn hook(this: &std::sync::Arc<Self>) -> CancelHook {
         unsafe extern "C" fn call(data: *mut c_void) {
-            let this = &*(data as *const Cancelled);
+            let this = unsafe { &*(data as *const Cancelled) };
             this.cancelled.store(true, Ordering::SeqCst);
             if let Some(waker) = this.waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 waker.wake();
             }
         }
         unsafe extern "C" fn release(data: *mut c_void) {
-            drop(std::sync::Arc::from_raw(data as *const Cancelled));
+            drop(unsafe { std::sync::Arc::from_raw(data as *const Cancelled) });
         }
         CancelHook { call, drop: release, data: std::sync::Arc::into_raw(this.clone()) as *mut c_void }
     }

@@ -15,21 +15,21 @@ pub(crate) struct VectorSeq {
 
 impl VectorSeq {
     pub(crate) unsafe fn new(vector: *mut Value, offset: u64) -> Self {
-        clorus_retain(vector);
+        unsafe { clorus_retain(vector) };
         Self { vector, offset }
     }
 
     pub(crate) unsafe fn count(&self) -> u64 {
-        let vector = (*self.vector).as_ptr() as *mut PersistentVector;
-        (*vector).count().saturating_sub(self.offset)
+        let vector = unsafe { (*self.vector).as_ptr() } as *mut PersistentVector;
+        (unsafe { (*vector).count() }).saturating_sub(self.offset)
     }
 
     pub(crate) unsafe fn nth(&self, index: u64) -> *mut Value {
-        if index >= self.count() {
+        if index >= unsafe { self.count() } {
             Value::nil()
         } else {
-            let vector = (*self.vector).as_ptr() as *mut PersistentVector;
-            PersistentVector::nth(vector, self.offset + index)
+            let vector = unsafe { (*self.vector).as_ptr() } as *mut PersistentVector;
+            unsafe { PersistentVector::nth(vector, self.offset + index) }
         }
     }
 
@@ -57,17 +57,15 @@ impl Drop for VectorSeq {
 /// see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_rest_seq(args: *mut Value) -> *mut Value {
-    unsafe {
-        if args.is_null() || crate::collections::clorus_count(args) == 0 {
-            if !args.is_null() {
-                clorus_release(args);
-            }
-            return Value::nil();
+    if args.is_null() || unsafe { crate::collections::clorus_count(args) } == 0 {
+        if !args.is_null() {
+            unsafe { clorus_release(args) };
         }
-        let sequence = Value::from_vector_seq(args, 0);
-        clorus_release(args);
-        sequence
+        return Value::nil();
     }
+    let sequence = unsafe { Value::from_vector_seq(args, 0) };
+    unsafe { clorus_release(args) };
+    sequence
 }
 
 // ---------------------------------------------------------------------------
@@ -83,13 +81,13 @@ pub(crate) static VECTOR_SEQ: VectorSeqType = VectorSeqType;
 
 impl crate::interfaces::IObj for VectorSeqType {
     unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        let sequence = &*(*this).as_vector_seq();
-        Ok(Value::from_vector_seq(sequence.vector, sequence.offset))
+        let sequence = unsafe { &*(*this).as_vector_seq() };
+        Ok(unsafe { Value::from_vector_seq(sequence.vector, sequence.offset) })
     }
 }
 
 unsafe fn cursor<'a>(this: *mut Value) -> &'a VectorSeq {
-    &*(*this).as_vector_seq()
+    unsafe { &*(*this).as_vector_seq() }
 }
 
 impl ValueType for VectorSeqType {
@@ -127,8 +125,8 @@ impl ValueType for VectorSeqType {
 
 impl crate::interfaces::IDrop for VectorSeqType {
     unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
-        let c = cursor(this);
-        Ok(if n < c.count() { Value::from_vector_seq(c.backing(), c.offset + n) } else { Value::nil() })
+        let c = unsafe { cursor(this) };
+        Ok(if n < unsafe { c.count() } { unsafe { Value::from_vector_seq(c.backing(), c.offset + n) } } else { Value::nil() })
     }
 }
 
@@ -136,55 +134,55 @@ impl crate::interfaces::IChunkedSeq for VectorSeqType {
     /// The rest of the leaf (or tail) the seq is in, read in place, as
     /// Clojure's `PersistentVector$ChunkedSeq`.
     unsafe fn chunked_first(&self, this: *mut Value) -> Raises<*mut Value> {
-        let c = cursor(this);
-        let vector = (*c.backing()).as_ptr() as *mut PersistentVector;
-        Ok(crate::chunk::of_run(c.backing(), PersistentVector::chunk_at(vector, c.offset)))
+        let c = unsafe { cursor(this) };
+        let vector = unsafe { (*c.backing()).as_ptr() } as *mut PersistentVector;
+        Ok(unsafe { crate::chunk::of_run(c.backing(), PersistentVector::chunk_at(vector, c.offset)) })
     }
     unsafe fn chunked_more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let c = cursor(this);
-        let vector = (*c.backing()).as_ptr() as *mut PersistentVector;
-        let next = c.offset + PersistentVector::chunk_at(vector, c.offset).len() as u64;
-        Ok(if next < (*vector).count() { Value::from_vector_seq(c.backing(), next) } else { crate::list::clorus_list_empty() })
+        let c = unsafe { cursor(this) };
+        let vector = unsafe { (*c.backing()).as_ptr() } as *mut PersistentVector;
+        let next = c.offset + unsafe { PersistentVector::chunk_at(vector, c.offset) }.len() as u64;
+        Ok(if next < unsafe { (*vector).count() } { unsafe { Value::from_vector_seq(c.backing(), next) } } else { crate::list::clorus_list_empty() })
     }
 }
 
 impl Seqable for VectorSeqType {
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(if cursor(this).count() == 0 { Value::nil() } else { crate::interfaces::retained(this) })
+        Ok(if unsafe { cursor(this).count() } == 0 { Value::nil() } else { unsafe { crate::interfaces::retained(this) } })
     }
 }
 
 impl ISeq for VectorSeqType {
     unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(cursor(this).nth(0))
+        Ok(unsafe { cursor(this).nth(0) })
     }
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let c = cursor(this);
-        Ok(if c.count() <= 1 {
+        let c = unsafe { cursor(this) };
+        Ok(if unsafe { c.count() } <= 1 {
             crate::list::clorus_list_empty()
         } else {
-            Value::from_vector_seq(c.backing(), c.next_offset())
+            unsafe { Value::from_vector_seq(c.backing(), c.next_offset()) }
         })
     }
 }
 
 impl Counted for VectorSeqType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        Ok(cursor(this).count() as i64)
+        Ok(unsafe { cursor(this).count() } as i64)
     }
 }
 
 impl Indexed for VectorSeqType {
     unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
-        let c = cursor(this);
-        Ok((0..c.count() as i64).contains(&index).then(|| c.nth(index as u64)))
+        let c = unsafe { cursor(this) };
+        Ok((0..unsafe { c.count() } as i64).contains(&index).then(|| unsafe { c.nth(index as u64) }))
     }
 }
 
 impl IPersistentCollection for VectorSeqType {
     /// Onto a seq, conj adds at the front.
     unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        crate::seq_node::cons_result(item, this)
+        unsafe { crate::seq_node::cons_result(item, this) }
     }
     unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
         Ok(crate::list::clorus_list_empty())
@@ -193,8 +191,8 @@ impl IPersistentCollection for VectorSeqType {
 
 impl crate::interfaces::IReduceInit for VectorSeqType {
     unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-        let c = cursor(this);
-        let vector = (*c.backing()).as_ptr() as *mut PersistentVector;
-        PersistentVector::reduce_from(vector, c.offset.min((*vector).count()), f, init, reduced)
+        let c = unsafe { cursor(this) };
+        let vector = unsafe { (*c.backing()).as_ptr() } as *mut PersistentVector;
+        unsafe { PersistentVector::reduce_from(vector, c.offset.min((*vector).count()), f, init, reduced) }
     }
 }

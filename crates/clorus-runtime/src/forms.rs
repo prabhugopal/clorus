@@ -163,23 +163,23 @@ pub unsafe fn from_value(value: *mut Value) -> Result<Form, String> {
     if value.is_null() {
         return Ok(Form::Nil);
     }
-    let form = unsafe {
+    let form = {
         // Read through the pointer only once its tag says it is a box: a
         // long may be held in the pointer itself.
-        let v = || &*value;
-        match crate::value::tag_of(value) {
+        let v = || unsafe { &*value };
+        match unsafe { crate::value::tag_of(value) } {
             ValueTag::Nil => Form::Nil,
-            ValueTag::Bool => Form::Bool(v().as_bool()),
-            ValueTag::Long => Form::Long(crate::value::long_of(value)),
-            ValueTag::Double => Form::Double(v().as_double()),
-            ValueTag::BigInt | ValueTag::Ratio => Form::BigNum(crate::bignum::printed(value)),
-            ValueTag::Decimal => Form::BigNum(crate::decimal::printed(value)),
-            ValueTag::String => Form::String(v().as_string().to_string()),
-            ValueTag::Char => Form::Char(v().as_char()),
-            ValueTag::Symbol => Form::Symbol(v().as_symbol().to_string()),
-            ValueTag::Keyword => Form::Keyword(v().as_keyword().trim_start_matches(':').to_string()),
+            ValueTag::Bool => Form::Bool(unsafe { v().as_bool() }),
+            ValueTag::Long => Form::Long(unsafe { crate::value::long_of(value) }),
+            ValueTag::Double => Form::Double(unsafe { v().as_double() }),
+            ValueTag::BigInt | ValueTag::Ratio => Form::BigNum(unsafe { crate::bignum::printed(value) }),
+            ValueTag::Decimal => Form::BigNum(unsafe { crate::decimal::printed(value) }),
+            ValueTag::String => Form::String(unsafe { v().as_string() }.to_string()),
+            ValueTag::Char => Form::Char(unsafe { v().as_char() }),
+            ValueTag::Symbol => Form::Symbol(unsafe { v().as_symbol() }.to_string()),
+            ValueTag::Keyword => Form::Keyword(unsafe { v().as_keyword() }.trim_start_matches(':').to_string()),
             ValueTag::Regex => Form::Regex(
-                crate::regex::pattern_of(value).expect("a regex value holds a pattern").source.clone(),
+                unsafe { crate::regex::pattern_of(value) }.expect("a regex value holds a pattern").source.clone(),
             ),
             ValueTag::Vector => Form::Vector(elements(value)?),
             ValueTag::HashSet => Form::Set(elements(value)?),

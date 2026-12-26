@@ -150,10 +150,10 @@ impl Drop for PersistentList {
 /// A list's hash: ordered, as every sequential collection's.
 pub(crate) unsafe fn list_hash(list: *mut PersistentList) -> i32 {
     let mut hash = crate::hash::Ordered::new();
-    let mut node = if list.is_null() { std::ptr::null_mut() } else { (*list).head };
+    let mut node = if list.is_null() { std::ptr::null_mut() } else { unsafe { (*list).head } };
     while !node.is_null() {
-        hash.add((*node).head);
-        node = (*node).tail;
+        hash.add(unsafe { (*node).head });
+        node = unsafe { (*node).tail };
     }
     hash.finish()
 }
@@ -163,11 +163,11 @@ pub(crate) unsafe fn list_hash(list: *mut PersistentList) -> i32 {
 /// a long list takes constant stack.
 pub(crate) unsafe fn release_list(mut node: *mut ListNode) {
     while !node.is_null() {
-        if !crate::value::last_reference(&(*node).refcount) {
+        if !crate::value::last_reference(unsafe { &(*node).refcount }) {
             return;
         }
-        let ListNode { head, tail, .. } = *Box::from_raw(node);
-        crate::value::clorus_release(head);
+        let ListNode { head, tail, .. } = *unsafe { Box::from_raw(node) };
+        unsafe { crate::value::clorus_release(head) };
         node = tail;
     }
 }
@@ -198,9 +198,9 @@ pub unsafe extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value
         return Value::from_ptr(ValueTag::List, new_ptr);
     }
 
-    unsafe {
+    {
         // Check if it's nil
-        if crate::value::header_of(list_val).tag() == ValueTag::Nil {
+        if unsafe { crate::value::header_of(list_val) }.tag() == ValueTag::Nil {
             // Create single-element list
             let empty = PersistentList::empty();
             let new_list = empty.cons(elem);
@@ -208,7 +208,7 @@ pub unsafe extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value
             return Value::from_ptr(ValueTag::List, new_ptr);
         }
 
-        if crate::value::header_of(list_val).tag() != ValueTag::List {
+        if unsafe { crate::value::header_of(list_val) }.tag() != ValueTag::List {
             // `cons` works on any seq-able collection (vector, set, map,
             // ...), not just lists -- (*list_val).as_ptr() is only a valid
             // PersistentList* when the tag actually is List; blindly
@@ -219,13 +219,13 @@ pub unsafe extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value
             // same polymorphic clorus_count/clorus_nth every other
             // cross-type sequence op (see collections/concat.rs) already
             // uses, so it works for whatever collection type shows up.
-            let count = crate::collections::clorus_count(list_val);
+            let count = unsafe { crate::collections::clorus_count(list_val) };
             let mut result = PersistentList::empty();
             for i in (0..count).rev() {
                 let item = crate::collections::clorus_nth(list_val, i);
                 result = result.cons(item);
                 if !item.is_null() {
-                    crate::value::clorus_release(item);
+                    unsafe { crate::value::clorus_release(item) };
                 }
             }
             result = result.cons(elem);
@@ -233,8 +233,8 @@ pub unsafe extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value
             return Value::from_ptr(ValueTag::List, new_ptr);
         }
 
-        let list_ptr = (*list_val).as_ptr() as *mut PersistentList;
-        let list = &*list_ptr;
+        let list_ptr = unsafe { (*list_val).as_ptr() } as *mut PersistentList;
+        let list = unsafe { &*list_ptr };
 
         let new_list = list.cons(elem);
         let new_ptr = Box::into_raw(Box::new(new_list)) as *mut u8;
@@ -254,16 +254,16 @@ pub unsafe extern "C" fn clorus_list_first(list_val: *mut Value) -> *mut Value {
         return Value::nil();
     }
 
-    unsafe {
-        let list_ptr = (*list_val).as_ptr() as *mut PersistentList;
-        let list = &*list_ptr;
+    {
+        let list_ptr = unsafe { (*list_val).as_ptr() } as *mut PersistentList;
+        let list = unsafe { &*list_ptr };
 
         let first = list.first();
         if first.is_null() {
             Value::nil()
         } else {
             // Retain before returning
-            crate::value::header_of(first).retain();
+            (unsafe { crate::value::header_of(first) }).retain();
             first
         }
     }
@@ -323,13 +323,13 @@ pub unsafe extern "C" fn clorus_list_count(list_val: *mut Value) -> u64 {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_vector_to_list(coll_val: *mut Value) -> *mut Value {
-    let count = crate::collections::clorus_count(coll_val);
+    let count = unsafe { crate::collections::clorus_count(coll_val) };
     let mut result = PersistentList::empty();
     for i in (0..count).rev() {
         let item = crate::collections::clorus_nth(coll_val, i);
         result = result.cons(item);
         if !item.is_null() {
-            crate::value::clorus_release(item);
+            unsafe { crate::value::clorus_release(item) };
         }
     }
     let new_ptr = Box::into_raw(Box::new(result)) as *mut u8;
@@ -382,9 +382,9 @@ pub(crate) static LIST: ListType = ListType;
 
 impl crate::interfaces::IObj for ListType {
     unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        let list = &*((*this).as_ptr() as *const PersistentList);
+        let list = unsafe { &*((*this).as_ptr() as *const PersistentList) };
         if !list.head.is_null() {
-            (*list.head).refcount.fetch_add(1, Ordering::Relaxed);
+            unsafe { (*list.head).refcount.fetch_add(1, Ordering::Relaxed) };
         }
         let shared = Box::into_raw(Box::new(PersistentList { head: list.head }));
         Ok(Value::from_ptr(ValueTag::List, shared as *mut u8))
@@ -392,7 +392,7 @@ impl crate::interfaces::IObj for ListType {
 }
 
 unsafe fn list_of<'a>(this: *mut Value) -> &'a PersistentList {
-    &*((*this).as_ptr() as *const PersistentList)
+    unsafe { &*((*this).as_ptr() as *const PersistentList) }
 }
 
 impl ValueType for ListType {
@@ -418,28 +418,28 @@ impl ValueType for ListType {
 
 impl Seqable for ListType {
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(if list_of(this).is_empty() { Value::nil() } else { crate::interfaces::retained(this) })
+        Ok(if unsafe { list_of(this) }.is_empty() { Value::nil() } else { unsafe { crate::interfaces::retained(this) } })
     }
 }
 
 impl ISeq for ListType {
     unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(clorus_list_first(this))
+        Ok(unsafe { clorus_list_first(this) })
     }
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(clorus_list_rest(this))
+        Ok(unsafe { clorus_list_rest(this) })
     }
 }
 
 impl Counted for ListType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        Ok(list_of(this).count() as i64)
+        Ok(unsafe { list_of(this) }.count() as i64)
     }
 }
 
 impl IPersistentCollection for ListType {
     unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        Ok(clorus_list_cons(this, item))
+        Ok(unsafe { clorus_list_cons(this, item) })
     }
     unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
         Ok(clorus_list_empty())
@@ -487,14 +487,14 @@ mod tests {
         let list = list.cons(val3).cons(val2).cons(val1);
         // List is now [1, 2, 3]
 
-        unsafe {
-            assert_eq!((*list.first()).as_double(), 1.0);
+        {
+            unsafe { assert_eq!((*list.first()).as_double(), 1.0); }
 
             let rest = list.rest();
-            assert_eq!((*rest.first()).as_double(), 2.0);
+            unsafe { assert_eq!((*rest.first()).as_double(), 2.0); }
 
             let rest2 = rest.rest();
-            assert_eq!((*rest2.first()).as_double(), 3.0);
+            unsafe { assert_eq!((*rest2.first()).as_double(), 3.0); }
 
             let rest3 = rest2.rest();
             assert!(rest3.is_empty());

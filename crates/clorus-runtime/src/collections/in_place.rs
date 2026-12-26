@@ -13,31 +13,31 @@ use crate::value::{clorus_release, Value, ValueTag};
 /// Add `x` to `coll` in place, as `conj` would, when `coll` is the only
 /// reference to it; false (and `coll` untouched) otherwise. Borrows `x`.
 pub(crate) unsafe fn conj(coll: *mut Value, x: *mut Value) -> bool {
-    if let Some(vector) = crate::vector::owned_only(coll) {
-        crate::vector::PersistentVector::conj_mut(vector, x);
+    if let Some(vector) = unsafe { crate::vector::owned_only(coll) } {
+        unsafe { crate::vector::PersistentVector::conj_mut(vector, x) };
         return true;
     }
     // A map takes a [key value] pair; anything else (a map of entries, a
     // vector of another size) takes the persistent path, with its errors.
-    if crate::value::tag_of(coll) == ValueTag::HashMap
+    if unsafe { crate::value::tag_of(coll) } == ValueTag::HashMap
         && !x.is_null()
-        && crate::value::tag_of(x) == ValueTag::Vector
-        && crate::vector::clorus_vector_count(x) == 2
+        && unsafe { crate::value::tag_of(x) } == ValueTag::Vector
+        && unsafe { crate::vector::clorus_vector_count(x) } == 2
     {
-        if let Some(map) = crate::map::owned_only(coll) {
-            let k = crate::vector::clorus_vector_nth(x, 0);
-            let v = crate::vector::clorus_vector_nth(x, 1);
-            crate::map::ClorusHashMap::assoc_mut(map, k, v);
-            clorus_release(k);
-            clorus_release(v);
+        if let Some(map) = unsafe { crate::map::owned_only(coll) } {
+            let k = unsafe { crate::vector::clorus_vector_nth(x, 0) };
+            let v = unsafe { crate::vector::clorus_vector_nth(x, 1) };
+            unsafe { crate::map::ClorusHashMap::assoc_mut(map, k, v) };
+            unsafe { clorus_release(k) };
+            unsafe { clorus_release(v) };
             return true;
         }
     }
     // A set already holding an equal element keeps it, as Clojure's.
-    if crate::value::tag_of(coll) == ValueTag::HashSet {
-        if let Some(set) = crate::map::owned_only(coll) {
-            if !matches!((*set).lookup(x), Ok(Some(_))) {
-                crate::map::ClorusHashMap::assoc_mut(set, x, x);
+    if unsafe { crate::value::tag_of(coll) } == ValueTag::HashSet {
+        if let Some(set) = unsafe { crate::map::owned_only(coll) } {
+            if !unsafe { matches!((*set).lookup(x), Ok(Some(_))) } {
+                unsafe { crate::map::ClorusHashMap::assoc_mut(set, x, x) };
             }
             return true;
         }
@@ -48,12 +48,12 @@ pub(crate) unsafe fn conj(coll: *mut Value, x: *mut Value) -> bool {
 /// Map `k` to `v` in the map `coll` in place, as `assoc` would, when `coll`
 /// is the only reference to it; false otherwise. Borrows `k` and `v`.
 pub(crate) unsafe fn assoc(coll: *mut Value, k: *mut Value, v: *mut Value) -> bool {
-    if coll.is_null() || crate::value::tag_of(coll) != ValueTag::HashMap {
+    if coll.is_null() || unsafe { crate::value::tag_of(coll) } != ValueTag::HashMap {
         return false;
     }
-    match crate::map::owned_only(coll) {
+    match unsafe { crate::map::owned_only(coll) } {
         Some(map) => {
-            crate::map::ClorusHashMap::assoc_mut(map, k, if v.is_null() { Value::nil() } else { v });
+            unsafe { crate::map::ClorusHashMap::assoc_mut(map, k, if v.is_null() { Value::nil() } else { v }) };
             true
         }
         None => false,
@@ -107,9 +107,9 @@ mod tests {
         let mut v = crate::vector::clorus_vector_empty();
         for &i in items {
             let x = Value::long(i);
-            let next = crate::vector::clorus_vector_conj(v, x);
-            clorus_release(x);
-            clorus_release(v);
+            let next = unsafe { crate::vector::clorus_vector_conj(v, x) };
+            unsafe { clorus_release(x) };
+            unsafe { clorus_release(v) };
             v = next;
         }
         v
@@ -117,54 +117,48 @@ mod tests {
 
     #[test]
     fn an_only_reference_is_changed_in_place() {
-        unsafe {
-            let v = vector(&[1, 2]);
-            let x = Value::long(3);
-            let result = clorus_conj_owned(v, x);
-            assert_eq!(result, v);
-            let expected = vector(&[1, 2, 3]);
-            assert!(clorus_equals(result, expected));
-            for val in [result, expected, x] {
-                clorus_release(val);
-            }
+        let v = unsafe { vector(&[1, 2]) };
+        let x = Value::long(3);
+        let result = unsafe { clorus_conj_owned(v, x) };
+        assert_eq!(result, v);
+        let expected = unsafe { vector(&[1, 2, 3]) };
+        unsafe { assert!(clorus_equals(result, expected)); }
+        for val in [result, expected, x] {
+            unsafe { clorus_release(val) };
         }
     }
 
     #[test]
     fn a_shared_collection_is_left_as_it_was() {
-        unsafe {
-            let v = vector(&[1, 2]);
-            clorus_retain(v); // another holder
-            let x = Value::long(3);
-            let result = clorus_conj_owned(v, x);
-            assert_ne!(result, v);
-            let before = vector(&[1, 2]);
-            assert!(clorus_equals(v, before));
-            let after = vector(&[1, 2, 3]);
-            assert!(clorus_equals(result, after));
-            for val in [v, result, before, after, x] {
-                clorus_release(val);
-            }
+        let v = unsafe { vector(&[1, 2]) };
+        unsafe { clorus_retain(v) }; // another holder
+        let x = Value::long(3);
+        let result = unsafe { clorus_conj_owned(v, x) };
+        assert_ne!(result, v);
+        let before = unsafe { vector(&[1, 2]) };
+        unsafe { assert!(clorus_equals(v, before)); }
+        let after = unsafe { vector(&[1, 2, 3]) };
+        unsafe { assert!(clorus_equals(result, after)); }
+        for val in [v, result, before, after, x] {
+            unsafe { clorus_release(val) };
         }
     }
 
     #[test]
     fn a_vector_sharing_its_tail_with_an_older_one_keeps_the_older_one_whole() {
-        unsafe {
-            // `older` and `newer` share a tail buffer: `newer` is unique,
-            // and adding to it in place must not show in `older`.
-            let older = vector(&[1, 2]);
-            let x = Value::long(9);
-            let newer = crate::vector::clorus_vector_conj(older, x);
-            let y = Value::long(10);
-            let result = clorus_conj_owned(newer, y);
-            let expected_older = vector(&[1, 2]);
-            assert!(clorus_equals(older, expected_older));
-            let expected = vector(&[1, 2, 9, 10]);
-            assert!(clorus_equals(result, expected));
-            for val in [older, result, expected_older, expected, x, y] {
-                clorus_release(val);
-            }
+        // `older` and `newer` share a tail buffer: `newer` is unique,
+        // and adding to it in place must not show in `older`.
+        let older = unsafe { vector(&[1, 2]) };
+        let x = Value::long(9);
+        let newer = unsafe { crate::vector::clorus_vector_conj(older, x) };
+        let y = Value::long(10);
+        let result = unsafe { clorus_conj_owned(newer, y) };
+        let expected_older = unsafe { vector(&[1, 2]) };
+        unsafe { assert!(clorus_equals(older, expected_older)); }
+        let expected = unsafe { vector(&[1, 2, 9, 10]) };
+        unsafe { assert!(clorus_equals(result, expected)); }
+        for val in [older, result, expected_older, expected, x, y] {
+            unsafe { clorus_release(val) };
         }
     }
 }

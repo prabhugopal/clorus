@@ -167,16 +167,16 @@ impl Var {
     /// watches. `this` is the var's value. The validator's or a watch's
     /// exception is the error.
     pub(crate) unsafe fn change_root(&self, this: *mut Value, new_value: *mut Value) -> Result<(), *mut Value> {
-        self.reference.validate(new_value)?;
+        (unsafe { self.reference.validate(new_value) })?;
         if !self.reference.has_watches() {
             self.set_root(new_value);
             return Ok(());
         }
         let old = self.root_owned();
         self.set_root(new_value);
-        let told = self.reference.notify(this, old, new_value);
+        let told = unsafe { self.reference.notify(this, old, new_value) };
         if !old.is_null() {
-            crate::value::clorus_release(old);
+            unsafe { crate::value::clorus_release(old) };
         }
         told
     }
@@ -242,46 +242,44 @@ impl Var {
     /// Replace all metadata with entries from `meta_map`.
     /// `meta_map` must be a Clorus HashMap value.
     pub(crate) fn replace_meta_from_map(&self, meta_map: *mut Value) {
-        unsafe {
-            // Metadata contract: only map or nil is valid.
-            // Invalid metadata values keep existing metadata unchanged.
-            let is_nil = meta_map.is_null() || crate::value::tag_of(meta_map) == ValueTag::Nil;
-            let is_map = !meta_map.is_null() && crate::value::tag_of(meta_map) == ValueTag::HashMap;
-            if !is_nil && !is_map {
-                return;
-            }
+        // Metadata contract: only map or nil is valid.
+        // Invalid metadata values keep existing metadata unchanged.
+        let is_nil = meta_map.is_null() || unsafe { crate::value::tag_of(meta_map) } == ValueTag::Nil;
+        let is_map = !meta_map.is_null() && unsafe { crate::value::tag_of(meta_map) } == ValueTag::HashMap;
+        if !is_nil && !is_map {
+            return;
+        }
 
-            // Clear old metadata and release old values.
-            let mut meta = self.metadata.lock().unwrap();
-            for v in meta.values() {
-                if !(*v).is_null() {
-                    crate::value::clorus_release(*v);
+        // Clear old metadata and release old values.
+        let mut meta = self.metadata.lock().unwrap();
+        for v in meta.values() {
+            if !(*v).is_null() {
+                unsafe { crate::value::clorus_release(*v) };
+            }
+        }
+        meta.clear();
+
+        if is_nil {
+            return;
+        }
+
+        let map_ptr = unsafe { (*meta_map).as_ptr() } as *mut crate::map::ClorusHashMap;
+        for (k, v) in unsafe { (*map_ptr).entries_iter() } {
+            let key_str = if k.is_null() {
+                None
+            } else {
+                match unsafe { crate::value::tag_of(k) } {
+                    ValueTag::Keyword => Some(unsafe { (*k).as_keyword() }.to_string()),
+                    ValueTag::String => Some(unsafe { (*k).as_string() }.to_string()),
+                    _ => None,
                 }
-            }
-            meta.clear();
+            };
 
-            if is_nil {
-                return;
-            }
-
-            let map_ptr = (*meta_map).as_ptr() as *mut crate::map::ClorusHashMap;
-            for (k, v) in (*map_ptr).entries_iter() {
-                let key_str = if k.is_null() {
-                    None
-                } else {
-                    match crate::value::tag_of(k) {
-                        ValueTag::Keyword => Some((*k).as_keyword().to_string()),
-                        ValueTag::String => Some((*k).as_string().to_string()),
-                        _ => None,
-                    }
-                };
-
-                if let Some(key) = key_str {
-                    if !v.is_null() {
-                        crate::value::clorus_retain(v);
-                    }
-                    meta.insert(key, v);
+            if let Some(key) = key_str {
+                if !v.is_null() {
+                    unsafe { crate::value::clorus_retain(v) };
                 }
+                meta.insert(key, v);
             }
         }
     }
@@ -317,21 +315,19 @@ impl Drop for Var {
 /// [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_var_new(name_ptr: *mut Value, root_value: *mut Value) -> *mut Var {
-    unsafe {
-        if name_ptr.is_null() {
-            return std::ptr::null_mut();
-        }
-
-        // Extract name from Value
-        let name = if crate::value::tag_of(name_ptr) == ValueTag::String {
-            (*name_ptr).as_string().to_string()
-        } else {
-            "unnamed".to_string()
-        };
-
-        let var = Var::new(name, root_value);
-        Box::into_raw(Box::new(var))
+    if name_ptr.is_null() {
+        return std::ptr::null_mut();
     }
+
+    // Extract name from Value
+    let name = if unsafe { crate::value::tag_of(name_ptr) } == ValueTag::String {
+        (unsafe { (*name_ptr).as_string() }).to_string()
+    } else {
+        "unnamed".to_string()
+    };
+
+    let var = Var::new(name, root_value);
+    Box::into_raw(Box::new(var))
 }
 
 /// `def`: the var `name` (namespace-qualified, a C string) in the global
@@ -359,44 +355,42 @@ pub unsafe extern "C" fn clorus_define_var(
     column: i64,
     file: *const std::os::raw::c_char,
 ) -> *mut Value {
-    unsafe {
-        let existing = *slot;
-        let var_value = if !existing.is_null() && crate::value::tag_of(existing) == ValueTag::Var {
-            existing
-        } else {
-            let name = std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned();
-            let var_value = Value::from_var(Box::into_raw(Box::new(Var::new(name, std::ptr::null_mut()))));
-            if !existing.is_null() {
-                crate::value::clorus_release(existing);
-            }
-            *slot = var_value;
-            var_value
-        };
-        let var = &*(*var_value).as_var();
-        // A top-level function that captures nothing lives as long as its
-        // code, which is never freed: so is it, and reading the var that
-        // holds it takes no lock.
-        if crate::function::captures_nothing(value) {
-            crate::value::make_permanent(value);
+    let existing = unsafe { *slot };
+    let var_value = if !existing.is_null() && unsafe { crate::value::tag_of(existing) } == ValueTag::Var {
+        existing
+    } else {
+        let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned();
+        let var_value = Value::from_var(Box::into_raw(Box::new(Var::new(name, std::ptr::null_mut()))));
+        if !existing.is_null() {
+            unsafe { crate::value::clorus_release(existing) };
         }
-        // `(def name)` (no value) leaves the root as it is.
-        if !value.is_null() {
-            if let Err(exception) = var.change_root(var_value, value) {
-                return exception;
-            }
-        }
-        var.replace_meta_from_map(meta);
-        let place = (line > 0 && !file.is_null()).then(|| Place {
-            line,
-            column,
-            file: interned_file(&std::ffi::CStr::from_ptr(file).to_string_lossy()),
-        });
-        *var.place.lock().unwrap_or_else(|e| e.into_inner()) = place;
-        // Interned in its namespace, for resolve, ns-publics and the rest.
-        crate::namespace::intern(&var.name, var_value);
-        crate::value::clorus_retain(var_value);
+        unsafe { *slot = var_value };
         var_value
+    };
+    let var = unsafe { &*(*var_value).as_var() };
+    // A top-level function that captures nothing lives as long as its
+    // code, which is never freed: so is it, and reading the var that
+    // holds it takes no lock.
+    if unsafe { crate::function::captures_nothing(value) } {
+        unsafe { crate::value::make_permanent(value) };
     }
+    // `(def name)` (no value) leaves the root as it is.
+    if !value.is_null() {
+        if let Err(exception) = unsafe { var.change_root(var_value, value) } {
+            return exception;
+        }
+    }
+    var.replace_meta_from_map(meta);
+    let place = (line > 0 && !file.is_null()).then(|| Place {
+        line,
+        column,
+        file: interned_file(&unsafe { std::ffi::CStr::from_ptr(file) }.to_string_lossy()),
+    });
+    *var.place.lock().unwrap_or_else(|e| e.into_inner()) = place;
+    // Interned in its namespace, for resolve, ns-publics and the rest.
+    crate::namespace::intern(&var.name, var_value);
+    unsafe { crate::value::clorus_retain(var_value) };
+    var_value
 }
 
 /// The var's value: this thread's binding of it, else its root; owned,
@@ -420,7 +414,7 @@ pub unsafe extern "C" fn clorus_var_get(var_ptr: *mut Var) -> *mut Value {
         });
         if let Some(v) = thread_bound {
             if !v.is_null() {
-                crate::value::clorus_retain(v);
+                unsafe { crate::value::clorus_retain(v) };
             }
             return v;
         }
@@ -454,10 +448,10 @@ pub unsafe extern "C" fn clorus_var_set(var_ptr: *mut Var, new_value: *mut Value
         if let Some(stack) = map.get_mut(&key) {
             if let Some(slot) = stack.last_mut() {
                 if !new_value.is_null() {
-                    crate::value::clorus_retain(new_value);
+                    unsafe { crate::value::clorus_retain(new_value) };
                 }
                 if !(*slot).is_null() {
-                    crate::value::clorus_release(*slot);
+                    unsafe { crate::value::clorus_release(*slot) };
                 }
                 *slot = new_value;
                 updated_thread_binding = true;
@@ -495,7 +489,7 @@ pub unsafe extern "C" fn clorus_var_push_binding(var_ptr: *mut Var, new_value: *
     };
 
     if !value_to_bind.is_null() {
-        crate::value::clorus_retain(value_to_bind);
+        unsafe { crate::value::clorus_retain(value_to_bind) };
     }
 
     let key = var_ptr as usize;
@@ -533,7 +527,7 @@ pub unsafe extern "C" fn clorus_var_pop_binding(var_ptr: *mut Var) {
 
     if !popped.is_null() {
         unsafe { (*var_ptr).bindings.fetch_sub(1, Ordering::AcqRel) };
-        crate::value::clorus_release(popped);
+        unsafe { crate::value::clorus_release(popped) };
     }
 }
 
@@ -552,22 +546,20 @@ pub unsafe extern "C" fn clorus_var_set_meta(
     key_ptr: *mut Value,
     value: *mut Value,
 ) {
-    unsafe {
-        if var_ptr.is_null() || key_ptr.is_null() {
-            return;
-        }
-
-        let var = &*var_ptr;
-
-        // Extract key from Value
-        let key = if crate::value::tag_of(key_ptr) == ValueTag::String {
-            (*key_ptr).as_string().to_string()
-        } else {
-            return; // Invalid key
-        };
-
-        var.set_meta(key, value);
+    if var_ptr.is_null() || key_ptr.is_null() {
+        return;
     }
+
+    let var = unsafe { &*var_ptr };
+
+    // Extract key from Value
+    let key = if unsafe { crate::value::tag_of(key_ptr) } == ValueTag::String {
+        (unsafe { (*key_ptr).as_string() }).to_string()
+    } else {
+        return; // Invalid key
+    };
+
+    var.set_meta(key, value);
 }
 
 /// Get all metadata from a Var as a Clorus map.
@@ -578,55 +570,53 @@ pub unsafe extern "C" fn clorus_var_set_meta(
 /// `var_ptr` points to a live var: one that a var value still holds.
 #[no_mangle]
 pub unsafe extern "C" fn clorus_var_meta(var_ptr: *mut Var) -> *mut Value {
-    unsafe {
-        if var_ptr.is_null() {
-            return Value::nil();
-        }
-
-        let var = &*var_ptr;
-        let map_empty_fn = crate::map::clorus_map_empty;
-        let map_assoc_fn = crate::map::clorus_map_assoc;
-
-        let mut out = map_empty_fn();
-
-        // Every var carries :name in its metadata unconditionally, exactly
-        // like real Clojure (`(:name (meta #'x))` always works, whether or
-        // not `x` was ever declared with explicit metadata) -- the var's
-        // own `name` field is authoritative, so this can't drift out of
-        // sync the way a separately-tracked :name meta entry could.
-        // A var is named namespace/name: :name is the symbol `name`, :ns
-        // the namespace's name (Clojure's is the namespace itself).
-        let (namespace, name) = match var.name.rsplit_once('/') {
-            Some((namespace, name)) if !namespace.is_empty() && !name.is_empty() => (Some(namespace), name),
-            _ => (None, var.name.as_str()),
-        };
-        // A var with no name (with-local-vars') has no :name.
-        let mut entries = if name.is_empty() { vec![] } else { vec![("name", Value::symbol(name))] };
-        if let Some(namespace) = namespace {
-            entries.push(("ns", Value::symbol(namespace)));
-        }
-        if let Some(place) = var.place.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            entries.push(("line", Value::long(place.line)));
-            entries.push(("column", Value::long(place.column)));
-            entries.push(("file", Value::string(&place.file)));
-        }
-        for (key, value) in entries {
-            let key = Value::keyword(key);
-            out = map_assoc_fn(out, key, value);
-            crate::value::clorus_release(key);
-            crate::value::clorus_release(value);
-        }
-
-        if let Ok(meta) = var.metadata.lock() {
-            for (k, v) in meta.iter() {
-                let key_val = Value::keyword(k);
-                out = map_assoc_fn(out, key_val, *v);
-                crate::value::clorus_release(key_val);
-            }
-        }
-
-        out
+    if var_ptr.is_null() {
+        return Value::nil();
     }
+
+    let var = unsafe { &*var_ptr };
+    let map_empty_fn = crate::map::clorus_map_empty;
+    let map_assoc_fn = crate::map::clorus_map_assoc;
+
+    let mut out = map_empty_fn();
+
+    // Every var carries :name in its metadata unconditionally, exactly
+    // like real Clojure (`(:name (meta #'x))` always works, whether or
+    // not `x` was ever declared with explicit metadata) -- the var's
+    // own `name` field is authoritative, so this can't drift out of
+    // sync the way a separately-tracked :name meta entry could.
+    // A var is named namespace/name: :name is the symbol `name`, :ns
+    // the namespace's name (Clojure's is the namespace itself).
+    let (namespace, name) = match var.name.rsplit_once('/') {
+        Some((namespace, name)) if !namespace.is_empty() && !name.is_empty() => (Some(namespace), name),
+        _ => (None, var.name.as_str()),
+    };
+    // A var with no name (with-local-vars') has no :name.
+    let mut entries = if name.is_empty() { vec![] } else { vec![("name", Value::symbol(name))] };
+    if let Some(namespace) = namespace {
+        entries.push(("ns", Value::symbol(namespace)));
+    }
+    if let Some(place) = var.place.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        entries.push(("line", Value::long(place.line)));
+        entries.push(("column", Value::long(place.column)));
+        entries.push(("file", Value::string(&place.file)));
+    }
+    for (key, value) in entries {
+        let key = Value::keyword(key);
+        out = unsafe { map_assoc_fn(out, key, value) };
+        unsafe { crate::value::clorus_release(key) };
+        unsafe { crate::value::clorus_release(value) };
+    }
+
+    if let Ok(meta) = var.metadata.lock() {
+        for (k, v) in meta.iter() {
+            let key_val = Value::keyword(k);
+            out = unsafe { map_assoc_fn(out, key_val, *v) };
+            unsafe { crate::value::clorus_release(key_val) };
+        }
+    }
+
+    out
 }
 
 /// Generic metadata lookup.
@@ -638,17 +628,15 @@ pub unsafe extern "C" fn clorus_var_meta(var_ptr: *mut Var) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_meta(value_ptr: *mut Value) -> *mut Value {
-    unsafe {
-        if value_ptr.is_null() {
-            return Value::nil();
-        }
-
-        if crate::value::tag_of(value_ptr) == ValueTag::Var {
-            let var_ptr = (*value_ptr).as_var();
-            return clorus_var_meta(var_ptr);
-        }
-        crate::value::clorus_value_meta(value_ptr)
+    if value_ptr.is_null() {
+        return Value::nil();
     }
+
+    if unsafe { crate::value::tag_of(value_ptr) } == ValueTag::Var {
+        let var_ptr = unsafe { (*value_ptr).as_var() };
+        return unsafe { clorus_var_meta(var_ptr) };
+    }
+    unsafe { crate::value::clorus_value_meta(value_ptr) }
 }
 
 /// `(reset-meta! reference m)`: sets the metadata of an atom, ref, agent
@@ -660,31 +648,29 @@ pub unsafe extern "C" fn clorus_meta(value_ptr: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_reset_meta(reference: *mut Value, meta_map: *mut Value) -> *mut Value {
-    unsafe {
-        let valid_meta = meta_map.is_null()
-            || crate::value::tag_of(meta_map) == ValueTag::Nil
-            || crate::value::tag_of(meta_map) == ValueTag::HashMap;
-        if !valid_meta {
-            return crate::value::metadata_type_error("reset-meta!", meta_map);
-        }
-        match (!reference.is_null()).then(|| crate::value::tag_of(reference)) {
-            Some(ValueTag::Var) => {
-                let var_ptr = (*reference).as_var();
-                if !var_ptr.is_null() {
-                    (&*var_ptr).replace_meta_from_map(meta_map);
-                }
-            }
-            Some(ValueTag::Atom | ValueTag::Ref | ValueTag::Agent) => {
-                crate::value::value_meta_set(reference, meta_map)
-            }
-            _ => return crate::error::cast(reference, "clojure.lang.IReference"),
-        }
-        if meta_map.is_null() {
-            return Value::nil();
-        }
-        crate::value::clorus_retain(meta_map);
-        meta_map
+    let valid_meta = meta_map.is_null()
+        || unsafe { crate::value::tag_of(meta_map) } == ValueTag::Nil
+        || unsafe { crate::value::tag_of(meta_map) } == ValueTag::HashMap;
+    if !valid_meta {
+        return crate::value::metadata_type_error("reset-meta!", meta_map);
     }
+    match (!reference.is_null()).then(|| unsafe { crate::value::tag_of(reference) }) {
+        Some(ValueTag::Var) => {
+            let var_ptr = unsafe { (*reference).as_var() };
+            if !var_ptr.is_null() {
+                (unsafe { &*var_ptr }).replace_meta_from_map(meta_map);
+            }
+        }
+        Some(ValueTag::Atom | ValueTag::Ref | ValueTag::Agent) => {
+            crate::value::value_meta_set(reference, meta_map)
+        }
+        _ => return crate::error::cast(reference, "clojure.lang.IReference"),
+    }
+    if meta_map.is_null() {
+        return Value::nil();
+    }
+    unsafe { crate::value::clorus_retain(meta_map) };
+    meta_map
 }
 
 /// Attach metadata to a value.
@@ -696,29 +682,27 @@ pub unsafe extern "C" fn clorus_reset_meta(reference: *mut Value, meta_map: *mut
 /// [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_with_meta(value_ptr: *mut Value, meta_map: *mut Value) -> *mut Value {
-    unsafe {
-        if value_ptr.is_null() {
-            return std::ptr::null_mut();
-        }
-
-        let valid_meta = meta_map.is_null()
-            || crate::value::tag_of(meta_map) == ValueTag::Nil
-            || crate::value::tag_of(meta_map) == ValueTag::HashMap;
-        if !valid_meta {
-            return crate::value::metadata_type_error("with-meta", meta_map);
-        }
-
-        if crate::value::tag_of(value_ptr) == ValueTag::Var {
-            let var_ptr = (*value_ptr).as_var();
-            if !var_ptr.is_null() {
-                (&*var_ptr).replace_meta_from_map(meta_map);
-            }
-            crate::value::clorus_retain(value_ptr);
-            return value_ptr;
-        }
-
-        crate::value::clorus_value_with_meta(value_ptr, meta_map)
+    if value_ptr.is_null() {
+        return std::ptr::null_mut();
     }
+
+    let valid_meta = meta_map.is_null()
+        || unsafe { crate::value::tag_of(meta_map) } == ValueTag::Nil
+        || unsafe { crate::value::tag_of(meta_map) } == ValueTag::HashMap;
+    if !valid_meta {
+        return crate::value::metadata_type_error("with-meta", meta_map);
+    }
+
+    if unsafe { crate::value::tag_of(value_ptr) } == ValueTag::Var {
+        let var_ptr = unsafe { (*value_ptr).as_var() };
+        if !var_ptr.is_null() {
+            (unsafe { &*var_ptr }).replace_meta_from_map(meta_map);
+        }
+        unsafe { crate::value::clorus_retain(value_ptr) };
+        return value_ptr;
+    }
+
+    unsafe { crate::value::clorus_value_with_meta(value_ptr, meta_map) }
 }
 
 /// Free the var a var value held, as that value is freed.
@@ -772,37 +756,35 @@ pub unsafe extern "C" fn clorus_value_as_var(value_ptr: *mut Value) -> *mut Var 
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_deref_var_value(value_ptr: *mut Value) -> *mut Value {
-    unsafe {
-        if value_ptr.is_null() {
-            return std::ptr::null_mut();
-        }
+    if value_ptr.is_null() {
+        return std::ptr::null_mut();
+    }
 
-        // Defensive guard against invalid pointers crossing FFI/JIT boundaries.
-        // We frequently observe tiny sentinel-like addresses (e.g. 0x8/0x10) when a
-        // bad caller passes non-Value data into this helper; dereferencing those
-        // pointers causes process crashes.
-        let addr = value_ptr as usize;
-        if addr < 4096 || (addr & (std::mem::align_of::<Value>() - 1)) != 0 {
-            if var_error_logging_enabled() {
-                eprintln!(
-                    "Attempted to deref invalid value pointer in clorus_deref_var_value: 0x{addr:x}"
-                );
-            }
-            return std::ptr::null_mut();
+    // Defensive guard against invalid pointers crossing FFI/JIT boundaries.
+    // We frequently observe tiny sentinel-like addresses (e.g. 0x8/0x10) when a
+    // bad caller passes non-Value data into this helper; dereferencing those
+    // pointers causes process crashes.
+    let addr = value_ptr as usize;
+    if addr < 4096 || (addr & (std::mem::align_of::<Value>() - 1)) != 0 {
+        if var_error_logging_enabled() {
+            eprintln!(
+                "Attempted to deref invalid value pointer in clorus_deref_var_value: 0x{addr:x}"
+            );
         }
+        return std::ptr::null_mut();
+    }
 
-        
-        if crate::value::tag_of(value_ptr) == ValueTag::Var {
-            let value = clorus_var_get((*value_ptr).as_var());
-            if value.is_null() {
-                unbound(value_ptr)
-            } else {
-                value
-            }
+    
+    if unsafe { crate::value::tag_of(value_ptr) } == ValueTag::Var {
+        let value = unsafe { clorus_var_get((*value_ptr).as_var()) };
+        if value.is_null() {
+            unsafe { unbound(value_ptr) }
         } else {
-            crate::value::clorus_retain(value_ptr);
-            value_ptr
+            value
         }
+    } else {
+        unsafe { crate::value::clorus_retain(value_ptr) };
+        value_ptr
     }
 }
 
@@ -839,16 +821,16 @@ impl crate::host::HostObject for Unbound {
 
 /// The value an unbound var `var` (a var value) reads as.
 unsafe fn unbound(var: *mut Value) -> *mut Value {
-    crate::host::host_value(Unbound { var: (*(*var).as_var()).name.clone() })
+    crate::host::host_value(Unbound { var: unsafe { (*(*var).as_var()).name.clone() } })
 }
 
 /// The Var a var value is, borrowed.
 unsafe fn var_of<'a>(val: *mut Value) -> Option<&'a Var> {
-    if val.is_null() || crate::value::tag_of(val) != ValueTag::Var {
+    if val.is_null() || unsafe { crate::value::tag_of(val) } != ValueTag::Var {
         return None;
     }
-    let var = clorus_value_as_var(val);
-    (!var.is_null()).then(|| &*var)
+    let var = unsafe { clorus_value_as_var(val) };
+    (!var.is_null()).then(|| unsafe { &*var })
 }
 
 /// `(.getRawRoot v)`: the var's root value, whatever this thread binds it
@@ -899,25 +881,23 @@ pub unsafe extern "C" fn clorus_var_bind_root(v: *mut Value, x: *mut Value) -> *
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_alter_var_root(v: *mut Value, f: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(var) = var_of(v) else {
-            return crate::protocols::cast_error(v, "clojure.lang.Var");
-        };
-        let _one_at_a_time = var.altering.lock().unwrap_or_else(|e| e.into_inner());
-        let root = var.root_owned();
-        let root = if root.is_null() { Value::nil() } else { root };
-        let args = [root];
-        let new_root = crate::function::clorus_function_call(f, args.as_ptr(), 1);
-        crate::value::clorus_release(root);
-        if !new_root.is_null() && crate::value::tag_of(new_root) == ValueTag::Exception {
-            return new_root;
-        }
-        if let Err(exception) = var.change_root(v, new_root) {
-            crate::value::clorus_release(new_root);
-            return exception;
-        }
-        new_root
+    let Some(var) = (unsafe { var_of(v) }) else {
+        return crate::protocols::cast_error(v, "clojure.lang.Var");
+    };
+    let _one_at_a_time = var.altering.lock().unwrap_or_else(|e| e.into_inner());
+    let root = var.root_owned();
+    let root = if root.is_null() { Value::nil() } else { root };
+    let args = [root];
+    let new_root = unsafe { crate::function::clorus_function_call(f, args.as_ptr(), 1) };
+    unsafe { crate::value::clorus_release(root) };
+    if !new_root.is_null() && unsafe { crate::value::tag_of(new_root) } == ValueTag::Exception {
+        return new_root;
     }
+    if let Err(exception) = unsafe { var.change_root(v, new_root) } {
+        unsafe { crate::value::clorus_release(new_root) };
+        return exception;
+    }
+    new_root
 }
 
 /// Registers `flag`, a global of compiled code, as the test its direct
@@ -947,7 +927,7 @@ pub unsafe extern "C" fn clorus_var_track_direct(v: *mut Value, flag: *mut *mut 
 
 /// The var `v` is (a Var value, borrowed), or the cast error to raise.
 unsafe fn var_arg(v: *mut Value) -> Result<*mut Var, *mut Value> {
-    match var_of(v) {
+    match unsafe { var_of(v) } {
         Some(var) => Ok(var as *const Var as *mut Var),
         None => Err(crate::protocols::cast_error(v, "clojure.lang.Var")),
     }
@@ -968,36 +948,34 @@ fn short_name(var: &Var) -> &str {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_push_thread_bindings(bindings: *mut Value) -> *mut Value {
-    unsafe {
-        let mut pairs = Vec::new();
-        if !bindings.is_null() && crate::value::tag_of(bindings) == ValueTag::HashMap {
-            let map = (*bindings).as_ptr() as *mut crate::map::ClorusHashMap;
-            for (key, value) in (*map).entries_iter() {
-                let var = match var_arg(key) {
-                    Ok(var) => var,
-                    Err(error) => return error,
-                };
-                if !(*var).is_dynamic() {
-                    return crate::error::raise(
-                        crate::error::Kind::IllegalState,
-                        &format!("Can't dynamically bind non-dynamic var: {}", (*var).name),
-                    );
-                }
-                pairs.push((var, value));
+    let mut pairs = Vec::new();
+    if !bindings.is_null() && unsafe { crate::value::tag_of(bindings) } == ValueTag::HashMap {
+        let map = unsafe { (*bindings).as_ptr() } as *mut crate::map::ClorusHashMap;
+        for (key, value) in unsafe { (*map).entries_iter() } {
+            let var = match unsafe { var_arg(key) } {
+                Ok(var) => var,
+                Err(error) => return error,
+            };
+            if !unsafe { (*var).is_dynamic() } {
+                return crate::error::raise(
+                    crate::error::Kind::IllegalState,
+                    &unsafe { format!("Can't dynamically bind non-dynamic var: {}", (*var).name) },
+                );
             }
-        } else if !bindings.is_null() && crate::value::tag_of(bindings) != ValueTag::Nil {
-            return crate::protocols::cast_error(bindings, "java.util.Map");
+            pairs.push((var, value));
         }
-        let frame = pairs
-            .into_iter()
-            .map(|(var, value)| {
-                clorus_var_push_binding(var, value);
-                var as usize
-            })
-            .collect();
-        FRAMES.with(|frames| frames.borrow_mut().push(frame));
-        Value::nil()
+    } else if !bindings.is_null() && unsafe { crate::value::tag_of(bindings) } != ValueTag::Nil {
+        return crate::protocols::cast_error(bindings, "java.util.Map");
     }
+    let frame = pairs
+        .into_iter()
+        .map(|(var, value)| {
+            unsafe { clorus_var_push_binding(var, value) };
+            var as usize
+        })
+        .collect();
+    FRAMES.with(|frames| frames.borrow_mut().push(frame));
+    Value::nil()
 }
 
 /// `(pop-thread-bindings)`: undo the innermost `push-thread-bindings` on
@@ -1077,21 +1055,19 @@ pub unsafe extern "C" fn clorus_var_thread_bound(v: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_var_set_bound(v: *mut Value, x: *mut Value) -> *mut Value {
-    unsafe {
-        let var = match var_arg(v) {
-            Ok(var) => var,
-            Err(error) => return error,
-        };
-        if !Var::thread_bound(var) {
-            return crate::error::raise(
-                crate::error::Kind::IllegalState,
-                &format!("Can't change/establish root binding of: {} with set", short_name(&*var)),
-            );
-        }
-        clorus_var_set(var, x);
-        crate::value::clorus_retain(x);
-        x
+    let var = match unsafe { var_arg(v) } {
+        Ok(var) => var,
+        Err(error) => return error,
+    };
+    if !Var::thread_bound(var) {
+        return crate::error::raise(
+            crate::error::Kind::IllegalState,
+            &unsafe { format!("Can't change/establish root binding of: {} with set", short_name(&*var)) },
+        );
     }
+    unsafe { clorus_var_set(var, x) };
+    unsafe { crate::value::clorus_retain(x) };
+    x
 }
 
 /// A new var with no name and no root, dynamic: what `with-local-vars`
@@ -1114,30 +1090,28 @@ pub extern "C" fn clorus_local_var() -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_intern(ns: *mut Value, name: *mut Value, has_value: *mut Value, value: *mut Value) -> *mut Value {
-    unsafe {
-        // core passes the namespace `the-ns` finds.
-        let Some(namespace) = crate::namespace::namespace_of(ns) else {
-            return crate::protocols::cast_error(ns, "clojure.lang.Namespace");
-        };
-        if name.is_null() || crate::value::tag_of(name) != ValueTag::Symbol {
-            return crate::protocols::cast_error(name, "clojure.lang.Symbol");
-        }
-        let qualified = format!("{}/{}", namespace.name, (*name).as_symbol());
-        let var_value = match crate::namespace::find_var(&qualified) {
-            Some(existing) => existing,
-            None => {
-                let created = Value::from_var(Box::into_raw(Box::new(Var::new(qualified.clone(), std::ptr::null_mut()))));
-                crate::namespace::intern(&qualified, created);
-                crate::value::clorus_release(created);
-                created
-            }
-        };
-        if crate::value::clorus_is_truthy(has_value) != 0 {
-            (*(*var_value).as_var()).set_root(value);
-        }
-        crate::value::clorus_retain(var_value);
-        var_value
+    // core passes the namespace `the-ns` finds.
+    let Some(namespace) = (unsafe { crate::namespace::namespace_of(ns) }) else {
+        return crate::protocols::cast_error(ns, "clojure.lang.Namespace");
+    };
+    if name.is_null() || unsafe { crate::value::tag_of(name) } != ValueTag::Symbol {
+        return crate::protocols::cast_error(name, "clojure.lang.Symbol");
     }
+    let qualified = unsafe { format!("{}/{}", namespace.name, (*name).as_symbol()) };
+    let var_value = match crate::namespace::find_var(&qualified) {
+        Some(existing) => existing,
+        None => {
+            let created = Value::from_var(Box::into_raw(Box::new(Var::new(qualified.clone(), std::ptr::null_mut()))));
+            crate::namespace::intern(&qualified, created);
+            unsafe { crate::value::clorus_release(created) };
+            created
+        }
+    };
+    if unsafe { crate::value::clorus_is_truthy(has_value) } != 0 {
+        unsafe { (*(*var_value).as_var()).set_root(value) };
+    }
+    unsafe { crate::value::clorus_retain(var_value) };
+    var_value
 }
 
 /// Make `value` (borrowed) the root of the `clojure.core` var `name`, when

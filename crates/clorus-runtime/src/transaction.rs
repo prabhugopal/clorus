@@ -88,8 +88,8 @@ pub(crate) unsafe fn read(ref_val: *mut Value, r: &ClorusRef) -> Option<*mut Val
     }
     let (value, version) = r.snapshot();
     with(|tx| {
-        tx.refs.entry(id).or_insert_with(|| Owned::new(ref_val));
-        tx.reads.insert(id, (version, Owned::new(value)));
+        tx.refs.entry(id).or_insert_with(|| unsafe { Owned::new(ref_val) });
+        tx.reads.insert(id, (version, unsafe { Owned::new(value) }));
     });
     Some(value)
 }
@@ -101,8 +101,8 @@ pub(crate) unsafe fn write(ref_val: *mut Value, r: &ClorusRef, value: *mut Value
         if tx.commutes.contains_key(&id) {
             return Err(crate::error::raise(crate::error::Kind::IllegalState, "Can't set after commute"));
         }
-        tx.refs.entry(id).or_insert_with(|| Owned::new(ref_val));
-        tx.writes.insert(id, Owned::new(value));
+        tx.refs.entry(id).or_insert_with(|| unsafe { Owned::new(ref_val) });
+        tx.writes.insert(id, unsafe { Owned::new(value) });
         Ok(())
     })
     .unwrap_or(Ok(()))
@@ -124,12 +124,12 @@ pub(crate) unsafe fn commute(ref_val: *mut Value, r: &ClorusRef, f: *mut Value, 
     let id = r.id();
     let args: Vec<Owned> = args.into_iter().map(Owned::take).collect();
     with(|tx| {
-        tx.refs.entry(id).or_insert_with(|| Owned::new(ref_val));
+        tx.refs.entry(id).or_insert_with(|| unsafe { Owned::new(ref_val) });
         if let std::collections::hash_map::Entry::Occupied(mut e) = tx.writes.entry(id) {
-            e.insert(Owned::new(value));
+            e.insert(unsafe { Owned::new(value) });
         } else {
-            tx.commutes.entry(id).or_default().push((Owned::new(f), args));
-            tx.commuted.insert(id, Owned::new(value));
+            tx.commutes.entry(id).or_default().push((unsafe { Owned::new(f) }, args));
+            tx.commuted.insert(id, unsafe { Owned::new(value) });
         }
     });
 }
@@ -153,7 +153,7 @@ pub(crate) fn held(id: RefId) -> Option<(*mut Value, u64)> {
 }
 
 unsafe fn ref_at<'a>(ref_val: &Owned) -> &'a ClorusRef {
-    &*((*ref_val.get()).as_ptr() as *const ClorusRef)
+    unsafe { &*((*ref_val.get()).as_ptr() as *const ClorusRef) }
 }
 
 /// `(f value args...)` (all borrowed).
@@ -161,7 +161,7 @@ unsafe fn apply(f: &Owned, value: *mut Value, args: &[Owned]) -> Result<*mut Val
     let mut call = Vec::with_capacity(args.len() + 1);
     call.push(value);
     call.extend(args.iter().map(|a| a.get()));
-    let result = crate::function::clorus_function_call(f.get(), call.as_ptr(), call.len() as i32);
+    let result = unsafe { crate::function::clorus_function_call(f.get(), call.as_ptr(), call.len() as i32) };
     if crate::error::is_exception(result) {
         Err(result)
     } else {
@@ -179,7 +179,7 @@ impl Transaction {
         ids.sort_unstable();
         let mut guards = Vec::with_capacity(ids.len());
         for id in &ids {
-            guards.push((*id, ref_at(&self.refs[id]).lock()));
+            guards.push((*id, unsafe { ref_at(&self.refs[id]) }.lock()));
         }
         HELD.with(|held| {
             let mut held = held.borrow_mut();
@@ -188,7 +188,7 @@ impl Transaction {
             }
         });
         let mut replaced = Vec::new();
-        let outcome = self.commit_held(&mut guards, &mut replaced);
+        let outcome = unsafe { self.commit_held(&mut guards, &mut replaced) };
         HELD.with(|held| held.borrow_mut().clear());
         drop(guards);
         drop(replaced);
@@ -215,9 +215,9 @@ impl Transaction {
             if let Some(value) = self.writes.get(id) {
                 changes.push((*id, value.clone()));
             } else if let Some(fns) = self.commutes.get(id) {
-                let mut value = Owned::new(guard.value);
+                let mut value = unsafe { Owned::new(guard.value) };
                 for (f, args) in fns {
-                    match apply(f, value.get(), args) {
+                    match unsafe { apply(f, value.get(), args) } {
                         Ok(next) => value = Owned::take(next),
                         Err(e) => return Commit::Failed(e),
                     }
@@ -226,7 +226,7 @@ impl Transaction {
             }
         }
         for (id, value) in &changes {
-            if let Err(e) = ref_at(&self.refs[id]).reference.validate(value.get()) {
+            if let Err(e) = unsafe { ref_at(&self.refs[id]).reference.validate(value.get()) } {
                 return Commit::Failed(e);
             }
         }
@@ -235,7 +235,7 @@ impl Transaction {
             let guard = &mut guards.iter_mut().find(|(i, _)| *i == id).expect("a held ref").1;
             let old = Owned::take(std::mem::replace(&mut guard.value, value.clone().into_raw()));
             guard.version += 1;
-            if ref_at(&self.refs[&id]).reference.has_watches() {
+            if unsafe { ref_at(&self.refs[&id]) }.reference.has_watches() {
                 notify.push((self.refs[&id].clone(), old, value));
             } else {
                 replaced.push(old);
@@ -257,14 +257,14 @@ impl Transaction {
 #[no_mangle]
 pub unsafe extern "C" fn clorus_run_in_transaction(f: *mut Value) -> *mut Value {
     if running() {
-        return crate::function::clorus_function_call(f, std::ptr::null(), 0);
+        return unsafe { crate::function::clorus_function_call(f, std::ptr::null(), 0) };
     }
     for attempt in 0..RETRY_LIMIT {
         if attempt > 0 {
             std::thread::yield_now();
         }
         CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
-        let result = crate::function::clorus_function_call(f, std::ptr::null(), 0);
+        let result = unsafe { crate::function::clorus_function_call(f, std::ptr::null(), 0) };
         let tx = CURRENT.with(|tx| tx.borrow_mut().take()).expect("the transaction it began");
         if crate::error::is_exception(result) {
             return result;
@@ -281,15 +281,15 @@ pub unsafe extern "C" fn clorus_run_in_transaction(f: *mut Value) -> *mut Value 
                 sends.into_iter().for_each(crate::agent::Dispatch::dispatch);
                 return match thrown {
                     Some(e) => {
-                        clorus_release(result);
+                        unsafe { clorus_release(result) };
                         e
                     }
                     None => result,
                 };
             }
-            Commit::Conflict => clorus_release(result),
+            Commit::Conflict => unsafe { clorus_release(result) },
             Commit::Failed(e) => {
-                clorus_release(result);
+                unsafe { clorus_release(result) };
                 return e;
             }
         }
@@ -319,9 +319,9 @@ mod tests {
     }
 
     unsafe fn long_of(ref_val: *mut Value) -> i64 {
-        let v = clorus_ref_deref(ref_val);
-        let n = crate::value::long_of(v);
-        clorus_release(v);
+        let v = unsafe { clorus_ref_deref(ref_val) };
+        let n = unsafe { crate::value::long_of(v) };
+        unsafe { clorus_release(v) };
         n
     }
 
@@ -338,57 +338,51 @@ mod tests {
 
     #[test]
     fn a_transaction_commits_and_a_change_outside_one_is_refused() {
-        unsafe {
-            TEST_REF = clorus_ref(Value::long(1));
-            TEST_INC = crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0);
-            let body = thunk(alter_test_ref, std::ptr::null(), 0);
-            let result = clorus_run_in_transaction(body);
-            clorus_release(result);
-            assert_eq!(long_of(TEST_REF), 2);
-            assert!(!running());
-            let outside = clorus_ref_set(TEST_REF, Value::long(5));
-            assert!(crate::error::is_exception(outside));
-            clorus_release(outside);
-            assert_eq!(long_of(TEST_REF), 2);
-            crate::value::release_all([body, TEST_INC, TEST_REF]);
-        }
+        unsafe { TEST_REF = clorus_ref(Value::long(1)) };
+        unsafe { TEST_INC = crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0) };
+        let body = thunk(alter_test_ref, std::ptr::null(), 0);
+        let result = unsafe { clorus_run_in_transaction(body) };
+        unsafe { clorus_release(result) };
+        unsafe { assert_eq!(long_of(TEST_REF), 2); }
+        assert!(!running());
+        let outside = unsafe { clorus_ref_set(TEST_REF, Value::long(5)) };
+        assert!(crate::error::is_exception(outside));
+        unsafe { clorus_release(outside) };
+        unsafe { assert_eq!(long_of(TEST_REF), 2); }
+        crate::value::release_all([body, unsafe { TEST_INC }, unsafe { TEST_REF }]);
     }
 
     #[test]
     fn a_commute_is_applied_again_to_the_value_committed_meanwhile() {
-        unsafe {
-            let ref_val = clorus_ref(Value::long(1));
-            let f = crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0);
-            CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
-            let here = clorus_commute(ref_val, f, Value::nil());
-            assert_eq!(crate::value::long_of(here), 2);
-            clorus_release(here);
-            // Another transaction commits 5 meanwhile.
-            let r = crate::ref_type::ref_of(ref_val).unwrap();
-            let five = Value::long(5);
-            clorus_release(r.set_versioned(five));
-            clorus_release(five);
-            let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
-            assert!(matches!(tx.commit(), Commit::Done(..)));
-            assert_eq!(long_of(ref_val), 6);
-            crate::value::release_all([f, ref_val]);
-        }
+        let ref_val = unsafe { clorus_ref(Value::long(1)) };
+        let f = unsafe { crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0) };
+        CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
+        let here = unsafe { clorus_commute(ref_val, f, Value::nil()) };
+        unsafe { assert_eq!(crate::value::long_of(here), 2); }
+        unsafe { clorus_release(here) };
+        // Another transaction commits 5 meanwhile.
+        let r = unsafe { crate::ref_type::ref_of(ref_val) }.unwrap();
+        let five = Value::long(5);
+        unsafe { clorus_release(r.set_versioned(five)) };
+        unsafe { clorus_release(five) };
+        let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
+        unsafe { assert!(matches!(tx.commit(), Commit::Done(..))); }
+        unsafe { assert_eq!(long_of(ref_val), 6); }
+        crate::value::release_all([f, ref_val]);
     }
 
     #[test]
     fn a_read_ref_changed_meanwhile_is_a_conflict() {
-        unsafe {
-            let ref_val = clorus_ref(Value::long(1));
-            CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
-            clorus_release(clorus_ref_deref(ref_val));
-            let r = crate::ref_type::ref_of(ref_val).unwrap();
-            let two = Value::long(2);
-            clorus_release(r.set_versioned(two));
-            clorus_release(two);
-            let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
-            assert!(matches!(tx.commit(), Commit::Conflict));
-            clorus_release(ref_val);
-        }
+        let ref_val = unsafe { clorus_ref(Value::long(1)) };
+        CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
+        unsafe { clorus_release(clorus_ref_deref(ref_val)) };
+        let r = unsafe { crate::ref_type::ref_of(ref_val) }.unwrap();
+        let two = Value::long(2);
+        unsafe { clorus_release(r.set_versioned(two)) };
+        unsafe { clorus_release(two) };
+        let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
+        unsafe { assert!(matches!(tx.commit(), Commit::Conflict)); }
+        unsafe { clorus_release(ref_val) };
     }
 
     /// Many threads move amounts between two refs, each transfer one
@@ -399,9 +393,9 @@ mod tests {
         const START: i64 = 500;
         const THREADS: usize = 8;
         const TRANSFERS: usize = 300;
-        unsafe {
-            let a = clorus_ref(Value::long(START)) as usize;
-            let b = clorus_ref(Value::long(START)) as usize;
+        {
+            let a = unsafe { clorus_ref(Value::long(START)) } as usize;
+            let b = unsafe { clorus_ref(Value::long(START)) } as usize;
             let handles: Vec<_> = (0..THREADS)
                 .map(|t| {
                     std::thread::spawn(move || {
@@ -414,14 +408,14 @@ mod tests {
                             let amount = 1 + (seed % 5) as i64;
                             loop {
                                 CURRENT.with(|tx| *tx.borrow_mut() = Some(Transaction::default()));
-                                let (x, y) = (long_of(a), long_of(b));
+                                let (x, y) = (unsafe { long_of(a) }, unsafe { long_of(b) });
                                 let (nx, ny) = (Value::long(x - amount), Value::long(y + amount));
-                                clorus_release(clorus_ref_set(a, nx));
-                                clorus_release(clorus_ref_set(b, ny));
-                                clorus_release(nx);
-                                clorus_release(ny);
+                                unsafe { clorus_release(clorus_ref_set(a, nx)) };
+                                unsafe { clorus_release(clorus_ref_set(b, ny)) };
+                                unsafe { clorus_release(nx) };
+                                unsafe { clorus_release(ny) };
                                 let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
-                                if matches!(tx.commit(), Commit::Done(..)) {
+                                if unsafe { matches!(tx.commit(), Commit::Done(..)) } {
                                     break;
                                 }
                             }
@@ -431,9 +425,9 @@ mod tests {
                 .collect();
             handles.into_iter().for_each(|h| h.join().unwrap());
             let (a, b) = (a as *mut Value, b as *mut Value);
-            assert_eq!(long_of(a) + long_of(b), 2 * START);
-            clorus_release(a);
-            clorus_release(b);
+            unsafe { assert_eq!(long_of(a) + long_of(b), 2 * START); }
+            unsafe { clorus_release(a) };
+            unsafe { clorus_release(b) };
         }
     }
 }

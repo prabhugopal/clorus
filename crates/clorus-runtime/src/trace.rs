@@ -86,8 +86,8 @@ pub unsafe extern "C" fn clorus_trace(
     line: i32,
     column: i32,
 ) {
-    let payload = clorus_exception_payload(exception);
-    if payload.is_null() || crate::value::tag_of(payload) != ValueTag::HashMap || function.is_null() || file.is_null() {
+    let payload = unsafe { clorus_exception_payload(exception) };
+    if payload.is_null() || unsafe { crate::value::tag_of(payload) } != ValueTag::HashMap || function.is_null() || file.is_null() {
         return;
     }
     let frame = RawFrame {
@@ -96,7 +96,7 @@ pub unsafe extern "C" fn clorus_trace(
         line: line.max(0) as u32,
         column: column.max(0) as u32,
     };
-    crate::value::header_of(payload).set_flag(HEADER_HAS_TRACE);
+    (unsafe { crate::value::header_of(payload) }).set_flag(HEADER_HAS_TRACE);
     let mut traces = traces();
     let frames = traces.entry(payload as usize).or_default();
     if (thrown != 0 && !frames.is_empty()) || frames.last() == Some(&frame) {
@@ -147,14 +147,14 @@ pub unsafe extern "C" fn clorus_exception_trace(caught: *mut Value) -> *mut Valu
         ];
         let mut element = crate::vector::clorus_vector_empty();
         for part in parts {
-            let next = crate::vector::clorus_vector_conj(element, part);
-            clorus_release(part);
-            clorus_release(element);
+            let next = unsafe { crate::vector::clorus_vector_conj(element, part) };
+            unsafe { clorus_release(part) };
+            unsafe { clorus_release(element) };
             element = next;
         }
-        let next = crate::vector::clorus_vector_conj(trace, element);
-        clorus_release(element);
-        clorus_release(trace);
+        let next = unsafe { crate::vector::clorus_vector_conj(trace, element) };
+        unsafe { clorus_release(element) };
+        unsafe { clorus_release(trace) };
         trace = next;
     }
     trace
@@ -171,8 +171,8 @@ pub unsafe extern "C" fn clorus_exception_trace(caught: *mut Value) -> *mut Valu
 #[no_mangle]
 pub unsafe extern "C" fn clorus_exception_report(caught: *mut Value) -> *mut Value {
     let exception = Value::exception(caught);
-    let text = report(exception);
-    clorus_release(exception);
+    let text = unsafe { report(exception) };
+    unsafe { clorus_release(exception) };
     Value::string(&text)
 }
 

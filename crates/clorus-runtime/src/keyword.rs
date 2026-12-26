@@ -60,7 +60,7 @@ pub unsafe extern "C" fn clorus_keyword_literal(slot: *const std::sync::atomic::
     if !keyword.is_null() {
         return keyword;
     }
-    let keyword = clorus_keyword(name_ptr);
+    let keyword = unsafe { clorus_keyword(name_ptr) };
     slot.store(keyword, Ordering::Release);
     keyword
 }
@@ -105,7 +105,7 @@ pub unsafe extern "C" fn clorus_is_keyword(val: *mut Value) -> bool {
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_is_keyword_i32(val: *mut Value) -> i32 {
-    if clorus_is_keyword(val) { 1 } else { 0 }
+    if unsafe { clorus_is_keyword(val) } { 1 } else { 0 }
 }
 
 /// Get the keyword name as a C string
@@ -121,9 +121,9 @@ pub unsafe extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
         return std::ptr::null_mut();
     }
 
-    unsafe {
-        if crate::value::header_of(val).tag() == crate::value::ValueTag::Keyword {
-            let name = (*val).as_keyword();
+    {
+        if unsafe { crate::value::header_of(val) }.tag() == crate::value::ValueTag::Keyword {
+            let name = unsafe { (*val).as_keyword() };
             match std::ffi::CString::new(name) {
                 Ok(c_str) => c_str.into_raw(),
                 Err(_) => std::ptr::null_mut(),
@@ -142,16 +142,14 @@ pub unsafe extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_name(val: *mut Value) -> *mut Value {
-    unsafe {
-        match tag_of(val) {
-            ValueTag::Keyword => Value::string(local_part((*val).as_keyword())),
-            ValueTag::Symbol => Value::string(local_part((*val).as_symbol())),
-            ValueTag::String => {
-                crate::value::clorus_retain(val);
-                val
-            }
-            _ => crate::error::expected_but(val, "a keyword, symbol or string"),
+    match unsafe { tag_of(val) } {
+        ValueTag::Keyword => Value::string(local_part(unsafe { (*val).as_keyword() })),
+        ValueTag::Symbol => Value::string(local_part(unsafe { (*val).as_symbol() })),
+        ValueTag::String => {
+            unsafe { crate::value::clorus_retain(val) };
+            val
         }
+        _ => crate::error::expected_but(val, "a keyword, symbol or string"),
     }
 }
 
@@ -182,20 +180,18 @@ pub unsafe extern "C" fn clorus_namespace(val: *mut Value) -> *mut Value {
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_symbol_of(val: *mut Value) -> *mut Value {
-    unsafe {
-        match tag_of(val) {
-            ValueTag::Symbol => {
-                crate::value::clorus_retain(val);
-                val
-            }
-            ValueTag::String => crate::symbol::intern_symbol((*val).as_string()),
-            ValueTag::Keyword => crate::symbol::intern_symbol((*val).as_keyword()),
-            ValueTag::Var => crate::symbol::intern_symbol(&(*(*val).as_var()).name),
-            _ => crate::error::raise(
-                crate::error::Kind::IllegalArgument,
-                &format!("no conversion to symbol from {}", crate::error::described(val)),
-            ),
+    match unsafe { tag_of(val) } {
+        ValueTag::Symbol => {
+            unsafe { crate::value::clorus_retain(val) };
+            val
         }
+        ValueTag::String => crate::symbol::intern_symbol(unsafe { (*val).as_string() }),
+        ValueTag::Keyword => crate::symbol::intern_symbol(unsafe { (*val).as_keyword() }),
+        ValueTag::Var => crate::symbol::intern_symbol(unsafe { &(*(*val).as_var()).name }),
+        _ => crate::error::raise(
+            crate::error::Kind::IllegalArgument,
+            &format!("no conversion to symbol from {}", crate::error::described(val)),
+        ),
     }
 }
 
@@ -221,7 +217,7 @@ pub unsafe extern "C" fn clorus_symbol_in(ns: *mut Value, name: *mut Value) -> *
 }
 
 unsafe fn tag_of(val: *mut Value) -> ValueTag {
-    if val.is_null() { ValueTag::Nil } else { crate::value::tag_of(val) }
+    if val.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(val) } }
 }
 
 /// `a/b` is `b`; `/` (the division symbol) is itself.
@@ -241,17 +237,15 @@ fn local_part(qualified: &str) -> &str {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_find_keyword(name: *mut Value) -> *mut Value {
-    unsafe {
-        let text = match (!name.is_null()).then(|| crate::value::tag_of(name)) {
-            Some(ValueTag::String) => (*name).as_string().to_string(),
-            Some(ValueTag::Symbol) => (*name).as_symbol().to_string(),
-            _ => return crate::protocols::cast_error(name, "java.lang.String"),
-        };
-        let table = get_keyword_table();
-        match table.as_ref().and_then(|t| t.get(&text)) {
-            Some(&existing) => existing as *mut Value,
-            None => Value::nil(),
-        }
+    let text = match (!name.is_null()).then(|| unsafe { crate::value::tag_of(name) }) {
+        Some(ValueTag::String) => (unsafe { (*name).as_string() }).to_string(),
+        Some(ValueTag::Symbol) => (unsafe { (*name).as_symbol() }).to_string(),
+        _ => return crate::protocols::cast_error(name, "java.lang.String"),
+    };
+    let table = get_keyword_table();
+    match table.as_ref().and_then(|t| t.get(&text)) {
+        Some(&existing) => existing as *mut Value,
+        None => Value::nil(),
     }
 }
 

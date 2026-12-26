@@ -35,9 +35,9 @@ pub(crate) unsafe fn sorted_map_of<'a>(coll: *mut Value) -> Option<(&'a ClorusHa
     if coll.is_null() {
         return None;
     }
-    let (map, as_map) = match crate::value::tag_of(coll) {
-        ValueTag::HashMap => (&*((*coll).as_ptr() as *const ClorusHashMap), true),
-        ValueTag::HashSet => ((*((*coll).as_ptr() as *const ClorusHashSet)).as_map(), false),
+    let (map, as_map) = match unsafe { crate::value::tag_of(coll) } {
+        ValueTag::HashMap => (unsafe { &*((*coll).as_ptr() as *const ClorusHashMap) }, true),
+        ValueTag::HashSet => (unsafe { (*((*coll).as_ptr() as *const ClorusHashSet)).as_map() }, false),
         _ => return None,
     };
     map.is_sorted().then_some((map, as_map))
@@ -74,30 +74,28 @@ pub unsafe extern "C" fn clorus_sorted_compare(coll: *mut Value, a: *mut Value, 
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_sorted_seq(coll: *mut Value, ascending: *mut Value, from: *mut Value) -> *mut Value {
-    unsafe {
-        let Some((map, as_map)) = sorted_map_of(coll) else {
-            return crate::protocols::cast_error(coll, "clojure.lang.Sorted");
-        };
-        let ascending = crate::value::clorus_is_truthy(ascending) != 0;
-        let from = (!from.is_null() && crate::value::tag_of(from) == ValueTag::Vector).then(|| {
-            crate::vector::PersistentVector::nth((*from).as_ptr() as *mut crate::vector::PersistentVector, 0)
-        });
-        let entries = map.sorted_entries(ascending, from).expect("a sorted map");
-        if let Some(key) = from {
-            crate::value::clorus_release(key);
-        }
-        match entries {
-            Err(e) => e,
-            Ok(entries) if entries.is_empty() => Value::nil(),
-            Ok(entries) => {
-                let items: Vec<*mut Value> = entries
-                    .iter()
-                    .map(|&(k, v)| if as_map { crate::collections::map_entry(k, v) } else { crate::interfaces::retained(k) })
-                    .collect();
-                let seq = crate::interfaces::list_seq(&items);
-                crate::value::release_all(items);
-                seq
-            }
+    let Some((map, as_map)) = (unsafe { sorted_map_of(coll) }) else {
+        return crate::protocols::cast_error(coll, "clojure.lang.Sorted");
+    };
+    let ascending = unsafe { crate::value::clorus_is_truthy(ascending) } != 0;
+    let from = (!from.is_null() && unsafe { crate::value::tag_of(from) } == ValueTag::Vector).then(|| {
+        unsafe { crate::vector::PersistentVector::nth((*from).as_ptr() as *mut crate::vector::PersistentVector, 0) }
+    });
+    let entries = map.sorted_entries(ascending, from).expect("a sorted map");
+    if let Some(key) = from {
+        unsafe { crate::value::clorus_release(key) };
+    }
+    match entries {
+        Err(e) => e,
+        Ok(entries) if entries.is_empty() => Value::nil(),
+        Ok(entries) => {
+            let items: Vec<*mut Value> = entries
+                .iter()
+                .map(|&(k, v)| if as_map { unsafe { crate::collections::map_entry(k, v) } } else { unsafe { crate::interfaces::retained(k) } })
+                .collect();
+            let seq = unsafe { crate::interfaces::list_seq(&items) };
+            crate::value::release_all(items);
+            seq
         }
     }
 }

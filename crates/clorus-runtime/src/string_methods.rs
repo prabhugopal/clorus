@@ -18,27 +18,27 @@ pub(crate) unsafe fn call(s: &str, name: &str, args: &[*mut Value]) -> Option<*m
         ("isEmpty", []) => Value::boolean(s.is_empty()),
         ("isBlank", []) => Value::boolean(s.chars().all(char::is_whitespace)),
         ("charAt", [i]) => {
-            let i = int_arg(*i)?;
+            let i = unsafe { int_arg(*i) }?;
             match usize::try_from(i).ok().and_then(|i| s.chars().nth(i)) {
                 Some(c) => Value::char(c),
                 None => error::index(i, count()),
             }
         }
         ("codePointAt", [i]) => {
-            let i = int_arg(*i)?;
+            let i = unsafe { int_arg(*i) }?;
             match usize::try_from(i).ok().and_then(|i| s.chars().nth(i)) {
                 Some(c) => Value::long(c as i64),
                 None => error::index(i, count()),
             }
         }
-        ("indexOf", [needle]) => Value::long(index_of(&chars(), &needle_of(*needle)?, 0)),
-        ("indexOf", [needle, from]) => Value::long(index_of(&chars(), &needle_of(*needle)?, int_arg(*from)?)),
-        ("lastIndexOf", [needle]) => Value::long(last_index_of(&chars(), &needle_of(*needle)?, count())),
+        ("indexOf", [needle]) => Value::long(index_of(&chars(), &unsafe { needle_of(*needle) }?, 0)),
+        ("indexOf", [needle, from]) => Value::long(index_of(&chars(), &unsafe { needle_of(*needle) }?, unsafe { int_arg(*from) }?)),
+        ("lastIndexOf", [needle]) => Value::long(last_index_of(&chars(), &unsafe { needle_of(*needle) }?, count())),
         ("lastIndexOf", [needle, from]) => {
-            Value::long(last_index_of(&chars(), &needle_of(*needle)?, int_arg(*from)?))
+            Value::long(last_index_of(&chars(), &unsafe { needle_of(*needle) }?, unsafe { int_arg(*from) }?))
         }
-        ("substring", [begin]) => substring(&chars(), int_arg(*begin)?, count()),
-        ("substring" | "subSequence", [begin, end]) => substring(&chars(), int_arg(*begin)?, int_arg(*end)?),
+        ("substring", [begin]) => substring(&chars(), unsafe { int_arg(*begin) }?, count()),
+        ("substring" | "subSequence", [begin, end]) => substring(&chars(), unsafe { int_arg(*begin) }?, unsafe { int_arg(*end) }?),
         ("toUpperCase", []) => Value::string(&s.to_uppercase()),
         ("toLowerCase", []) => Value::string(&s.to_lowercase()),
         // Java's trim removes the control characters and spaces (<= ' ');
@@ -47,67 +47,67 @@ pub(crate) unsafe fn call(s: &str, name: &str, args: &[*mut Value]) -> Option<*m
         ("strip", []) => Value::string(s.trim()),
         ("stripLeading", []) => Value::string(s.trim_start()),
         ("stripTrailing", []) => Value::string(s.trim_end()),
-        ("startsWith", [prefix]) => Value::boolean(s.starts_with(string_arg(*prefix)?)),
+        ("startsWith", [prefix]) => Value::boolean(s.starts_with(unsafe { string_arg(*prefix) }?)),
         ("startsWith", [prefix, offset]) => {
-            let rest: String = s.chars().skip(usize::try_from(int_arg(*offset)?).ok()?).collect();
-            Value::boolean(rest.starts_with(string_arg(*prefix)?))
+            let rest: String = s.chars().skip(usize::try_from(unsafe { int_arg(*offset) }?).ok()?).collect();
+            Value::boolean(rest.starts_with(unsafe { string_arg(*prefix) }?))
         }
-        ("endsWith", [suffix]) => Value::boolean(s.ends_with(string_arg(*suffix)?)),
-        ("contains", [part]) => Value::boolean(s.contains(&text_of(*part)?)),
+        ("endsWith", [suffix]) => Value::boolean(s.ends_with(unsafe { string_arg(*suffix) }?)),
+        ("contains", [part]) => Value::boolean(s.contains(&unsafe { text_of(*part) }?)),
         ("equalsIgnoreCase", [other]) => {
-            let other = string_arg(*other);
+            let other = unsafe { string_arg(*other) };
             Value::boolean(other.is_some_and(|o| s.to_lowercase() == o.to_lowercase()))
         }
-        ("compareTo", [other]) => Value::long(compare(s, string_arg(*other)?)),
-        ("compareToIgnoreCase", [other]) => Value::long(compare(&s.to_lowercase(), &string_arg(*other)?.to_lowercase())),
-        ("concat", [other]) => Value::string(&format!("{s}{}", string_arg(*other)?)),
+        ("compareTo", [other]) => Value::long(compare(s, unsafe { string_arg(*other) }?)),
+        ("compareToIgnoreCase", [other]) => Value::long(compare(&s.to_lowercase(), &unsafe { string_arg(*other) }?.to_lowercase())),
+        ("concat", [other]) => Value::string(&unsafe { format!("{s}{}", string_arg(*other)?) }),
         ("repeat", [n]) => {
-            let n = int_arg(*n)?;
+            let n = unsafe { int_arg(*n) }?;
             if n < 0 {
                 return Some(error::raise(Kind::IllegalArgument, &format!("count is negative: {n}")));
             }
             Value::string(&s.repeat(n as usize))
         }
         ("replace", [from, to]) => {
-            let (from, to) = (needle_of(*from)?, needle_of(*to)?);
+            let (from, to) = (unsafe { needle_of(*from) }?, unsafe { needle_of(*to) }?);
             Value::string(&s.replace(&from, &to))
         }
-        ("replaceAll", [pattern, replacement]) => replace(s, *pattern, *replacement, usize::MAX)?,
-        ("replaceFirst", [pattern, replacement]) => replace(s, *pattern, *replacement, 1)?,
-        ("matches", [pattern]) => match crate::regex::compile(string_arg(*pattern)?) {
+        ("replaceAll", [pattern, replacement]) => (unsafe { replace(s, *pattern, *replacement, usize::MAX) })?,
+        ("replaceFirst", [pattern, replacement]) => (unsafe { replace(s, *pattern, *replacement, 1) })?,
+        ("matches", [pattern]) => match crate::regex::compile(unsafe { string_arg(*pattern) }?) {
             Ok(pattern) => match pattern.matches_whole(s) {
                 Ok(matched) => Value::boolean(matched),
                 Err(e) => crate::regex::match_failed(e),
             },
             Err(e) => error::raise(Kind::IllegalArgument, &e),
         },
-        ("split", [pattern]) => split(s, *pattern, 0)?,
-        ("split", [pattern, limit]) => split(s, *pattern, int_arg(*limit)?)?,
+        ("split", [pattern]) => (unsafe { split(s, *pattern, 0) })?,
+        ("split", [pattern, limit]) => (unsafe { split(s, *pattern, int_arg(*limit)?) })?,
         ("hashCode", []) => Value::long(java_hash(s) as i64),
         ("intern" | "toString", []) => Value::string(s),
         ("toCharArray", []) => crate::array::char_array(chars()),
         // Text is UTF-8: its bytes, with no charset or "UTF-8" named.
         ("getBytes", []) => crate::array::byte_array(s.as_bytes()),
-        ("getBytes", [charset]) if is_utf8(*charset) => crate::array::byte_array(s.as_bytes()),
+        ("getBytes", [charset]) if unsafe { is_utf8(*charset) } => crate::array::byte_array(s.as_bytes()),
         _ => return None,
     })
 }
 
 /// A string to look for: a string, a character, or a character's code.
 unsafe fn needle_of(val: *mut Value) -> Option<String> {
-    match crate::value::tag_of(val) {
-        ValueTag::String => Some((*val).as_string().to_string()),
-        ValueTag::Char => Some((*val).as_char().to_string()),
-        ValueTag::Long => char::from_u32(crate::value::long_of(val) as u32).map(String::from),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::String => Some(unsafe { (*val).as_string() }.to_string()),
+        ValueTag::Char => Some(unsafe { (*val).as_char() }.to_string()),
+        ValueTag::Long => char::from_u32(unsafe { crate::value::long_of(val) } as u32).map(String::from),
         _ => None,
     }
 }
 
 /// A string or character's text (a CharSequence argument).
 unsafe fn text_of(val: *mut Value) -> Option<String> {
-    match crate::value::tag_of(val) {
-        ValueTag::String => Some((*val).as_string().to_string()),
-        ValueTag::Char => Some((*val).as_char().to_string()),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::String => Some(unsafe { (*val).as_string() }.to_string()),
+        ValueTag::Char => Some(unsafe { (*val).as_char() }.to_string()),
         _ => None,
     }
 }
@@ -163,17 +163,17 @@ fn java_hash(s: &str) -> i32 {
 
 /// The regex the string `pattern` is, or the error it is not one.
 unsafe fn regex(pattern: *mut Value) -> Option<Result<crate::regex::Pattern, *mut Value>> {
-    Some(crate::regex::compile(string_arg(pattern)?).map_err(|e| error::raise(Kind::IllegalArgument, &e)))
+    Some(crate::regex::compile(unsafe { string_arg(pattern) }?).map_err(|e| error::raise(Kind::IllegalArgument, &e)))
 }
 
 /// replaceAll and replaceFirst: at most `limit` matches replaced, with
 /// Java's replacement syntax (`$1`, `${name}`, `\$`).
 unsafe fn replace(s: &str, pattern: *mut Value, replacement: *mut Value, limit: usize) -> Option<*mut Value> {
-    let pattern = match regex(pattern)? {
+    let pattern = match unsafe { regex(pattern) }? {
         Ok(pattern) => pattern,
         Err(e) => return Some(e),
     };
-    let replacement = string_arg(replacement)?;
+    let replacement = unsafe { string_arg(replacement) }?;
     let replaced = pattern.replace(s, limit, |groups| {
         pattern.expand(replacement, s, groups).map_err(|message| error::raise(Kind::IllegalArgument, &message))
     });
@@ -184,7 +184,7 @@ unsafe fn replace(s: &str, pattern: *mut Value, replacement: *mut Value, limit: 
 /// parts when positive; trailing empty parts dropped when `limit` is 0; a
 /// zero-width match at the start makes no leading empty part.
 unsafe fn split(s: &str, pattern: *mut Value, limit: i64) -> Option<*mut Value> {
-    let pattern = match regex(pattern)? {
+    let pattern = match unsafe { regex(pattern) }? {
         Ok(pattern) => pattern,
         Err(e) => return Some(e),
     };
@@ -199,6 +199,6 @@ unsafe fn split(s: &str, pattern: *mut Value, limit: i64) -> Option<*mut Value> 
 /// Whether `charset`, a string, names UTF-8.
 unsafe fn is_utf8(charset: *mut Value) -> bool {
     !charset.is_null()
-        && crate::value::tag_of(charset) == ValueTag::String
-        && crate::string::value_to_rust_string(charset).eq_ignore_ascii_case("utf-8")
+        && unsafe { crate::value::tag_of(charset) } == ValueTag::String
+        && unsafe { crate::string::value_to_rust_string(charset) }.eq_ignore_ascii_case("utf-8")
 }

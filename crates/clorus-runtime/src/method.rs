@@ -36,22 +36,22 @@ const OWN_CALL: char = '#';
 /// `(.name target args…)`, the arguments borrowed; the result owned.
 pub(crate) unsafe fn call(target: *mut Value, own: &str, args: &[*mut Value]) -> *mut Value {
     let name = own.split(OWN_CALL).next().unwrap_or(own);
-    if target.is_null() || crate::value::tag_of(target) == ValueTag::Nil {
+    if target.is_null() || unsafe { crate::value::tag_of(target) } == ValueTag::Nil {
         return error::raise(Kind::Nil, &format!("can't call .{name} on nil"));
     }
     // A Rust value's, by the call's own name first.
     if own != name {
-        if let Some(result) = crate::host::host_of(target).and_then(|object| object.method(target, own, args)) {
+        if let Some(result) = unsafe { crate::host::host_of(target) }.and_then(|object| unsafe { object.method(target, own, args) }) {
             return result;
         }
     }
-    if let Some(method) = crate::protocols::method_named(target, name) {
+    if let Some(method) = unsafe { crate::protocols::method_named(target, name) } {
         let all: Vec<*mut Value> = std::iter::once(target).chain(args.iter().copied()).collect();
-        let result = crate::function::clorus_function_call(method, all.as_ptr(), all.len() as i32);
-        clorus_release(method);
+        let result = unsafe { crate::function::clorus_function_call(method, all.as_ptr(), all.len() as i32) };
+        unsafe { clorus_release(method) };
         return result;
     }
-    if let Some(result) = host(target, name, args) {
+    if let Some(result) = unsafe { host(target, name, args) } {
         return result;
     }
     let count = args.len();
@@ -68,30 +68,30 @@ pub(crate) unsafe fn call(target: *mut Value, own: &str, args: &[*mut Value]) ->
 /// The methods the runtime's own values have, as their Java classes do;
 /// None when `target` has no method `name` taking `args`.
 unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
-    if let Some(object) = crate::host::host_of(target) {
-        if let Some(result) = object.method(target, name, args) {
+    if let Some(object) = unsafe { crate::host::host_of(target) } {
+        if let Some(result) = unsafe { object.method(target, name, args) } {
             return Some(result);
         }
     }
-    if crate::value::tag_of(target) == ValueTag::Decimal {
-        if let Some(result) = crate::decimal::method(target, name, args) {
+    if unsafe { crate::value::tag_of(target) } == ValueTag::Decimal {
+        if let Some(result) = unsafe { crate::decimal::method(target, name, args) } {
             return Some(result);
         }
     }
-    if let Some(writer) = crate::writer::writer_of(target) {
+    if let Some(writer) = unsafe { crate::writer::writer_of(target) } {
         match (name, args) {
             // Writer.write takes a string, or a character as its code.
             ("write" | "append" | "flush", _) if writer.is_closed() => {
                 return Some(error::raise(Kind::Io, "Stream closed"));
             }
             ("write", [x]) => {
-                writer.write(&text_of(*x)?);
+                writer.write(&unsafe { text_of(*x) }?);
                 return Some(Value::nil());
             }
             // Writer.append writes and returns the writer.
             ("append", [x]) => {
-                writer.write(&text_of(*x)?);
-                clorus_retain(target);
+                writer.write(&unsafe { text_of(*x) }?);
+                unsafe { clorus_retain(target) };
                 return Some(target);
             }
             ("flush", []) => {
@@ -105,14 +105,14 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
             _ => {}
         }
     }
-    if let Some(pattern) = crate::regex::pattern_of(target) {
+    if let Some(pattern) = unsafe { crate::regex::pattern_of(target) } {
         match (name, args) {
-            ("matcher", [s]) => return Some(crate::regex::clorus_re_matcher(target, *s)),
+            ("matcher", [s]) => return Some(unsafe { crate::regex::clorus_re_matcher(target, *s) }),
             ("pattern", []) => return Some(Value::string(&pattern.source)),
             _ => {}
         }
     }
-    if let Some(reader) = crate::input::reader_of(target) {
+    if let Some(reader) = unsafe { crate::input::reader_of(target) } {
         match (name, args) {
             // BufferedReader.readLine: the next line, nil at the end.
             ("readLine", []) => {
@@ -127,31 +127,31 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
             _ => {}
         }
     }
-    if crate::value::tag_of(target) == ValueTag::Symbol {
-        if let Some(result) = crate::classes::method(target, name, args) {
+    if unsafe { crate::value::tag_of(target) } == ValueTag::Symbol {
+        if let Some(result) = unsafe { crate::classes::method(target, name, args) } {
             return Some(result);
         }
     }
-    if crate::value::tag_of(target) == ValueTag::String {
-        let text = (*target).as_string().to_string();
-        if let Some(result) = crate::string_methods::call(&text, name, args) {
+    if unsafe { crate::value::tag_of(target) } == ValueTag::String {
+        let text = unsafe { (*target).as_string() }.to_string();
+        if let Some(result) = unsafe { crate::string_methods::call(&text, name, args) } {
             return Some(result);
         }
     }
     if error::is_exception_payload(target) {
         // Throwable's getters, and ExceptionInfo's getData.
         match (name, args) {
-            ("getMessage" | "getLocalizedMessage", []) => return Some(error::field(target, "message")),
-            ("getCause", []) => return Some(error::field(target, "cause")),
+            ("getMessage" | "getLocalizedMessage", []) => return Some(unsafe { error::field(target, "message") }),
+            ("getCause", []) => return Some(unsafe { error::field(target, "cause") }),
             ("getData", []) if error::payload_class(target).is_some_and(|c| c.name == "ExceptionInfo") => {
-                return Some(error::field(target, "data"));
+                return Some(unsafe { error::field(target, "data") });
             }
             _ => {}
         }
     }
     match (name, args) {
-        ("toString", []) => Some(Value::string(&crate::string::value_to_rust_string(target))),
-        ("equals", [other]) => Some(Value::boolean(crate::value::clorus_equals(target, *other))),
+        ("toString", []) => Some(Value::string(&unsafe { crate::string::value_to_rust_string(target) })),
+        ("equals", [other]) => Some(Value::boolean(unsafe { crate::value::clorus_equals(target, *other) })),
         _ => None,
     }
 }
@@ -159,10 +159,10 @@ unsafe fn host(target: *mut Value, name: &str, args: &[*mut Value]) -> Option<*m
 /// What `Writer.write` writes for `x`: a string as it is, a character,
 /// or a long as the character with that code; None for anything else.
 unsafe fn text_of(x: *mut Value) -> Option<String> {
-    match crate::value::tag_of(x) {
-        ValueTag::String => Some((*x).as_string().to_string()),
-        ValueTag::Char => Some((*x).as_char().to_string()),
-        ValueTag::Long => char::from_u32(crate::value::long_of(x) as u32).map(String::from),
+    match unsafe { crate::value::tag_of(x) } {
+        ValueTag::String => Some(unsafe { (*x).as_string() }.to_string()),
+        ValueTag::Char => Some(unsafe { (*x).as_char() }.to_string()),
+        ValueTag::Long => char::from_u32(unsafe { crate::value::long_of(x) } as u32).map(String::from),
         _ => None,
     }
 }

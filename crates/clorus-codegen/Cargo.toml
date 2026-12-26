@@ -11,3 +11,6 @@ clorus-runtime = { path = "../clorus-runtime" }
 clorus-interop = { path = "../clorus-interop" }
 inkwell = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
+
+[lints]
+workspace = true

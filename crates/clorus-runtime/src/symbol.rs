@@ -49,10 +49,10 @@ pub unsafe extern "C" fn clorus_symbol_literal(slot: *const std::sync::atomic::A
     let mut symbol = slot.load(Ordering::Acquire);
     if symbol.is_null() {
         // The slot's reference is the one interning returns.
-        symbol = crate::value::clorus_symbol(name_ptr);
+        symbol = unsafe { crate::value::clorus_symbol(name_ptr) };
         slot.store(symbol, Ordering::Release);
     }
-    crate::value::clorus_retain(symbol);
+    unsafe { crate::value::clorus_retain(symbol) };
     symbol
 }
 
@@ -70,7 +70,7 @@ impl crate::interfaces::ValueType for SymbolType {
 /// one (symbols are equal by name), as Clojure's.
 impl crate::interfaces::IObj for SymbolType {
     unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        Ok(Value::symbol((*this).as_symbol()))
+        Ok(Value::symbol(unsafe { (*this).as_symbol() }))
     }
 }
 

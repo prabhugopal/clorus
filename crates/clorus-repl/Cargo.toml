@@ -13,3 +13,6 @@ path = "src/lib.rs"
 clorus = { path = "../clorus" }
 clorus-syntax = { path = "../clorus-syntax" }
 rustyline = "14.0"
+
+[lints]
+workspace = true

@@ -42,16 +42,16 @@ impl ClorusHashSet {
     pub(crate) unsafe fn conj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
         // A set already holding an equal element is unchanged, and keeps
         // that element, as Clojure's.
-        if (*set).0.lookup(val)?.is_some() {
-            (*set).0.retain();
+        if unsafe { (*set).0.lookup(val) }?.is_some() {
+            unsafe { (*set).0.retain() };
             return Ok(set as *mut Self);
         }
-        ClorusHashMap::assoc(Self::map(set), val, val).map(Self::of)
+        (unsafe { ClorusHashMap::assoc(Self::map(set), val, val) }).map(Self::of)
     }
 
     /// Return a new set without `val`. Does not modify `set`.
     pub(crate) unsafe fn disj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
-        ClorusHashMap::dissoc(Self::map(set), val, None).map(Self::of)
+        (unsafe { ClorusHashMap::dissoc(Self::map(set), val, None) }).map(Self::of)
     }
 
     /// Whether `val` is in the set; for a sorted set, the exception when it
@@ -76,7 +76,7 @@ impl ClorusHashSet {
 
 /// Release a hash set and all its contents.
 pub(crate) unsafe fn release_set(set: *mut ClorusHashSet) {
-    crate::map::release_map(set as *mut ClorusHashMap);
+    unsafe { crate::map::release_map(set as *mut ClorusHashMap) };
 }
 
 // ========================================
@@ -85,8 +85,8 @@ pub(crate) unsafe fn release_set(set: *mut ClorusHashSet) {
 
 /// The set `set_val` holds, if it is one.
 unsafe fn set_of(set_val: *mut Value) -> Option<*mut ClorusHashSet> {
-    (!set_val.is_null() && crate::value::header_of(set_val).tag() == ValueTag::HashSet)
-        .then(|| (*set_val).as_ptr() as *mut ClorusHashSet)
+    (!set_val.is_null() && unsafe { crate::value::header_of(set_val) }.tag() == ValueTag::HashSet)
+        .then(|| unsafe { (*set_val).as_ptr() } as *mut ClorusHashSet)
 }
 
 /// Create an empty set
@@ -175,14 +175,14 @@ pub(crate) static SET: SetType = SetType;
 
 impl crate::interfaces::IObj for SetType {
     unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        let set = (*this).as_ptr() as *mut ClorusHashSet;
-        (*set).0.retain();
+        let set = unsafe { (*this).as_ptr() } as *mut ClorusHashSet;
+        unsafe { (*set).0.retain() };
         Ok(Value::from_ptr(ValueTag::HashSet, set as *mut u8))
     }
 }
 
 unsafe fn this_set<'a>(this: *mut Value) -> &'a ClorusHashSet {
-    &*((*this).as_ptr() as *const ClorusHashSet)
+    unsafe { &*((*this).as_ptr() as *const ClorusHashSet) }
 }
 
 impl ValueType for SetType {
@@ -208,36 +208,36 @@ impl ValueType for SetType {
 
 impl Seqable for SetType {
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(crate::interfaces::list_seq(&this_set(this).values()))
+        Ok(unsafe { crate::interfaces::list_seq(&this_set(this).values()) })
     }
 }
 
 impl Counted for SetType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        Ok(this_set(this).count() as i64)
+        Ok(unsafe { this_set(this) }.count() as i64)
     }
 }
 
 impl ILookup for SetType {
     /// The item itself when the set has it.
     unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
-        Ok(this_set(this).lookup(key)?.then(|| retained(key)))
+        Ok(unsafe { this_set(this) }.lookup(key)?.then(|| unsafe { retained(key) }))
     }
 }
 
 impl ContainsKey for SetType {
     unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
-        this_set(this).lookup(key)
+        (unsafe { this_set(this) }).lookup(key)
     }
 }
 
 impl IPersistentCollection for SetType {
     unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        let set = ClorusHashSet::conj(this_set(this), item)?;
+        let set = unsafe { ClorusHashSet::conj(this_set(this), item) }?;
         Ok(Value::from_ptr(ValueTag::HashSet, set as *mut u8))
     }
     unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(Value::from_ptr(ValueTag::HashSet, this_set(this).as_map().empty_like() as *mut u8))
+        Ok(Value::from_ptr(ValueTag::HashSet, unsafe { this_set(this) }.as_map().empty_like() as *mut u8))
     }
 }
 
@@ -309,17 +309,17 @@ mod tests {
 
         let set2 = unsafe { clorus_set_conj(set1, val) };
 
-        unsafe {
-            let set1_ptr = (*set1).as_ptr() as *mut ClorusHashSet;
-            let set2_ptr = (*set2).as_ptr() as *mut ClorusHashSet;
-            assert_eq!((*set1_ptr).count(), 0);
-            assert_eq!((*set2_ptr).count(), 1);
-            assert!(!(*set1_ptr).contains(val));
-            assert!((*set2_ptr).contains(val));
+        {
+            let set1_ptr = unsafe { (*set1).as_ptr() } as *mut ClorusHashSet;
+            let set2_ptr = unsafe { (*set2).as_ptr() } as *mut ClorusHashSet;
+            unsafe { assert_eq!((*set1_ptr).count(), 0); }
+            unsafe { assert_eq!((*set2_ptr).count(), 1); }
+            unsafe { assert!(!(*set1_ptr).contains(val)); }
+            unsafe { assert!((*set2_ptr).contains(val)); }
 
-            crate::value::clorus_release(set1);
-            crate::value::clorus_release(set2);
-            crate::value::clorus_release(val);
+            unsafe { crate::value::clorus_release(set1) };
+            unsafe { crate::value::clorus_release(set2) };
+            unsafe { crate::value::clorus_release(val) };
         }
     }
 
@@ -333,54 +333,52 @@ mod tests {
         let set2 = unsafe { clorus_set_conj(set1, val2) };
         let set3 = unsafe { clorus_set_disj(set2, val1) };
 
-        unsafe {
-            let set2_ptr = (*set2).as_ptr() as *mut ClorusHashSet;
-            let set3_ptr = (*set3).as_ptr() as *mut ClorusHashSet;
-            assert_eq!((*set2_ptr).count(), 2);
-            assert!((*set2_ptr).contains(val1));
-            assert_eq!((*set3_ptr).count(), 1);
-            assert!(!(*set3_ptr).contains(val1));
-            assert!((*set3_ptr).contains(val2));
+        {
+            let set2_ptr = unsafe { (*set2).as_ptr() } as *mut ClorusHashSet;
+            let set3_ptr = unsafe { (*set3).as_ptr() } as *mut ClorusHashSet;
+            unsafe { assert_eq!((*set2_ptr).count(), 2); }
+            unsafe { assert!((*set2_ptr).contains(val1)); }
+            unsafe { assert_eq!((*set3_ptr).count(), 1); }
+            unsafe { assert!(!(*set3_ptr).contains(val1)); }
+            unsafe { assert!((*set3_ptr).contains(val2)); }
 
-            crate::value::clorus_release(set);
-            crate::value::clorus_release(set1);
-            crate::value::clorus_release(set2);
-            crate::value::clorus_release(set3);
-            crate::value::clorus_release(val1);
-            crate::value::clorus_release(val2);
+            unsafe { crate::value::clorus_release(set) };
+            unsafe { crate::value::clorus_release(set1) };
+            unsafe { crate::value::clorus_release(set2) };
+            unsafe { crate::value::clorus_release(set3) };
+            unsafe { crate::value::clorus_release(val1) };
+            unsafe { crate::value::clorus_release(val2) };
         }
     }
 
     #[test]
     fn disj_is_persistent_down_to_empty_and_back() {
-        unsafe {
-            let n = 200i64;
-            let mut versions = vec![ClorusHashSet::empty()];
-            for i in 0..n {
-                let v = Value::long(i);
-                versions.push(ClorusHashSet::conj(*versions.last().unwrap(), v).unwrap());
-                crate::value::clorus_release(v);
-            }
-            for i in 0..n {
-                let v = Value::long(i);
-                versions.push(ClorusHashSet::disj(*versions.last().unwrap(), v).unwrap());
-                crate::value::clorus_release(v);
-            }
-            // Each version still holds exactly what it held when made.
-            for (at, set) in versions.iter().enumerate() {
-                let expected = if at as i64 <= n { at as i64 } else { 2 * n - at as i64 };
-                assert_eq!((**set).count(), expected as u64);
-            }
-            let empty = *versions.last().unwrap();
-            let v = Value::long(7);
-            let again = ClorusHashSet::conj(empty, v).unwrap();
-            assert!((*again).contains(v));
-            assert!(!(*empty).contains(v));
-            crate::value::clorus_release(v);
-            release_set(again);
-            for set in versions {
-                release_set(set);
-            }
+        let n = 200i64;
+        let mut versions = vec![ClorusHashSet::empty()];
+        for i in 0..n {
+            let v = Value::long(i);
+            versions.push(unsafe { ClorusHashSet::conj(*versions.last().unwrap(), v) }.unwrap());
+            unsafe { crate::value::clorus_release(v) };
+        }
+        for i in 0..n {
+            let v = Value::long(i);
+            versions.push(unsafe { ClorusHashSet::disj(*versions.last().unwrap(), v) }.unwrap());
+            unsafe { crate::value::clorus_release(v) };
+        }
+        // Each version still holds exactly what it held when made.
+        for (at, set) in versions.iter().enumerate() {
+            let expected = if at as i64 <= n { at as i64 } else { 2 * n - at as i64 };
+            unsafe { assert_eq!((**set).count(), expected as u64); }
+        }
+        let empty = *versions.last().unwrap();
+        let v = Value::long(7);
+        let again = unsafe { ClorusHashSet::conj(empty, v) }.unwrap();
+        unsafe { assert!((*again).contains(v)); }
+        unsafe { assert!(!(*empty).contains(v)); }
+        unsafe { crate::value::clorus_release(v) };
+        unsafe { release_set(again) };
+        for set in versions {
+            unsafe { release_set(set) };
         }
     }
 }

@@ -35,37 +35,37 @@ fn value<T>(kind: &'static Kind, data: T) -> *mut Value {
 }
 
 unsafe fn header<'a>(this: *mut Value) -> &'a Header {
-    &*((*this).as_ptr() as *const Header)
+    unsafe { &*((*this).as_ptr() as *const Header) }
 }
 
 /// The kind of the NativeSeq value `this`.
 pub(crate) unsafe fn kind_of(this: *mut Value) -> &'static Kind {
-    header(this).kind
+    (unsafe { header(this) }).kind
 }
 
 /// The data of the NativeSeq value `this`, which is of the kind holding a `T`.
 unsafe fn data<'a, T>(this: *mut Value) -> &'a T {
-    &*(header(this).data as *const T)
+    unsafe { &*(header(this).data as *const T) }
 }
 
 unsafe fn release_data<T>(data: *mut u8) {
-    drop(Box::from_raw(data as *mut T));
+    drop(unsafe { Box::from_raw(data as *mut T) });
 }
 
 /// Free a NativeSeq value's data.
 pub(crate) unsafe fn release(val: *mut Value) {
-    let h = (*val).as_ptr() as *mut Header;
-    ((*h).kind.release)((*h).data);
-    crate::value::free_small(h);
+    let h = unsafe { (*val).as_ptr() } as *mut Header;
+    unsafe { ((*h).kind.release)((*h).data) };
+    unsafe { crate::value::free_small(h) };
 }
 
 unsafe fn retained(v: *mut Value) -> *mut Value {
-    crate::interfaces::retained(v)
+    unsafe { crate::interfaces::retained(v) }
 }
 
 /// The function `f` (borrowed) on `args` (borrowed), its result owned.
 unsafe fn call(f: *mut Value, args: &[*mut Value]) -> Raises<*mut Value> {
-    crate::function::call(f, args)
+    unsafe { crate::function::call(f, args) }
 }
 
 /// Onto any of these seqs, `conj` adds at the front, and `empty` is `()`.
@@ -73,7 +73,7 @@ macro_rules! seq_collection {
     ($ty:ty) => {
         impl IPersistentCollection for $ty {
             unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-                crate::seq_node::cons_result(item, this)
+                unsafe { crate::seq_node::cons_result(item, this) }
             }
             unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
                 Ok(crate::list::clorus_list_empty())
@@ -82,7 +82,7 @@ macro_rules! seq_collection {
         impl Seqable for $ty {
             /// Never empty: a seq of itself.
             unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-                Ok(retained(this))
+                Ok(unsafe { retained(this) })
             }
         }
     };
@@ -117,7 +117,7 @@ unsafe fn repeat_value(count: Option<u64>, val: *mut Value) -> *mut Value {
     if count == Some(0) {
         return crate::list::clorus_list_empty();
     }
-    value(&REPEAT_KIND, Repeat { count, val: retained(val) })
+    value(&REPEAT_KIND, Repeat { count, val: unsafe { retained(val) } })
 }
 
 /// `(repeat x)` when `n` is nil, else `(repeat n x)`: `()` when `n` is not
@@ -129,17 +129,15 @@ unsafe fn repeat_value(count: Option<u64>, val: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_repeat(n: *mut Value, x: *mut Value) -> *mut Value {
-    unsafe {
-        if crate::interfaces::is_nil(n) {
-            return repeat_value(None, x);
-        }
-        let count = match crate::arithmetic::num(n) {
-            Ok(crate::arithmetic::Num::Long(n)) => n.max(0) as u64,
-            Ok(other) => other.as_f64().max(0.0) as u64,
-            Err(e) => return e,
-        };
-        repeat_value(Some(count), x)
+    if unsafe { crate::interfaces::is_nil(n) } {
+        return unsafe { repeat_value(None, x) };
     }
+    let count = match unsafe { crate::arithmetic::num(n) } {
+        Ok(crate::arithmetic::Num::Long(n)) => n.max(0) as u64,
+        Ok(other) => other.as_f64().max(0.0) as u64,
+        Err(e) => return e,
+    };
+    unsafe { repeat_value(Some(count), x) }
 }
 
 impl ValueType for RepeatType {
@@ -170,20 +168,20 @@ seq_collection!(RepeatType);
 
 impl crate::interfaces::IObj for RepeatType {
     unsafe fn share(&self, this: *mut Value) -> Raises<*mut Value> {
-        let r = data::<Repeat>(this);
-        Ok(repeat_value(r.count, r.val))
+        let r = unsafe { data::<Repeat>(this) };
+        Ok(unsafe { repeat_value(r.count, r.val) })
     }
 }
 
 impl ISeq for RepeatType {
     unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(retained(data::<Repeat>(this).val))
+        Ok(unsafe { retained(data::<Repeat>(this).val) })
     }
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let r = data::<Repeat>(this);
+        let r = unsafe { data::<Repeat>(this) };
         Ok(match r.count {
-            None => retained(this),
-            Some(n) => repeat_value(Some(n - 1), r.val),
+            None => unsafe { retained(this) },
+            Some(n) => unsafe { repeat_value(Some(n - 1), r.val) },
         })
     }
 }
@@ -191,10 +189,10 @@ impl ISeq for RepeatType {
 impl crate::interfaces::IDrop for RepeatType {
     /// As Clojure's `Repeat.drop`: an endless repeat is itself.
     unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
-        let r = data::<Repeat>(this);
+        let r = unsafe { data::<Repeat>(this) };
         Ok(match r.count {
-            None => retained(this),
-            Some(count) if n < count => repeat_value(Some(count - n), r.val),
+            None => unsafe { retained(this) },
+            Some(count) if n < count => unsafe { repeat_value(Some(count - n), r.val) },
             Some(_) => Value::nil(),
         })
     }
@@ -202,12 +200,12 @@ impl crate::interfaces::IDrop for RepeatType {
 
 impl IReduceInit for RepeatType {
     unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-        let r = data::<Repeat>(this);
-        let mut acc = retained(init);
+        let r = unsafe { data::<Repeat>(this) };
+        let mut acc = unsafe { retained(init) };
         let mut i = 0_u64;
         while r.count.is_none_or(|count| i < count) {
-            let next = call(f, &[acc, r.val]);
-            clorus_release(acc);
+            let next = unsafe { call(f, &[acc, r.val]) };
+            unsafe { clorus_release(acc) };
             acc = next?;
             if reduced(acc) {
                 break;
@@ -260,8 +258,8 @@ static ITERATE: IterateType = IterateType;
 /// An iterate of `f` whose item is `seed` (null: `f` of `prev`, not yet
 /// computed). Retains what it keeps.
 unsafe fn iterate_value(f: *mut Value, prev: *mut Value, seed: *mut Value) -> *mut Value {
-    let keep = |v: *mut Value| if v.is_null() { v } else { retained(v) };
-    value(&ITERATE_KIND, Iterate { f: retained(f), prev: keep(prev), state: Mutex::new(IterateState { seed: keep(seed), next: std::ptr::null_mut() }) })
+    let keep = |v: *mut Value| if v.is_null() { v } else { unsafe { retained(v) } };
+    value(&ITERATE_KIND, Iterate { f: unsafe { retained(f) }, prev: keep(prev), state: Mutex::new(IterateState { seed: keep(seed), next: std::ptr::null_mut() }) })
 }
 
 /// `(iterate f x)`. Borrows both.
@@ -288,12 +286,12 @@ impl Iterate {
         if !seed.is_null() {
             return Ok(seed);
         }
-        let computed = call(self.f, &[self.prev])?;
+        let computed = unsafe { call(self.f, &[self.prev]) }?;
         let mut state = self.state();
         if state.seed.is_null() {
             state.seed = computed;
         } else {
-            clorus_release(computed);
+            unsafe { clorus_release(computed) };
         }
         Ok(state.seed)
     }
@@ -327,39 +325,39 @@ seq_collection!(IterateType);
 
 impl crate::interfaces::IObj for IterateType {
     unsafe fn share(&self, this: *mut Value) -> Raises<*mut Value> {
-        let it = data::<Iterate>(this);
+        let it = unsafe { data::<Iterate>(this) };
         let seed = it.state().seed;
-        Ok(iterate_value(it.f, it.prev, seed))
+        Ok(unsafe { iterate_value(it.f, it.prev, seed) })
     }
 }
 
 impl crate::interfaces::IPending for IterateType {
     unsafe fn is_realized(&self, this: *mut Value) -> bool {
-        !data::<Iterate>(this).state().seed.is_null()
+        !unsafe { data::<Iterate>(this) }.state().seed.is_null()
     }
 }
 
 impl ISeq for IterateType {
     unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
-        data::<Iterate>(this).seed().map(|v| retained(v))
+        (unsafe { data::<Iterate>(this).seed() }).map(|v| unsafe { retained(v) })
     }
     /// The iterate after this item, made once and kept; its item is not
     /// computed until it is reached.
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let it = data::<Iterate>(this);
+        let it = unsafe { data::<Iterate>(this) };
         let next = it.state().next;
         if !next.is_null() {
-            return Ok(retained(next));
+            return Ok(unsafe { retained(next) });
         }
-        let seed = it.seed()?;
-        let made = iterate_value(it.f, seed, std::ptr::null_mut());
+        let seed = unsafe { it.seed() }?;
+        let made = unsafe { iterate_value(it.f, seed, std::ptr::null_mut()) };
         let mut state = it.state();
         if state.next.is_null() {
             state.next = made;
         } else {
-            clorus_release(made);
+            unsafe { clorus_release(made) };
         }
-        Ok(retained(state.next))
+        Ok(unsafe { retained(state.next) })
     }
 }
 
@@ -367,36 +365,36 @@ impl IReduceInit for IterateType {
     /// As Clojure's `Iterate.reduce`: `f` called afresh for each item
     /// reached, until `rf` returns a reduced value.
     unsafe fn reduce(&self, this: *mut Value, rf: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-        let it = data::<Iterate>(this);
-        let mut v = retained(it.seed()?);
-        let mut acc = match call(rf, &[init, v]) {
+        let it = unsafe { data::<Iterate>(this) };
+        let mut v = unsafe { retained(it.seed()?) };
+        let mut acc = match unsafe { call(rf, &[init, v]) } {
             Ok(acc) => acc,
             Err(e) => {
-                clorus_release(v);
+                unsafe { clorus_release(v) };
                 return Err(e);
             }
         };
         while !reduced(acc) {
-            let next = call(it.f, &[v]);
-            clorus_release(v);
+            let next = unsafe { call(it.f, &[v]) };
+            unsafe { clorus_release(v) };
             v = match next {
                 Ok(v) => v,
                 Err(e) => {
-                    clorus_release(acc);
+                    unsafe { clorus_release(acc) };
                     return Err(e);
                 }
             };
-            let next = call(rf, &[acc, v]);
-            clorus_release(acc);
+            let next = unsafe { call(rf, &[acc, v]) };
+            unsafe { clorus_release(acc) };
             acc = match next {
                 Ok(acc) => acc,
                 Err(e) => {
-                    clorus_release(v);
+                    unsafe { clorus_release(v) };
                     return Err(e);
                 }
             };
         }
-        clorus_release(v);
+        unsafe { clorus_release(v) };
         Ok(acc)
     }
 }
@@ -442,8 +440,8 @@ struct CycleType;
 static CYCLE: CycleType = CycleType;
 
 unsafe fn cycle_value(all: *mut Value, prev: *mut Value, current: *mut Value) -> *mut Value {
-    let keep = |v: *mut Value| if v.is_null() { v } else { retained(v) };
-    value(&CYCLE_KIND, Cycle { all: retained(all), prev: keep(prev), state: Mutex::new(CycleState { current: keep(current), next: std::ptr::null_mut() }) })
+    let keep = |v: *mut Value| if v.is_null() { v } else { unsafe { retained(v) } };
+    value(&CYCLE_KIND, Cycle { all: unsafe { retained(all) }, prev: keep(prev), state: Mutex::new(CycleState { current: keep(current), next: std::ptr::null_mut() }) })
 }
 
 /// `(cycle coll)` of the non-empty seq `s`, as Clojure's `Cycle/create`.
@@ -469,10 +467,10 @@ impl Cycle {
         if !current.is_null() {
             return Ok(current);
         }
-        let next = crate::interfaces::next(self.prev)?;
-        let found = if crate::interfaces::is_nil(next) {
-            clorus_release(next);
-            retained(self.all)
+        let next = unsafe { crate::interfaces::next(self.prev) }?;
+        let found = if unsafe { crate::interfaces::is_nil(next) } {
+            unsafe { clorus_release(next) };
+            unsafe { retained(self.all) }
         } else {
             next
         };
@@ -480,7 +478,7 @@ impl Cycle {
         if state.current.is_null() {
             state.current = found;
         } else {
-            clorus_release(found);
+            unsafe { clorus_release(found) };
         }
         Ok(state.current)
     }
@@ -514,38 +512,38 @@ seq_collection!(CycleType);
 
 impl crate::interfaces::IObj for CycleType {
     unsafe fn share(&self, this: *mut Value) -> Raises<*mut Value> {
-        let c = data::<Cycle>(this);
+        let c = unsafe { data::<Cycle>(this) };
         let current = c.state().current;
-        Ok(cycle_value(c.all, c.prev, current))
+        Ok(unsafe { cycle_value(c.all, c.prev, current) })
     }
 }
 
 impl crate::interfaces::IPending for CycleType {
     unsafe fn is_realized(&self, this: *mut Value) -> bool {
-        !data::<Cycle>(this).state().current.is_null()
+        !unsafe { data::<Cycle>(this) }.state().current.is_null()
     }
 }
 
 impl ISeq for CycleType {
     unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
-        let current = data::<Cycle>(this).current()?;
-        crate::interfaces::first(current)
+        let current = unsafe { data::<Cycle>(this).current() }?;
+        unsafe { crate::interfaces::first(current) }
     }
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let c = data::<Cycle>(this);
+        let c = unsafe { data::<Cycle>(this) };
         let next = c.state().next;
         if !next.is_null() {
-            return Ok(retained(next));
+            return Ok(unsafe { retained(next) });
         }
-        let current = c.current()?;
-        let made = cycle_value(c.all, current, std::ptr::null_mut());
+        let current = unsafe { c.current() }?;
+        let made = unsafe { cycle_value(c.all, current, std::ptr::null_mut()) };
         let mut state = c.state();
         if state.next.is_null() {
             state.next = made;
         } else {
-            clorus_release(made);
+            unsafe { clorus_release(made) };
         }
-        Ok(retained(state.next))
+        Ok(unsafe { retained(state.next) })
     }
 }
 
@@ -553,37 +551,37 @@ impl IReduceInit for CycleType {
     /// As Clojure's `Cycle.reduce`: the items in order, from `all` again at
     /// each end, until `rf` returns a reduced value.
     unsafe fn reduce(&self, this: *mut Value, rf: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-        let c = data::<Cycle>(this);
-        let mut s = retained(c.current()?);
-        let mut acc = retained(init);
+        let c = unsafe { data::<Cycle>(this) };
+        let mut s = unsafe { retained(c.current()?) };
+        let mut acc = unsafe { retained(init) };
         loop {
-            let step = crate::interfaces::first(s).and_then(|item| {
-                let out = call(rf, &[acc, item]);
-                clorus_release(item);
+            let step = unsafe { crate::interfaces::first(s) }.and_then(|item| {
+                let out = unsafe { call(rf, &[acc, item]) };
+                unsafe { clorus_release(item) };
                 out
             });
-            clorus_release(acc);
+            unsafe { clorus_release(acc) };
             acc = match step {
                 Ok(acc) => acc,
                 Err(e) => {
-                    clorus_release(s);
+                    unsafe { clorus_release(s) };
                     return Err(e);
                 }
             };
             if reduced(acc) {
-                clorus_release(s);
+                unsafe { clorus_release(s) };
                 return Ok(acc);
             }
-            let next = crate::interfaces::next(s);
-            clorus_release(s);
+            let next = unsafe { crate::interfaces::next(s) };
+            unsafe { clorus_release(s) };
             s = match next {
-                Ok(n) if crate::interfaces::is_nil(n) => {
-                    clorus_release(n);
-                    retained(c.all)
+                Ok(n) if unsafe { crate::interfaces::is_nil(n) } => {
+                    unsafe { clorus_release(n) };
+                    unsafe { retained(c.all) }
                 }
                 Ok(n) => n,
                 Err(e) => {
-                    clorus_release(acc);
+                    unsafe { clorus_release(acc) };
                     return Err(e);
                 }
             };
@@ -630,7 +628,7 @@ static RUST_ITEMS: RustItemsType = RustItemsType;
 /// The items of the iterator `handle` (borrowed, retained), the first
 /// `item` (taken), the rest taken by `step` when reached.
 pub(crate) unsafe fn rust_items(handle: *mut Value, step: clorus_interop::MethodFn, item: *mut Value) -> *mut Value {
-    value(&RUST_ITEMS_KIND, RustItems { handle: retained(handle), step, item, next: Mutex::new(std::ptr::null_mut()) })
+    value(&RUST_ITEMS_KIND, RustItems { handle: unsafe { retained(handle) }, step, item, next: Mutex::new(std::ptr::null_mut()) })
 }
 
 impl ValueType for RustItemsType {
@@ -652,18 +650,18 @@ seq_collection!(RustItemsType);
 
 impl ISeq for RustItemsType {
     unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(retained(data::<RustItems>(this).item))
+        Ok(unsafe { retained(data::<RustItems>(this).item) })
     }
 
     /// The items after this one, taken from the iterator the first time
     /// they are asked for: under the lock, as the iterator gives each item
     /// once.
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let items = data::<RustItems>(this);
+        let items = unsafe { data::<RustItems>(this) };
         let mut next = items.next.lock().unwrap_or_else(|e| e.into_inner());
         if next.is_null() {
-            *next = crate::bridge::items_after(items.handle, items.step)?;
+            *next = unsafe { crate::bridge::items_after(items.handle, items.step) }?;
         }
-        Ok(retained(*next))
+        Ok(unsafe { retained(*next) })
     }
 }

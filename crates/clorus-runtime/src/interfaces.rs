@@ -49,7 +49,7 @@ pub(crate) trait Indexed {
     unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>>;
     /// `(nth this index not-found)`, owned.
     unsafe fn nth_or(&self, this: *mut Value, index: i64, not_found: *mut Value) -> Raises<*mut Value> {
-        Ok(self.nth(this, index)?.unwrap_or_else(|| retained(not_found)))
+        Ok(unsafe { self.nth(this, index) }?.unwrap_or_else(|| unsafe { retained(not_found) }))
     }
 }
 
@@ -59,7 +59,7 @@ pub(crate) trait ILookup {
     unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>>;
     /// `(get this key not-found)`, owned.
     unsafe fn val_at_or(&self, this: *mut Value, key: *mut Value, not_found: *mut Value) -> Raises<*mut Value> {
-        Ok(self.val_at(this, key)?.unwrap_or_else(|| retained(not_found)))
+        Ok(unsafe { self.val_at(this, key) }?.unwrap_or_else(|| unsafe { retained(not_found) }))
     }
 }
 
@@ -90,9 +90,9 @@ pub(crate) trait IChunkedSeq {
     unsafe fn chunked_more(&self, this: *mut Value) -> Raises<*mut Value>;
     /// The seq after the first chunk, owned, or nil (`chunk-next`).
     unsafe fn chunked_next(&self, this: *mut Value) -> Raises<*mut Value> {
-        let more = self.chunked_more(this)?;
-        let next = seq(more);
-        clorus_release(more);
+        let more = unsafe { self.chunked_more(this) }?;
+        let next = unsafe { seq(more) };
+        unsafe { clorus_release(more) };
         next
     }
 }
@@ -186,7 +186,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
     if val.is_null() {
         return &crate::list::NIL;
     }
-    match crate::value::tag_of(val) {
+    match unsafe { crate::value::tag_of(val) } {
         ValueTag::Nil => &crate::list::NIL,
         ValueTag::List => &crate::list::LIST,
         ValueTag::Vector => &crate::vector::VECTOR,
@@ -195,10 +195,10 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::Chunk => &crate::chunk::CHUNK,
         ValueTag::ChunkBuffer => &crate::chunk::CHUNK_BUFFER,
         ValueTag::ChunkedCons => &crate::chunk::CHUNKED_CONS,
-        ValueTag::NativeSeq => crate::native_seq::kind_of(val).ty,
+        ValueTag::NativeSeq => (unsafe { crate::native_seq::kind_of(val) }).ty,
         // A deftype or reify object is a map inside, but not a collection:
         // its type implements the interfaces it has methods for.
-        ValueTag::HashMap if crate::map::is_object(val) => crate::protocols::type_info(val).expect("an object's type"),
+        ValueTag::HashMap if unsafe { crate::map::is_object(val) } => (unsafe { crate::protocols::type_info(val) }).expect("an object's type"),
         ValueTag::HashMap => &crate::map::MAP,
         ValueTag::HashSet => &crate::set::SET,
         ValueTag::String => &crate::string::STRING,
@@ -208,7 +208,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::Array => &crate::array::ARRAY,
         ValueTag::Symbol => &crate::symbol::SYMBOL,
         ValueTag::Function | ValueTag::MultiArityFunction => &crate::function::FUNCTION,
-        ValueTag::Host => crate::bridge::value_type(val).unwrap_or(&Opaque),
+        ValueTag::Host => (unsafe { crate::bridge::value_type(val) }).unwrap_or(&Opaque),
         ValueTag::Deferred => &crate::deferred::DEFERRED,
         _ => &Opaque,
     }
@@ -216,7 +216,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
 
 /// Whether `val` is nil (or the null that stands for it).
 pub(crate) unsafe fn is_nil(val: *mut Value) -> bool {
-    val.is_null() || crate::value::tag_of(val) == ValueTag::Nil
+    val.is_null() || unsafe { crate::value::tag_of(val) } == ValueTag::Nil
 }
 
 
@@ -231,104 +231,104 @@ pub(crate) unsafe fn nth_not_supported(x: *mut Value) -> Raised {
 
 /// `(seq x)`: nil, or a seq of `x`'s items.
 pub(crate) unsafe fn seq(x: *mut Value) -> Raises<*mut Value> {
-    match type_of(x).seqable() {
-        Some(s) => s.seq(x),
+    match unsafe { type_of(x) }.seqable() {
+        Some(s) => unsafe { s.seq(x) },
         None => Err(error(crate::error::Kind::IllegalArgument, format!("can't make a seq of {}", crate::error::described(x)))),
     }
 }
 
 /// The first item of the seq `s` (non-nil, as `seq` returns it).
 unsafe fn seq_first(s: *mut Value) -> Raises<*mut Value> {
-    type_of(s).iseq().expect("seq returns a seq").first(s)
+    unsafe { type_of(s).iseq().expect("seq returns a seq").first(s) }
 }
 
 /// The items after the first of the seq `s`; never nil.
 unsafe fn seq_more(s: *mut Value) -> Raises<*mut Value> {
-    type_of(s).iseq().expect("seq returns a seq").more(s)
+    unsafe { type_of(s).iseq().expect("seq returns a seq").more(s) }
 }
 
 /// The seq after the seq `s`, which it takes (releases): nil at the end.
 unsafe fn step(s: *mut Value) -> Raises<*mut Value> {
-    let more = seq_more(s);
-    clorus_release(s);
+    let more = unsafe { seq_more(s) };
+    unsafe { clorus_release(s) };
     let more = more?;
-    let next = seq(more);
-    clorus_release(more);
+    let next = unsafe { seq(more) };
+    unsafe { clorus_release(more) };
     next
 }
 
 /// `(first x)`.
 pub(crate) unsafe fn first(x: *mut Value) -> Raises<*mut Value> {
-    let s = seq(x)?;
-    if is_nil(s) {
+    let s = unsafe { seq(x) }?;
+    if unsafe { is_nil(s) } {
         return Ok(s);
     }
-    let item = seq_first(s);
-    clorus_release(s);
+    let item = unsafe { seq_first(s) };
+    unsafe { clorus_release(s) };
     item
 }
 
 /// `(rest x)`: the items after the first; the empty list when none.
 pub(crate) unsafe fn rest(x: *mut Value) -> Raises<*mut Value> {
-    let s = seq(x)?;
-    if is_nil(s) {
-        clorus_release(s);
+    let s = unsafe { seq(x) }?;
+    if unsafe { is_nil(s) } {
+        unsafe { clorus_release(s) };
         return Ok(crate::list::clorus_list_empty());
     }
-    let more = seq_more(s);
-    clorus_release(s);
+    let more = unsafe { seq_more(s) };
+    unsafe { clorus_release(s) };
     more
 }
 
 /// `(next x)`: the items after the first, or nil when none.
 pub(crate) unsafe fn next(x: *mut Value) -> Raises<*mut Value> {
-    let more = rest(x)?;
-    let s = seq(more);
-    clorus_release(more);
+    let more = unsafe { rest(x) }?;
+    let s = unsafe { seq(more) };
+    unsafe { clorus_release(more) };
     s
 }
 
 /// `(count x)`: O(1) for counted collections; a seq is walked, counting
 /// the counted suffix it reaches at once.
 pub(crate) unsafe fn count(x: *mut Value) -> Raises<i64> {
-    if is_nil(x) {
+    if unsafe { is_nil(x) } {
         return Ok(0);
     }
-    if let Some(c) = type_of(x).counted() {
-        return c.count(x);
+    if let Some(c) = unsafe { type_of(x) }.counted() {
+        return unsafe { c.count(x) };
     }
-    if type_of(x).seqable().is_none() {
+    if unsafe { type_of(x) }.seqable().is_none() {
         return Err(error(crate::error::Kind::Unsupported, format!("count is not supported on {}", crate::error::described(x))));
     }
     let mut n = 0_i64;
-    let mut s = seq(x)?;
+    let mut s = unsafe { seq(x) }?;
     loop {
-        if is_nil(s) {
-            clorus_release(s);
+        if unsafe { is_nil(s) } {
+            unsafe { clorus_release(s) };
             return Ok(n);
         }
-        if let Some(c) = type_of(s).counted() {
-            let rest = c.count(s);
-            clorus_release(s);
+        if let Some(c) = unsafe { type_of(s) }.counted() {
+            let rest = unsafe { c.count(s) };
+            unsafe { clorus_release(s) };
             return Ok(n + rest?);
         }
         // A chunked seq is counted a chunk at a time.
-        if let Some(c) = type_of(s).chunked() {
-            let chunk = c.chunked_first(s).and_then(|chunk| {
-                let size = count(chunk);
-                clorus_release(chunk);
+        if let Some(c) = unsafe { type_of(s) }.chunked() {
+            let chunk = unsafe { c.chunked_first(s) }.and_then(|chunk| {
+                let size = unsafe { count(chunk) };
+                unsafe { clorus_release(chunk) };
                 size
             });
             let next = chunk.and_then(|size| {
                 n += size;
-                c.chunked_next(s)
+                unsafe { c.chunked_next(s) }
             });
-            clorus_release(s);
+            unsafe { clorus_release(s) };
             s = next?;
             continue;
         }
         n += 1;
-        s = step(s)?;
+        s = unsafe { step(s) }?;
     }
 }
 
@@ -336,36 +336,36 @@ pub(crate) unsafe fn count(x: *mut Value) -> Raises<i64> {
 /// none (past the end, a negative index, or nil). Raises for a value `nth`
 /// does not take.
 pub(crate) unsafe fn nth(x: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
-    if is_nil(x) {
+    if unsafe { is_nil(x) } {
         return Ok(None);
     }
-    if let Some(i) = type_of(x).indexed() {
-        return i.nth(x, index);
+    if let Some(i) = unsafe { type_of(x) }.indexed() {
+        return unsafe { i.nth(x, index) };
     }
-    if !type_of(x).sequential() {
-        return Err(nth_not_supported(x));
+    if !unsafe { type_of(x) }.sequential() {
+        return Err(unsafe { nth_not_supported(x) });
     }
     if index < 0 {
         return Ok(None);
     }
-    let mut s = seq(x)?;
+    let mut s = unsafe { seq(x) }?;
     let mut position = 0;
     loop {
-        if is_nil(s) {
-            clorus_release(s);
+        if unsafe { is_nil(s) } {
+            unsafe { clorus_release(s) };
             return Ok(None);
         }
         if position == index {
-            let item = seq_first(s);
-            clorus_release(s);
+            let item = unsafe { seq_first(s) };
+            unsafe { clorus_release(s) };
             return item.map(Some);
         }
-        if let Some(i) = type_of(s).indexed() {
-            let item = i.nth(s, index - position);
-            clorus_release(s);
+        if let Some(i) = unsafe { type_of(s) }.indexed() {
+            let item = unsafe { i.nth(s, index - position) };
+            unsafe { clorus_release(s) };
             return item;
         }
-        s = step(s)?;
+        s = unsafe { step(s) }?;
         position += 1;
     }
 }
@@ -373,37 +373,37 @@ pub(crate) unsafe fn nth(x: *mut Value, index: i64) -> Raises<Option<*mut Value>
 /// `(nth x index not-found)`, owned: the item, or `not-found` when there
 /// is none.
 pub(crate) unsafe fn nth_or(x: *mut Value, index: i64, not_found: *mut Value) -> Raises<*mut Value> {
-    match type_of(x).indexed() {
-        Some(i) if !is_nil(x) => i.nth_or(x, index, not_found),
-        _ => Ok(nth(x, index)?.unwrap_or_else(|| retained(not_found))),
+    match unsafe { type_of(x) }.indexed() {
+        Some(i) if !unsafe { is_nil(x) } => unsafe { i.nth_or(x, index, not_found) },
+        _ => Ok(unsafe { nth(x, index) }?.unwrap_or_else(|| unsafe { retained(not_found) })),
     }
 }
 
 /// `(get x key not-found)`, owned: the value at `key`, or `not-found` when
 /// there is none, also for values that have no keys.
 pub(crate) unsafe fn get_or(x: *mut Value, key: *mut Value, not_found: *mut Value) -> Raises<*mut Value> {
-    match type_of(x).lookup() {
-        Some(l) if !is_nil(x) => l.val_at_or(x, key, not_found),
-        _ => Ok(retained(not_found)),
+    match unsafe { type_of(x) }.lookup() {
+        Some(l) if !unsafe { is_nil(x) } => unsafe { l.val_at_or(x, key, not_found) },
+        _ => Ok(unsafe { retained(not_found) }),
     }
 }
 
 /// `(get x key)`: the value at `key`, or None when there is none, also for
 /// values that have no keys.
 pub(crate) unsafe fn get(x: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
-    match type_of(x).lookup() {
-        Some(l) if !is_nil(x) => l.val_at(x, key),
+    match unsafe { type_of(x) }.lookup() {
+        Some(l) if !unsafe { is_nil(x) } => unsafe { l.val_at(x, key) },
         _ => Ok(None),
     }
 }
 
 /// `(contains? x key)`.
 pub(crate) unsafe fn contains(x: *mut Value, key: *mut Value) -> Raises<bool> {
-    if is_nil(x) {
+    if unsafe { is_nil(x) } {
         return Ok(false);
     }
-    match type_of(x).contains() {
-        Some(c) => c.contains_key(x, key),
+    match unsafe { type_of(x) }.contains() {
+        Some(c) => unsafe { c.contains_key(x, key) },
         None => Err(error(crate::error::Kind::IllegalArgument, format!("contains? is not supported on {}", crate::error::described(x)))),
     }
 }
@@ -411,35 +411,35 @@ pub(crate) unsafe fn contains(x: *mut Value, key: *mut Value) -> Raises<bool> {
 /// `(find x key)`: key's entry in an associative collection (a map, a
 /// vector, or their transients), or nil; nil finds nothing.
 pub(crate) unsafe fn find(x: *mut Value, key: *mut Value) -> Raises<*mut Value> {
-    if is_nil(x) {
+    if unsafe { is_nil(x) } {
         return Ok(Value::nil());
     }
-    let associative = match crate::transient::transient_of(x) {
+    let associative = match unsafe { crate::transient::transient_of(x) } {
         Some(t) => t.associative(),
-        None => type_of(x).associative().is_some(),
+        None => (unsafe { type_of(x) }).associative().is_some(),
     };
     if !associative {
         return Err(error(crate::error::Kind::IllegalArgument, format!("find is not supported on {}", crate::error::described(x))));
     }
-    if !contains(x, key)? {
+    if !unsafe { contains(x, key) }? {
         return Ok(Value::nil());
     }
-    let val = get_or(x, key, Value::nil())?;
-    let entry = crate::collections::map_entry(key, val);
-    clorus_release(val);
+    let val = unsafe { get_or(x, key, Value::nil()) }?;
+    let entry = unsafe { crate::collections::map_entry(key, val) };
+    unsafe { clorus_release(val) };
     Ok(entry)
 }
 
 /// `(assoc x key val)`: nil is the empty map.
 pub(crate) unsafe fn assoc(x: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
-    if is_nil(x) {
+    if unsafe { is_nil(x) } {
         let empty = crate::map::clorus_map_empty();
-        let result = assoc(empty, key, val);
-        clorus_release(empty);
+        let result = unsafe { assoc(empty, key, val) };
+        unsafe { clorus_release(empty) };
         return result;
     }
-    match type_of(x).associative() {
-        Some(a) => a.assoc(x, key, val),
+    match unsafe { type_of(x) }.associative() {
+        Some(a) => unsafe { a.assoc(x, key, val) },
         None => Err(crate::protocols::cast_error(x, "clojure.lang.Associative")),
     }
 }
@@ -448,10 +448,10 @@ pub(crate) unsafe fn assoc(x: *mut Value, key: *mut Value, val: *mut Value) -> R
 /// keyword arguments of `& {:keys [a]}`) is converted by `seq_to_map`;
 /// anything else is itself.
 pub(crate) unsafe fn destructuring_map(x: *mut Value) -> Raises<*mut Value> {
-    if is_nil(x) || type_of(x).iseq().is_none() {
-        Ok(retained(x))
+    if unsafe { is_nil(x) } || unsafe { type_of(x) }.iseq().is_none() {
+        Ok(unsafe { retained(x) })
     } else {
-        seq_to_map(x)
+        unsafe { seq_to_map(x) }
     }
 }
 
@@ -460,7 +460,7 @@ pub(crate) unsafe fn destructuring_map(x: *mut Value) -> Raises<*mut Value> {
 /// alone), none the empty map; otherwise the map of the key-value pairs,
 /// later keys winning, with an odd last item (a trailing map) conj'ed on.
 pub(crate) unsafe fn seq_to_map(s: *mut Value) -> Raises<*mut Value> {
-    let items = items(s)?;
+    let items = unsafe { items(s) }?;
     let release_all = |items: &[*mut Value]| crate::value::release_all(items.iter().copied());
     match items.len() {
         0 => return Ok(crate::map::clorus_map_empty()),
@@ -471,13 +471,13 @@ pub(crate) unsafe fn seq_to_map(s: *mut Value) -> Raises<*mut Value> {
     let mut result = Ok(());
     for pair in items.chunks(2) {
         let next = match pair {
-            [k, v] => assoc(map, *k, *v),
-            [trailing] => conj(map, *trailing),
+            [k, v] => unsafe { assoc(map, *k, *v) },
+            [trailing] => unsafe { conj(map, *trailing) },
             _ => unreachable!("chunks of two"),
         };
         match next {
             Ok(next) => {
-                clorus_release(map);
+                unsafe { clorus_release(map) };
                 map = next;
             }
             Err(e) => {
@@ -490,7 +490,7 @@ pub(crate) unsafe fn seq_to_map(s: *mut Value) -> Raises<*mut Value> {
     match result {
         Ok(()) => Ok(map),
         Err(e) => {
-            clorus_release(map);
+            unsafe { clorus_release(map) };
             Err(e)
         }
     }
@@ -498,11 +498,11 @@ pub(crate) unsafe fn seq_to_map(s: *mut Value) -> Raises<*mut Value> {
 
 /// `(conj x item)`: onto nil, the list `(item)`.
 pub(crate) unsafe fn conj(x: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-    if is_nil(x) {
-        return Ok(crate::list::clorus_list_cons(std::ptr::null_mut(), item));
+    if unsafe { is_nil(x) } {
+        return Ok(unsafe { crate::list::clorus_list_cons(std::ptr::null_mut(), item) });
     }
-    match type_of(x).collection() {
-        Some(c) => c.conj(x, item),
+    match unsafe { type_of(x) }.collection() {
+        Some(c) => unsafe { c.conj(x, item) },
         None => Err(crate::protocols::cast_error(x, "clojure.lang.IPersistentCollection")),
     }
 }
@@ -510,10 +510,10 @@ pub(crate) unsafe fn conj(x: *mut Value, item: *mut Value) -> Raises<*mut Value>
 /// `(empty x)`: an empty collection of `x`'s kind, or nil for what is not
 /// a collection.
 pub(crate) unsafe fn empty(x: *mut Value) -> Raises<*mut Value> {
-    match type_of(x).collection() {
+    match unsafe { type_of(x) }.collection() {
         // An empty collection of x's own kind keeps x's metadata, as each
         // of Clojure's persistent collections does; a seq's is () without.
-        Some(c) if !is_nil(x) => Ok(crate::value::keeping_meta(x, c.empty(x)?)),
+        Some(c) if !unsafe { is_nil(x) } => Ok(crate::value::keeping_meta(x, unsafe { c.empty(x) }?)),
         _ => Ok(Value::nil()),
     }
 }
@@ -521,34 +521,34 @@ pub(crate) unsafe fn empty(x: *mut Value) -> Raises<*mut Value> {
 /// `(last x)`: an indexed, counted collection answers at once; a seq is
 /// walked.
 pub(crate) unsafe fn last(x: *mut Value) -> Raises<*mut Value> {
-    let t = type_of(x);
+    let t = unsafe { type_of(x) };
     if let (Some(c), Some(i)) = (t.counted(), t.indexed()) {
-        let n = c.count(x)?;
-        return Ok(if n == 0 { Value::nil() } else { i.nth(x, n - 1)?.unwrap_or_else(Value::nil) });
+        let n = unsafe { c.count(x) }?;
+        return Ok(if n == 0 { Value::nil() } else { (unsafe { i.nth(x, n - 1) })?.unwrap_or_else(Value::nil) });
     }
     let mut last = Value::nil();
-    let mut s = seq(x)?;
-    while !is_nil(s) {
-        let next = match seq_first(s) {
+    let mut s = unsafe { seq(x) }?;
+    while !unsafe { is_nil(s) } {
+        let next = match unsafe { seq_first(s) } {
             Ok(item) => {
-                clorus_release(last);
+                unsafe { clorus_release(last) };
                 last = item;
-                step(s)
+                unsafe { step(s) }
             }
             Err(e) => {
-                clorus_release(s);
+                unsafe { clorus_release(s) };
                 Err(e)
             }
         };
         match next {
             Ok(next) => s = next,
             Err(e) => {
-                clorus_release(last);
+                unsafe { clorus_release(last) };
                 return Err(e);
             }
         }
     }
-    clorus_release(s);
+    unsafe { clorus_release(s) };
     Ok(last)
 }
 
@@ -559,15 +559,15 @@ pub(crate) unsafe fn last(x: *mut Value) -> Raises<*mut Value> {
 /// further than the call needs. Borrows `x`.
 pub(crate) unsafe fn items_up_to(x: *mut Value, limit: usize) -> Raises<(Vec<*mut Value>, *mut Value)> {
     let mut items = Vec::new();
-    let mut s = seq(x)?;
-    while !is_nil(s) && items.len() < limit {
-        let next = match seq_first(s) {
+    let mut s = unsafe { seq(x) }?;
+    while !unsafe { is_nil(s) } && items.len() < limit {
+        let next = match unsafe { seq_first(s) } {
             Ok(item) => {
                 items.push(item);
-                step(s)
+                unsafe { step(s) }
             }
             Err(e) => {
-                clorus_release(s);
+                unsafe { clorus_release(s) };
                 Err(e)
             }
         };
@@ -585,10 +585,10 @@ pub(crate) unsafe fn items_up_to(x: *mut Value, limit: usize) -> Raises<(Vec<*mu
 pub(crate) unsafe fn items(x: *mut Value) -> Raises<Vec<*mut Value>> {
     use crate::value::release_all;
     let mut items = Vec::new();
-    if let (Some(c), Some(i)) = (type_of(x).counted(), type_of(x).indexed()) {
-        let n = c.count(x)?;
+    if let (Some(c), Some(i)) = (unsafe { type_of(x) }.counted(), unsafe { type_of(x) }.indexed()) {
+        let n = unsafe { c.count(x) }?;
         for index in 0..n {
-            match i.nth(x, index) {
+            match unsafe { i.nth(x, index) } {
                 Ok(item) => items.push(item.unwrap_or_else(Value::nil)),
                 Err(e) => {
                     release_all(items);
@@ -598,15 +598,15 @@ pub(crate) unsafe fn items(x: *mut Value) -> Raises<Vec<*mut Value>> {
         }
         return Ok(items);
     }
-    let mut s = seq(x)?;
-    while !is_nil(s) {
-        let next = match seq_first(s) {
+    let mut s = unsafe { seq(x) }?;
+    while !unsafe { is_nil(s) } {
+        let next = match unsafe { seq_first(s) } {
             Ok(item) => {
                 items.push(item);
-                step(s)
+                unsafe { step(s) }
             }
             Err(e) => {
-                clorus_release(s);
+                unsafe { clorus_release(s) };
                 Err(e)
             }
         };
@@ -618,7 +618,7 @@ pub(crate) unsafe fn items(x: *mut Value) -> Raises<Vec<*mut Value>> {
             }
         }
     }
-    clorus_release(s);
+    unsafe { clorus_release(s) };
     Ok(items)
 }
 
@@ -629,8 +629,8 @@ pub(crate) unsafe fn list_seq(items: &[*mut Value]) -> *mut Value {
     }
     let mut list = crate::list::clorus_list_empty();
     for &item in items.iter().rev() {
-        let next = crate::list::clorus_list_cons(list, item);
-        clorus_release(list);
+        let next = unsafe { crate::list::clorus_list_cons(list, item) };
+        unsafe { clorus_release(list) };
         list = next;
     }
     list
@@ -639,7 +639,7 @@ pub(crate) unsafe fn list_seq(items: &[*mut Value]) -> *mut Value {
 /// An item of an `Indexed` that is a Clojure index: a long. Others are
 /// not indexes (as `Util.isInteger` decides for `get` and `contains?`).
 pub(crate) unsafe fn index_of(key: *mut Value) -> Option<i64> {
-    (!key.is_null() && crate::value::tag_of(key) == ValueTag::Long).then(|| crate::value::long_of(key))
+    (!key.is_null() && unsafe { crate::value::tag_of(key) } == ValueTag::Long).then(|| unsafe { crate::value::long_of(key) })
 }
 
 /// `val` retained, for returning it.
@@ -650,80 +650,80 @@ pub(crate) unsafe fn index_of(key: *mut Value) -> Option<i64> {
 /// a reduced value, at which the fold stops and which it returns as it
 /// is. The result is owned.
 pub(crate) unsafe fn reduce(f: *mut Value, init: *mut Value, coll: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-    if let Some(r) = type_of(coll).reducible() {
-        return r.reduce(coll, f, init, reduced);
+    if let Some(r) = unsafe { type_of(coll) }.reducible() {
+        return unsafe { r.reduce(coll, f, init, reduced) };
     }
-    let own = |interface| crate::protocols::own_implementation(coll, interface);
+    let own = |interface| unsafe { crate::protocols::own_implementation(coll, interface) };
     if let Some(method) = own("clojure.lang.IReduceInit/reduce").or_else(|| own("clojure.lang.IReduce/reduce")) {
-        return crate::function::call(method, &[coll, f, init]);
+        return unsafe { crate::function::call(method, &[coll, f, init]) };
     }
-    let mut acc = retained(init);
-    let mut s = match seq(coll) {
+    let mut acc = unsafe { retained(init) };
+    let mut s = match unsafe { seq(coll) } {
         Ok(s) => s,
         Err(e) => {
-            clorus_release(acc);
+            unsafe { clorus_release(acc) };
             return Err(e);
         }
     };
-    while !is_nil(s) {
-        if let Some(r) = type_of(s).reducible() {
-            let out = r.reduce(s, f, acc, reduced);
-            clorus_release(s);
-            clorus_release(acc);
+    while !unsafe { is_nil(s) } {
+        if let Some(r) = unsafe { type_of(s) }.reducible() {
+            let out = unsafe { r.reduce(s, f, acc, reduced) };
+            unsafe { clorus_release(s) };
+            unsafe { clorus_release(acc) };
             return out;
         }
         // A chunked seq is folded a chunk at a time, in this loop: a seq
         // of many chunks takes no stack.
-        if let Some(c) = type_of(s).chunked() {
-            let folded = c.chunked_first(s).and_then(|chunk| {
-                let out = type_of(chunk).reducible().expect("a chunk reduces").reduce(chunk, f, acc, reduced);
-                clorus_release(chunk);
+        if let Some(c) = unsafe { type_of(s) }.chunked() {
+            let folded = unsafe { c.chunked_first(s) }.and_then(|chunk| {
+                let out = unsafe { type_of(chunk).reducible().expect("a chunk reduces").reduce(chunk, f, acc, reduced) };
+                unsafe { clorus_release(chunk) };
                 out
             });
-            clorus_release(acc);
+            unsafe { clorus_release(acc) };
             acc = match folded {
                 Ok(acc) => acc,
                 Err(e) => {
-                    clorus_release(s);
+                    unsafe { clorus_release(s) };
                     return Err(e);
                 }
             };
             if reduced(acc) {
-                clorus_release(s);
+                unsafe { clorus_release(s) };
                 return Ok(acc);
             }
-            let next = c.chunked_next(s);
-            clorus_release(s);
+            let next = unsafe { c.chunked_next(s) };
+            unsafe { clorus_release(s) };
             s = match next {
                 Ok(s) => s,
                 Err(e) => {
-                    clorus_release(acc);
+                    unsafe { clorus_release(acc) };
                     return Err(e);
                 }
             };
             continue;
         }
-        let next = seq_first(s).and_then(|item| {
-            let next = crate::function::call(f, &[acc, item]);
-            clorus_release(item);
+        let next = unsafe { seq_first(s) }.and_then(|item| {
+            let next = unsafe { crate::function::call(f, &[acc, item]) };
+            unsafe { clorus_release(item) };
             next
         });
-        clorus_release(acc);
+        unsafe { clorus_release(acc) };
         acc = match next {
             Ok(acc) => acc,
             Err(e) => {
-                clorus_release(s);
+                unsafe { clorus_release(s) };
                 return Err(e);
             }
         };
         if reduced(acc) {
-            clorus_release(s);
+            unsafe { clorus_release(s) };
             return Ok(acc);
         }
-        s = match step(s) {
+        s = match unsafe { step(s) } {
             Ok(s) => s,
             Err(e) => {
-                clorus_release(acc);
+                unsafe { clorus_release(acc) };
                 return Err(e);
             }
         };
@@ -752,6 +752,6 @@ pub unsafe extern "C" fn clorus_reduce(f: *mut Value, init: *mut Value, coll: *m
 }
 
 pub(crate) unsafe fn retained(val: *mut Value) -> *mut Value {
-    clorus_retain(val);
+    unsafe { clorus_retain(val) };
     val
 }

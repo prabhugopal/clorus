@@ -44,37 +44,37 @@ pub fn reduced(n: BigInt) -> *mut Value {
 
 /// The integer of a BigInt value (caller ensures the tag).
 pub(crate) unsafe fn as_bigint<'a>(val: *mut Value) -> &'a BigInt {
-    &*((*val).as_ptr() as *const BigInt)
+    unsafe { &*((*val).as_ptr() as *const BigInt) }
 }
 
 /// The fraction of a Ratio value (caller ensures the tag).
 pub(crate) unsafe fn as_ratio<'a>(val: *mut Value) -> &'a BigRational {
-    &*((*val).as_ptr() as *const BigRational)
+    unsafe { &*((*val).as_ptr() as *const BigRational) }
 }
 
 /// Free a BigInt or Ratio's number; the caller frees the value.
 pub(crate) unsafe fn release(val: *mut Value) {
-    match crate::value::tag_of(val) {
-        ValueTag::BigInt => drop(Box::from_raw((*val).as_ptr() as *mut BigInt)),
-        ValueTag::Ratio => drop(Box::from_raw((*val).as_ptr() as *mut BigRational)),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::BigInt => drop(unsafe { Box::from_raw((*val).as_ptr() as *mut BigInt) }),
+        ValueTag::Ratio => drop(unsafe { Box::from_raw((*val).as_ptr() as *mut BigRational) }),
         _ => {}
     }
 }
 
 /// How `pr` and `print` show a BigInt or Ratio: `12N`, `1/2`.
 pub(crate) unsafe fn printed(val: *mut Value) -> String {
-    match crate::value::tag_of(val) {
-        ValueTag::BigInt => format!("{}N", as_bigint(val)),
-        _ => text(val),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::BigInt => unsafe { format!("{}N", as_bigint(val)) },
+        _ => unsafe { text(val) },
     }
 }
 
 /// How `str` shows a BigInt or Ratio: `12`, `1/2`.
 pub(crate) unsafe fn text(val: *mut Value) -> String {
-    match crate::value::tag_of(val) {
-        ValueTag::BigInt => as_bigint(val).to_string(),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::BigInt => (unsafe { as_bigint(val) }).to_string(),
         _ => {
-            let r = as_ratio(val);
+            let r = unsafe { as_ratio(val) };
             format!("{}/{}", r.numer(), r.denom())
         }
     }
@@ -126,23 +126,23 @@ pub(crate) fn java_biginteger_hash(n: &BigInt) -> i32 {
 /// long (BigInt.hasheq), a larger one as Java's BigInteger; a Ratio as
 /// Java's `Ratio.hashCode`, its parts' hashes combined.
 pub(crate) unsafe fn hasheq(val: *mut Value) -> i32 {
-    match crate::value::tag_of(val) {
+    match unsafe { crate::value::tag_of(val) } {
         ValueTag::BigInt => {
-            let n = as_bigint(val);
+            let n = unsafe { as_bigint(val) };
             n.to_i64().map_or_else(|| java_biginteger_hash(n), crate::hash::hash_long)
         }
-        _ => ratio_hash(as_ratio(val)),
+        _ => ratio_hash(unsafe { as_ratio(val) }),
     }
 }
 
 /// Java's `hashCode` of a BigInt or Ratio (`.hashCode`).
 pub(crate) unsafe fn java_hash(val: *mut Value) -> i32 {
-    match crate::value::tag_of(val) {
+    match unsafe { crate::value::tag_of(val) } {
         ValueTag::BigInt => {
-            let n = as_bigint(val);
+            let n = unsafe { as_bigint(val) };
             n.to_i64().map_or_else(|| java_biginteger_hash(n), |l| (l ^ (l >> 32)) as i32)
         }
-        _ => ratio_hash(as_ratio(val)),
+        _ => ratio_hash(unsafe { as_ratio(val) }),
     }
 }
 
@@ -153,9 +153,9 @@ fn ratio_hash(r: &BigRational) -> i32 {
 /// `=` between integers, a long and a BigInt or two BigInts: by value, as
 /// Clojure's `=` treats them as one category.
 pub(crate) unsafe fn integers_equal(a: *mut Value, b: *mut Value) -> bool {
-    let of = |v: *mut Value| match crate::value::tag_of(v) {
-        ValueTag::Long => Some(std::borrow::Cow::Owned(BigInt::from(crate::value::long_of(v)))),
-        ValueTag::BigInt => Some(std::borrow::Cow::Borrowed(as_bigint(v))),
+    let of = |v: *mut Value| match unsafe { crate::value::tag_of(v) } {
+        ValueTag::Long => Some(std::borrow::Cow::Owned(BigInt::from(unsafe { crate::value::long_of(v) }))),
+        ValueTag::BigInt => Some(std::borrow::Cow::Borrowed(unsafe { as_bigint(v) })),
         _ => None,
     };
     matches!((of(a), of(b)), (Some(x), Some(y)) if x == y)
@@ -198,34 +198,32 @@ fn ten_to(power: i64) -> BigInt {
 /// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_bigint(x: *mut Value) -> *mut Value {
-    unsafe {
-        let tag = if x.is_null() { ValueTag::Nil } else { crate::value::tag_of(x) };
-        match tag {
-            ValueTag::Long => bigint(BigInt::from(crate::value::long_of(x))),
-            ValueTag::BigInt => {
-                crate::value::clorus_retain(x);
-                x
-            }
-            ValueTag::Ratio => bigint(as_ratio(x).trunc().to_integer()),
-            ValueTag::Decimal => bigint(crate::decimal::as_decimal(x).to_bigint()),
-            ValueTag::Double => {
-                let d = (*x).as_double();
-                if !d.is_finite() {
-                    return number_format(&format!("bigint needs a finite number, got {}", crate::error::described(x)));
-                }
-                let (unscaled, scale) = java_decimal(d);
-                bigint(if scale <= 0 { unscaled * ten_to(scale) } else { unscaled / ten_to(scale) })
-            }
-            ValueTag::String => {
-                let s = (*x).as_string();
-                let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
-                match s.parse::<BigInt>() {
-                    Ok(n) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => bigint(n),
-                    _ => number_format(&format!("not an integer: {s:?}")),
-                }
-            }
-            _ => cast(x, "java.lang.Number"),
+    let tag = if x.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(x) } };
+    match tag {
+        ValueTag::Long => bigint(BigInt::from(unsafe { crate::value::long_of(x) })),
+        ValueTag::BigInt => {
+            unsafe { crate::value::clorus_retain(x) };
+            x
         }
+        ValueTag::Ratio => bigint(unsafe { as_ratio(x) }.trunc().to_integer()),
+        ValueTag::Decimal => bigint(unsafe { crate::decimal::as_decimal(x) }.to_bigint()),
+        ValueTag::Double => {
+            let d = unsafe { (*x).as_double() };
+            if !d.is_finite() {
+                return number_format(&format!("bigint needs a finite number, got {}", crate::error::described(x)));
+            }
+            let (unscaled, scale) = java_decimal(d);
+            bigint(if scale <= 0 { unscaled * ten_to(scale) } else { unscaled / ten_to(scale) })
+        }
+        ValueTag::String => {
+            let s = unsafe { (*x).as_string() };
+            let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
+            match s.parse::<BigInt>() {
+                Ok(n) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => bigint(n),
+                _ => number_format(&format!("not an integer: {s:?}")),
+            }
+        }
+        _ => cast(x, "java.lang.Number"),
     }
 }
 
@@ -238,43 +236,41 @@ pub unsafe extern "C" fn clorus_bigint(x: *mut Value) -> *mut Value {
 /// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_rationalize(x: *mut Value) -> *mut Value {
-    unsafe {
-        let tag = if x.is_null() { ValueTag::Nil } else { crate::value::tag_of(x) };
-        match tag {
-            ValueTag::Long | ValueTag::BigInt | ValueTag::Ratio => {
-                crate::value::clorus_retain(x);
-                x
-            }
-            // Its exact value: a ratio, or a BigInt when whole ((rationalize
-            // 1M) is 1N).
-            ValueTag::Decimal => {
-                let r = crate::decimal::as_decimal(x).to_rational();
-                if r.is_integer() { bigint(r.to_integer()) } else { rational(r) }
-            }
-            ValueTag::Double => {
-                let d = (*x).as_double();
-                if !d.is_finite() {
-                    return number_format(&format!("rationalize needs a finite number, got {}", crate::error::described(x)));
-                }
-                let (unscaled, scale) = java_decimal(d);
-                if scale <= 0 {
-                    bigint(unscaled * ten_to(scale))
-                } else {
-                    rational(BigRational::new(unscaled, ten_to(scale)))
-                }
-            }
-            _ => cast(x, "java.lang.Number"),
+    let tag = if x.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(x) } };
+    match tag {
+        ValueTag::Long | ValueTag::BigInt | ValueTag::Ratio => {
+            unsafe { crate::value::clorus_retain(x) };
+            x
         }
+        // Its exact value: a ratio, or a BigInt when whole ((rationalize
+        // 1M) is 1N).
+        ValueTag::Decimal => {
+            let r = unsafe { crate::decimal::as_decimal(x) }.to_rational();
+            if r.is_integer() { bigint(r.to_integer()) } else { rational(r) }
+        }
+        ValueTag::Double => {
+            let d = unsafe { (*x).as_double() };
+            if !d.is_finite() {
+                return number_format(&format!("rationalize needs a finite number, got {}", crate::error::described(x)));
+            }
+            let (unscaled, scale) = java_decimal(d);
+            if scale <= 0 {
+                bigint(unscaled * ten_to(scale))
+            } else {
+                rational(BigRational::new(unscaled, ten_to(scale)))
+            }
+        }
+        _ => cast(x, "java.lang.Number"),
     }
 }
 
 /// `(numerator r)` and `(denominator r)` of a ratio: a long when it fits,
 /// else a BigInt. Borrows `r`.
 unsafe fn ratio_part(r: *mut Value, part: fn(&BigRational) -> &BigInt) -> *mut Value {
-    if r.is_null() || crate::value::tag_of(r) != ValueTag::Ratio {
+    if r.is_null() || unsafe { crate::value::tag_of(r) } != ValueTag::Ratio {
         return cast(r, "clojure.lang.Ratio");
     }
-    reduced(part(as_ratio(r)).clone())
+    reduced(part(unsafe { as_ratio(r) }).clone())
 }
 
 /// # Safety

@@ -82,24 +82,24 @@ impl Transient {
 
 /// Free a Transient value's reference to its transient.
 pub(crate) unsafe fn release_transient_value(val: *mut Value) {
-    drop(Arc::from_raw((*val).as_ptr() as *const Transient));
+    drop(unsafe { Arc::from_raw((*val).as_ptr() as *const Transient) });
 }
 
 /// The transient a Transient value is, borrowed.
 pub(crate) unsafe fn transient_of<'a>(val: *mut Value) -> Option<&'a Transient> {
-    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Transient).then(|| &*((*val).as_ptr() as *const Transient))
+    (!val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::Transient).then(|| unsafe { &*((*val).as_ptr() as *const Transient) })
 }
 
 /// The collection the transient `val` currently is, retained, for reading
 /// it (`count`, `get`, `nth`, `contains?`, calling it); as Clojure's, a
 /// transient made persistent may not be read.
 pub(crate) unsafe fn contents(val: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-    let t = transient_of(val).expect("a transient");
+    let t = unsafe { transient_of(val) }.expect("a transient");
     let coll = *t.coll.lock();
     if !t.live.load(Ordering::Acquire) {
         return Err(used_after_persistent());
     }
-    clorus_retain(coll);
+    unsafe { clorus_retain(coll) };
     Ok(coll)
 }
 
@@ -115,33 +115,31 @@ fn used_after_persistent() -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
-    unsafe {
-        let sorted = crate::collections::sorted::sorted_map_of(coll).is_some();
-        let kind = match if coll.is_null() { ValueTag::Nil } else { crate::value::tag_of(coll) } {
-            // A vector vector-of made has no transient, as Clojure's.
-            ValueTag::Vector if crate::vector::is_typed(coll) => None,
-            ValueTag::Vector => Some(Kind::Vector),
-            ValueTag::HashMap if !sorted => Some(Kind::Map),
-            ValueTag::HashSet if !sorted => Some(Kind::Set),
-            _ => None,
-        };
-        let Some(kind) = kind else {
-            if crate::vector::is_typed(coll) {
-                return crate::error::raise(crate::error::Kind::Cast, "a vector made by vector-of has no transient");
-            }
-            return crate::protocols::cast_error(coll, "clojure.lang.IEditableCollection");
-        };
-        // Without its metadata: a transient has none, and neither has the
-        // collection persistent! makes of it, as Clojure's.
-        let coll = if crate::value::header_of(coll).has_metadata() {
-            crate::value::clorus_value_with_meta(coll, Value::nil())
-        } else {
-            clorus_retain(coll);
-            coll
-        };
-        let t = Transient { kind, coll: SpinLock::new(coll), live: AtomicBool::new(true) };
-        Value::from_ptr(ValueTag::Transient, Arc::into_raw(Arc::new(t)) as *mut u8)
-    }
+    let sorted = unsafe { crate::collections::sorted::sorted_map_of(coll) }.is_some();
+    let kind = match if coll.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(coll) } } {
+        // A vector vector-of made has no transient, as Clojure's.
+        ValueTag::Vector if unsafe { crate::vector::is_typed(coll) } => None,
+        ValueTag::Vector => Some(Kind::Vector),
+        ValueTag::HashMap if !sorted => Some(Kind::Map),
+        ValueTag::HashSet if !sorted => Some(Kind::Set),
+        _ => None,
+    };
+    let Some(kind) = kind else {
+        if unsafe { crate::vector::is_typed(coll) } {
+            return crate::error::raise(crate::error::Kind::Cast, "a vector made by vector-of has no transient");
+        }
+        return crate::protocols::cast_error(coll, "clojure.lang.IEditableCollection");
+    };
+    // Without its metadata: a transient has none, and neither has the
+    // collection persistent! makes of it, as Clojure's.
+    let coll = if unsafe { crate::value::header_of(coll) }.has_metadata() {
+        unsafe { crate::value::clorus_value_with_meta(coll, Value::nil()) }
+    } else {
+        unsafe { clorus_retain(coll) };
+        coll
+    };
+    let t = Transient { kind, coll: SpinLock::new(coll), live: AtomicBool::new(true) };
+    Value::from_ptr(ValueTag::Transient, Arc::into_raw(Arc::new(t)) as *mut u8)
 }
 
 /// `(persistent! t)`: the collection, owned; `t` may not be used again.
@@ -151,17 +149,15 @@ pub unsafe extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
 /// `t` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_persistent(t: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(transient) = transient_of(t) else {
-            return crate::protocols::cast_error(t, "clojure.lang.ITransientCollection");
-        };
-        let coll = transient.coll.lock();
-        if !transient.live.swap(false, Ordering::AcqRel) {
-            return used_after_persistent();
-        }
-        clorus_retain(*coll);
-        *coll
+    let Some(transient) = (unsafe { transient_of(t) }) else {
+        return crate::protocols::cast_error(t, "clojure.lang.ITransientCollection");
+    };
+    let coll = transient.coll.lock();
+    if !transient.live.swap(false, Ordering::AcqRel) {
+        return used_after_persistent();
     }
+    unsafe { clorus_retain(*coll) };
+    *coll
 }
 
 /// What an edit made of a transient's collection.
@@ -176,7 +172,7 @@ enum Edited {
 /// is returned, retained. Only transients of `kinds` take it: others raise
 /// a cast error to `interface`.
 unsafe fn edit(t: *mut Value, kinds: &[Kind], interface: &str, edit: impl FnOnce(*mut Value) -> Edited) -> *mut Value {
-    let Some(transient) = transient_of(t).filter(|tr| kinds.contains(&tr.kind)) else {
+    let Some(transient) = unsafe { transient_of(t) }.filter(|tr| kinds.contains(&tr.kind)) else {
         return crate::protocols::cast_error(t, interface);
     };
     let mut coll = transient.coll.lock();
@@ -184,13 +180,13 @@ unsafe fn edit(t: *mut Value, kinds: &[Kind], interface: &str, edit: impl FnOnce
         return used_after_persistent();
     }
     if let Edited::New(edited) = edit(*coll) {
-        if crate::value::clorus_is_exception(edited) {
+        if unsafe { crate::value::clorus_is_exception(edited) } {
             return edited;
         }
-        clorus_release(*coll);
+        unsafe { clorus_release(*coll) };
         *coll = edited;
     }
-    clorus_retain(t);
+    unsafe { clorus_retain(t) };
     t
 }
 
@@ -280,9 +276,9 @@ pub(crate) static TRANSIENT: TransientType = TransientType;
 
 /// `read` applied to the collection the transient `this` currently is.
 unsafe fn reading<T>(this: *mut Value, read: impl FnOnce(*mut Value) -> Raises<T>) -> Raises<T> {
-    let coll = contents(this)?;
+    let coll = unsafe { contents(this) }?;
     let result = read(coll);
-    clorus_release(coll);
+    unsafe { clorus_release(coll) };
     result
 }
 
@@ -303,27 +299,27 @@ impl ValueType for TransientType {
 
 impl Counted for TransientType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        reading(this, |coll| crate::interfaces::count(coll))
+        unsafe { reading(this, |coll| crate::interfaces::count(coll)) }
     }
 }
 
 impl Indexed for TransientType {
     unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
-        if transient_of(this).expect("a transient").kind != Kind::Vector {
-            return Err(crate::interfaces::nth_not_supported(this));
+        if unsafe { transient_of(this) }.expect("a transient").kind != Kind::Vector {
+            return Err(unsafe { crate::interfaces::nth_not_supported(this) });
         }
-        reading(this, |coll| crate::interfaces::nth(coll, index))
+        unsafe { reading(this, |coll| crate::interfaces::nth(coll, index)) }
     }
 }
 
 impl ILookup for TransientType {
     unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
-        reading(this, |coll| crate::interfaces::get(coll, key))
+        unsafe { reading(this, |coll| crate::interfaces::get(coll, key)) }
     }
 }
 
 impl ContainsKey for TransientType {
     unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
-        reading(this, |coll| crate::interfaces::contains(coll, key))
+        unsafe { reading(this, |coll| crate::interfaces::contains(coll, key)) }
     }
 }

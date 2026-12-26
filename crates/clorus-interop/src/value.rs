@@ -95,8 +95,8 @@ impl<'a> Value<'a> {
             error: Option<Error>,
         }
         unsafe extern "C" fn each(context: *mut c_void, item: RawValue) -> bool {
-            let context = &mut *(context as *mut Context);
-            match (context.f)(Value::from_raw(item)) {
+            let context = unsafe { &mut *(context as *mut Context) };
+            match (context.f)(unsafe { Value::from_raw(item) }) {
                 Ok(()) => true,
                 Err(e) => {
                     context.error = Some(e);
@@ -119,8 +119,8 @@ impl<'a> Value<'a> {
             error: Option<Error>,
         }
         unsafe extern "C" fn each(context: *mut c_void, key: RawValue, value: RawValue) -> bool {
-            let context = &mut *(context as *mut Context);
-            match (context.f)(Value::from_raw(key), Value::from_raw(value)) {
+            let context = unsafe { &mut *(context as *mut Context) };
+            match (context.f)(unsafe { Value::from_raw(key) }, unsafe { Value::from_raw(value) }) {
                 Ok(()) => true,
                 Err(e) => {
                     context.error = Some(e);

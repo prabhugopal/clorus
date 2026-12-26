@@ -49,42 +49,42 @@ pub(crate) struct Printer {
 /// `val` as Clojure prints it on this thread. An exception a `print-method`
 /// method threw is the error.
 pub(crate) unsafe fn print(val: *mut Value, mode: PrintMode) -> Result<String, *mut Value> {
-    let mut printer = Printer::current(mode);
-    let text = printer.print(val);
+    let mut printer = unsafe { Printer::current(mode) };
+    let text = unsafe { printer.print(val) };
     printer.result(text)
 }
 
 /// `val` printed by the runtime alone, no `print-method` method run: for
 /// the runtime's own text when a method threw.
 pub(crate) unsafe fn print_plain(val: *mut Value, mode: PrintMode) -> String {
-    let mut printer = Printer::current(mode);
+    let mut printer = unsafe { Printer::current(mode) };
     printer.methods = false;
-    printer.print(val)
+    unsafe { printer.print(val) }
 }
 
 /// `val` printed by the runtime itself, `print-method`'s default method:
 /// its own printing, nested values printed as `print` prints them.
 pub(crate) unsafe fn print_default(val: *mut Value, mode: PrintMode) -> Result<String, *mut Value> {
-    let mut printer = Printer::current(mode);
-    let text = printer.with_meta(val);
+    let mut printer = unsafe { Printer::current(mode) };
+    let text = unsafe { printer.with_meta(val) };
     printer.result(text)
 }
 
 impl Printer {
     /// This thread's print settings, for printing in `mode`.
     pub(crate) unsafe fn current(mode: PrintMode) -> Printer {
-        let truthy = |name: Setting, default: bool| match setting(name) {
+        let truthy = |name: Setting, default: bool| match unsafe { setting(name) } {
             Some(value) => {
-                let on = crate::value::clorus_is_truthy(value) != 0;
-                clorus_release(value);
+                let on = unsafe { crate::value::clorus_is_truthy(value) } != 0;
+                unsafe { clorus_release(value) };
                 on
             }
             None => default,
         };
         let count = |name: Setting| {
-            let value = setting(name)?;
-            let n = (!value.is_null() && crate::value::tag_of(value) == ValueTag::Long).then(|| crate::value::long_of(value));
-            clorus_release(value);
+            let value = unsafe { setting(name) }?;
+            let n = (!value.is_null() && unsafe { crate::value::tag_of(value) } == ValueTag::Long).then(|| unsafe { crate::value::long_of(value) });
+            unsafe { clorus_release(value) };
             n.map(|n| n.max(0) as usize)
         };
         Printer {
@@ -115,35 +115,35 @@ impl Printer {
     /// when not yet realized (its value nil), failed when it threw or the
     /// agent failed.
     unsafe fn reference(&mut self, val: *mut Value) -> String {
-        let pending = crate::deferred::deferred_of(val).is_some_and(|d| !d.is_realized());
+        let pending = unsafe { crate::deferred::deferred_of(val) }.is_some_and(|d| !d.is_realized());
         let (status, value) = if pending {
             ("pending", Value::nil())
         } else {
-            let value = crate::atom::clorus_deref(val);
+            let value = unsafe { crate::atom::clorus_deref(val) };
             if crate::error::is_exception(value) {
-                let error = crate::value::clorus_exception_payload(value);
-                crate::value::clorus_retain(error);
-                crate::value::clorus_release(value);
+                let error = unsafe { crate::value::clorus_exception_payload(value) };
+                unsafe { crate::value::clorus_retain(error) };
+                unsafe { crate::value::clorus_release(value) };
                 ("failed", error)
-            } else if crate::agent::is_failed(val) {
+            } else if unsafe { crate::agent::is_failed(val) } {
                 ("failed", value)
             } else {
                 ("ready", value)
             }
         };
-        let shown = self.print_map_entries(&[("status", Value::keyword(status)), ("val", value)]);
-        format!(
+        let shown = unsafe { self.print_map_entries(&[("status", Value::keyword(status)), ("val", value)]) };
+        unsafe { format!(
             "#object[{} 0x{:x} {shown}]",
             crate::protocols::class_name(val),
             crate::hash::hasheq(val) as u32
-        )
+        ) }
     }
 
     /// `{:k1 v1, :k2 v2}` printed, taking the values.
     unsafe fn print_map_entries(&mut self, entries: &[(&str, *mut Value)]) -> String {
         let map = crate::value::keyword_map(entries);
-        let shown = self.print(map);
-        crate::value::clorus_release(map);
+        let shown = unsafe { self.print(map) };
+        unsafe { crate::value::clorus_release(map) };
         shown
     }
 
@@ -151,69 +151,69 @@ impl Printer {
         if self.thrown.is_some() {
             return String::new();
         }
-        if let Some(method) = self.method_for(val) {
-            return self.run_method(method, val);
+        if let Some(method) = unsafe { self.method_for(val) } {
+            return unsafe { self.run_method(method, val) };
         }
-        self.with_meta(val)
+        unsafe { self.with_meta(val) }
     }
 
     /// The runtime's printing of `val`, after its metadata when printed.
     unsafe fn with_meta(&mut self, val: *mut Value) -> String {
-        if !(self.meta && self.readably && !val.is_null() && crate::value::header_of(val).has_metadata()) {
-            return self.plain(val);
+        if !(self.meta && self.readably && !val.is_null() && unsafe { crate::value::header_of(val) }.has_metadata()) {
+            return unsafe { self.plain(val) };
         }
         let mut out = String::new();
         {
             let meta = crate::value::value_meta_get(val);
-            if !meta.is_null() && crate::value::tag_of(meta) == ValueTag::HashMap && crate::collections::clorus_count(meta) > 0 {
+            if !meta.is_null() && unsafe { crate::value::tag_of(meta) } == ValueTag::HashMap && unsafe { crate::collections::clorus_count(meta) } > 0 {
                 out.push('^');
                 // A metadata map of a :tag alone prints as the tag (^String x).
                 let tag = Value::keyword("tag");
-                let only_tag = crate::collections::clorus_count(meta) == 1 && {
-                    let t = crate::map::clorus_map_get(meta, tag);
-                    let has = !t.is_null() && crate::value::tag_of(t) != ValueTag::Nil;
-                    clorus_release(t);
+                let only_tag = unsafe { crate::collections::clorus_count(meta) } == 1 && {
+                    let t = unsafe { crate::map::clorus_map_get(meta, tag) };
+                    let has = !t.is_null() && unsafe { crate::value::tag_of(t) } != ValueTag::Nil;
+                    unsafe { clorus_release(t) };
                     has
                 };
                 if only_tag {
-                    let t = crate::map::clorus_map_get(meta, tag);
-                    out.push_str(&self.print(t));
-                    clorus_release(t);
+                    let t = unsafe { crate::map::clorus_map_get(meta, tag) };
+                    out.push_str(&unsafe { self.print(t) });
+                    unsafe { clorus_release(t) };
                 } else {
-                    out.push_str(&self.print(meta));
+                    out.push_str(&unsafe { self.print(meta) });
                 }
-                clorus_release(tag);
+                unsafe { clorus_release(tag) };
                 out.push(' ');
             }
-            clorus_release(meta);
+            unsafe { clorus_release(meta) };
         }
-        out.push_str(&self.plain(val));
+        out.push_str(&unsafe { self.plain(val) });
         out
     }
 
     /// The method `print-method` (`print-dup`) has for `val` other than
     /// its default, owned; None when it has none.
     unsafe fn method_for(&self, val: *mut Value) -> Option<*mut Value> {
-        if !self.methods || !has_method_for(self.dup, val) {
+        if !self.methods || !unsafe { has_method_for(self.dup, val) } {
             return None;
         }
         let find = crate::var::core_root("__clorus-print-method-of");
-        if find.is_null() || crate::value::tag_of(find) == ValueTag::Nil {
-            clorus_release(find);
+        if find.is_null() || unsafe { crate::value::tag_of(find) } == ValueTag::Nil {
+            unsafe { clorus_release(find) };
             return None;
         }
         let dup = Value::boolean(self.dup);
-        let method = crate::function::call(find, &[val, dup]);
-        clorus_release(dup);
-        clorus_release(find);
+        let method = unsafe { crate::function::call(find, &[val, dup]) };
+        unsafe { clorus_release(dup) };
+        unsafe { clorus_release(find) };
         match method {
-            Ok(m) if !m.is_null() && crate::value::tag_of(m) != ValueTag::Nil => Some(m),
+            Ok(m) if !m.is_null() && unsafe { crate::value::tag_of(m) } != ValueTag::Nil => Some(m),
             Ok(m) => {
-                clorus_release(m);
+                unsafe { clorus_release(m) };
                 None
             }
             Err(e) => {
-                clorus_release(e);
+                unsafe { clorus_release(e) };
                 None
             }
         }
@@ -224,21 +224,21 @@ impl Printer {
     /// with `*print-readably*` false, as `print` binds it.
     unsafe fn run_method(&mut self, method: *mut Value, val: *mut Value) -> String {
         let writer = crate::writer::clorus_string_writer();
-        let bound = !self.readably && push_not_readably();
-        let result = crate::function::call(method, &[val, writer]);
+        let bound = !self.readably && unsafe { push_not_readably() };
+        let result = unsafe { crate::function::call(method, &[val, writer]) };
         if bound {
             crate::var::clorus_pop_thread_bindings();
         }
-        clorus_release(method);
-        let text = crate::writer::writer_of(writer).and_then(|w| w.text()).unwrap_or_default();
-        clorus_release(writer);
+        unsafe { clorus_release(method) };
+        let text = unsafe { crate::writer::writer_of(writer) }.and_then(|w| w.text()).unwrap_or_default();
+        unsafe { clorus_release(writer) };
         match result {
-            Ok(r) => clorus_release(r),
+            Ok(r) => unsafe { clorus_release(r) },
             Err(e) => {
                 if self.thrown.is_none() {
                     self.thrown = Some(e);
                 } else {
-                    clorus_release(e);
+                    unsafe { clorus_release(e) };
                 }
             }
         }
@@ -284,40 +284,41 @@ impl Printer {
     /// A seq's items in turn, printed: lazy seqs realized one item at a
     /// time, no further than printing goes.
     unsafe fn sequential(&mut self, coll: *mut Value, open: &str, close: &str) -> String {
-        let mut current = crate::collections::clorus_seq(coll);
-        if crate::value::clorus_is_exception(current) {
+        let mut current = unsafe { crate::collections::clorus_seq(coll) };
+        if unsafe { crate::value::clorus_is_exception(current) } {
             self.thrown = Some(current);
             return String::new();
         }
-        let text = self.items(open, close, " ", &mut |printer| {
-            if current.is_null() || crate::value::tag_of(current) == ValueTag::Nil {
+        let mut next = |printer: &mut Self| {
+            if current.is_null() || unsafe { crate::value::tag_of(current) } == ValueTag::Nil {
                 return None;
             }
-            let first = crate::collections::clorus_first(current);
-            let part = printer.print(first);
-            clorus_release(first);
-            let rest = crate::collections::clorus_rest(current);
-            clorus_release(current);
-            current = crate::collections::clorus_seq(rest);
-            clorus_release(rest);
-            if crate::value::clorus_is_exception(current) {
+            let first = unsafe { crate::collections::clorus_first(current) };
+            let part = unsafe { printer.print(first) };
+            unsafe { clorus_release(first) };
+            let rest = unsafe { crate::collections::clorus_rest(current) };
+            unsafe { clorus_release(current) };
+            current = unsafe { crate::collections::clorus_seq(rest) };
+            unsafe { clorus_release(rest) };
+            if unsafe { crate::value::clorus_is_exception(current) } {
                 printer.thrown.get_or_insert(current);
                 current = Value::nil();
             }
             Some(part)
-        });
-        clorus_release(current);
+        };
+        let text = unsafe { self.items(open, close, " ", &mut next) };
+        unsafe { clorus_release(current) };
         text
     }
 
     /// A map's entries, `key value` separated by `, `.
     unsafe fn map_entries(&mut self, entries: Vec<(*mut Value, *mut Value)>, open: &str, lifted: bool) -> String {
         let mut entries = entries.into_iter();
-        self.items(open, "}", ", ", &mut |printer| {
+        unsafe { self.items(open, "}", ", ", &mut |printer| {
             let (k, v) = entries.next()?;
             let key = if lifted { name_of(k) } else { printer.print(k) };
             Some(format!("{key} {}", printer.print(v)))
-        })
+        }) }
     }
 
     /// The runtime's own printing of `val`. Every value kind is matched
@@ -327,15 +328,15 @@ impl Printer {
         if val.is_null() {
             return "nil".to_string();
         }
-        match crate::value::header_of(val).tag() {
+        match unsafe { crate::value::header_of(val) }.tag() {
             ValueTag::Nil => "nil".to_string(),
-            ValueTag::Bool => if (*val).as_bool() { "true" } else { "false" }.to_string(),
-            ValueTag::Long => crate::value::long_of(val).to_string(),
-            ValueTag::BigInt | ValueTag::Ratio => crate::bignum::printed(val),
-            ValueTag::Decimal => crate::decimal::printed(val),
+            ValueTag::Bool => if unsafe { (*val).as_bool() } { "true" } else { "false" }.to_string(),
+            ValueTag::Long => (unsafe { crate::value::long_of(val) }).to_string(),
+            ValueTag::BigInt | ValueTag::Ratio => unsafe { crate::bignum::printed(val) },
+            ValueTag::Decimal => unsafe { crate::decimal::printed(val) },
             ValueTag::Double => {
                 // Printed forms use the reader's symbolic values.
-                let d = (*val).as_double();
+                let d = unsafe { (*val).as_double() };
                 if d.is_nan() {
                     "##NaN".to_string()
                 } else if d.is_infinite() {
@@ -344,16 +345,16 @@ impl Printer {
                     format_double(d)
                 }
             }
-            ValueTag::String if self.readably => quote_string((*val).as_string()),
-            ValueTag::String => (*val).as_string().to_string(),
-            ValueTag::Char if self.readably => char_to_reader_literal((*val).as_char()),
-            ValueTag::Char => (*val).as_char().to_string(),
-            ValueTag::Keyword => format!(":{}", (*val).as_keyword()),
-            ValueTag::Symbol => (*val).as_symbol().to_string(),
+            ValueTag::String if self.readably => quote_string(unsafe { (*val).as_string() }),
+            ValueTag::String => (unsafe { (*val).as_string() }).to_string(),
+            ValueTag::Char if self.readably => char_to_reader_literal(unsafe { (*val).as_char() }),
+            ValueTag::Char => (unsafe { (*val).as_char() }).to_string(),
+            ValueTag::Keyword => unsafe { format!(":{}", (*val).as_keyword()) },
+            ValueTag::Symbol => (unsafe { (*val).as_symbol() }).to_string(),
             ValueTag::Vector => {
-                let vec_ptr = (*val).as_ptr() as *mut PersistentVector;
-                let (count, mut i) = ((*vec_ptr).count(), 0);
-                self.items("[", "]", " ", &mut |printer| {
+                let vec_ptr = unsafe { (*val).as_ptr() } as *mut PersistentVector;
+                let (count, mut i) = (unsafe { (*vec_ptr).count() }, 0);
+                unsafe { self.items("[", "]", " ", &mut |printer| {
                     (i < count).then(|| {
                         let item = PersistentVector::nth(vec_ptr, i);
                         i += 1;
@@ -361,7 +362,7 @@ impl Printer {
                         clorus_release(item);
                         part
                     })
-                })
+                }) }
             }
             ValueTag::List
             | ValueTag::LazySeq
@@ -370,52 +371,52 @@ impl Printer {
             | ValueTag::Range
             | ValueTag::ChunkedCons
             | ValueTag::NativeSeq => {
-                self.sequential(val, "(", ")")
+                unsafe { self.sequential(val, "(", ")") }
             }
             // An exception, as `catch` binds it, prints as Clojure prints one,
             // #error {...}: what it says, not how Clorus keeps it.
             ValueTag::HashMap if crate::error::is_exception_payload(val) => {
-                crate::string::print_exception(val, &mut |v| self.print(v))
+                unsafe { crate::string::print_exception(val, &mut |v| self.print(v)) }
             }
             ValueTag::HashMap => {
                 // In the map's own order, which is `seq`'s, as Clojure prints.
-                let map_ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
-                let entries = (*map_ptr).entries_iter();
-                match (*map_ptr).type_info() {
-                    None => match self.namespace_maps.then(|| shared_namespace(&entries)).flatten() {
-                        Some(ns) => self.map_entries(entries, &format!("#:{ns}{{"), true),
-                        None => self.map_entries(entries, "{", false),
+                let map_ptr = unsafe { (*val).as_ptr() } as *mut crate::map::ClorusHashMap;
+                let entries = unsafe { (*map_ptr).entries_iter() };
+                match unsafe { (*map_ptr).type_info() } {
+                    None => match self.namespace_maps.then(|| unsafe { shared_namespace(&entries) }).flatten() {
+                        Some(ns) => unsafe { self.map_entries(entries, &format!("#:{ns}{{"), true) },
+                        None => unsafe { self.map_entries(entries, "{", false) },
                     },
                     Some(t) if t.kind == crate::map::TypeKind::Record => {
                         let open = format!("#{}{{", t.name);
-                        self.map_entries(entries, &open, false)
+                        unsafe { self.map_entries(entries, &open, false) }
                     }
                     // A type implementing ISeq prints as a seq, as Clojure's
                     // print-method prints any ISeq.
-                    Some(_) if crate::interfaces::type_of(val).iseq().is_some() => self.sequential(val, "(", ")"),
-                    Some(_) => object(val),
+                    Some(_) if unsafe { crate::interfaces::type_of(val) }.iseq().is_some() => unsafe { self.sequential(val, "(", ")") },
+                    Some(_) => unsafe { object(val) },
                 }
             }
             ValueTag::HashSet => {
                 // In the set's own order, which is `seq`'s, as Clojure prints.
-                let set_ptr = (*val).as_ptr() as *mut crate::set::ClorusHashSet;
-                let mut values = (*set_ptr).values().into_iter();
-                self.items("#{", "}", " ", &mut |printer| values.next().map(|v| printer.print(v)))
+                let set_ptr = unsafe { (*val).as_ptr() } as *mut crate::set::ClorusHashSet;
+                let mut values = unsafe { (*set_ptr).values() }.into_iter();
+                unsafe { self.items("#{", "}", " ", &mut |printer| values.next().map(|v| printer.print(v))) }
             }
             ValueTag::Exception => {
-                let payload = (*val).as_exception_payload();
+                let payload = unsafe { (*val).as_exception_payload() };
                 if crate::error::is_exception_payload(payload) {
-                    self.print(payload)
+                    unsafe { self.print(payload) }
                 } else {
-                    format!("#error {{:thrown {}}}", self.print(payload))
+                    unsafe { format!("#error {{:thrown {}}}", self.print(payload)) }
                 }
             }
             ValueTag::Function | ValueTag::MultiArityFunction => "#<function>".to_string(),
-            ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Deferred => self.reference(val),
+            ValueTag::Atom | ValueTag::Ref | ValueTag::Agent | ValueTag::Deferred => unsafe { self.reference(val) },
             ValueTag::Channel => "#<channel>".to_string(),
             ValueTag::Var => {
-                let var_ptr = (*val).as_var();
-                match var_ptr.as_ref() {
+                let var_ptr = unsafe { (*val).as_var() };
+                match unsafe { var_ptr.as_ref() } {
                     None => "#<var>".to_string(),
                     // A var with no name, as with-local-vars makes.
                     Some(var) if var.name.is_empty() => "#<Var: --unnamed-->".to_string(),
@@ -423,28 +424,28 @@ impl Printer {
                 }
             }
             // As Java prints an object: its class and identity.
-            ValueTag::Transient | ValueTag::Array | ValueTag::Reader | ValueTag::Chunk | ValueTag::ChunkBuffer => object(val),
+            ValueTag::Transient | ValueTag::Array | ValueTag::Reader | ValueTag::Chunk | ValueTag::ChunkBuffer => unsafe { object(val) },
             // As Clojure prints an object: its class, identity and toString.
-            ValueTag::Host => format!(
+            ValueTag::Host => unsafe { format!(
                 "#object[{} 0x{:x} {}]",
                 crate::protocols::class_name(val),
                 crate::hash::identity_hash((*val).as_ptr()) as u32,
                 quote_string(&crate::host::host_of(val).and_then(|o| o.text()).unwrap_or_else(|| identity_string(val)))
-            ),
+            ) },
             // As Clojure prints a writer: its class, identity and text.
-            ValueTag::Writer => format!(
+            ValueTag::Writer => unsafe { format!(
                 "#object[{} 0x{:x} {}]",
                 crate::protocols::class_name(val),
                 crate::hash::hasheq(val) as u32,
                 quote_string(&crate::writer::writer_of(val).and_then(|w| w.text()).unwrap_or_default())
-            ),
+            ) },
             ValueTag::Namespace => {
-                let name = crate::namespace::namespace_of(val).map_or("", |ns| ns.name.as_str());
+                let name = unsafe { crate::namespace::namespace_of(val) }.map_or("", |ns| ns.name.as_str());
                 format!("#object[clojure.lang.Namespace 0x{:x} \"{name}\"]", crate::hash::hasheq(val) as u32)
             }
             ValueTag::Regex => {
-                let pattern = (*val).as_ptr() as *const crate::regex::Pattern;
-                format!("#\"{}\"", (*pattern).source)
+                let pattern = unsafe { (*val).as_ptr() } as *const crate::regex::Pattern;
+                unsafe { format!("#\"{}\"", (*pattern).source) }
             }
             ValueTag::Uuid | ValueTag::Inst => {
                 let (tag, text) = crate::instant::literal(val).expect("a UUID or an instant");
@@ -457,14 +458,14 @@ impl Printer {
 /// A value as Java prints an object it knows nothing more of:
 /// `#object[class 0xid "class@id"]`.
 pub(crate) unsafe fn object(val: *mut Value) -> String {
-    let class = crate::protocols::class_name(val);
+    let class = unsafe { crate::protocols::class_name(val) };
     let id = crate::hash::hasheq(val) as u32;
-    format!("#object[{class} 0x{id:x} {}]", crate::string::quote_string(&identity_string(val)))
+    unsafe { format!("#object[{class} 0x{id:x} {}]", crate::string::quote_string(&identity_string(val))) }
 }
 
 /// Java's `Object.toString`: the class and the identity hash, `user.P@1f`.
 pub(crate) unsafe fn identity_string(val: *mut Value) -> String {
-    format!("{}@{:x}", crate::protocols::class_name(val), crate::hash::hasheq(val) as u32)
+    unsafe { format!("{}@{:x}", crate::protocols::class_name(val), crate::hash::hasheq(val) as u32) }
 }
 
 /// The namespace every key of a map shares, when every key is a keyword or
@@ -473,9 +474,9 @@ pub(crate) unsafe fn identity_string(val: *mut Value) -> String {
 unsafe fn shared_namespace(entries: &[(*mut Value, *mut Value)]) -> Option<String> {
     let mut shared: Option<&str> = None;
     for (key, _) in entries {
-        let name = match crate::value::tag_of(*key) {
-            ValueTag::Keyword => (**key).as_keyword(),
-            ValueTag::Symbol => (**key).as_symbol(),
+        let name = match unsafe { crate::value::tag_of(*key) } {
+            ValueTag::Keyword => unsafe { (**key).as_keyword() },
+            ValueTag::Symbol => unsafe { (**key).as_symbol() },
             _ => return None,
         };
         let (ns, _) = name.split_once('/').filter(|(ns, local)| !ns.is_empty() && !local.is_empty())?;
@@ -510,9 +511,9 @@ pub unsafe extern "C" fn clorus_map_shared_namespace(m: *mut Value) -> *mut Valu
 /// A keyword or symbol key printed without its namespace, as a lifted
 /// namespace map prints its keys.
 unsafe fn name_of(key: *mut Value) -> String {
-    match crate::value::tag_of(key) {
-        ValueTag::Keyword => format!(":{}", (*key).as_keyword().split_once('/').map_or("", |(_, n)| n)),
-        _ => (*key).as_symbol().split_once('/').map_or("", |(_, n)| n).to_string(),
+    match unsafe { crate::value::tag_of(key) } {
+        ValueTag::Keyword => unsafe { format!(":{}", (*key).as_keyword().split_once('/').map_or("", |(_, n)| n)) },
+        _ => (unsafe { (*key).as_symbol() }).split_once('/').map_or("", |(_, n)| n).to_string(),
     }
 }
 
@@ -545,14 +546,14 @@ unsafe fn setting(setting: Setting) -> Option<*mut Value> {
         Some(var) => *var as *mut crate::var::Var,
         None => {
             let value = crate::namespace::find_var(SETTING_VARS[setting as usize])?;
-            let var = crate::var::clorus_value_as_var(value);
+            let var = unsafe { crate::var::clorus_value_as_var(value) };
             if var.is_null() {
                 return None;
             }
             *slot.get_or_init(|| var as usize) as *mut crate::var::Var
         }
     };
-    let value = crate::var::clorus_var_get(var);
+    let value = unsafe { crate::var::clorus_var_get(var) };
     (!value.is_null()).then_some(value)
 }
 
@@ -564,12 +565,12 @@ unsafe fn push_not_readably() -> bool {
     };
     let bindings = crate::map::clorus_map_empty();
     let no = Value::boolean(false);
-    let map = crate::map::clorus_map_assoc(bindings, var, no);
+    let map = unsafe { crate::map::clorus_map_assoc(bindings, var, no) };
     crate::value::release_all([bindings, no]);
-    let pushed = crate::var::clorus_push_thread_bindings(map);
-    clorus_release(map);
-    let ok = !crate::value::clorus_is_exception(pushed);
-    clorus_release(pushed);
+    let pushed = unsafe { crate::var::clorus_push_thread_bindings(map) };
+    unsafe { clorus_release(map) };
+    let ok = !unsafe { crate::value::clorus_is_exception(pushed) };
+    unsafe { clorus_release(pushed) };
     ok
 }
 
@@ -599,10 +600,10 @@ struct DispatchValues {
 
 /// A dispatch value as the printer names it.
 unsafe fn dispatch_name(value: *mut Value) -> Option<String> {
-    match crate::value::tag_of(value) {
-        ValueTag::Keyword => Some(format!(":{}", (*value).as_keyword())),
-        ValueTag::Symbol => Some((*value).as_symbol().to_string()),
-        ValueTag::String => Some((*value).as_string().to_string()),
+    match unsafe { crate::value::tag_of(value) } {
+        ValueTag::Keyword => Some(unsafe { format!(":{}", (*value).as_keyword()) }),
+        ValueTag::Symbol => Some(unsafe { (*value).as_symbol() }.to_string()),
+        ValueTag::String => Some(unsafe { (*value).as_string() }.to_string()),
         _ => None,
     }
 }
@@ -618,34 +619,34 @@ unsafe fn has_method_for(dup: bool, val: *mut Value) -> bool {
     // Without the lock: a value with no metadata and no type of its own
     // has a method only when one is for a class of the runtime's values.
     if !BUILTIN_METHODS[dup as usize].load(Ordering::Acquire)
-        && !crate::value::header_of(val).has_metadata()
-        && crate::protocols::type_info(val).is_none()
+        && !unsafe { crate::value::header_of(val) }.has_metadata()
+        && unsafe { crate::protocols::type_info(val) }.is_none()
     {
         return false;
     }
     let values = dispatch_values().read().unwrap_or_else(|e| e.into_inner());
     let values = &values[dup as usize];
-    if values.names.is_empty() || val.is_null() || crate::value::tag_of(val) == ValueTag::Nil {
+    if values.names.is_empty() || val.is_null() || unsafe { crate::value::tag_of(val) } == ValueTag::Nil {
         return false;
     }
-    if crate::value::header_of(val).has_metadata() {
+    if unsafe { crate::value::header_of(val) }.has_metadata() {
         let meta = crate::value::value_meta_get(val);
-        if !meta.is_null() && crate::value::tag_of(meta) == ValueTag::HashMap {
+        if !meta.is_null() && unsafe { crate::value::tag_of(meta) } == ValueTag::HashMap {
             let key = Value::keyword("type");
-            let t = crate::map::clorus_map_get(meta, key);
-            let typed = dispatch_name(t).is_some_and(|name| values.names.contains(&name));
+            let t = unsafe { crate::map::clorus_map_get(meta, key) };
+            let typed = unsafe { dispatch_name(t) }.is_some_and(|name| values.names.contains(&name));
             crate::value::release_all([key, t]);
             if typed {
-                clorus_release(meta);
+                unsafe { clorus_release(meta) };
                 return true;
             }
         }
-        clorus_release(meta);
+        unsafe { clorus_release(meta) };
     }
-    if !values.builtin && crate::protocols::type_info(val).is_none() {
+    if !values.builtin && unsafe { crate::protocols::type_info(val) }.is_none() {
         return false;
     }
-    crate::protocols::type_chain(val).iter().any(|name| values.names.contains(*name))
+    (unsafe { crate::protocols::type_chain(val) }).iter().any(|name| values.names.contains(*name))
 }
 
 /// Record the dispatch values `print-method` (`dup` false) or `print-dup`
@@ -658,31 +659,29 @@ unsafe fn has_method_for(dup: bool, val: *mut Value) -> bool {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_print_dispatch_values(dup: *mut Value, values: *mut Value) -> *mut Value {
-    unsafe {
-        let index = (crate::value::clorus_is_truthy(dup) != 0) as usize;
-        let mut names = BTreeSet::new();
-        let count = crate::collections::clorus_count(values);
-        let items = crate::collections::clorus_seq(values);
-        let mut current = items;
-        for _ in 0..count {
-            let first = crate::collections::clorus_first(current);
-            if let Some(name) = dispatch_name(first) {
-                names.insert(name);
-            }
-            clorus_release(first);
-            let rest = crate::collections::clorus_rest(current);
-            clorus_release(current);
-            current = crate::collections::clorus_seq(rest);
-            clorus_release(rest);
+    let index = (unsafe { crate::value::clorus_is_truthy(dup) } != 0) as usize;
+    let mut names = BTreeSet::new();
+    let count = unsafe { crate::collections::clorus_count(values) };
+    let items = unsafe { crate::collections::clorus_seq(values) };
+    let mut current = items;
+    for _ in 0..count {
+        let first = unsafe { crate::collections::clorus_first(current) };
+        if let Some(name) = unsafe { dispatch_name(first) } {
+            names.insert(name);
         }
-        clorus_release(current);
-        // A record's or type's class is qualified (user.P); a keyword is
-        // :k. Anything else names one of the runtime's own classes.
-        let builtin = names.iter().any(|name| !name.starts_with(':') && !name.contains('.'));
-        dispatch_values().write().unwrap_or_else(|e| e.into_inner())[index] = DispatchValues { names, builtin };
-        BUILTIN_METHODS[index].store(builtin, std::sync::atomic::Ordering::Release);
-        Value::nil()
+        unsafe { clorus_release(first) };
+        let rest = unsafe { crate::collections::clorus_rest(current) };
+        unsafe { clorus_release(current) };
+        current = unsafe { crate::collections::clorus_seq(rest) };
+        unsafe { clorus_release(rest) };
     }
+    unsafe { clorus_release(current) };
+    // A record's or type's class is qualified (user.P); a keyword is
+    // :k. Anything else names one of the runtime's own classes.
+    let builtin = names.iter().any(|name| !name.starts_with(':') && !name.contains('.'));
+    dispatch_values().write().unwrap_or_else(|e| e.into_inner())[index] = DispatchValues { names, builtin };
+    BUILTIN_METHODS[index].store(builtin, std::sync::atomic::Ordering::Release);
+    Value::nil()
 }
 
 /// `(print-method x w)`'s default: `x` as the runtime prints it, readably
@@ -706,14 +705,14 @@ pub unsafe extern "C" fn clorus_print_default(x: *mut Value, writer: *mut Value)
 /// Write `text` to the writer `w`: a runtime writer directly, anything
 /// else by its `write` method. Nil, or the exception writing threw.
 pub(crate) unsafe fn write_to(writer: *mut Value, text: &str) -> *mut Value {
-    if let Some(w) = crate::writer::writer_of(writer) {
+    if let Some(w) = unsafe { crate::writer::writer_of(writer) } {
         w.write(text);
         return Value::nil();
     }
     let name = Value::string("write");
     let text = Value::string(text);
-    let args = crate::collections::clorus_vector_of(&text as *const _ as *mut *mut Value, 1);
-    let result = crate::method::clorus_method_call(writer, name, args);
+    let args = unsafe { crate::collections::clorus_vector_of(&text as *const _ as *mut *mut Value, 1) };
+    let result = unsafe { crate::method::clorus_method_call(writer, name, args) };
     crate::value::release_all([name, text, args]);
     result
 }

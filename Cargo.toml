@@ -13,5 +13,11 @@ members = [
 ]
 resolver = "2"
 
+# Each operation an `unsafe fn` does that needs `unsafe` is in its own
+# small `unsafe` block, as edition 2024 has it by default: the function's
+# contract is what its caller promises, not a licence for its whole body.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
 [workspace.dependencies]
 inkwell = { version = "0.6.0", features = ["llvm18-1"] }

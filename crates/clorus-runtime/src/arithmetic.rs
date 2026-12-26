@@ -111,12 +111,12 @@ pub(crate) unsafe fn num(val: *mut Value) -> Result<Num, *mut Value> {
     if val.is_null() {
         return Err(not_a_number(val));
     }
-    match crate::value::tag_of(val) {
-        ValueTag::Long => Ok(Num::Long(crate::value::long_of(val))),
-        ValueTag::Double => Ok(Num::Double((*val).as_double())),
-        ValueTag::BigInt => Ok(Num::Big(crate::bignum::as_bigint(val).clone())),
-        ValueTag::Ratio => Ok(Num::Ratio(crate::bignum::as_ratio(val).clone())),
-        ValueTag::Decimal => Ok(Num::Decimal(crate::decimal::as_decimal(val).clone())),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::Long => Ok(Num::Long(unsafe { crate::value::long_of(val) })),
+        ValueTag::Double => Ok(Num::Double(unsafe { (*val).as_double() })),
+        ValueTag::BigInt => Ok(Num::Big(unsafe { crate::bignum::as_bigint(val) }.clone())),
+        ValueTag::Ratio => Ok(Num::Ratio(unsafe { crate::bignum::as_ratio(val) }.clone())),
+        ValueTag::Decimal => Ok(Num::Decimal(unsafe { crate::decimal::as_decimal(val) }.clone())),
         _ => Err(not_a_number(val)),
     }
 }
@@ -157,13 +157,13 @@ struct Ops {
 unsafe fn binary(a: *mut Value, b: *mut Value, ops: &Ops) -> *mut Value {
     // A Rust value is its type's operator (`Add` for `+`), when it has it.
     if let Some(name) = ops.host {
-        if crate::value::tag_of(a) == ValueTag::Host {
-            if let Some(result) = crate::bridge::operate(name, a, Some(b)) {
+        if unsafe { crate::value::tag_of(a) } == ValueTag::Host {
+            if let Some(result) = unsafe { crate::bridge::operate(name, a, Some(b)) } {
                 return result.unwrap_or_else(|e| e);
             }
         }
     }
-    match apply(a, b, ops) {
+    match unsafe { apply(a, b, ops) } {
         Ok(n) => n.boxed(),
         Err(e) => e,
     }
@@ -172,15 +172,15 @@ unsafe fn binary(a: *mut Value, b: *mut Value, ops: &Ops) -> *mut Value {
 unsafe fn apply(a: *mut Value, b: *mut Value, ops: &Ops) -> Raises<Num> {
     // Longs and doubles, the common case, read nothing else.
     if !a.is_null() && !b.is_null() {
-        match (crate::value::tag_of(a), crate::value::tag_of(b)) {
-            (ValueTag::Long, ValueTag::Long) => return (ops.long)(crate::value::long_of(a), crate::value::long_of(b)),
-            (ValueTag::Double, ValueTag::Double) => return (ops.double)((*a).as_double(), (*b).as_double()),
-            (ValueTag::Long, ValueTag::Double) => return (ops.double)(crate::value::long_of(a) as f64, (*b).as_double()),
-            (ValueTag::Double, ValueTag::Long) => return (ops.double)((*a).as_double(), crate::value::long_of(b) as f64),
+        match (unsafe { crate::value::tag_of(a) }, unsafe { crate::value::tag_of(b) }) {
+            (ValueTag::Long, ValueTag::Long) => return (ops.long)(unsafe { crate::value::long_of(a) }, unsafe { crate::value::long_of(b) }),
+            (ValueTag::Double, ValueTag::Double) => return (ops.double)(unsafe { (*a).as_double() }, unsafe { (*b).as_double() }),
+            (ValueTag::Long, ValueTag::Double) => return (ops.double)(unsafe { crate::value::long_of(a) } as f64, unsafe { (*b).as_double() }),
+            (ValueTag::Double, ValueTag::Long) => return (ops.double)(unsafe { (*a).as_double() }, unsafe { crate::value::long_of(b) } as f64),
             _ => {}
         }
     }
-    let (x, y) = (num(a)?, num(b)?);
+    let (x, y) = (unsafe { num(a) }?, unsafe { num(b) }?);
     match x.rank().max(y.rank()) {
         0 => match (x, y) {
             (Num::Long(x), Num::Long(y)) => (ops.long)(x, y),
@@ -497,7 +497,7 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Raises<Option<std:
         double: |x, y| Ok(Num::Long(x.partial_cmp(&y).map_or(2, |o| o as i64))),
         host: None,
     };
-    match apply(a, b, &OPS)? {
+    match unsafe { apply(a, b, &OPS) }? {
         Num::Long(-1) => Ok(Some(std::cmp::Ordering::Less)),
         Num::Long(0) => Ok(Some(std::cmp::Ordering::Equal)),
         Num::Long(1) => Ok(Some(std::cmp::Ordering::Greater)),
@@ -510,7 +510,7 @@ unsafe fn compare_with(
     b: *mut Value,
     holds: fn(std::cmp::Ordering) -> bool,
 ) -> *mut Value {
-    match compare(a, b) {
+    match unsafe { compare(a, b) } {
         Ok(order) => Value::boolean(order.is_some_and(holds)),
         Err(e) => e,
     }
@@ -574,7 +574,7 @@ unsafe fn frame<'a>(args: *const *mut Value, count: i32) -> &'a [*mut Value] {
     if args.is_null() || count <= 0 {
         &[]
     } else {
-        std::slice::from_raw_parts(args, count as usize)
+        unsafe { std::slice::from_raw_parts(args, count as usize) }
     }
 }
 
@@ -599,13 +599,13 @@ unsafe fn fold(
         },
         [x] => unary(*x),
         [first, rest @ ..] => {
-            let mut acc = op(*first, rest[0]);
+            let mut acc = unsafe { op(*first, rest[0]) };
             for next in &rest[1..] {
-                if crate::value::clorus_is_exception(acc) {
+                if unsafe { crate::value::clorus_is_exception(acc) } {
                     break;
                 }
-                let combined = op(acc, *next);
-                crate::value::clorus_release(acc);
+                let combined = unsafe { op(acc, *next) };
+                unsafe { crate::value::clorus_release(acc) };
                 acc = combined;
             }
             acc
@@ -615,8 +615,8 @@ unsafe fn fold(
 
 /// A number unchanged (but checked), as `(+ x)` and `(* x)`.
 unsafe fn checked_identity(x: *mut Value) -> *mut Value {
-    if crate::value::clorus_is_number(x) {
-        crate::value::clorus_retain(x);
+    if unsafe { crate::value::clorus_is_number(x) } {
+        unsafe { crate::value::clorus_retain(x) };
         return x;
     }
     not_a_number(x)
@@ -646,20 +646,19 @@ pub unsafe extern "C" fn clorus_mul_variadic(args: *const *mut Value, count: i32
 /// is not read.
 #[no_mangle]
 pub unsafe extern "C" fn clorus_sub_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
-    unsafe {
-        fold(frame(args, count), clorus_sub, None, |x| {
-            // `(- x)` of a Rust value is its type's `Neg`, when it has it.
-            if crate::value::tag_of(x) == ValueTag::Host {
-                if let Some(result) = crate::bridge::operate(clorus_interop::clojure::NEGATE, x, None) {
-                    return result.unwrap_or_else(|e| e);
-                }
+    let negate = |x: *mut Value| {
+        // `(- x)` of a Rust value is its type's `Neg`, when it has it.
+        if unsafe { crate::value::tag_of(x) } == ValueTag::Host {
+            if let Some(result) = unsafe { crate::bridge::operate(clorus_interop::clojure::NEGATE, x, None) } {
+                return result.unwrap_or_else(|e| e);
             }
-            let zero = Value::long(0);
-            let negated = clorus_sub(zero, x);
-            crate::value::clorus_release(zero);
-            negated
-        }, "-")
-    }
+        }
+        let zero = Value::long(0);
+        let negated = unsafe { clorus_sub(zero, x) };
+        unsafe { crate::value::clorus_release(zero) };
+        negated
+    };
+    unsafe { fold(frame(args, count), clorus_sub, None, negate, "-") }
 }
 
 /// # Safety
@@ -691,12 +690,12 @@ unsafe fn chain(
         return arity_error(name, 0);
     }
     for pair in args.windows(2) {
-        let holds = pairwise(pair[0], pair[1]);
-        if crate::value::clorus_is_exception(holds) {
+        let holds = unsafe { pairwise(pair[0], pair[1]) };
+        if unsafe { crate::value::clorus_is_exception(holds) } {
             return holds;
         }
-        let truthy = crate::value::clorus_is_truthy(holds) != 0;
-        crate::value::clorus_release(holds);
+        let truthy = unsafe { crate::value::clorus_is_truthy(holds) } != 0;
+        unsafe { crate::value::clorus_release(holds) };
         if !truthy {
             return Value::boolean(false);
         }
@@ -763,14 +762,14 @@ pub unsafe extern "C" fn clorus_gte_variadic(args: *const *mut Value, count: i32
 // ============================================================================
 
 unsafe fn long_bits(val: *mut Value) -> Result<i64, *mut Value> {
-    if !val.is_null() && crate::value::tag_of(val) == ValueTag::Long {
-        return Ok(crate::value::long_of(val));
+    if !val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::Long {
+        return Ok(unsafe { crate::value::long_of(val) });
     }
     Err(raise(Kind::IllegalArgument, &format!("bit operations need integers, got {}", crate::error::described(val))))
 }
 
 unsafe fn bits2(a: *mut Value, b: *mut Value, op: fn(i64, i64) -> i64) -> *mut Value {
-    match (long_bits(a), long_bits(b)) {
+    match (unsafe { long_bits(a) }, unsafe { long_bits(b) }) {
         (Ok(x), Ok(y)) => Value::long(op(x, y)),
         (Err(e), _) | (_, Err(e)) => e,
     }
@@ -852,13 +851,13 @@ mod tests {
     use crate::value::{clorus_is_exception, clorus_release};
 
     unsafe fn long_of(v: *mut Value) -> i64 {
-        assert_eq!(crate::value::tag_of(v), ValueTag::Long);
-        crate::value::long_of(v)
+        unsafe { assert_eq!(crate::value::tag_of(v), ValueTag::Long); }
+        unsafe { crate::value::long_of(v) }
     }
 
     unsafe fn bool_of(v: *mut Value) -> bool {
-        assert_eq!(crate::value::tag_of(v), ValueTag::Bool);
-        crate::value::clorus_is_truthy(v) != 0
+        unsafe { assert_eq!(crate::value::tag_of(v), ValueTag::Bool); }
+        (unsafe { crate::value::clorus_is_truthy(v) }) != 0
     }
 
     fn with2(a: *mut Value, b: *mut Value, f: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
@@ -953,17 +952,15 @@ mod tests {
 
     #[test]
     fn bit_operations() {
-        unsafe {
-            let r = with2(Value::long(0b1100), Value::long(0b1010), clorus_bit_and);
-            assert_eq!(long_of(r), 0b1000);
-            clorus_release(r);
-            let r = with2(Value::long(1), Value::long(65), clorus_bit_shift_left);
-            assert_eq!(long_of(r), 2);
-            clorus_release(r);
-            let r = with2(Value::long(1), Value::double(2.0), clorus_bit_and);
-            assert!(clorus_is_exception(r));
-            clorus_release(r);
-        }
+        let r = with2(Value::long(0b1100), Value::long(0b1010), clorus_bit_and);
+        unsafe { assert_eq!(long_of(r), 0b1000); }
+        unsafe { clorus_release(r) };
+        let r = with2(Value::long(1), Value::long(65), clorus_bit_shift_left);
+        unsafe { assert_eq!(long_of(r), 2); }
+        unsafe { clorus_release(r) };
+        let r = with2(Value::long(1), Value::double(2.0), clorus_bit_and);
+        unsafe { assert!(clorus_is_exception(r)); }
+        unsafe { clorus_release(r) };
     }
 }
 
@@ -978,17 +975,17 @@ mod tests {
 /// as its code. Out of range is Clojure's error.
 unsafe fn integral(val: *mut Value, type_name: &str, min: i64, max: i64) -> Result<i64, *mut Value> {
     let out_of_range = |shown: String| raise(Kind::IllegalArgument, &format!("Value out of range for {type_name}: {shown}"));
-    let tag = if val.is_null() { ValueTag::Nil } else { crate::value::tag_of(val) };
+    let tag = if val.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(val) } };
     if tag == ValueTag::Decimal {
         // As Clojure's casts: through its double.
-        let double = Value::double(crate::decimal::as_decimal(val).to_f64());
-        let result = integral(double, type_name, min, max);
-        crate::value::clorus_release(double);
+        let double = Value::double(unsafe { crate::decimal::as_decimal(val) }.to_f64());
+        let result = unsafe { integral(double, type_name, min, max) };
+        unsafe { crate::value::clorus_release(double) };
         return result;
     }
     let whole = match tag {
-        ValueTag::BigInt => Some(crate::bignum::as_bigint(val).clone()),
-        ValueTag::Ratio => Some(crate::bignum::as_ratio(val).trunc().to_integer()),
+        ValueTag::BigInt => Some(unsafe { crate::bignum::as_bigint(val) }.clone()),
+        ValueTag::Ratio => Some(unsafe { crate::bignum::as_ratio(val) }.trunc().to_integer()),
         _ => None,
     };
     if let Some(whole) = whole {
@@ -998,13 +995,13 @@ unsafe fn integral(val: *mut Value, type_name: &str, min: i64, max: i64) -> Resu
             return Err(raise(Kind::IllegalArgument, &format!("Value out of range for long: {whole}")));
         };
         let long = Value::long(n);
-        let result = integral(long, type_name, min, max);
-        crate::value::clorus_release(long);
+        let result = unsafe { integral(long, type_name, min, max) };
+        unsafe { crate::value::clorus_release(long) };
         return result;
     }
     match tag {
         ValueTag::Long => {
-            let n = crate::value::long_of(val);
+            let n = unsafe { crate::value::long_of(val) };
             if n < min || n > max {
                 // Clojure's int of a long that does not fit.
                 return Err(if type_name == "int" { raise(Kind::Arithmetic, "integer overflow") } else { out_of_range(n.to_string()) });
@@ -1012,14 +1009,14 @@ unsafe fn integral(val: *mut Value, type_name: &str, min: i64, max: i64) -> Resu
             Ok(n)
         }
         ValueTag::Double => {
-            let d = (*val).as_double();
+            let d = unsafe { (*val).as_double() };
             if d < min as f64 || d > max as f64 {
                 return Err(out_of_range(crate::string::format_double(d)));
             }
             Ok(if d.is_nan() { 0 } else { d.trunc() as i64 })
         }
         ValueTag::Char => {
-            let n = (*val).as_char() as i64;
+            let n = unsafe { (*val).as_char() } as i64;
             if n < min || n > max {
                 return Err(out_of_range(n.to_string()));
             }
@@ -1087,18 +1084,16 @@ pub unsafe extern "C" fn clorus_to_byte(x: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
-    unsafe {
-        if !x.is_null() && crate::value::tag_of(x) == ValueTag::Char {
-            return Value::char((*x).as_char());
-        }
-        match integral(x, "char", 0, 0xFFFF) {
-            Ok(code) => match char::from_u32(code as u32) {
-                Some(c) => Value::char(c),
-                // A lone surrogate is not a character here.
-                None => raise(Kind::IllegalArgument, &format!("Value out of range for char: {code}")),
-            },
-            Err(e) => e,
-        }
+    if !x.is_null() && unsafe { crate::value::tag_of(x) } == ValueTag::Char {
+        return Value::char(unsafe { (*x).as_char() });
+    }
+    match unsafe { integral(x, "char", 0, 0xFFFF) } {
+        Ok(code) => match char::from_u32(code as u32) {
+            Some(c) => Value::char(c),
+            // A lone surrogate is not a character here.
+            None => raise(Kind::IllegalArgument, &format!("Value out of range for char: {code}")),
+        },
+        Err(e) => e,
     }
 }
 
@@ -1109,18 +1104,16 @@ pub unsafe extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
 /// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_to_float(x: *mut Value) -> *mut Value {
-    unsafe {
-        match num(x) {
-            Ok(n) => {
-                let d = n.as_f64();
-                if d.is_finite() && d.abs() > f32::MAX as f64 {
-                    raise(Kind::IllegalArgument, &format!("Value out of range for float: {}", crate::string::format_double(d)))
-                } else {
-                    Value::double(d)
-                }
+    match unsafe { num(x) } {
+        Ok(n) => {
+            let d = n.as_f64();
+            if d.is_finite() && d.abs() > f32::MAX as f64 {
+                raise(Kind::IllegalArgument, &format!("Value out of range for float: {}", crate::string::format_double(d)))
+            } else {
+                Value::double(d)
             }
-            Err(e) => e,
         }
+        Err(e) => e,
     }
 }
 
@@ -1148,17 +1141,15 @@ pub unsafe extern "C" fn clorus_to_double(x: *mut Value) -> *mut Value {
 /// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
-    unsafe {
-        let tag = if x.is_null() { ValueTag::Nil } else { crate::value::tag_of(x) };
-        match tag {
-            ValueTag::Long => Value::long(crate::value::long_of(x)),
-            ValueTag::Double => Value::long((*x).as_double() as i64),
-            ValueTag::Char => Value::long((*x).as_char() as i64),
-            ValueTag::BigInt => Value::long(crate::bignum::low_bits(crate::bignum::as_bigint(x))),
-            ValueTag::Ratio => Value::long(crate::bignum::low_bits(&crate::bignum::as_ratio(x).trunc().to_integer())),
-            ValueTag::Decimal => Value::long(crate::bignum::low_bits(&crate::decimal::as_decimal(x).to_bigint())),
-            _ => not_a_number(x),
-        }
+    let tag = if x.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(x) } };
+    match tag {
+        ValueTag::Long => Value::long(unsafe { crate::value::long_of(x) }),
+        ValueTag::Double => Value::long(unsafe { (*x).as_double() } as i64),
+        ValueTag::Char => Value::long(unsafe { (*x).as_char() } as i64),
+        ValueTag::BigInt => Value::long(crate::bignum::low_bits(unsafe { crate::bignum::as_bigint(x) })),
+        ValueTag::Ratio => Value::long(crate::bignum::low_bits(&unsafe { crate::bignum::as_ratio(x) }.trunc().to_integer())),
+        ValueTag::Decimal => Value::long(crate::bignum::low_bits(&unsafe { crate::decimal::as_decimal(x) }.to_bigint())),
+        _ => not_a_number(x),
     }
 }
 
@@ -1171,20 +1162,18 @@ pub unsafe extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_unchecked_narrow(x: *mut Value, bits: *mut Value) -> *mut Value {
-    unsafe {
-        let long = clorus_unchecked_long(x);
-        if crate::value::tag_of(long) != ValueTag::Long || bits.is_null() || crate::value::tag_of(bits) != ValueTag::Long {
-            return long;
-        }
-        let n = crate::value::long_of(long);
-        crate::value::clorus_release(long);
-        let bits = crate::value::long_of(bits).clamp(1, 64);
-        let shift = 64 - bits as u32;
-        let n = n.wrapping_shl(shift).wrapping_shr(shift);
-        match crate::value::Narrow::of_bits(bits) {
-            Some(narrow) => Value::narrowed(n, narrow),
-            None => Value::long(n),
-        }
+    let long = unsafe { clorus_unchecked_long(x) };
+    if unsafe { crate::value::tag_of(long) } != ValueTag::Long || bits.is_null() || unsafe { crate::value::tag_of(bits) } != ValueTag::Long {
+        return long;
+    }
+    let n = unsafe { crate::value::long_of(long) };
+    unsafe { crate::value::clorus_release(long) };
+    let bits = unsafe { crate::value::long_of(bits) }.clamp(1, 64);
+    let shift = 64 - bits as u32;
+    let n = n.wrapping_shl(shift).wrapping_shr(shift);
+    match crate::value::Narrow::of_bits(bits) {
+        Some(narrow) => Value::narrowed(n, narrow),
+        None => Value::long(n),
     }
 }
 
@@ -1361,8 +1350,8 @@ fn parse_hex_double(hex: &str) -> Option<f64> {
 
 /// Whether `s` is a string; else the error Clojure's parse functions raise.
 unsafe fn parse_input(s: *mut Value) -> Result<&'static str, *mut Value> {
-    if !s.is_null() && crate::value::tag_of(s) == ValueTag::String {
-        return Ok((*s).as_string());
+    if !s.is_null() && unsafe { crate::value::tag_of(s) } == ValueTag::String {
+        return Ok(unsafe { (*s).as_string() });
     }
     // Clojure's parse functions raise IllegalArgumentException here.
     Err(crate::error::raise(

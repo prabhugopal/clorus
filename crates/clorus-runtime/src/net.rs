@@ -184,11 +184,11 @@ impl HostObject for Socket {
 }
 
 unsafe fn server_of<'a>(val: *mut Value) -> Result<&'a ServerSocket, *mut Value> {
-    crate::host::downcast::<ServerSocket>(val).ok_or_else(|| error::cast(val, "ServerSocket"))
+    (unsafe { crate::host::downcast::<ServerSocket>(val) }).ok_or_else(|| error::cast(val, "ServerSocket"))
 }
 
 unsafe fn socket_of<'a>(val: *mut Value) -> Result<&'a Socket, *mut Value> {
-    crate::host::downcast::<Socket>(val).ok_or_else(|| error::cast(val, "Socket"))
+    (unsafe { crate::host::downcast::<Socket>(val) }).ok_or_else(|| error::cast(val, "Socket"))
 }
 
 fn port_of(val: *mut Value) -> Result<u16, *mut Value> {

@@ -31,12 +31,12 @@ impl LongRange {
 
 /// The range a Range value is, borrowed.
 unsafe fn range_of<'a>(this: *mut Value) -> &'a LongRange {
-    &*((*this).as_ptr() as *const LongRange)
+    unsafe { &*((*this).as_ptr() as *const LongRange) }
 }
 
 /// Free a Range value's range.
 pub(crate) unsafe fn release(val: *mut Value) {
-    crate::value::free_small((*val).as_ptr() as *mut LongRange);
+    unsafe { crate::value::free_small((*val).as_ptr() as *mut LongRange) };
 }
 
 /// `(range start end step)` of three longs and a step that is not 0, as
@@ -69,12 +69,12 @@ unsafe fn reduce_from(
     init: *mut Value,
     reduced: &dyn Fn(*mut Value) -> bool,
 ) -> Raises<*mut Value> {
-    let mut acc = crate::interfaces::retained(init);
+    let mut acc = unsafe { crate::interfaces::retained(init) };
     for index in from..r.count {
         let item = Value::long(r.item(index));
-        let next = crate::function::call(f, &[acc, item]);
-        crate::value::clorus_release(item);
-        crate::value::clorus_release(acc);
+        let next = unsafe { crate::function::call(f, &[acc, item]) };
+        unsafe { crate::value::clorus_release(item) };
+        unsafe { crate::value::clorus_release(acc) };
         acc = next?;
         if reduced(acc) {
             break;
@@ -128,11 +128,11 @@ const CHUNK_SIZE: u64 = 32;
 
 impl crate::interfaces::IChunkedSeq for RangeType {
     unsafe fn chunked_first(&self, this: *mut Value) -> Raises<*mut Value> {
-        let r = range_of(this);
+        let r = unsafe { range_of(this) };
         Ok(crate::chunk::of_items((0..r.count.min(CHUNK_SIZE)).map(|i| Value::long(r.item(i))).collect()))
     }
     unsafe fn chunked_more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let r = range_of(this);
+        let r = unsafe { range_of(this) };
         if r.count <= CHUNK_SIZE {
             return Ok(crate::list::clorus_list_empty());
         }
@@ -142,14 +142,14 @@ impl crate::interfaces::IChunkedSeq for RangeType {
 
 impl crate::interfaces::IDrop for RangeType {
     unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
-        let r = range_of(this);
+        let r = unsafe { range_of(this) };
         Ok(if n < r.count { LongRange::value(r.item(n), r.step, r.count - n) } else { Value::nil() })
     }
 }
 
 impl crate::interfaces::IObj for RangeType {
     unsafe fn share(&self, this: *mut Value) -> Raises<*mut Value> {
-        let r = range_of(this);
+        let r = unsafe { range_of(this) };
         Ok(LongRange::value(r.start, r.step, r.count))
     }
 }
@@ -157,29 +157,29 @@ impl crate::interfaces::IObj for RangeType {
 impl Seqable for RangeType {
     /// A range is a seq of itself: it is never empty.
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(crate::interfaces::retained(this))
+        Ok(unsafe { crate::interfaces::retained(this) })
     }
 }
 
 impl ISeq for RangeType {
     unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(Value::long(range_of(this).start))
+        Ok(Value::long(unsafe { range_of(this) }.start))
     }
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let r = range_of(this);
+        let r = unsafe { range_of(this) };
         Ok(LongRange::value(r.item(1.min(r.count)), r.step, r.count - 1))
     }
 }
 
 impl Counted for RangeType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        i64::try_from(range_of(this).count).map_err(|_| crate::error::raise(crate::error::Kind::Arithmetic, "integer overflow"))
+        i64::try_from(unsafe { range_of(this) }.count).map_err(|_| crate::error::raise(crate::error::Kind::Arithmetic, "integer overflow"))
     }
 }
 
 impl Indexed for RangeType {
     unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
-        let r = range_of(this);
+        let r = unsafe { range_of(this) };
         Ok(u64::try_from(index).ok().filter(|&i| i < r.count).map(|i| Value::long(r.item(i))))
     }
 }
@@ -187,7 +187,7 @@ impl Indexed for RangeType {
 impl IPersistentCollection for RangeType {
     /// Onto a seq, conj adds at the front.
     unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        crate::seq_node::cons_result(item, this)
+        unsafe { crate::seq_node::cons_result(item, this) }
     }
     unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
         Ok(crate::list::clorus_list_empty())
@@ -196,6 +196,6 @@ impl IPersistentCollection for RangeType {
 
 impl crate::interfaces::IReduceInit for RangeType {
     unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-        reduce_from(range_of(this), 0, f, init, reduced)
+        unsafe { reduce_from(range_of(this), 0, f, init, reduced) }
     }
 }

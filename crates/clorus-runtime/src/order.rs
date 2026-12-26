@@ -91,50 +91,50 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<i64, *mut V
     match at {
         ValueTag::Long | ValueTag::Double | ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => match (at, bt) {
             // Longs and doubles, the common case, directly.
-            (ValueTag::Long, ValueTag::Long) => Ok(sign(crate::value::long_of(a).partial_cmp(&crate::value::long_of(b)))),
+            (ValueTag::Long, ValueTag::Long) => Ok(sign(unsafe { crate::value::long_of(a) }.partial_cmp(&unsafe { crate::value::long_of(b) }))),
             (ValueTag::Long | ValueTag::Double, ValueTag::Long | ValueTag::Double) => {
-                let x = if at == ValueTag::Long { crate::value::long_of(a) as f64 } else { (*a).as_double() };
-                let y = if bt == ValueTag::Long { crate::value::long_of(b) as f64 } else { (*b).as_double() };
+                let x = if at == ValueTag::Long { (unsafe { crate::value::long_of(a) }) as f64 } else { unsafe { (*a).as_double() } };
+                let y = if bt == ValueTag::Long { (unsafe { crate::value::long_of(b) }) as f64 } else { unsafe { (*b).as_double() } };
                 Ok(sign(x.partial_cmp(&y)))
             }
-            _ if crate::value::clorus_is_number(b) => Ok(sign(crate::arithmetic::compare(a, b)?)),
+            _ if unsafe { crate::value::clorus_is_number(b) } => Ok(sign(unsafe { crate::arithmetic::compare(a, b) }?)),
             _ => cast("java.lang.Number"),
         },
-        ValueTag::String if bt == ValueTag::String => Ok(compare_text((*a).as_string(), (*b).as_string())),
+        ValueTag::String if bt == ValueTag::String => Ok(compare_text(unsafe { (*a).as_string() }, unsafe { (*b).as_string() })),
         ValueTag::String => cast("java.lang.String"),
-        ValueTag::Keyword if bt == ValueTag::Keyword => Ok(compare_named((*a).as_keyword(), (*b).as_keyword())),
+        ValueTag::Keyword if bt == ValueTag::Keyword => Ok(compare_named(unsafe { (*a).as_keyword() }, unsafe { (*b).as_keyword() })),
         ValueTag::Keyword => cast("clojure.lang.Keyword"),
-        ValueTag::Symbol if bt == ValueTag::Symbol => Ok(compare_named((*a).as_symbol(), (*b).as_symbol())),
+        ValueTag::Symbol if bt == ValueTag::Symbol => Ok(compare_named(unsafe { (*a).as_symbol() }, unsafe { (*b).as_symbol() })),
         ValueTag::Symbol => cast("clojure.lang.Symbol"),
-        ValueTag::Char if bt == ValueTag::Char => Ok((*a).as_char() as i64 - (*b).as_char() as i64),
+        ValueTag::Char if bt == ValueTag::Char => Ok(unsafe { (*a).as_char() } as i64 - unsafe { (*b).as_char() } as i64),
         ValueTag::Char => cast("java.lang.Character"),
-        ValueTag::Bool if bt == ValueTag::Bool => Ok(sign((*a).as_bool().partial_cmp(&(*b).as_bool()))),
+        ValueTag::Bool if bt == ValueTag::Bool => Ok(sign(unsafe { (*a).as_bool() }.partial_cmp(&unsafe { (*b).as_bool() }))),
         ValueTag::Bool => cast("java.lang.Boolean"),
-        ValueTag::Uuid if bt == ValueTag::Uuid => Ok(crate::instant::compare_uuids((*a).as_uuid(), (*b).as_uuid())),
+        ValueTag::Uuid if bt == ValueTag::Uuid => Ok(crate::instant::compare_uuids(unsafe { (*a).as_uuid() }, unsafe { (*b).as_uuid() })),
         ValueTag::Uuid => cast("java.util.UUID"),
-        ValueTag::Inst if bt == ValueTag::Inst => Ok(sign((*a).as_inst().partial_cmp(&(*b).as_inst()))),
+        ValueTag::Inst if bt == ValueTag::Inst => Ok(sign(unsafe { (*a).as_inst() }.partial_cmp(&unsafe { (*b).as_inst() }))),
         ValueTag::Inst => cast("java.util.Date"),
-        ValueTag::Host => match crate::host::compare(a, b) {
+        ValueTag::Host => match unsafe { crate::host::compare(a, b) } {
             Some(order) => Ok(order as i64),
             None => cast("java.lang.Comparable"),
         },
-        ValueTag::Vector if crate::protocols::type_info(a).is_none() => {
+        ValueTag::Vector if unsafe { crate::protocols::type_info(a) }.is_none() => {
             if bt != ValueTag::Vector {
                 return cast("clojure.lang.IPersistentVector");
             }
             let (x, y) = (
-                (*a).as_ptr() as *mut crate::vector::PersistentVector,
-                (*b).as_ptr() as *mut crate::vector::PersistentVector,
+                unsafe { (*a).as_ptr() } as *mut crate::vector::PersistentVector,
+                unsafe { (*b).as_ptr() } as *mut crate::vector::PersistentVector,
             );
-            let (xn, yn) = ((*x).count(), (*y).count());
+            let (xn, yn) = (unsafe { (*x).count() }, unsafe { (*y).count() });
             if xn != yn {
                 return Ok(if xn < yn { -1 } else { 1 });
             }
             for i in 0..xn {
-                let (p, q) = (crate::vector::PersistentVector::nth(x, i), crate::vector::PersistentVector::nth(y, i));
-                let c = compare(p, q);
-                crate::value::clorus_release(p);
-                crate::value::clorus_release(q);
+                let (p, q) = (unsafe { crate::vector::PersistentVector::nth(x, i) }, unsafe { crate::vector::PersistentVector::nth(y, i) });
+                let c = unsafe { compare(p, q) };
+                unsafe { crate::value::clorus_release(p) };
+                unsafe { crate::value::clorus_release(q) };
                 match c {
                     Ok(0) => {}
                     other => return other,
@@ -151,24 +151,24 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Result<i64, *mut V
 /// boolean means "a before b", and when false, `(f b a)` decides between
 /// after and equal. Borrows all three.
 pub(crate) unsafe fn compare_with(f: *mut Value, a: *mut Value, b: *mut Value) -> Result<i64, *mut Value> {
-    let call = |x: *mut Value, y: *mut Value| crate::function::call(f, &[x, y]);
+    let call = |x: *mut Value, y: *mut Value| unsafe { crate::function::call(f, &[x, y]) };
     let result = call(a, b)?;
     let order = match tag_of(result) {
-        ValueTag::Long => Ok(crate::value::long_of(result)),
-        ValueTag::Double => Ok((*result).as_double() as i64),
+        ValueTag::Long => Ok(unsafe { crate::value::long_of(result) }),
+        ValueTag::Double => Ok(unsafe { (*result).as_double() } as i64),
         ValueTag::Bool | ValueTag::Nil => {
-            if crate::value::clorus_is_truthy(result) != 0 {
+            if unsafe { crate::value::clorus_is_truthy(result) } != 0 {
                 Ok(-1)
             } else {
                 let reverse = call(b, a)?;
-                let after = crate::value::clorus_is_truthy(reverse) != 0;
-                crate::value::clorus_release(reverse);
+                let after = unsafe { crate::value::clorus_is_truthy(reverse) } != 0;
+                unsafe { crate::value::clorus_release(reverse) };
                 Ok(if after { 1 } else { 0 })
             }
         }
         _ => Err(crate::protocols::cast_error(result, "java.lang.Number")),
     };
-    crate::value::clorus_release(result);
+    unsafe { crate::value::clorus_release(result) };
     order
 }
 
@@ -237,8 +237,8 @@ pub unsafe extern "C" fn clorus_sort(comp: *mut Value, coll: *mut Value) -> *mut
         None => {
             let mut list = crate::list::clorus_list_empty();
             for &item in items.iter().rev() {
-                let next = crate::list::clorus_list_cons(list, item);
-                crate::value::clorus_release(list);
+                let next = unsafe { crate::list::clorus_list_cons(list, item) };
+                unsafe { crate::value::clorus_release(list) };
                 list = next;
             }
             list

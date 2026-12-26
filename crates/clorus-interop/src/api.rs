@@ -281,7 +281,7 @@ pub(crate) static API: AtomicPtr<Api> = AtomicPtr::new(std::ptr::null_mut());
 /// # Safety
 /// `api` lives as long as the process.
 pub unsafe fn install(api: *const Api) -> bool {
-    if api.is_null() || (*api).abi_version != ABI_VERSION || ((*api).size as usize) < std::mem::size_of::<Api>() {
+    if api.is_null() || unsafe { (*api).abi_version } != ABI_VERSION || (unsafe { (*api).size } as usize) < std::mem::size_of::<Api>() {
         return false;
     }
     API.store(api as *mut Api, Ordering::Release);

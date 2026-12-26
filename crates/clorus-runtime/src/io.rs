@@ -12,14 +12,14 @@ pub(crate) unsafe fn join_printed(args: *mut Value, mode: crate::string::PrintMo
     if args.is_null() {
         return Ok(out);
     }
-    let count = crate::collections::clorus_count(args);
+    let count = unsafe { crate::collections::clorus_count(args) };
     for i in 0..count {
         if i > 0 {
             out.push(' ');
         }
         let item = crate::collections::clorus_nth(args, i);
-        let printed = crate::printer::print(item, mode);
-        crate::value::clorus_release(item);
+        let printed = unsafe { crate::printer::print(item, mode) };
+        unsafe { crate::value::clorus_release(item) };
         out.push_str(&printed?);
     }
     Ok(out)
@@ -61,18 +61,16 @@ fn write_stdout(text: &str, newline: bool) -> *mut Value {
 /// `ms` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_sleep(ms: *mut Value) -> *mut Value {
-    unsafe {
-        let ms = match (!ms.is_null()).then(|| crate::value::tag_of(ms)) {
-            Some(crate::value::ValueTag::Long) => crate::value::long_of(ms) as f64,
-            Some(crate::value::ValueTag::Double) => (*ms).as_double(),
-            _ => return crate::error::cast(ms, "java.lang.Number"),
-        };
-        if ms < 0.0 {
-            return crate::error::raise(crate::error::Kind::IllegalArgument, "timeout value is negative");
-        }
-        std::thread::sleep(std::time::Duration::from_secs_f64(ms / 1000.0));
-        Value::nil()
+    let ms = match (!ms.is_null()).then(|| unsafe { crate::value::tag_of(ms) }) {
+        Some(crate::value::ValueTag::Long) => (unsafe { crate::value::long_of(ms) }) as f64,
+        Some(crate::value::ValueTag::Double) => unsafe { (*ms).as_double() },
+        _ => return crate::error::cast(ms, "java.lang.Number"),
+    };
+    if ms < 0.0 {
+        return crate::error::raise(crate::error::Kind::IllegalArgument, "timeout value is negative");
     }
+    std::thread::sleep(std::time::Duration::from_secs_f64(ms / 1000.0));
+    Value::nil()
 }
 
 /// `(System/currentTimeMillis)`: milliseconds since the Unix epoch.
@@ -193,8 +191,8 @@ pub unsafe extern "C" fn clorus_command_line_args(
 ) -> *mut Value {
     let mut args = crate::vector::clorus_vector_empty();
     for index in 1..argc.max(0) as usize {
-        let arg = std::ffi::CStr::from_ptr(*argv.add(index)).to_string_lossy();
-        args = crate::vector::clorus_vector_conj(args, Value::string(&arg));
+        let arg = unsafe { std::ffi::CStr::from_ptr(*argv.add(index)) }.to_string_lossy();
+        args = unsafe { crate::vector::clorus_vector_conj(args, Value::string(&arg)) };
     }
     args
 }

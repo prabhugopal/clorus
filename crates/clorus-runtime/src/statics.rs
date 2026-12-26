@@ -10,9 +10,9 @@ use crate::value::{Value, ValueTag};
 
 /// A character argument: a character, or a code point.
 unsafe fn char_arg(val: *mut Value) -> Option<char> {
-    match crate::value::tag_of(val) {
-        ValueTag::Char => Some((*val).as_char()),
-        ValueTag::Long => char::from_u32(crate::value::long_of(val) as u32),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::Char => Some(unsafe { (*val).as_char() }),
+        ValueTag::Long => char::from_u32(unsafe { crate::value::long_of(val) } as u32),
         _ => None,
     }
 }
@@ -28,39 +28,37 @@ unsafe fn char_arg(val: *mut Value) -> Option<char> {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_character(op: *mut Value, c: *mut Value) -> *mut Value {
-    unsafe {
-        let op = (*op).as_keyword();
-        let Some(ch) = char_arg(c) else {
-            return error::cast(c, "java.lang.Character");
-        };
-        let same_kind = |out: char| {
-            if crate::value::tag_of(c) == ValueTag::Char {
-                Value::char(out)
-            } else {
-                Value::long(out as i64)
-            }
-        };
-        match op {
-            "isDigit" => Value::boolean(ch.is_numeric() && ch.is_ascii_digit() || is_unicode_digit(ch)),
-            "isLetter" | "isAlphabetic" => Value::boolean(ch.is_alphabetic()),
-            "isLetterOrDigit" => Value::boolean(ch.is_alphanumeric()),
-            // Java's isWhitespace: Unicode spaces but the no-break ones,
-            // and the ASCII controls \t \n \u000B \f \r \u001C-\u001F.
-            "isWhitespace" => Value::boolean(
-                (ch.is_whitespace() && !matches!(ch, '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{0085}'))
-                    || ('\u{1C}'..='\u{1F}').contains(&ch),
-            ),
-            "isSpaceChar" => Value::boolean(matches!(ch, ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}')),
-            "isUpperCase" => Value::boolean(ch.is_uppercase()),
-            "isLowerCase" => Value::boolean(ch.is_lowercase()),
-            "isISOControl" => Value::boolean(ch.is_control()),
-            "toUpperCase" => same_kind(single(ch.to_uppercase()).unwrap_or(ch)),
-            "toLowerCase" => same_kind(single(ch.to_lowercase()).unwrap_or(ch)),
-            "toString" | "valueOf" if op == "toString" => Value::string(&ch.to_string()),
-            "valueOf" => Value::char(ch),
-            "getNumericValue" => Value::long(ch.to_digit(36).map_or(-1, |d| d as i64)),
-            _ => error::raise(Kind::IllegalArgument, &format!("no method Character/{op}")),
+    let op = unsafe { (*op).as_keyword() };
+    let Some(ch) = (unsafe { char_arg(c) }) else {
+        return error::cast(c, "java.lang.Character");
+    };
+    let same_kind = |out: char| {
+        if unsafe { crate::value::tag_of(c) } == ValueTag::Char {
+            Value::char(out)
+        } else {
+            Value::long(out as i64)
         }
+    };
+    match op {
+        "isDigit" => Value::boolean(ch.is_numeric() && ch.is_ascii_digit() || is_unicode_digit(ch)),
+        "isLetter" | "isAlphabetic" => Value::boolean(ch.is_alphabetic()),
+        "isLetterOrDigit" => Value::boolean(ch.is_alphanumeric()),
+        // Java's isWhitespace: Unicode spaces but the no-break ones,
+        // and the ASCII controls \t \n \u000B \f \r \u001C-\u001F.
+        "isWhitespace" => Value::boolean(
+            (ch.is_whitespace() && !matches!(ch, '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\u{0085}'))
+                || ('\u{1C}'..='\u{1F}').contains(&ch),
+        ),
+        "isSpaceChar" => Value::boolean(matches!(ch, ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}')),
+        "isUpperCase" => Value::boolean(ch.is_uppercase()),
+        "isLowerCase" => Value::boolean(ch.is_lowercase()),
+        "isISOControl" => Value::boolean(ch.is_control()),
+        "toUpperCase" => same_kind(single(ch.to_uppercase()).unwrap_or(ch)),
+        "toLowerCase" => same_kind(single(ch.to_lowercase()).unwrap_or(ch)),
+        "toString" | "valueOf" if op == "toString" => Value::string(&ch.to_string()),
+        "valueOf" => Value::char(ch),
+        "getNumericValue" => Value::long(ch.to_digit(36).map_or(-1, |d| d as i64)),
+        _ => error::raise(Kind::IllegalArgument, &format!("no method Character/{op}")),
     }
 }
 
@@ -110,17 +108,15 @@ pub unsafe extern "C" fn clorus_character_digit(c: *mut Value, radix: *mut Value
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_character_for_digit(d: *mut Value, radix: *mut Value) -> *mut Value {
-    unsafe {
-        match (int_arg(d), int_arg(radix)) {
-            (Some(d), Some(radix)) => Value::char(
-                ((2..=36).contains(&radix) && d >= 0 && d < radix)
-                    .then(|| char::from_digit(d as u32, radix as u32))
-                    .flatten()
-                    .unwrap_or('\0'),
-            ),
-            (None, _) => error::cast(d, "java.lang.Number"),
-            (_, None) => error::cast(radix, "java.lang.Number"),
-        }
+    match (unsafe { int_arg(d) }, unsafe { int_arg(radix) }) {
+        (Some(d), Some(radix)) => Value::char(
+            ((2..=36).contains(&radix) && d >= 0 && d < radix)
+                .then(|| char::from_digit(d as u32, radix as u32))
+                .flatten()
+                .unwrap_or('\0'),
+        ),
+        (None, _) => error::cast(d, "java.lang.Number"),
+        (_, None) => error::cast(radix, "java.lang.Number"),
     }
 }
 
@@ -134,29 +130,27 @@ pub unsafe extern "C" fn clorus_character_for_digit(d: *mut Value, radix: *mut V
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_parse_integer(s: *mut Value, radix: *mut Value, bits: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(text) = string_arg(s) else {
-            return error::cast(s, "java.lang.String");
-        };
-        let (Some(radix), Some(bits)) = (int_arg(radix), int_arg(bits)) else {
-            return error::cast(radix, "java.lang.Number");
-        };
-        let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-        let valid = (2..=36).contains(&radix)
-            && !digits.is_empty()
-            && digits.chars().all(|c| c.is_digit(radix as u32));
-        let parsed = valid.then(|| i128::from_str_radix(text, radix as u32).ok()).flatten();
-        let (min, max) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
-        match parsed {
-            Some(n) if n >= min && n <= max => match crate::value::Narrow::of_bits(bits) {
-                Some(narrow) => Value::narrowed(n as i64, narrow),
-                None => Value::long(n as i64),
-            },
-            _ => error::raise_class(
-                "NumberFormatException",
-                &format!("can't read {text:?} as an integer{}", if radix == 10 { String::new() } else { format!(" in base {radix}") }),
-            ),
-        }
+    let Some(text) = (unsafe { string_arg(s) }) else {
+        return error::cast(s, "java.lang.String");
+    };
+    let (Some(radix), Some(bits)) = (unsafe { int_arg(radix) }, unsafe { int_arg(bits) }) else {
+        return error::cast(radix, "java.lang.Number");
+    };
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let valid = (2..=36).contains(&radix)
+        && !digits.is_empty()
+        && digits.chars().all(|c| c.is_digit(radix as u32));
+    let parsed = valid.then(|| i128::from_str_radix(text, radix as u32).ok()).flatten();
+    let (min, max) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
+    match parsed {
+        Some(n) if n >= min && n <= max => match crate::value::Narrow::of_bits(bits) {
+            Some(narrow) => Value::narrowed(n as i64, narrow),
+            None => Value::long(n as i64),
+        },
+        _ => error::raise_class(
+            "NumberFormatException",
+            &format!("can't read {text:?} as an integer{}", if radix == 10 { String::new() } else { format!(" in base {radix}") }),
+        ),
     }
 }
 
@@ -171,22 +165,20 @@ pub unsafe extern "C" fn clorus_parse_integer(s: *mut Value, radix: *mut Value, 
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_integer_string(n: *mut Value, radix: *mut Value, bits: *mut Value, signed: *mut Value) -> *mut Value {
-    unsafe {
-        let (Some(n), Some(radix), Some(bits)) = (int_arg(n), int_arg(radix), int_arg(bits)) else {
-            return error::cast(n, "java.lang.Number");
-        };
-        let radix = if (2..=36).contains(&radix) { radix as u32 } else { 10 };
-        let signed = !signed.is_null() && crate::value::tag_of(signed) == ValueTag::Bool && (*signed).as_bool();
-        let n = if bits == 32 { n as i32 as i64 } else { n };
-        let text = if signed {
-            let digits = to_radix(n.unsigned_abs() as u128, radix);
-            if n < 0 { format!("-{digits}") } else { digits }
-        } else {
-            let unsigned = if bits == 32 { n as u32 as u128 } else { n as u64 as u128 };
-            to_radix(unsigned, radix)
-        };
-        Value::string(&text)
-    }
+    let (Some(n), Some(radix), Some(bits)) = (unsafe { int_arg(n) }, unsafe { int_arg(radix) }, unsafe { int_arg(bits) }) else {
+        return error::cast(n, "java.lang.Number");
+    };
+    let radix = if (2..=36).contains(&radix) { radix as u32 } else { 10 };
+    let signed = !signed.is_null() && unsafe { crate::value::tag_of(signed) } == ValueTag::Bool && unsafe { (*signed).as_bool() };
+    let n = if bits == 32 { n as i32 as i64 } else { n };
+    let text = if signed {
+        let digits = to_radix(n.unsigned_abs() as u128, radix);
+        if n < 0 { format!("-{digits}") } else { digits }
+    } else {
+        let unsigned = if bits == 32 { n as u32 as u128 } else { n as u64 as u128 };
+        to_radix(unsigned, radix)
+    };
+    Value::string(&text)
 }
 
 fn to_radix(mut n: u128, radix: u32) -> String {

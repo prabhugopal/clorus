@@ -81,7 +81,7 @@ fn read(mode: Mode, opts: *mut Value, source: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_read_from(opts: *mut Value, stream: *mut Value, with_text: *mut Value) -> *mut Value {
-    read_stream(Mode::Code, opts, stream, crate::value::clorus_is_truthy(with_text) != 0)
+    read_stream(Mode::Code, opts, stream, unsafe { crate::value::clorus_is_truthy(with_text) } != 0)
 }
 
 /// `(clojure.edn/read opts stream)`: the next form of the reader `stream`,

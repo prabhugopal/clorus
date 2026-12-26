@@ -107,10 +107,10 @@ impl Drop for ClorusRef {
 
 /// The ref `val` is (borrowed), or the cast error to raise.
 pub(crate) unsafe fn ref_of<'a>(val: *mut Value) -> Result<&'a ClorusRef, *mut Value> {
-    if val.is_null() || crate::value::tag_of(val) != ValueTag::Ref {
+    if val.is_null() || unsafe { crate::value::tag_of(val) } != ValueTag::Ref {
         return Err(crate::protocols::cast_error(val, "clojure.lang.Ref"));
     }
-    Ok(&*((*val).as_ptr() as *const ClorusRef))
+    Ok(unsafe { &*((*val).as_ptr() as *const ClorusRef) })
 }
 
 /// The error of a ref changed outside a transaction.
@@ -123,7 +123,7 @@ unsafe fn apply(f: *mut Value, value: *mut Value, args: &[*mut Value]) -> Result
     let mut call = Vec::with_capacity(args.len() + 1);
     call.push(value);
     call.extend_from_slice(args);
-    let result = crate::function::clorus_function_call(f, call.as_ptr(), call.len() as i32);
+    let result = unsafe { crate::function::clorus_function_call(f, call.as_ptr(), call.len() as i32) };
     if crate::error::is_exception(result) {
         Err(result)
     } else {
@@ -177,20 +177,18 @@ pub unsafe extern "C" fn clorus_ref_deref(ref_val: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_ref_set(ref_val: *mut Value, new_value: *mut Value) -> *mut Value {
-    unsafe {
-        let r = match ref_of(ref_val) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-        if !tx::running() {
-            return no_transaction();
-        }
-        if let Err(e) = tx::write(ref_val, r, new_value) {
-            return e;
-        }
-        clorus_retain(new_value);
-        new_value
+    let r = match unsafe { ref_of(ref_val) } {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if !tx::running() {
+        return no_transaction();
     }
+    if let Err(e) = unsafe { tx::write(ref_val, r, new_value) } {
+        return e;
+    }
+    unsafe { clorus_retain(new_value) };
+    new_value
 }
 
 /// `(alter ref f & args)` in a transaction: the ref becomes
@@ -202,32 +200,30 @@ pub unsafe extern "C" fn clorus_ref_set(ref_val: *mut Value, new_value: *mut Val
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_alter(ref_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
-    unsafe {
-        let r = match ref_of(ref_val) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-        if !tx::running() {
-            return no_transaction();
-        }
-        let args = match items(args) {
-            Ok(args) => args,
-            Err(e) => return e,
-        };
-        let current = clorus_ref_deref(ref_val);
-        let result = apply(f, current, &args);
-        clorus_release(current);
-        release_all(args);
-        let new_value = match result {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
-        match tx::write(ref_val, r, new_value) {
-            Ok(()) => new_value,
-            Err(e) => {
-                clorus_release(new_value);
-                e
-            }
+    let r = match unsafe { ref_of(ref_val) } {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if !tx::running() {
+        return no_transaction();
+    }
+    let args = match unsafe { items(args) } {
+        Ok(args) => args,
+        Err(e) => return e,
+    };
+    let current = unsafe { clorus_ref_deref(ref_val) };
+    let result = unsafe { apply(f, current, &args) };
+    unsafe { clorus_release(current) };
+    release_all(args);
+    let new_value = match result {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match unsafe { tx::write(ref_val, r, new_value) } {
+        Ok(()) => new_value,
+        Err(e) => {
+            unsafe { clorus_release(new_value) };
+            e
         }
     }
 }
@@ -243,31 +239,29 @@ pub unsafe extern "C" fn clorus_alter(ref_val: *mut Value, f: *mut Value, args: 
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_commute(ref_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
-    unsafe {
-        let r = match ref_of(ref_val) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-        if !tx::running() {
-            return no_transaction();
-        }
-        let args = match items(args) {
-            Ok(args) => args,
-            Err(e) => return e,
-        };
-        let current = tx::value_for_commute(ref_val, r);
-        let result = apply(f, current, &args);
-        clorus_release(current);
-        let new_value = match result {
-            Ok(v) => v,
-            Err(e) => {
-                release_all(args);
-                return e;
-            }
-        };
-        tx::commute(ref_val, r, f, args, new_value);
-        new_value
+    let r = match unsafe { ref_of(ref_val) } {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if !tx::running() {
+        return no_transaction();
     }
+    let args = match unsafe { items(args) } {
+        Ok(args) => args,
+        Err(e) => return e,
+    };
+    let current = unsafe { tx::value_for_commute(ref_val, r) };
+    let result = unsafe { apply(f, current, &args) };
+    unsafe { clorus_release(current) };
+    let new_value = match result {
+        Ok(v) => v,
+        Err(e) => {
+            release_all(args);
+            return e;
+        }
+    };
+    unsafe { tx::commute(ref_val, r, f, args, new_value) };
+    new_value
 }
 
 /// `(ensure ref)` in a transaction: its value there, and no other
@@ -299,22 +293,20 @@ pub unsafe extern "C" fn clorus_ensure(ref_val: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_ref_history(ref_val: *mut Value, max: *mut Value, n: *mut Value) -> *mut Value {
-    unsafe {
-        let r = match ref_of(ref_val) {
-            Ok(r) => r,
-            Err(e) => return e,
-        };
-        let setting = if crate::value::clorus_is_truthy(max) != 0 { &r.max_history } else { &r.min_history };
-        if n.is_null() || crate::value::tag_of(n) == ValueTag::Nil {
-            return Value::long(setting.load(Ordering::Relaxed));
-        }
-        if crate::value::tag_of(n) != ValueTag::Long {
-            return crate::protocols::cast_error(n, "java.lang.Number");
-        }
-        setting.store(crate::value::long_of(n), Ordering::Relaxed);
-        clorus_retain(ref_val);
-        ref_val
+    let r = match unsafe { ref_of(ref_val) } {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let setting = if unsafe { crate::value::clorus_is_truthy(max) } != 0 { &r.max_history } else { &r.min_history };
+    if n.is_null() || unsafe { crate::value::tag_of(n) } == ValueTag::Nil {
+        return Value::long(setting.load(Ordering::Relaxed));
     }
+    if unsafe { crate::value::tag_of(n) } != ValueTag::Long {
+        return crate::protocols::cast_error(n, "java.lang.Number");
+    }
+    setting.store(unsafe { crate::value::long_of(n) }, Ordering::Relaxed);
+    unsafe { clorus_retain(ref_val) };
+    ref_val
 }
 
 /// `(ref-history-count ref)`: how many past values it keeps, always 0
@@ -340,21 +332,19 @@ mod tests {
 
     #[test]
     fn ref_holds_its_value_and_counts_versions() {
-        unsafe {
-            let initial = Value::double(10.0);
-            let ref_val = clorus_ref(initial);
-            clorus_release(initial);
-            let r = ref_of(ref_val).unwrap();
-            let value = clorus_ref_deref(ref_val);
-            assert_eq!((*value).as_double(), 10.0);
-            clorus_release(value);
-            assert_eq!(r.version(), 0);
-            let new_value = Value::double(20.0);
-            clorus_release(r.set_versioned(new_value));
-            clorus_release(new_value);
-            assert_eq!(r.version(), 1);
-            clorus_release(ref_val);
-        }
+        let initial = Value::double(10.0);
+        let ref_val = unsafe { clorus_ref(initial) };
+        unsafe { clorus_release(initial) };
+        let r = unsafe { ref_of(ref_val) }.unwrap();
+        let value = unsafe { clorus_ref_deref(ref_val) };
+        unsafe { assert_eq!((*value).as_double(), 10.0); }
+        unsafe { clorus_release(value) };
+        assert_eq!(r.version(), 0);
+        let new_value = Value::double(20.0);
+        unsafe { clorus_release(r.set_versioned(new_value)) };
+        unsafe { clorus_release(new_value) };
+        assert_eq!(r.version(), 1);
+        unsafe { clorus_release(ref_val) };
     }
 
     #[test]
