@@ -29,6 +29,9 @@ pub struct ReplConfig {
     /// REPL evaluates can then open windows, and the prompt comes back
     /// while they are open (see `gui`).
     pub gui: bool,
+    /// An input evaluated before the first prompt, as if typed
+    /// (`clorus run --repl`'s call of `-main`). Only with `gui`.
+    pub first_input: Option<String>,
 }
 
 /// Run the REPL on `program` until `:quit` or the end of input: with line
@@ -41,7 +44,7 @@ pub fn run(program: &Program, config: &ReplConfig) -> Result<(), String> {
         println!();
     }
     if config.gui {
-        return gui::run(program, reader);
+        return gui::run(program, reader, config.first_input.clone());
     }
     while let Some(source) = reader.next(&program.repl_namespace(), program.var_names())? {
         eval(program, &source);
