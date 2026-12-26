@@ -920,8 +920,8 @@ fn with_repl_session(run: impl FnOnce(&clorus::program::Program) -> Result<(), S
     run(&session.program)
 }
 
-pub fn repl() -> Result<(), String> {
-    with_repl_session(|program| clorus_repl::run(program, &clorus_repl::ReplConfig::default(), None))
+pub fn repl(gui: bool) -> Result<(), String> {
+    with_repl_session(|program| clorus_repl::run(program, &clorus_repl::ReplConfig { gui, ..Default::default() }))
 }
 
 // ============================================================================

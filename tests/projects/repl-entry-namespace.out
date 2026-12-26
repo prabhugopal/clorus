@@ -1,0 +1,8 @@
+"main"
+"hello"
+"HELLO"
+#{1 2}
+#object[clojure.lang.Namespace 0x... "user"]
+#object[clojure.lang.Namespace 0x... "main"]
+"1,2"
+exit 0

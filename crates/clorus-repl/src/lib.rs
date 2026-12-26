@@ -3,7 +3,7 @@
 //! what it defines stays defined for the rest of the session.
 
 use std::borrow::Cow;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 
 use clorus::load::Owned;
 use clorus::program::Program;
@@ -16,31 +16,93 @@ use rustyline::history::DefaultHistory;
 use rustyline::validate::Validator;
 use rustyline::{Context, Editor, Helper};
 
+mod gui;
+
 #[derive(Debug, Clone, Default)]
 pub struct ReplConfig {
     /// The history file (default: ~/.clorus_history).
     pub history_file: Option<String>,
     /// Don't print the banner.
     pub no_banner: bool,
+    /// Run the platform's event loop on the main thread, as a GUI program
+    /// does, and evaluate there; read input on another thread. Code the
+    /// REPL evaluates can then open windows, and the prompt comes back
+    /// while they are open (see `gui`).
+    pub gui: bool,
 }
-
-/// Rewrites a complete input before it is evaluated (replx's adaptive
-/// execution uses this).
-pub type Transform<'a> = &'a dyn Fn(&str) -> String;
 
 /// Run the REPL on `program` until `:quit` or the end of input: with line
 /// editing, history and completion on a terminal, else reading stdin.
-pub fn run(program: &Program, config: &ReplConfig, transform: Option<Transform>) -> Result<(), String> {
-    if io::stdin().is_terminal() {
-        if !config.no_banner {
-            println!("Clorus {} REPL", env!("CARGO_PKG_VERSION"));
-            println!("Type :help for help, :quit to exit.");
-            println!();
+pub fn run(program: &Program, config: &ReplConfig) -> Result<(), String> {
+    let mut reader = Reader::open(config)?;
+    if reader.is_terminal() && !config.no_banner {
+        println!("Clorus {} REPL", env!("CARGO_PKG_VERSION"));
+        println!("Type :help for help, :quit to exit.");
+        println!();
+    }
+    if config.gui {
+        return gui::run(program, reader);
+    }
+    while let Some(source) = reader.next(&program.repl_namespace(), program.var_names())? {
+        eval(program, &source);
+    }
+    Ok(())
+}
+
+/// Evaluate `input`, printing each form's value readably, or the error that
+/// stopped it.
+fn eval(program: &Program, input: &str) {
+    let result = program.eval(input, |value: &Owned| println!("{}", value.printed()));
+    if let Err(e) = result {
+        eprintln!("{}", clorus::diagnostic::shown(&e.to_string()));
+    }
+    let _ = io::stdout().flush();
+}
+
+/// Where the REPL's input comes from: a terminal, with line editing,
+/// history and completion, or stdin read line by line.
+enum Reader {
+    Terminal { editor: Box<Editor<ReplHelper, DefaultHistory>>, history: String },
+    Piped { done: bool },
+}
+
+impl Reader {
+    fn open(config: &ReplConfig) -> Result<Self, String> {
+        if !io::stdin().is_terminal() {
+            return Ok(Reader::Piped { done: false });
         }
-        run_interactive(program, config, transform)
-    } else {
-        run_piped(program, transform);
-        Ok(())
+        let mut editor = Editor::<ReplHelper, DefaultHistory>::new().map_err(|e| e.to_string())?;
+        editor.set_helper(Some(ReplHelper { names: Vec::new(), hinter: HistoryHinter::new() }));
+        let history = config.history_file.clone().unwrap_or_else(default_history_file);
+        let _ = editor.load_history(&history);
+        Ok(Reader::Terminal { editor: Box::new(editor), history })
+    }
+
+    fn is_terminal(&self) -> bool {
+        matches!(self, Reader::Terminal { .. })
+    }
+
+    /// The next input to evaluate, one or more complete forms, read in
+    /// `namespace` (the prompt names it) with `names` to complete. `:help`
+    /// is answered here. None at `:quit` or the end of input.
+    fn next(&mut self, namespace: &str, names: Vec<String>) -> Result<Option<String>, String> {
+        match self {
+            Reader::Terminal { editor, .. } => {
+                if let Some(helper) = editor.helper_mut() {
+                    helper.names = names;
+                }
+                read_terminal(editor, namespace)
+            }
+            Reader::Piped { done } => Ok(read_piped(done)),
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        if let Reader::Terminal { editor, history } = self {
+            let _ = editor.save_history(history);
+        }
     }
 }
 
@@ -59,29 +121,9 @@ fn classify(input: &str) -> Input {
     }
 }
 
-/// Evaluate `input`, printing each form's value readably, or the error that
-/// stopped it.
-fn eval(program: &Program, input: &str, transform: Option<Transform>) {
-    let input = match transform {
-        Some(transform) => transform(input),
-        None => input.to_string(),
-    };
-    let result = program.eval(&input, |value: &Owned| println!("{}", value.printed()));
-    if let Err(e) = result {
-        eprintln!("{}", clorus::diagnostic::shown(&e.to_string()));
-    }
-    let _ = io::stdout().flush();
-}
-
-fn run_interactive(program: &Program, config: &ReplConfig, transform: Option<Transform>) -> Result<(), String> {
-    let mut editor = Editor::<ReplHelper, DefaultHistory>::new().map_err(|e| e.to_string())?;
-    editor.set_helper(Some(ReplHelper { names: program.var_names(), hinter: HistoryHinter::new() }));
-    let history = config.history_file.clone().unwrap_or_else(default_history_file);
-    let _ = editor.load_history(&history);
-
+fn read_terminal(editor: &mut Editor<ReplHelper, DefaultHistory>, namespace: &str) -> Result<Option<String>, String> {
     let mut input = String::new();
     loop {
-        let namespace = program.repl_namespace();
         // Clojure's prompts: `ns=> `, and `#_=> ` aligned under it within a form.
         let prompt = if input.is_empty() {
             format!("{namespace}=> ")
@@ -101,45 +143,46 @@ fn run_interactive(program: &Program, config: &ReplConfig, transform: Option<Tra
                 }
                 let _ = editor.add_history_entry(input.trim_end());
                 match classify(&input) {
-                    Input::Quit => break,
+                    Input::Quit => return Ok(None),
                     Input::Help => print_help(),
-                    Input::Eval(source) => eval(program, &source, transform),
+                    Input::Eval(source) => return Ok(Some(source)),
                 }
                 input.clear();
-                if let Some(helper) = editor.helper_mut() {
-                    helper.names = program.var_names();
-                }
             }
             // Ctrl-C drops the form being typed, as in Clojure's REPL.
             Err(ReadlineError::Interrupted) => input.clear(),
-            Err(ReadlineError::Eof) => break,
+            Err(ReadlineError::Eof) => return Ok(None),
             Err(e) => return Err(e.to_string()),
         }
     }
-    let _ = editor.save_history(&history);
-    Ok(())
 }
 
-fn run_piped(program: &Program, transform: Option<Transform>) {
+fn read_piped(done: &mut bool) -> Option<String> {
     let mut input = String::new();
-    for line in io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        input.push_str(&line);
+    let mut line = String::new();
+    while !*done {
+        line.clear();
+        if !matches!(io::stdin().read_line(&mut line), Ok(n) if n > 0) {
+            *done = true;
+            break;
+        }
+        input.push_str(line.strip_suffix('\n').unwrap_or(&line));
         input.push('\n');
         if input.trim().is_empty() || needs_more_input(&input) {
             continue;
         }
         match classify(&input) {
-            Input::Quit => return,
+            Input::Quit => {
+                *done = true;
+                return None;
+            }
             Input::Help => print_help(),
-            Input::Eval(source) => eval(program, &source, transform),
+            Input::Eval(source) => return Some(source),
         }
         input.clear();
     }
     // An unfinished form at the end of input is reported, not dropped.
-    if !input.trim().is_empty() {
-        eval(program, &input, transform);
-    }
+    (!input.trim().is_empty()).then_some(input)
 }
 
 fn default_history_file() -> String {

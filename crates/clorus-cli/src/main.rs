@@ -103,7 +103,12 @@ enum Command {
         workspace: bool,
     },
     /// Start an interactive REPL
-    Repl,
+    Repl {
+        /// Run the platform's event loop on the main thread, so code can open
+        /// windows and the prompt comes back while they are open (macOS)
+        #[arg(long)]
+        gui: bool,
+    },
     /// Package project as a .clip library
     #[command(after_help = "WORKSPACE EXAMPLES:\n    clorus pack --workspace     Package all libraries to dist/")]
     Pack {
@@ -192,7 +197,7 @@ fn main() -> ExitCode {
                 commands::clean()
             }
         }
-        Command::Repl => commands::repl(),
+        Command::Repl { gui } => commands::repl(gui),
         Command::Pack { workspace, output } => {
             if workspace {
                 commands::pack_workspace(output)

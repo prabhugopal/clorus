@@ -10,7 +10,7 @@ works in the directory of a project's `Clorus.toml`.
 | `clorus run --aot [ARGS...]` | Build a native executable and run it |
 | `clorus build` | Build a native executable into `target/` |
 | `clorus test [NS...]` | Run the project's `clojure.test` tests |
-| `clorus repl` | Start a REPL with the project's sources |
+| `clorus repl` | Start a REPL with the project's sources (`--gui` for code that opens windows) |
 | `clorus check` | Load the project, reporting any error, without running it |
 | `clorus clean` | Remove `target/` |
 | `clorus pack` | Package a library as a `.clip` (its sources) |
@@ -145,9 +145,12 @@ errs.
 
 ## `clorus repl`
 
-Starts a REPL in `user` with the project's sources on the path: `(require
-'[my-app.core :as core])` loads a namespace, and redefining a function takes
-effect at once, callers included.
+Starts a REPL with the project's sources on the path. In a project it
+first loads the entry file and starts in its namespace, with the aliases,
+refers and Rust imports of its `ns` form (as `in-ns` back into a namespace
+gives); elsewhere it starts in `user`. `(require '[my-app.core :as core])`
+loads a namespace, and redefining a function takes effect at once, callers
+included.
 
 | Input | |
 |---|---|
@@ -158,6 +161,29 @@ effect at once, callers included.
 | Ctrl-C | drop the form being typed |
 
 A form may span several lines; the REPL reads until it is complete.
+
+### `clorus repl --gui`
+
+For code that opens windows. A GUI toolkit's event loop runs on the main
+thread (macOS requires it) and does not return until the app quits, so in
+the plain REPL a call like gpui's `run` would stop the REPL. With `--gui`
+the main thread runs the platform's event loop and evaluates every input
+there, exactly where a compiled program would run the same code, while
+the terminal is read on another thread:
+
+- an input is evaluated as soon as it arrives, also while a toolkit's
+  event loop runs inside an earlier input;
+- the prompt comes back whenever the main thread goes back to waiting for
+  events: right after an ordinary input, and, after one that starts an
+  app, as soon as its window is up, so the next input can change it;
+- an input's result is printed when it returns, which for a call that
+  runs an app is when the app quits;
+- while an input is being evaluated its windows are not redrawn, as on any
+  GUI program's main thread: put long work in a `future`;
+- `:quit` while an app runs ends the process, as leaving a Clojure REPL
+  does.
+
+macOS only so far: on other platforms `--gui` says so and exits.
 
 ## `clorus check`
 

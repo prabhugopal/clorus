@@ -1,0 +1,7 @@
+(str *ns*)
+greeting
+(s/upper-case greeting)
+(union #{1} #{2})
+(in-ns 'user)
+(in-ns 'main)
+(s/join "," [1 2])
