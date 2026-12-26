@@ -44,14 +44,19 @@ impl VectorSeq {
 
 impl Drop for VectorSeq {
     fn drop(&mut self) {
-        clorus_release(self.vector)
+        unsafe { clorus_release(self.vector) }
     }
 }
 
 /// The value of a `& rest` parameter, as Clojure: nil for no arguments,
 /// otherwise a seq over them. Takes ownership of `args` (a vector).
+///
+/// # Safety
+///
+/// `args` is a live value (`args` may be null). It takes the caller's reference to `args`:
+/// see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_rest_seq(args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_rest_seq(args: *mut Value) -> *mut Value {
     unsafe {
         if args.is_null() || crate::collections::clorus_count(args) == 0 {
             if !args.is_null() {

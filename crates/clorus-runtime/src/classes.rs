@@ -3,11 +3,6 @@
 //! the host classes of the class table (`clorus_syntax::classes`) and for
 //! the records and types the program defines.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{clorus_release, Value, ValueTag};
 use clorus_syntax::classes;
 use std::collections::HashMap;
@@ -40,8 +35,13 @@ pub(crate) fn define(chain: &[&'static str], bases: Vec<&'static str>) {
 /// `(definterface Name ...)`: the interface `name` (a string, borrowed: its
 /// qualified name, `my_app.core.Flush`) defined, as types that list it
 /// implement it. Returns its class, the symbol naming it.
+///
+/// # Safety
+///
+/// `name` is a live value (`name` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_define_interface(name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_define_interface(name: *mut Value) -> *mut Value {
     if name.is_null() || unsafe { crate::value::tag_of(name) } != ValueTag::String {
         return crate::error::expected_but(name, "a string");
     }
@@ -111,27 +111,35 @@ pub(crate) unsafe fn method(c: *mut Value, name: &str, args: &[*mut Value]) -> O
 }
 
 /// Symbols of `names`, conj'd onto `coll` (taken).
-fn conj_symbols(mut coll: *mut Value, names: &[&str], conj: extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
+fn conj_symbols(mut coll: *mut Value, names: &[&str], conj: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
     for name in names {
         let symbol = Value::symbol(name);
-        let next = conj(coll, symbol);
-        clorus_release(symbol);
-        clorus_release(coll);
+        let next = unsafe { conj(coll, symbol) };
+        unsafe { clorus_release(symbol) };
+        unsafe { clorus_release(coll) };
         coll = next;
     }
     coll
 }
 
 /// `(class? x)`: does the symbol `x` name a class?
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_class(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_is_class(x: *mut Value) -> *mut Value {
     Value::boolean(unsafe { class_named(x) }.is_some())
 }
 
 /// `(supers c)`: the set of everything the class `c` inherits, or nil
 /// when it inherits nothing.
+///
+/// # Safety
+///
+/// `c` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_class_supers(c: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_class_supers(c: *mut Value) -> *mut Value {
     match unsafe { class_named(c) } {
         Some((_, ancestors)) if !ancestors.is_empty() => {
             conj_symbols(crate::set::clorus_set_empty(), &ancestors, crate::set::clorus_set_conj)
@@ -143,8 +151,12 @@ pub extern "C" fn clorus_class_supers(c: *mut Value) -> *mut Value {
 
 /// `(bases c)`: the direct superclass and interfaces of the class `c`, as
 /// a seq, or nil when it has none.
+///
+/// # Safety
+///
+/// `c` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_class_bases(c: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_class_bases(c: *mut Value) -> *mut Value {
     match unsafe { class_named(c) } {
         Some((bases, _)) if !bases.is_empty() => {
             let vector = conj_symbols(crate::vector::clorus_vector_empty(), &bases, crate::vector::clorus_vector_conj);
@@ -164,21 +176,21 @@ mod tests {
     #[test]
     fn host_and_defined_classes() {
         let long = Value::symbol("Long");
-        let is = clorus_is_class(long);
+        let is = unsafe { clorus_is_class(long) };
         assert!(unsafe { (*is).as_bool() });
-        let supers = clorus_class_supers(long);
-        assert_eq!(crate::collections::clorus_count(supers), 3);
-        clorus_release(supers);
-        clorus_release(long);
+        let supers = unsafe { clorus_class_supers(long) };
+        assert_eq!(unsafe { crate::collections::clorus_count(supers) }, 3);
+        unsafe { clorus_release(supers) };
+        unsafe { clorus_release(long) };
         define(&["test.P", "IRecord", "Object"], vec!["Object", "IRecord"]);
         let p = Value::symbol("test.P");
-        let bases = clorus_class_bases(p);
-        assert_eq!(crate::collections::clorus_count(bases), 2);
-        clorus_release(bases);
-        clorus_release(p);
+        let bases = unsafe { clorus_class_bases(p) };
+        assert_eq!(unsafe { crate::collections::clorus_count(bases) }, 2);
+        unsafe { clorus_release(bases) };
+        unsafe { clorus_release(p) };
         let not_class = Value::symbol("nope");
-        let is = clorus_is_class(not_class);
+        let is = unsafe { clorus_is_class(not_class) };
         assert!(!unsafe { (*is).as_bool() });
-        clorus_release(not_class);
+        unsafe { clorus_release(not_class) };
     }
 }

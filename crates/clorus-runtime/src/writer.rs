@@ -7,11 +7,6 @@
 //! `*out*` captures all of them, compiled `print` and `println` included.
 //! A string writer reads back with `str`, as Java's StringWriter does.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -120,7 +115,7 @@ fn core_var(cache: &OnceLock<usize>, name: &str) -> Option<*mut crate::var::Var>
         return Some(*var as *mut crate::var::Var);
     }
     let value = crate::namespace::find_var(&format!("clojure.core/{name}"))?;
-    let var = crate::var::clorus_value_as_var(value);
+    let var = unsafe { crate::var::clorus_value_as_var(value) };
     (!var.is_null()).then(|| *cache.get_or_init(|| var as usize) as *mut crate::var::Var)
 }
 
@@ -138,25 +133,25 @@ fn current(
     text: Option<&str>,
 ) -> *mut Value {
     if let Some(var) = core_var(cache, name) {
-        let value = crate::var::clorus_var_get(var);
+        let value = unsafe { crate::var::clorus_var_get(var) };
         if let Some(writer) = unsafe { writer_of(value) } {
             f(writer);
-            crate::value::clorus_release(value);
+            unsafe { crate::value::clorus_release(value) };
             return Value::nil();
         }
         if unsafe { crate::protocols::type_info(value) }.is_some() {
             let args: Vec<*mut Value> = text.map(Value::string).into_iter().collect();
             let result = unsafe { crate::method::call(value, method, &args) };
             crate::value::release_all(args);
-            crate::value::clorus_release(value);
-            if crate::value::clorus_is_exception(result) {
+            unsafe { crate::value::clorus_release(value) };
+            if unsafe { crate::value::clorus_is_exception(result) } {
                 return result;
             }
-            crate::value::clorus_release(result);
+            unsafe { crate::value::clorus_release(result) };
             return Value::nil();
         }
         if !value.is_null() {
-            crate::value::clorus_release(value);
+            unsafe { crate::value::clorus_release(value) };
         }
     }
     f(default);
@@ -196,8 +191,13 @@ pub extern "C" fn clorus_stderr_writer() -> *mut Value {
 /// A writer to the file at `path` (a string), as `clojure.java.io/writer`
 /// opens one: from its start, or at its end when `append` is true; a
 /// FileNotFoundException when it cannot be opened. Borrows its arguments.
+///
+/// # Safety
+///
+/// `path` and `append` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_file_writer(path: *mut Value, append: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_file_writer(path: *mut Value, append: *mut Value) -> *mut Value {
     unsafe {
         let Some(path) = crate::host::string_arg(path) else {
             return crate::error::expected_but(path, "a file path");

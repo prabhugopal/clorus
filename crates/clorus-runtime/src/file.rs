@@ -3,11 +3,6 @@
 //! `.getName`, `.mkdirs`, `.delete`, ...). Two files are equal when their
 //! paths are, and order by path; `str` of one is its path.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::error::{self, Kind};
 use crate::host::{host_value, int_arg, string_arg, HostObject};
 use crate::value::Value;
@@ -243,8 +238,12 @@ unsafe fn path_of<'a>(val: *mut Value) -> Option<&'a str> {
 
 /// `(clojure.java.io/as-file x)`'s work: the file a string names; a file
 /// as is. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_file(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_file(x: *mut Value) -> *mut Value {
     unsafe {
         if crate::host::downcast::<File>(x).is_some() {
             crate::value::clorus_retain(x);
@@ -259,8 +258,13 @@ pub extern "C" fn clorus_file(x: *mut Value) -> *mut Value {
 
 /// The file `child` (a relative path) names in `parent` (a file or a
 /// path), as Java's `new File(parent, child)`. Borrows its arguments.
+///
+/// # Safety
+///
+/// `parent` and `child` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_file_child(parent: *mut Value, child: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_file_child(parent: *mut Value, child: *mut Value) -> *mut Value {
     unsafe {
         let Some(parent) = path_of(parent) else {
             return error::expected_but(parent, "a file or a path");
@@ -274,8 +278,12 @@ pub extern "C" fn clorus_file_child(parent: *mut Value, child: *mut Value) -> *m
 
 /// The path of `x`, a file or a string, as a string: what readers and
 /// writers open. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_file_path(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_file_path(x: *mut Value) -> *mut Value {
     unsafe {
         match path_of(x) {
             Some(path) => Value::string(path),
@@ -285,8 +293,12 @@ pub extern "C" fn clorus_file_path(x: *mut Value) -> *mut Value {
 }
 
 /// Whether `x` is a file.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_file(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_is_file(x: *mut Value) -> *mut Value {
     unsafe { Value::boolean(crate::host::downcast::<File>(x).is_some()) }
 }
 

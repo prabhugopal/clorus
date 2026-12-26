@@ -41,10 +41,10 @@ impl SeqNode {
 impl Drop for SeqNode {
     fn drop(&mut self) {
         if !self.head.is_null() {
-            clorus_release(self.head);
+            unsafe { clorus_release(self.head) };
         }
         if !self.tail.is_null() {
-            clorus_release(self.tail);
+            unsafe { clorus_release(self.tail) };
         }
     }
 }
@@ -54,8 +54,13 @@ impl Drop for SeqNode {
 /// The tail is normalized through `seq` only when it is an eager collection.
 /// A `LazySeq` and another `SeqNode` are preserved unchanged, which is the
 /// essential property needed for a genuinely incremental producer.
+///
+/// # Safety
+///
+/// `head` and `tail` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_seq_cons(head: *mut Value, tail: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_seq_cons(head: *mut Value, tail: *mut Value) -> *mut Value {
     unsafe {
         // Onto nil, a one-item list, as Clojure's `cons`.
         if crate::interfaces::is_nil(tail) {

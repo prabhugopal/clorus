@@ -6,11 +6,6 @@
 //! it. Values `identical?` share one (two equal keywords, longs or
 //! characters, as Java's interned keywords and cached numbers do).
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -52,8 +47,13 @@ fn monitors() -> &'static Monitors {
 }
 
 /// `(locking x body)`: `(f)` holding the monitor of `x`. Borrows both.
+///
+/// # Safety
+///
+/// `x` and `f` are live values (`x` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_locking(x: *mut Value, f: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_locking(x: *mut Value, f: *mut Value) -> *mut Value {
     unsafe {
         if x.is_null() || crate::value::tag_of(x) == ValueTag::Nil {
             return crate::error::raise(crate::error::Kind::Nil, "locking: can't lock nil");

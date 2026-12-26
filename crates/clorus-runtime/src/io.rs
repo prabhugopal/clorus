@@ -2,11 +2,6 @@
 //!
 //! Provides print, println, and other I/O functions
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::Value;
 
 /// Write the items of `args` (any sequential collection, or nil) separated
@@ -60,8 +55,12 @@ fn write_stdout(text: &str, newline: bool) -> *mut Value {
 /// Nanoseconds on a monotonic clock, from an arbitrary origin: for
 /// measuring elapsed time, as the JVM's `System/nanoTime`.
 /// `(Thread/sleep ms)`: this thread waits `ms` milliseconds (borrowed).
+///
+/// # Safety
+///
+/// `ms` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_sleep(ms: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_sleep(ms: *mut Value) -> *mut Value {
     unsafe {
         let ms = match (!ms.is_null()).then(|| crate::value::tag_of(ms)) {
             Some(crate::value::ValueTag::Long) => crate::value::long_of(ms) as f64,
@@ -90,51 +89,66 @@ pub extern "C" fn clorus_nano_time() -> *mut Value {
     Value::long(origin.elapsed().as_nanos() as i64)
 }
 
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_print(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_print(val: *mut Value) -> *mut Value {
     unsafe { write_printed(crate::printer::print(val, crate::string::PrintMode::Display), false) }
 }
 
 /// `(println x)`: x in display form, then a newline.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_println(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_println(val: *mut Value) -> *mut Value {
     unsafe { write_printed(crate::printer::print(val, crate::string::PrintMode::Display), true) }
 }
 
 /// `(print a b ...)` with the arguments in a vector (nil for none).
+///
+/// # Safety
+///
+/// `args` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_print_variadic(args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_print_variadic(args: *mut Value) -> *mut Value {
     unsafe { write_printed(join_printed(args, crate::string::PrintMode::Display), false) }
 }
 
 /// `(println a b ...)` with the arguments in a vector (nil for none).
+///
+/// # Safety
+///
+/// `args` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_println_variadic(args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_println_variadic(args: *mut Value) -> *mut Value {
     unsafe { write_printed(join_printed(args, crate::string::PrintMode::Display), true) }
-}
-
-/// `(pr a b ...)`: readable forms separated by spaces, no newline.
-#[no_mangle]
-pub extern "C" fn clorus_pr(args: *mut Value) -> *mut Value {
-    unsafe { write_printed(join_printed(args, crate::string::PrintMode::Readable), false) }
-}
-
-/// `(prn a b ...)`: as `pr`, then a newline.
-#[no_mangle]
-pub extern "C" fn clorus_prn(args: *mut Value) -> *mut Value {
-    unsafe { write_printed(join_printed(args, crate::string::PrintMode::Readable), true) }
 }
 
 /// `(pr-str a b ...)` without the newline handling: the readable forms of
 /// `args` joined by spaces, as a string.
+///
+/// # Safety
+///
+/// `args` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_pr_str_args(args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_pr_str_args(args: *mut Value) -> *mut Value {
     unsafe { printed_string(join_printed(args, crate::string::PrintMode::Readable)) }
 }
 
 /// `(print-str a b ...)`: the display forms of `args` joined by spaces.
+///
+/// # Safety
+///
+/// `args` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_print_str_args(args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_print_str_args(args: *mut Value) -> *mut Value {
     unsafe { printed_string(join_printed(args, crate::string::PrintMode::Display)) }
 }
 
@@ -144,22 +158,16 @@ pub extern "C" fn clorus_flush() -> *mut Value {
     crate::writer::flush_out()
 }
 
-/// Print to stderr with newline
-#[no_mangle]
-pub extern "C" fn clorus_eprintln(val: *mut Value) -> *mut Value {
-    unsafe {
-        match crate::printer::print(val, crate::string::PrintMode::Display) {
-            Ok(s) => crate::writer::write_err(&format!("{s}\n")),
-            Err(exception) => exception,
-        }
-    }
-}
-
 /// `(slurp path)`'s work for a file: the whole text of the file at `path`
 /// (a string); a FileNotFoundException when it cannot be read, as Java's.
 /// Borrows `path`.
+///
+/// # Safety
+///
+/// `path` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_slurp(path: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_slurp(path: *mut Value) -> *mut Value {
     unsafe {
         let Some(path) = crate::host::string_arg(path) else {
             return crate::error::expected_but(path, "a file path");

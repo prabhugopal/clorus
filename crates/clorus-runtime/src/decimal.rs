@@ -16,12 +16,6 @@
 //! Arithmetic between kinds is in crate::arithmetic, which ranks decimals
 //! between ratios and doubles, as Clojure's `Numbers.ops` does.
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use crate::error::{raise, Kind};
 use crate::host::HostObject;
 use crate::value::{Value, ValueTag};
@@ -480,22 +474,22 @@ pub fn decimal(d: Decimal) -> *mut Value {
 }
 
 /// The decimal of a BigDecimal value (caller ensures the tag).
-pub unsafe fn as_decimal<'a>(val: *mut Value) -> &'a Decimal {
+pub(crate) unsafe fn as_decimal<'a>(val: *mut Value) -> &'a Decimal {
     &*((*val).as_ptr() as *const Decimal)
 }
 
 /// Free a decimal's number; the caller frees the value.
-pub unsafe fn release(val: *mut Value) {
+pub(crate) unsafe fn release(val: *mut Value) {
     drop(Box::from_raw((*val).as_ptr() as *mut Decimal));
 }
 
 /// How `pr` shows a decimal: `1.5M`.
-pub unsafe fn printed(val: *mut Value) -> String {
+pub(crate) unsafe fn printed(val: *mut Value) -> String {
     format!("{}M", as_decimal(val).to_java_string())
 }
 
 /// How `str` shows a decimal: `1.5`.
-pub unsafe fn text(val: *mut Value) -> String {
+pub(crate) unsafe fn text(val: *mut Value) -> String {
     as_decimal(val).to_java_string()
 }
 
@@ -514,7 +508,7 @@ pub fn arithmetic(message: String) -> *mut Value {
 pub fn context() -> Option<MathContext> {
     let value = crate::var::core_value("*math-context*");
     let context = unsafe { crate::host::downcast::<MathContextObject>(value) }.map(|c| c.0);
-    crate::value::clorus_release(value);
+    unsafe { crate::value::clorus_release(value) };
     context
 }
 
@@ -603,8 +597,13 @@ unsafe fn rounding_of(val: *mut Value) -> Option<Rounding> {
 
 /// `RoundingMode/HALF_UP` and the others: the mode named `name` (a
 /// string, borrowed).
+///
+/// # Safety
+///
+/// `name` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_rounding_mode(name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_rounding_mode(name: *mut Value) -> *mut Value {
     let Some(name) = (unsafe { crate::host::string_arg(name) }) else {
         return crate::error::expected_but(name, "a string");
     };
@@ -617,8 +616,13 @@ pub extern "C" fn clorus_rounding_mode(name: *mut Value) -> *mut Value {
 /// `(MathContext. precision)` and `(MathContext. precision mode)`: the
 /// precision a long, the mode a RoundingMode (HALF_UP when nil). Borrows
 /// its arguments.
+///
+/// # Safety
+///
+/// `precision` and `mode` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_math_context(precision: *mut Value, mode: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_math_context(precision: *mut Value, mode: *mut Value) -> *mut Value {
     unsafe {
         let Some(precision) = crate::host::int_arg(precision) else {
             return crate::error::expected_but(precision, "a precision (a long)");
@@ -645,8 +649,13 @@ pub extern "C" fn clorus_math_context(precision: *mut Value, mode: *mut Value) -
 /// `(BigDecimal. unscaled scale)`: the decimal `unscaled × 10^-scale`, the
 /// unscaled value an integer, the scale a long within int's range.
 /// Borrows both.
+///
+/// # Safety
+///
+/// `unscaled` and `scale` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_decimal_of(unscaled: *mut Value, scale: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_decimal_of(unscaled: *mut Value, scale: *mut Value) -> *mut Value {
     unsafe {
         let unscaled = match if unscaled.is_null() { ValueTag::Nil } else { crate::value::tag_of(unscaled) } {
             ValueTag::Long => BigInt::from(crate::value::long_of(unscaled)),
@@ -663,8 +672,13 @@ pub extern "C" fn clorus_decimal_of(unscaled: *mut Value, scale: *mut Value) -> 
 /// `(BigDecimal. d)` of a double: its exact binary value, as Java's
 /// `new BigDecimal(double)` (`(BigDecimal. 0.1)` has 55 digits), where
 /// `bigdec` gives its shortest decimal. Borrows `d`.
+///
+/// # Safety
+///
+/// `d` is a live value (`d` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_decimal_exact(d: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_decimal_exact(d: *mut Value) -> *mut Value {
     unsafe {
         if d.is_null() || crate::value::tag_of(d) != ValueTag::Double {
             return crate::error::expected_but(d, "a double");
@@ -687,8 +701,13 @@ pub extern "C" fn clorus_decimal_exact(d: *mut Value) -> *mut Value {
 /// shortest decimal (`(bigdec 0.1)` is `0.1M`); a ratio divided out, in the
 /// math context (`(bigdec 1/3)` throws without one); a string read as
 /// Java reads one. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value (`x` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_bigdec(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_bigdec(x: *mut Value) -> *mut Value {
     unsafe {
         if x.is_null() || crate::value::tag_of(x) == ValueTag::Nil {
             return raise(Kind::Nil, "Cannot make a decimal of nil");

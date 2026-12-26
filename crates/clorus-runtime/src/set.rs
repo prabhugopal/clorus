@@ -6,12 +6,6 @@
 //! mutate an existing set: every update returns a new set, sharing
 //! unrelated subtrees.
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use crate::map::ClorusHashMap;
 use crate::value::{Value, ValueTag};
 
@@ -45,7 +39,7 @@ impl ClorusHashSet {
 
     /// Return a new set with `val` added. Does not modify `set`. A sorted
     /// set raises when `val` does not order with its elements.
-    pub unsafe fn conj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
+    pub(crate) unsafe fn conj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
         // A set already holding an equal element is unchanged, and keeps
         // that element, as Clojure's.
         if (*set).0.lookup(val)?.is_some() {
@@ -56,7 +50,7 @@ impl ClorusHashSet {
     }
 
     /// Return a new set without `val`. Does not modify `set`.
-    pub unsafe fn disj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
+    pub(crate) unsafe fn disj(set: *const Self, val: *mut Value) -> Result<*mut Self, *mut Value> {
         ClorusHashMap::dissoc(Self::map(set), val, None).map(Self::of)
     }
 
@@ -81,7 +75,7 @@ impl ClorusHashSet {
 }
 
 /// Release a hash set and all its contents.
-pub unsafe fn release_set(set: *mut ClorusHashSet) {
+pub(crate) unsafe fn release_set(set: *mut ClorusHashSet) {
     crate::map::release_map(set as *mut ClorusHashMap);
 }
 
@@ -102,8 +96,13 @@ pub extern "C" fn clorus_set_empty() -> *mut Value {
 }
 
 /// Add a value to a set, returning a new set. `set_val` is left untouched.
+///
+/// # Safety
+///
+/// `set_val` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_conj(set_val: *mut Value, val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_conj(set_val: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         match set_of(set_val) {
             Some(set) => match ClorusHashSet::conj(set, val) {
@@ -117,8 +116,13 @@ pub extern "C" fn clorus_set_conj(set_val: *mut Value, val: *mut Value) -> *mut 
 
 /// Remove a value from a set, returning a new set. `set_val` is left
 /// untouched.
+///
+/// # Safety
+///
+/// `set_val` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_disj(set_val: *mut Value, val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_disj(set_val: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         match set_of(set_val) {
             Some(set) => match ClorusHashSet::disj(set, val) {
@@ -132,8 +136,13 @@ pub extern "C" fn clorus_set_disj(set_val: *mut Value, val: *mut Value) -> *mut 
 }
 
 /// Check if a set contains a value
+///
+/// # Safety
+///
+/// `set_val` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_contains(set_val: *mut Value, val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_contains(set_val: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         match set_of(set_val).map(|set| (*set).lookup(val)) {
             Some(Ok(found)) => Value::boolean(found),
@@ -144,8 +153,13 @@ pub extern "C" fn clorus_set_contains(set_val: *mut Value, val: *mut Value) -> *
 }
 
 /// Get the count of elements in a set
+///
+/// # Safety
+///
+/// `set_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_count(set_val: *mut Value) -> u64 {
+pub unsafe extern "C" fn clorus_set_count(set_val: *mut Value) -> u64 {
     unsafe { set_of(set_val).map_or(0, |set| (*set).count()) }
 }
 
@@ -239,7 +253,7 @@ mod tests {
             let set_ptr = (*set).as_ptr() as *mut ClorusHashSet;
             assert_eq!((*set_ptr).count(), 0);
         }
-        crate::value::clorus_release(set);
+        unsafe { crate::value::clorus_release(set) };
     }
 
     #[test]
@@ -248,8 +262,8 @@ mod tests {
         let val1 = Value::double(42.0);
         let val2 = Value::double(43.0);
 
-        let set2 = clorus_set_conj(set, val1);
-        let set3 = clorus_set_conj(set2, val2);
+        let set2 = unsafe { clorus_set_conj(set, val1) };
+        let set3 = unsafe { clorus_set_conj(set2, val2) };
 
         unsafe {
             let set_ptr = (*set3).as_ptr() as *mut ClorusHashSet;
@@ -258,11 +272,11 @@ mod tests {
             assert!((*set_ptr).contains(val2));
         }
 
-        crate::value::clorus_release(set);
-        crate::value::clorus_release(set2);
-        crate::value::clorus_release(set3);
-        crate::value::clorus_release(val1);
-        crate::value::clorus_release(val2);
+        unsafe { crate::value::clorus_release(set) };
+        unsafe { crate::value::clorus_release(set2) };
+        unsafe { crate::value::clorus_release(set3) };
+        unsafe { crate::value::clorus_release(val1) };
+        unsafe { crate::value::clorus_release(val2) };
     }
 
     #[test]
@@ -270,22 +284,22 @@ mod tests {
         let set = clorus_set_empty();
         let val = Value::double(42.0);
 
-        let contains_before = clorus_set_contains(set, val);
+        let contains_before = unsafe { clorus_set_contains(set, val) };
         unsafe {
             assert!(!(*contains_before).as_bool());
         }
 
-        let set2 = clorus_set_conj(set, val);
-        let contains_after = clorus_set_contains(set2, val);
+        let set2 = unsafe { clorus_set_conj(set, val) };
+        let contains_after = unsafe { clorus_set_contains(set2, val) };
         unsafe {
             assert!((*contains_after).as_bool());
         }
 
-        crate::value::clorus_release(set);
-        crate::value::clorus_release(set2);
-        crate::value::clorus_release(val);
-        crate::value::clorus_release(contains_before);
-        crate::value::clorus_release(contains_after);
+        unsafe { crate::value::clorus_release(set) };
+        unsafe { crate::value::clorus_release(set2) };
+        unsafe { crate::value::clorus_release(val) };
+        unsafe { crate::value::clorus_release(contains_before) };
+        unsafe { crate::value::clorus_release(contains_after) };
     }
 
     #[test]
@@ -293,7 +307,7 @@ mod tests {
         let set1 = clorus_set_empty();
         let val = Value::double(1.0);
 
-        let set2 = clorus_set_conj(set1, val);
+        let set2 = unsafe { clorus_set_conj(set1, val) };
 
         unsafe {
             let set1_ptr = (*set1).as_ptr() as *mut ClorusHashSet;
@@ -315,9 +329,9 @@ mod tests {
         let val1 = Value::double(1.0);
         let val2 = Value::double(2.0);
 
-        let set1 = clorus_set_conj(set, val1);
-        let set2 = clorus_set_conj(set1, val2);
-        let set3 = clorus_set_disj(set2, val1);
+        let set1 = unsafe { clorus_set_conj(set, val1) };
+        let set2 = unsafe { clorus_set_conj(set1, val2) };
+        let set3 = unsafe { clorus_set_disj(set2, val1) };
 
         unsafe {
             let set2_ptr = (*set2).as_ptr() as *mut ClorusHashSet;

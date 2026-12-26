@@ -225,7 +225,7 @@ impl<'ctx> Program<'ctx> {
         // Run it, keeping its value in *1 (or its exception in *e).
         let forms = self.take_pending_reported()?;
         let result = self.running(|| crate::load::run_forms_raw(&forms));
-        clorus_runtime::var::repl_result(result);
+        unsafe { clorus_runtime::var::repl_result(result) };
         // The next form is read and compiled in the namespace *ns* is now,
         // whatever changed it (in-ns anywhere in the form), as Clojure's
         // REPL reads *ns* for each form.
@@ -234,7 +234,7 @@ impl<'ctx> Program<'ctx> {
             self.switch_namespace(&now, file);
         }
         *self.runtime_namespace.borrow_mut() = Some(now);
-        crate::load::Owned::new(result).into_result()
+        unsafe { crate::load::Owned::new(result) }.into_result()
     }
 
     /// Compile with `compile`; if it fails, forget all it did: its code,
@@ -308,7 +308,7 @@ impl<'ctx> Program<'ctx> {
             }
         };
         let result = match input {
-            clorus_runtime::eval::Input::Form(value) => match forms::from_value(value) {
+            clorus_runtime::eval::Input::Form(value) => match unsafe { forms::from_value(value) } {
                 Ok(form) => eval_one(&form, EVAL_SOURCE),
                 Err(e) => raise(Kind::Compile, &e),
             },
@@ -400,7 +400,7 @@ impl<'ctx> Program<'ctx> {
         };
         for (name, root) in roots {
             clorus_runtime::var::set_core_root(name, root);
-            clorus_release(root);
+            unsafe { clorus_release(root) };
         }
         *self.runtime_file.borrow_mut() = tracked_file;
         result
@@ -424,20 +424,20 @@ impl<'ctx> Program<'ctx> {
                 Ok(Some(form)) => form,
                 Ok(None) => return result,
                 Err(e) => {
-                    clorus_release(result);
+                    unsafe { clorus_release(result) };
                     return raise(Kind::Read, &e);
                 }
             };
             let at = location(EVAL_SOURCE, reader.form_start());
-            clorus_release(result);
+            unsafe { clorus_release(result) };
             result = eval_one(&form, &at);
-            if clorus_runtime::value::clorus_is_exception(result) {
+            if unsafe { clorus_runtime::value::clorus_is_exception(result) } {
                 // As Clojure's loader: what a form throws is wrapped in a
                 // compiler error, whose cause it is (eval leaves it as is).
-                return if clorus_runtime::error::kind_of(result) == Some(Kind::Compile) {
+                return if unsafe { clorus_runtime::error::kind_of(result) } == Some(Kind::Compile) {
                     result
                 } else {
-                    clorus_runtime::error::wrapping(Kind::Compile, result)
+                    unsafe { clorus_runtime::error::wrapping(Kind::Compile, result) }
                 };
             }
         }
@@ -1202,31 +1202,31 @@ impl Macros for MacroHost<'_, '_> {
             [form, &env].into_iter().chain(args).map(forms::to_value).collect();
         let result = self
             .program
-            .running(|| clorus_runtime::function::clorus_function_call(function, values.as_ptr(), values.len() as i32));
+            .running(|| unsafe { clorus_runtime::function::clorus_function_call(function, values.as_ptr(), values.len() as i32) });
         for value in values {
-            clorus_release(value);
+            unsafe { clorus_release(value) };
         }
 
-        let expansion = if clorus_runtime::value::clorus_is_exception(result) {
+        let expansion = if unsafe { clorus_runtime::value::clorus_is_exception(result) } {
             // What the macro said, at its call, as Clojure reports a
             // macroexpansion's error; an exception saying nothing, printed.
-            let payload = clorus_runtime::value::clorus_exception_payload(result);
-            let message = clorus_runtime::error::field(payload, "message");
+            let payload = unsafe { clorus_runtime::value::clorus_exception_payload(result) };
+            let message = unsafe { clorus_runtime::error::field(payload, "message") };
             // SAFETY: `message` is a live value, retained above.
             let said = if unsafe { clorus_runtime::value::tag_of(message) } == clorus_runtime::value::ValueTag::String {
                 unsafe { (*message).as_string().to_string() }
             } else {
-                format!("threw {}", crate::load::printed(payload))
+                format!("threw {}", unsafe { crate::load::printed(payload) })
             };
-            clorus_release(message);
+            unsafe { clorus_release(message) };
             if form.pos().is_known() {
                 *self.program.error_place.borrow_mut() = Some(ErrorPlace { pos: form.pos(), subject: None, file: None });
             }
             Err(format!("{said} (expanding {name})"))
         } else {
-            forms::from_value(result).map_err(|e| format!("{e} (expanding {name})"))
+            unsafe { forms::from_value(result) }.map_err(|e| format!("{e} (expanding {name})"))
         };
-        clorus_release(result);
+        unsafe { clorus_release(result) };
         expansion
     }
 }

@@ -11,11 +11,6 @@
 //! Clojure's transients do: only nodes no persistent collection shares are
 //! written; shared ones are copied first.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::atomic::{AtomicBool, Ordering};
 use crate::lock::SpinLock;
@@ -45,7 +40,7 @@ impl Drop for Transient {
     fn drop(&mut self) {
         let coll = *self.coll.get_mut();
         if !coll.is_null() {
-            clorus_release(coll);
+            unsafe { clorus_release(coll) };
         }
     }
 }
@@ -113,8 +108,13 @@ fn used_after_persistent() -> *mut Value {
 }
 
 /// `(transient coll)`. Borrows `coll`.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
     unsafe {
         let sorted = crate::collections::sorted::sorted_map_of(coll).is_some();
         let kind = match if coll.is_null() { ValueTag::Nil } else { crate::value::tag_of(coll) } {
@@ -145,8 +145,12 @@ pub extern "C" fn clorus_transient(coll: *mut Value) -> *mut Value {
 }
 
 /// `(persistent! t)`: the collection, owned; `t` may not be used again.
+///
+/// # Safety
+///
+/// `t` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_persistent(t: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_persistent(t: *mut Value) -> *mut Value {
     unsafe {
         let Some(transient) = transient_of(t) else {
             return crate::protocols::cast_error(t, "clojure.lang.ITransientCollection");
@@ -193,8 +197,13 @@ unsafe fn edit(t: *mut Value, kinds: &[Kind], interface: &str, edit: impl FnOnce
 const ANY: &[Kind] = &[Kind::Vector, Kind::Map, Kind::Set];
 
 /// `(conj! t x)`. Borrows its arguments.
+///
+/// # Safety
+///
+/// `t` and `x` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_transient_conj(t: *mut Value, x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_transient_conj(t: *mut Value, x: *mut Value) -> *mut Value {
     unsafe {
         edit(t, ANY, "clojure.lang.ITransientCollection", |coll| {
             // After its first edit a transient's collection is its own:
@@ -208,8 +217,13 @@ pub extern "C" fn clorus_transient_conj(t: *mut Value, x: *mut Value) -> *mut Va
 }
 
 /// `(assoc! t k v)`. Borrows its arguments.
+///
+/// # Safety
+///
+/// `t`, `k` and `v` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_transient_assoc(t: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_transient_assoc(t: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
     unsafe {
         edit(t, &[Kind::Vector, Kind::Map], "clojure.lang.ITransientAssociative", |coll| {
             if crate::collections::in_place::assoc(coll, k, v) {
@@ -221,20 +235,34 @@ pub extern "C" fn clorus_transient_assoc(t: *mut Value, k: *mut Value, v: *mut V
 }
 
 /// `(dissoc! t k)`. Borrows its arguments.
+///
+/// # Safety
+///
+/// `t` and `k` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_transient_dissoc(t: *mut Value, k: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_transient_dissoc(t: *mut Value, k: *mut Value) -> *mut Value {
     unsafe { edit(t, &[Kind::Map], "clojure.lang.ITransientMap", |coll| Edited::New(crate::collections::map_ops::clorus_map_dissoc(coll, k))) }
 }
 
 /// `(disj! t x)`. Borrows its arguments.
+///
+/// # Safety
+///
+/// `t` and `x` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_transient_disj(t: *mut Value, x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_transient_disj(t: *mut Value, x: *mut Value) -> *mut Value {
     unsafe { edit(t, &[Kind::Set], "clojure.lang.ITransientSet", |coll| Edited::New(crate::set::clorus_set_disj(coll, x))) }
 }
 
 /// `(pop! t)`. Borrows `t`.
+///
+/// # Safety
+///
+/// `t` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_transient_pop(t: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_transient_pop(t: *mut Value) -> *mut Value {
     unsafe { edit(t, &[Kind::Vector], "clojure.lang.ITransientVector", |coll| Edited::New(crate::vector::clorus_vector_pop(coll))) }
 }
 

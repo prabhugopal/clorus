@@ -2,11 +2,6 @@
 //! (`clojure.string` in `stdlib/clojure/string.clrs` wraps them), with
 //! Clojure's semantics. Indexes count characters, as `subs` and `count` do.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::regex::{match_value, pattern_of};
 use crate::value::{clorus_release, Value, ValueTag};
 
@@ -53,20 +48,33 @@ macro_rules! try_arg {
 }
 
 /// `(upper-case s)`
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_text_upper_case(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_text_upper_case(s: *mut Value) -> *mut Value {
     unsafe { Value::string(&try_arg!(string_arg("upper-case", s)).to_uppercase()) }
 }
 
 /// `(lower-case s)`
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_text_lower_case(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_text_lower_case(s: *mut Value) -> *mut Value {
     unsafe { Value::string(&try_arg!(string_arg("lower-case", s)).to_lowercase()) }
 }
 
 /// `(trim s)`, `(triml s)`, `(trimr s)`: `side` is 0 both, 1 left, 2 right.
+///
+/// # Safety
+///
+/// `s` and `side` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_text_trim(s: *mut Value, side: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_text_trim(s: *mut Value, side: *mut Value) -> *mut Value {
     unsafe {
         let s = try_arg!(string_arg("trim", s));
         let side = if side.is_null() || crate::value::tag_of(side) != ValueTag::Long { 0 } else { crate::value::long_of(side) };
@@ -80,8 +88,13 @@ pub extern "C" fn clorus_text_trim(s: *mut Value, side: *mut Value) -> *mut Valu
 
 /// `(starts-with? s prefix)`, `(ends-with? s suffix)`, `(includes? s sub)`:
 /// `which` is 0, 1 or 2.
+///
+/// # Safety
+///
+/// `s`, `part` and `which` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_text_contains(s: *mut Value, part: *mut Value, which: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_text_contains(s: *mut Value, part: *mut Value, which: *mut Value) -> *mut Value {
     unsafe {
         let s = try_arg!(string_arg("string search", s));
         let part = try_arg!(string_or_char("string search", part));
@@ -96,8 +109,13 @@ pub extern "C" fn clorus_text_contains(s: *mut Value, part: *mut Value, which: *
 
 /// `(index-of s value from)`: the first index at or after `from` where
 /// `value` (a string or character) occurs, or nil.
+///
+/// # Safety
+///
+/// `s`, `value` and `from` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_text_index_of(s: *mut Value, value: *mut Value, from: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_text_index_of(s: *mut Value, value: *mut Value, from: *mut Value) -> *mut Value {
     unsafe {
         let s = try_arg!(string_arg("index-of", s));
         let needle = try_arg!(string_or_char("index-of", value));
@@ -109,8 +127,13 @@ pub extern "C" fn clorus_text_index_of(s: *mut Value, value: *mut Value, from: *
 
 /// `(last-index-of s value from)`: the last index at or before `from`
 /// (nil: the end) where `value` occurs, or nil.
+///
+/// # Safety
+///
+/// `s`, `value` and `from` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_text_last_index_of(s: *mut Value, value: *mut Value, from: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_text_last_index_of(s: *mut Value, value: *mut Value, from: *mut Value) -> *mut Value {
     unsafe {
         let s = try_arg!(string_arg("last-index-of", s));
         let needle = try_arg!(string_or_char("last-index-of", value));
@@ -131,8 +154,13 @@ pub extern "C" fn clorus_text_last_index_of(s: *mut Value, value: *mut Value, fr
 /// empty strings are removed; a positive `limit` caps the number of parts;
 /// a negative one keeps them all. A leading empty string from a zero-width
 /// match at the start is dropped.
+///
+/// # Safety
+///
+/// `s`, `re` and `limit` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_text_split(s: *mut Value, re: *mut Value, limit: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_text_split(s: *mut Value, re: *mut Value, limit: *mut Value) -> *mut Value {
     unsafe {
         let s = try_arg!(string_arg("split", s));
         let Some(pattern) = pattern_of(re) else {
@@ -159,8 +187,13 @@ pub extern "C" fn clorus_text_split(s: *mut Value, re: *mut Value, limit: *mut V
 /// `match` is a string or character, replaced literally, or a pattern,
 /// whose replacement is a string with `$n` group references or a function
 /// of the match.
+///
+/// # Safety
+///
+/// `s`, `target`, `replacement` and `all` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_text_replace(
+pub unsafe extern "C" fn clorus_text_replace(
     s: *mut Value,
     target: *mut Value,
     replacement: *mut Value,

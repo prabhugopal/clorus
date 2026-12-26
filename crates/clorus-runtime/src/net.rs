@@ -10,11 +10,6 @@
 //! operation using it returns. Failures raise Java's exceptions, with the
 //! OS's message: BindException, ConnectException, SocketException.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::error;
 use crate::host::{host_value, int_arg, string_arg, HostObject};
 use crate::value::Value;
@@ -206,8 +201,13 @@ fn port_of(val: *mut Value) -> Result<u16, *mut Value> {
 
 /// `(listen port)`: a server socket bound to port on every interface (port
 /// 0 for any free port).
+///
+/// # Safety
+///
+/// `port` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_tcp_listen(port: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_tcp_listen(port: *mut Value) -> *mut Value {
     let port = match port_of(port) {
         Ok(port) => port,
         Err(e) => return e,
@@ -219,8 +219,13 @@ pub extern "C" fn clorus_tcp_listen(port: *mut Value) -> *mut Value {
 }
 
 /// `(connect host port)`: a socket connected to host's port.
+///
+/// # Safety
+///
+/// `host` and `port` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_tcp_connect(host: *mut Value, port: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_tcp_connect(host: *mut Value, port: *mut Value) -> *mut Value {
     let Some(host_name) = (unsafe { string_arg(host) }) else {
         return error::cast(host, "String");
     };
@@ -238,8 +243,13 @@ pub extern "C" fn clorus_tcp_connect(host: *mut Value, port: *mut Value) -> *mut
 }
 
 /// `(accept server)`: a connection, waiting for one.
+///
+/// # Safety
+///
+/// `server` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_tcp_accept(server: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_tcp_accept(server: *mut Value) -> *mut Value {
     match unsafe { server_of(server) } {
         Ok(server) => server.accept(),
         Err(e) => e,
@@ -247,8 +257,13 @@ pub extern "C" fn clorus_tcp_accept(server: *mut Value) -> *mut Value {
 }
 
 /// `(read socket max-bytes)`: up to max-bytes read, as text; nil at the end.
+///
+/// # Safety
+///
+/// `socket` and `max_bytes` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_tcp_read(socket: *mut Value, max_bytes: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_tcp_read(socket: *mut Value, max_bytes: *mut Value) -> *mut Value {
     let socket = match unsafe { socket_of(socket) } {
         Ok(socket) => socket,
         Err(e) => return e,
@@ -261,8 +276,13 @@ pub extern "C" fn clorus_tcp_read(socket: *mut Value, max_bytes: *mut Value) -> 
 }
 
 /// `(write socket text)`: write all of text, UTF-8.
+///
+/// # Safety
+///
+/// `socket` and `text` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_tcp_write(socket: *mut Value, text: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_tcp_write(socket: *mut Value, text: *mut Value) -> *mut Value {
     let socket = match unsafe { socket_of(socket) } {
         Ok(socket) => socket,
         Err(e) => return e,
@@ -274,8 +294,12 @@ pub extern "C" fn clorus_tcp_write(socket: *mut Value, text: *mut Value) -> *mut
 }
 
 /// `(close s)`: close a socket or server socket; closing again does nothing.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_tcp_close(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_tcp_close(s: *mut Value) -> *mut Value {
     unsafe {
         if let Some(server) = crate::host::downcast::<ServerSocket>(s) {
             server.close();

@@ -1,7 +1,7 @@
 //! Compiled forms run through the JIT the way `clorus run` loads them:
 //! `Loader` resolves every runtime function from this process and refuses a
 //! module that calls one it cannot find, so no test keeps its own list.
-use clorus::load::{printed, Loader};
+use clorus::load::Loader;
 use clorus::{parse, CodeGen};
 use inkwell::context::Context;
 
@@ -19,7 +19,7 @@ fn eval(source: &str) -> Result<String, String> {
         loader.load(&mut codegen, expr)?;
     }
     let value = loader.flush(&mut codegen)?;
-    Ok(printed(value.as_ptr()))
+    Ok(value.printed())
 }
 
 #[test]

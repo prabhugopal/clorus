@@ -22,11 +22,6 @@
 //! take the variadic calling convention (a vector of arguments plus an
 //! unused environment pointer) and borrow the vector.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::decimal::{Decimal, MathContext};
 use crate::error::{raise, Kind};
 use crate::value::{Value, ValueTag};
@@ -259,38 +254,65 @@ const MUL: Ops = Ops {
     host: Some(clorus_interop::clojure::MUL),
 };
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_add(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_add(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { binary(a, b, &ADD) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_sub(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_sub(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { binary(a, b, &SUB) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_mul(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_mul(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { binary(a, b, &MUL) }
 }
 
 /// `+'`: as `+`, but long overflow gives a BigInt.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_add_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_add_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops { long: |x, y| promoted(x.checked_add(y), || BigInt::from(x) + y), ..ADD };
     unsafe { binary(a, b, &OPS) }
 }
 
 /// `-'`: as `-`, but long overflow gives a BigInt.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_sub_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_sub_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops { long: |x, y| promoted(x.checked_sub(y), || BigInt::from(x) - y), ..SUB };
     unsafe { binary(a, b, &OPS) }
 }
 
 /// `*'`: as `*`, but long overflow gives a BigInt.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_mul_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_mul_promoting(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops { long: |x, y| promoted(x.checked_mul(y), || BigInt::from(x) * y), ..MUL };
     unsafe { binary(a, b, &OPS) }
 }
@@ -299,8 +321,13 @@ pub extern "C" fn clorus_mul_promoting(a: *mut Value, b: *mut Value) -> *mut Val
 /// a long, any other whole quotient a BigInt, and a fraction a ratio. Exact
 /// division by zero raises; double division follows IEEE (`(/ 1.0 0)` is
 /// ##Inf).
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_div(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_div(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops {
         long: |x, y| match (y, x.checked_rem(y)) {
             (0, _) => Err(divide_by_zero()),
@@ -327,8 +354,13 @@ pub extern "C" fn clorus_div(a: *mut Value, b: *mut Value) -> *mut Value {
 
 /// `quot`: the quotient rounded toward zero. A ratio's quotient is a
 /// BigInt, as Clojure's.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops {
         long: |x, y| match y {
             0 => Err(divide_by_zero()),
@@ -356,8 +388,13 @@ pub extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value {
 }
 
 /// `rem`: the remainder of `quot`; its sign follows the dividend.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_rem(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_rem(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { binary(a, b, &REM) }
 }
 
@@ -388,8 +425,13 @@ const REM: Ops = Ops {
 
 /// `mod`: floored remainder; its sign follows the divisor
 /// (`(mod -7 3)` is 2, `(mod 7 -3)` is -2).
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops {
         long: |x, y| {
             let r = (REM.long)(x, y)?;
@@ -421,8 +463,12 @@ pub extern "C" fn clorus_mod(a: *mut Value, b: *mut Value) -> *mut Value {
 }
 
 /// `abs`. As Clojure, the absolute value of the smallest long is itself.
+///
+/// # Safety
+///
+/// `a` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_abs(a: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_abs(a: *mut Value) -> *mut Value {
     unsafe {
         match num(a) {
             Ok(Num::Long(n)) => Value::long(n.wrapping_abs()),
@@ -470,29 +516,50 @@ unsafe fn compare_with(
     }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_lt(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_lt(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { compare_with(a, b, |o| o.is_lt()) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_lte(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_lte(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { compare_with(a, b, |o| o.is_le()) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_gt(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_gt(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { compare_with(a, b, |o| o.is_gt()) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_gte(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_gte(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { compare_with(a, b, |o| o.is_ge()) }
 }
 
 /// `==`: numeric equality across kinds (`(== 1 1.0)` is true, unlike `=`).
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_num_eq(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_num_eq(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { compare_with(a, b, |o| o.is_eq()) }
 }
 
@@ -520,7 +587,7 @@ fn arity_error(op: &str, count: usize) -> *mut Value {
 /// first exception.
 unsafe fn fold(
     args: &[*mut Value],
-    op: extern "C" fn(*mut Value, *mut Value) -> *mut Value,
+    op: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value,
     identity: Option<i64>,
     unary: impl Fn(*mut Value) -> *mut Value,
     name: &str,
@@ -555,18 +622,30 @@ unsafe fn checked_identity(x: *mut Value) -> *mut Value {
     not_a_number(x)
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_add_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_add_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe { fold(frame(args, count), clorus_add, Some(0), |x| checked_identity(x), "+") }
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_mul_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_mul_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe { fold(frame(args, count), clorus_mul, Some(1), |x| checked_identity(x), "*") }
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_sub_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_sub_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe {
         fold(frame(args, count), clorus_sub, None, |x| {
             // `(- x)` of a Rust value is its type's `Neg`, when it has it.
@@ -583,8 +662,12 @@ pub extern "C" fn clorus_sub_variadic(args: *const *mut Value, count: i32, _env:
     }
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_div_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_div_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe {
         fold(frame(args, count), clorus_div, None, |x| {
             let one = Value::long(1);
@@ -601,7 +684,7 @@ pub extern "C" fn clorus_div_variadic(args: *const *mut Value, count: i32, _env:
 /// arguments are not checked (`(< 2 1 :a)` is false).
 unsafe fn chain(
     args: &[*mut Value],
-    pairwise: extern "C" fn(*mut Value, *mut Value) -> *mut Value,
+    pairwise: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value,
     name: &str,
 ) -> *mut Value {
     if args.is_empty() {
@@ -621,33 +704,57 @@ unsafe fn chain(
     Value::boolean(true)
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_eq_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_eq_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe { chain(frame(args, count), crate::value::clorus_eq, "=") }
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_num_eq_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_num_eq_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe { chain(frame(args, count), clorus_num_eq, "==") }
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_lt_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_lt_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe { chain(frame(args, count), clorus_lt, "<") }
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_gt_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_gt_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe { chain(frame(args, count), clorus_gt, ">") }
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_lte_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_lte_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe { chain(frame(args, count), clorus_lte, "<=") }
 }
 
+/// # Safety
+///
+/// `args` points to `count` live values, borrowed; it may be null when `count` is 0. `_env`
+/// is not read.
 #[no_mangle]
-pub extern "C" fn clorus_gte_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
+pub unsafe extern "C" fn clorus_gte_variadic(args: *const *mut Value, count: i32, _env: *mut i8) -> *mut Value {
     unsafe { chain(frame(args, count), clorus_gte, ">=") }
 }
 
@@ -669,23 +776,38 @@ unsafe fn bits2(a: *mut Value, b: *mut Value, op: fn(i64, i64) -> i64) -> *mut V
     }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_bit_and(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_bit_and(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { bits2(a, b, |x, y| x & y) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_bit_or(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_bit_or(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { bits2(a, b, |x, y| x | y) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_bit_xor(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_bit_xor(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { bits2(a, b, |x, y| x ^ y) }
 }
 
+/// # Safety
+///
+/// `a` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_bit_not(a: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_bit_not(a: *mut Value) -> *mut Value {
     unsafe {
         match long_bits(a) {
             Ok(x) => Value::long(!x),
@@ -696,18 +818,31 @@ pub extern "C" fn clorus_bit_not(a: *mut Value) -> *mut Value {
 
 /// Shifts use the low six bits of the shift count, as the JVM does
 /// (`(bit-shift-left 1 65)` is 2).
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_bit_shift_left(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_bit_shift_left(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { bits2(a, b, |x, n| x.wrapping_shl(n as u32)) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_bit_shift_right(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_bit_shift_right(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { bits2(a, b, |x, n| x.wrapping_shr(n as u32)) }
 }
 
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_unsigned_bit_shift_right(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_unsigned_bit_shift_right(a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { bits2(a, b, |x, n| (x as u64).wrapping_shr(n as u32) as i64) }
 }
 
@@ -726,10 +861,10 @@ mod tests {
         crate::value::clorus_is_truthy(v) != 0
     }
 
-    fn with2(a: *mut Value, b: *mut Value, f: extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
-        let r = f(a, b);
-        clorus_release(a);
-        clorus_release(b);
+    fn with2(a: *mut Value, b: *mut Value, f: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
+        let r = unsafe { f(a, b) };
+        unsafe { clorus_release(a) };
+        unsafe { clorus_release(b) };
         r
     }
 
@@ -758,30 +893,30 @@ mod tests {
     #[test]
     fn overflow_raises() {
         let r = with2(Value::long(i64::MAX), Value::long(1), clorus_add);
-        assert!(clorus_is_exception(r));
-        clorus_release(r);
+        assert!(unsafe { clorus_is_exception(r) });
+        unsafe { clorus_release(r) };
         let r = with2(Value::long(i64::MIN), Value::long(-1), clorus_quot);
-        assert!(clorus_is_exception(r));
-        clorus_release(r);
+        assert!(unsafe { clorus_is_exception(r) });
+        unsafe { clorus_release(r) };
     }
 
     #[test]
     fn integer_division_by_zero_raises() {
         for f in [clorus_div, clorus_quot, clorus_rem, clorus_mod] {
             let r = with2(Value::long(1), Value::long(0), f);
-            assert!(clorus_is_exception(r));
-            clorus_release(r);
+            assert!(unsafe { clorus_is_exception(r) });
+            unsafe { clorus_release(r) };
         }
     }
 
     #[test]
     fn non_numbers_raise() {
         let r = with2(Value::long(1), Value::keyword("a"), clorus_add);
-        assert!(clorus_is_exception(r));
-        clorus_release(r);
+        assert!(unsafe { clorus_is_exception(r) });
+        unsafe { clorus_release(r) };
         let r = with2(Value::long(1), Value::nil(), clorus_lt);
-        assert!(clorus_is_exception(r));
-        clorus_release(r);
+        assert!(unsafe { clorus_is_exception(r) });
+        unsafe { clorus_release(r) };
     }
 
     #[test]
@@ -904,33 +1039,54 @@ fn boxed_narrow(n: Result<i64, *mut Value>, narrow: crate::value::Narrow) -> *mu
 }
 
 /// `(long x)`. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_to_long(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_to_long(x: *mut Value) -> *mut Value {
     boxed_long(unsafe { integral(x, "long", i64::MIN, i64::MAX) })
 }
 
 /// `(int x)`: a long within int's range. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_to_int(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_to_int(x: *mut Value) -> *mut Value {
     boxed_narrow(unsafe { integral(x, "int", i32::MIN as i64, i32::MAX as i64) }, crate::value::Narrow::Int)
 }
 
 /// `(short x)`. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_to_short(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_to_short(x: *mut Value) -> *mut Value {
     boxed_narrow(unsafe { integral(x, "short", i16::MIN as i64, i16::MAX as i64) }, crate::value::Narrow::Short)
 }
 
 /// `(byte x)`. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_to_byte(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_to_byte(x: *mut Value) -> *mut Value {
     boxed_narrow(unsafe { integral(x, "byte", i8::MIN as i64, i8::MAX as i64) }, crate::value::Narrow::Byte)
 }
 
 /// `(char x)`: a character, or the character with code `x` (a UTF-16 unit,
 /// as Clojure's chars are). Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value (`x` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
     unsafe {
         if !x.is_null() && crate::value::tag_of(x) == ValueTag::Char {
             return Value::char((*x).as_char());
@@ -947,8 +1103,12 @@ pub extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
 }
 
 /// `(float x)`: a double within float's range. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_to_float(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_to_float(x: *mut Value) -> *mut Value {
     unsafe {
         match num(x) {
             Ok(n) => {
@@ -965,8 +1125,12 @@ pub extern "C" fn clorus_to_float(x: *mut Value) -> *mut Value {
 }
 
 /// `(double x)`. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_to_double(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_to_double(x: *mut Value) -> *mut Value {
     unsafe {
         match num(x) {
             Ok(n) => Value::double(n.as_f64()),
@@ -978,8 +1142,12 @@ pub extern "C" fn clorus_to_double(x: *mut Value) -> *mut Value {
 /// `(unchecked-long x)`: truncated, saturating at long's bounds, NaN as 0,
 /// as Java's cast; a BigInt or ratio's low 64 bits, as Java's `longValue`.
 /// Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
     unsafe {
         let tag = if x.is_null() { ValueTag::Nil } else { crate::value::tag_of(x) };
         match tag {
@@ -996,8 +1164,13 @@ pub extern "C" fn clorus_unchecked_long(x: *mut Value) -> *mut Value {
 
 /// `x` as an unchecked long, wrapped to a signed integer of `bits` bits
 /// (8 byte, 16 short, 32 int), as Java's narrowing cast. Borrows both.
+///
+/// # Safety
+///
+/// `x` and `bits` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_unchecked_narrow(x: *mut Value, bits: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_unchecked_narrow(x: *mut Value, bits: *mut Value) -> *mut Value {
     unsafe {
         let long = clorus_unchecked_long(x);
         if crate::value::tag_of(long) != ValueTag::Long || bits.is_null() || crate::value::tag_of(bits) != ValueTag::Long {
@@ -1016,22 +1189,37 @@ pub extern "C" fn clorus_unchecked_narrow(x: *mut Value, bits: *mut Value) -> *m
 }
 
 /// `(unchecked-add a b)`: longs wrap instead of overflowing.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_unchecked_add(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_unchecked_add(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops { long: |x, y| Ok(Num::Long(x.wrapping_add(y))), ..ADD };
     unsafe { binary(a, b, &OPS) }
 }
 
 /// `(unchecked-subtract a b)`: longs wrap instead of overflowing.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_unchecked_subtract(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_unchecked_subtract(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops { long: |x, y| Ok(Num::Long(x.wrapping_sub(y))), ..SUB };
     unsafe { binary(a, b, &OPS) }
 }
 
 /// `(unchecked-multiply a b)`: longs wrap instead of overflowing.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_unchecked_multiply(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_unchecked_multiply(a: *mut Value, b: *mut Value) -> *mut Value {
     const OPS: Ops = Ops { long: |x, y| Ok(Num::Long(x.wrapping_mul(y))), ..MUL };
     unsafe { binary(a, b, &OPS) }
 }
@@ -1185,8 +1373,12 @@ unsafe fn parse_input(s: *mut Value) -> Result<&'static str, *mut Value> {
 
 /// `(parse-boolean s)`: true for "true", false for "false", else nil;
 /// anything but a string is Clojure's error. Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_parse_boolean(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_parse_boolean(s: *mut Value) -> *mut Value {
     unsafe {
         match parse_input(s) {
             Ok("true") => Value::boolean(true),
@@ -1199,8 +1391,12 @@ pub extern "C" fn clorus_parse_boolean(s: *mut Value) -> *mut Value {
 
 /// `(parse-long s)`: the long `s` reads as, or nil; anything but a string
 /// is Clojure's error. Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_parse_long(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_parse_long(s: *mut Value) -> *mut Value {
     unsafe {
         match parse_input(s) {
             Ok(text) => parse_long(text).map_or_else(Value::nil, Value::long),
@@ -1210,8 +1406,12 @@ pub extern "C" fn clorus_parse_long(s: *mut Value) -> *mut Value {
 }
 
 /// `(parse-double s)`: the double `s` reads as, or nil. Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_parse_double(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_parse_double(s: *mut Value) -> *mut Value {
     unsafe {
         match parse_input(s) {
             Ok(text) => parse_double(text).map_or_else(Value::nil, Value::double),

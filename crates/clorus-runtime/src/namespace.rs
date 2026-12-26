@@ -8,11 +8,6 @@
 //! Resolution of an unqualified symbol falls back to `clojure.core`, which
 //! every namespace refers, as Clojure's do.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -193,9 +188,9 @@ pub(crate) fn intern(qualified: &str, var: *mut Value) {
     if mappings.interns.get(name) == Some(&var) {
         return;
     }
-    crate::value::clorus_retain(var);
+    unsafe { crate::value::clorus_retain(var) };
     if let Some(old) = mappings.interns.insert(name.to_string(), var) {
-        crate::value::clorus_release(old);
+        unsafe { crate::value::clorus_release(old) };
     }
 }
 
@@ -230,7 +225,7 @@ unsafe fn name_of<'a>(val: *mut Value) -> Option<&'a str> {
 fn var_or_nil(var: Option<*mut Value>) -> *mut Value {
     match var {
         Some(var) => {
-            crate::value::clorus_retain(var);
+            unsafe { crate::value::clorus_retain(var) };
             var
         }
         None => Value::nil(),
@@ -256,14 +251,24 @@ unsafe fn symbol_map(entries: impl Iterator<Item = (String, *mut Value)>) -> *mu
 // ========================================
 
 /// `(find-ns sym)`: the namespace named `sym`, or nil. Borrows `name`.
+///
+/// # Safety
+///
+/// `name` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_find_ns(name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_find_ns(name: *mut Value) -> *mut Value {
     unsafe { name_of(name).and_then(find).map_or_else(Value::nil, namespace_value) }
 }
 
 /// `(create-ns sym)`: the namespace named `sym`, made if there is none.
+///
+/// # Safety
+///
+/// `name` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_create_ns(name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_create_ns(name: *mut Value) -> *mut Value {
     unsafe { name_of(name).map(find_or_create).map_or_else(Value::nil, namespace_value) }
 }
 
@@ -274,9 +279,9 @@ pub extern "C" fn clorus_all_ns() -> *mut Value {
     let mut vector = crate::vector::clorus_vector_empty();
     for namespace in all {
         let ns = namespace_value(namespace);
-        let next = crate::collections::clorus_conj(vector, ns);
+        let next = unsafe { crate::collections::clorus_conj(vector, ns) };
         for owned in [vector, ns] {
-            crate::value::clorus_release(owned);
+            unsafe { crate::value::clorus_release(owned) };
         }
         vector = next;
     }
@@ -284,8 +289,12 @@ pub extern "C" fn clorus_all_ns() -> *mut Value {
 }
 
 /// `(ns-name ns)`: the namespace's name, a symbol.
+///
+/// # Safety
+///
+/// `ns` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_name(ns: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_name(ns: *mut Value) -> *mut Value {
     unsafe { namespace_of(ns).map_or_else(Value::nil, |ns| Value::symbol(&ns.name)) }
 }
 
@@ -304,8 +313,13 @@ enum Listing {
 
 /// A map of what `which` (a `Listing`) lists of `ns`: symbol -> var, or
 /// symbol -> namespace for aliases.
+///
+/// # Safety
+///
+/// `ns` and `which` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_map(ns: *mut Value, which: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_map(ns: *mut Value, which: *mut Value) -> *mut Value {
     unsafe {
         let Some(namespace) = namespace_of(ns) else {
             return Value::nil();
@@ -364,8 +378,13 @@ fn class_value(qualified: &str) -> *mut Value {
 /// `(import ...)`: import each class named in `names` (a vector of
 /// qualified names, which the compiler has checked) into `*ns*`, as
 /// Clojure's import does when it runs. Returns the last one's class.
+///
+/// # Safety
+///
+/// `names` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_import(names: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_import(names: *mut Value) -> *mut Value {
     unsafe {
         let namespace = current();
         let names = crate::protocols::items_of(names);
@@ -392,8 +411,12 @@ pub extern "C" fn clorus_import(names: *mut Value) -> *mut Value {
 /// `(ns-imports ns)`: the classes `ns` imports, symbol -> class: every
 /// `java.lang` class, as Clojure imports them into every namespace, and
 /// those it imports.
+///
+/// # Safety
+///
+/// `ns` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_imports(ns: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_imports(ns: *mut Value) -> *mut Value {
     unsafe {
         let namespace = match namespace_arg(ns) {
             Ok(namespace) => namespace,
@@ -422,8 +445,13 @@ unsafe fn is_private(var: *mut Value) -> bool {
 }
 
 /// `(ns-resolve ns sym)`: the var `sym` names in `ns`, or nil.
+///
+/// # Safety
+///
+/// `ns` and `symbol` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_resolve(ns: *mut Value, symbol: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_resolve(ns: *mut Value, symbol: *mut Value) -> *mut Value {
     unsafe {
         let var = namespace_of(ns).zip(name_of(symbol)).and_then(|(ns, symbol)| ns.resolve(symbol));
         var_or_nil(var)
@@ -431,15 +459,25 @@ pub extern "C" fn clorus_ns_resolve(ns: *mut Value, symbol: *mut Value) -> *mut 
 }
 
 /// `(find-var 'ns/name)`: the var, or nil.
+///
+/// # Safety
+///
+/// `symbol` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_find_var(symbol: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_find_var(symbol: *mut Value) -> *mut Value {
     unsafe { var_or_nil(name_of(symbol).and_then(find_var)) }
 }
 
 /// Make `name` (a string) the namespace code is in: the root of `*ns*`,
 /// once `clojure.core/*ns*` is defined. Returns the namespace.
+///
+/// # Safety
+///
+/// `name` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_ns(name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_ns(name: *mut Value) -> *mut Value {
     unsafe {
         let Some(name) = name_of(name) else {
             return Value::nil();
@@ -455,8 +493,13 @@ pub extern "C" fn clorus_set_ns(name: *mut Value) -> *mut Value {
 /// Make `file` (a string) what `*file*` names: the root of
 /// `clojure.core/*file*`, once it is defined, as the loader sets it while
 /// a file loads. Returns nil.
+///
+/// # Safety
+///
+/// `file` is a live value (`file` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_file(file: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_file(file: *mut Value) -> *mut Value {
     unsafe {
         if !file.is_null() && crate::value::tag_of(file) == ValueTag::String {
             if let Some(var) = find_var("clojure.core/*file*") {
@@ -468,8 +511,13 @@ pub extern "C" fn clorus_set_file(file: *mut Value) -> *mut Value {
 }
 
 /// Record that namespace `ns` (a name) aliases `alias` to `target`.
+///
+/// # Safety
+///
+/// `ns`, `alias` and `target` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_add_alias(ns: *mut Value, alias: *mut Value, target: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_add_alias(ns: *mut Value, alias: *mut Value, target: *mut Value) -> *mut Value {
     unsafe {
         if let (Some(ns), Some(alias), Some(target)) = (name_of(ns), name_of(alias), name_of(target)) {
             find_or_create(ns).mappings().aliases.insert(alias.to_string(), target.to_string());
@@ -479,8 +527,13 @@ pub extern "C" fn clorus_ns_add_alias(ns: *mut Value, alias: *mut Value, target:
 }
 
 /// Record that namespace `ns` (a name) refers `name` to the var `qualified`.
+///
+/// # Safety
+///
+/// `ns`, `name` and `qualified` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_add_refer(ns: *mut Value, name: *mut Value, qualified: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_add_refer(ns: *mut Value, name: *mut Value, qualified: *mut Value) -> *mut Value {
     unsafe {
         if let (Some(ns), Some(name), Some(qualified)) = (name_of(ns), name_of(name), name_of(qualified)) {
             find_or_create(ns).mappings().refers.insert(name.to_string(), qualified.to_string());
@@ -491,8 +544,13 @@ pub extern "C" fn clorus_ns_add_refer(ns: *mut Value, name: *mut Value, qualifie
 
 /// Record that namespace `ns` refers every public var of `from` (names), as
 /// `:refer :all` does: the vars it has now.
+///
+/// # Safety
+///
+/// `ns` and `from` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_refer_all(ns: *mut Value, from: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_refer_all(ns: *mut Value, from: *mut Value) -> *mut Value {
     unsafe {
         let (Some(ns), Some(from)) = (name_of(ns), name_of(from)) else {
             return Value::nil();
@@ -531,8 +589,13 @@ unsafe fn namespace_arg<'a>(ns: *mut Value) -> Result<&'a Namespace, *mut Value>
 
 /// `(ns-unmap ns sym)`: `ns` no longer maps `sym`: not to a var interned
 /// there, one it refers, or core's. Returns nil.
+///
+/// # Safety
+///
+/// `ns` and `sym` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_unmap(ns: *mut Value, sym: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_unmap(ns: *mut Value, sym: *mut Value) -> *mut Value {
     unsafe {
         let namespace = match namespace_arg(ns) {
             Ok(namespace) => namespace,
@@ -556,8 +619,13 @@ pub extern "C" fn clorus_ns_unmap(ns: *mut Value, sym: *mut Value) -> *mut Value
 }
 
 /// `(ns-unalias ns sym)`: `ns` no longer has the alias `sym`. Returns nil.
+///
+/// # Safety
+///
+/// `ns` and `sym` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_unalias(ns: *mut Value, sym: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_unalias(ns: *mut Value, sym: *mut Value) -> *mut Value {
     unsafe {
         let namespace = match namespace_arg(ns) {
             Ok(namespace) => namespace,
@@ -576,8 +644,13 @@ pub extern "C" fn clorus_ns_unalias(ns: *mut Value, sym: *mut Value) -> *mut Val
 /// `(alias alias target)` in the namespace `ns`: `alias` (a symbol) names
 /// the namespace `target`; an alias naming another namespace is an error,
 /// as in Clojure. Borrows its arguments; returns nil.
+///
+/// # Safety
+///
+/// `ns`, `alias` and `target` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_alias(ns: *mut Value, alias: *mut Value, target: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_alias(ns: *mut Value, alias: *mut Value, target: *mut Value) -> *mut Value {
     unsafe {
         let (namespace, target) = match (namespace_arg(ns), namespace_arg(target)) {
             (Ok(namespace), Ok(target)) => (namespace, target),
@@ -607,8 +680,12 @@ pub extern "C" fn clorus_alias(ns: *mut Value, alias: *mut Value, target: *mut V
 
 /// `refer-clojure`, before it refers what it chose: `ns` refers no var of
 /// core's but those it is told to. Returns nil.
+///
+/// # Safety
+///
+/// `ns` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ns_choose_core(ns: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ns_choose_core(ns: *mut Value) -> *mut Value {
     unsafe {
         match namespace_arg(ns) {
             Ok(namespace) => {
@@ -622,8 +699,12 @@ pub extern "C" fn clorus_ns_choose_core(ns: *mut Value) -> *mut Value {
 
 /// `(remove-ns sym)`: the namespace `sym` names, no longer in the
 /// registry; nil when there is none. `clojure.core` is not removed.
+///
+/// # Safety
+///
+/// `sym` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_remove_ns(sym: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_remove_ns(sym: *mut Value) -> *mut Value {
     unsafe {
         let name = match symbol_arg(sym) {
             Ok(name) => name,
@@ -645,8 +726,13 @@ fn loaded_libs() -> &'static Mutex<BTreeSet<String>> {
 
 /// Record that the lib `name` (a string or symbol, borrowed) is loaded, as
 /// an `ns` form does. Returns nil.
+///
+/// # Safety
+///
+/// `name` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_lib_loaded(name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_lib_loaded(name: *mut Value) -> *mut Value {
     unsafe {
         if let Some(name) = name_of(name) {
             loaded_libs().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string());
@@ -662,9 +748,9 @@ pub extern "C" fn clorus_loaded_libs() -> *mut Value {
     let mut vector = crate::vector::clorus_vector_empty();
     for name in names {
         let sym = Value::symbol(&name);
-        let next = crate::collections::clorus_conj(vector, sym);
+        let next = unsafe { crate::collections::clorus_conj(vector, sym) };
         for owned in [vector, sym] {
-            crate::value::clorus_release(owned);
+            unsafe { crate::value::clorus_release(owned) };
         }
         vector = next;
     }

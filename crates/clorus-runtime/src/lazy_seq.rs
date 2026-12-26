@@ -42,15 +42,25 @@ impl LazySeqCell {
 /// Construct a native lazy-sequence value from a zero-arity thunk. This is an
 /// internal runtime primitive; the language-level `lazy-seq` form will own its
 /// syntax and arity checks.
+///
+/// # Safety
+///
+/// `thunk` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_lazy_seq_new(thunk: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_lazy_seq_new(thunk: *mut Value) -> *mut Value {
     unsafe { Value::from_lazy_seq(Box::into_raw(Box::new(LazySeqCell::new(thunk)))) }
 }
 
 /// Force one lazy-sequence cell. Recursive realization is an ordinary Clorus
 /// exception, never a blocking wait or a poisoned cache entry.
+///
+/// # Safety
+///
+/// `value` is a live value (`value` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_lazy_seq_force(value: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_lazy_seq_force(value: *mut Value) -> *mut Value {
     unsafe {
         if value.is_null() || crate::value::tag_of(value) != crate::value::ValueTag::LazySeq {
             return Value::nil();
@@ -64,8 +74,12 @@ pub extern "C" fn clorus_lazy_seq_force(value: *mut Value) -> *mut Value {
     }
 }
 
+/// # Safety
+///
+/// `value` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_lazy_seq_i32(value: *mut Value) -> i32 {
+pub unsafe extern "C" fn clorus_is_lazy_seq_i32(value: *mut Value) -> i32 {
     unsafe {
         (!value.is_null() && crate::value::tag_of(value) == crate::value::ValueTag::LazySeq) as i32
     }
@@ -167,25 +181,25 @@ mod tests {
 
     #[test]
     fn native_wrapper_forces_and_releases_cached_result() {
-        let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
-        assert_eq!(clorus_is_lazy_seq_i32(lazy), 1);
-        assert!(clorus_is_seq(lazy));
-        let first = clorus_lazy_seq_force(lazy);
-        let second = clorus_lazy_seq_force(lazy);
-        clorus_release(first);
-        clorus_release(second);
-        clorus_release(lazy);
+        let lazy = unsafe { clorus_lazy_seq_new(std::ptr::null_mut()) };
+        assert_eq!(unsafe { clorus_is_lazy_seq_i32(lazy) }, 1);
+        assert!(unsafe { clorus_is_seq(lazy) });
+        let first = unsafe { clorus_lazy_seq_force(lazy) };
+        let second = unsafe { clorus_lazy_seq_force(lazy) };
+        unsafe { clorus_release(first) };
+        unsafe { clorus_release(second) };
+        unsafe { clorus_release(lazy) };
     }
 
     #[test]
     fn core_sequence_boundary_accepts_an_empty_native_lazy_sequence() {
-        let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
-        let seq = clorus_seq(lazy);
-        let first = clorus_first(lazy);
-        let rest = clorus_rest(lazy);
-        clorus_release(seq);
-        clorus_release(first);
-        clorus_release(rest);
-        clorus_release(lazy);
+        let lazy = unsafe { clorus_lazy_seq_new(std::ptr::null_mut()) };
+        let seq = unsafe { clorus_seq(lazy) };
+        let first = unsafe { clorus_first(lazy) };
+        let rest = unsafe { clorus_rest(lazy) };
+        unsafe { clorus_release(seq) };
+        unsafe { clorus_release(first) };
+        unsafe { clorus_release(rest) };
+        unsafe { clorus_release(lazy) };
     }
 }

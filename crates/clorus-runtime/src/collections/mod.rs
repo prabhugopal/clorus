@@ -3,11 +3,6 @@
 //! dispatches on the interfaces a value implements. Every function borrows
 //! its arguments and returns an owned value; an exception value is raised.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::interfaces::{self, Raises};
 use crate::value::{Value, ValueTag};
 
@@ -39,52 +34,89 @@ pub(crate) unsafe fn map_entry(k: *mut Value, v: *mut Value) -> *mut Value {
 }
 
 /// `(clojure.lang.MapEntry. k v)`.
+///
+/// # Safety
+///
+/// `k` and `v` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_entry(k: *mut Value, v: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_map_entry(k: *mut Value, v: *mut Value) -> *mut Value {
     unsafe { map_entry(k, v) }
 }
 
 /// `(map-entry? x)`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_entry_q(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_map_entry_q(x: *mut Value) -> *mut Value {
     Value::boolean(!x.is_null() && unsafe { crate::value::header_of(x).is_map_entry() })
 }
 
 /// `(find coll key)`. Borrows both.
+///
+/// # Safety
+///
+/// `coll` and `key` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_find(coll: *mut Value, key: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_find(coll: *mut Value, key: *mut Value) -> *mut Value {
     unsafe { crate::interfaces::find(coll, key).unwrap_or_else(|e| e) }
 }
 
 /// The map a map pattern destructures `x` as (see
 /// `interfaces::destructuring_map`). Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_destructuring_map(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_destructuring_map(x: *mut Value) -> *mut Value {
     unsafe { crate::interfaces::destructuring_map(x).unwrap_or_else(|e| e) }
 }
 
 /// `(seq-to-map-for-destructuring s)`. Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_seq_to_map(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_seq_to_map(s: *mut Value) -> *mut Value {
     unsafe { crate::interfaces::seq_to_map(s).unwrap_or_else(|e| e) }
 }
 
 /// `(assoc coll k v)`.
+///
+/// # Safety
+///
+/// `coll`, `k` and `v` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_assoc(coll: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_assoc(coll: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
     unsafe { crate::value::keeping_meta(coll, raised(interfaces::assoc(coll, k, v))) }
 }
 
 /// `(get coll key)`.
+///
+/// # Safety
+///
+/// `coll` and `key` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_get(coll: *mut Value, key: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_get(coll: *mut Value, key: *mut Value) -> *mut Value {
     unsafe { found(interfaces::get(coll, key)) }
 }
 
 /// `(get coll key not-found)`: `not_found` only when `key` is absent; a key
 /// mapped to nil is present.
+///
+/// # Safety
+///
+/// `coll`, `key` and `not_found` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_get_or(coll: *mut Value, key: *mut Value, not_found: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_get_or(coll: *mut Value, key: *mut Value, not_found: *mut Value) -> *mut Value {
     unsafe {
         let not_found = if not_found.is_null() { Value::nil() } else { not_found };
         raised(interfaces::get_or(coll, key, not_found))
@@ -92,8 +124,13 @@ pub extern "C" fn clorus_get_or(coll: *mut Value, key: *mut Value, not_found: *m
 }
 
 /// `(contains? coll key)`.
+///
+/// # Safety
+///
+/// `coll` and `key` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_contains(coll: *mut Value, key: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_contains(coll: *mut Value, key: *mut Value) -> *mut Value {
     unsafe { interfaces::contains(coll, key).map_or_else(|exception| exception, Value::boolean) }
 }
 
@@ -107,8 +144,13 @@ unsafe fn nth_index(index: *mut Value) -> Raises<i64> {
 }
 
 /// `(nth coll index)`: past the end is an error, except in nil.
+///
+/// # Safety
+///
+/// `coll` and `index` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_nth_value(coll: *mut Value, index: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_nth_value(coll: *mut Value, index: *mut Value) -> *mut Value {
     unsafe {
         let index = match nth_index(index) {
             Ok(index) => index,
@@ -127,8 +169,13 @@ pub extern "C" fn clorus_nth_value(coll: *mut Value, index: *mut Value) -> *mut 
 }
 
 /// `(nth coll index not-found)`.
+///
+/// # Safety
+///
+/// `coll`, `index` and `not_found` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_nth_or(coll: *mut Value, index: *mut Value, not_found: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_nth_or(coll: *mut Value, index: *mut Value, not_found: *mut Value) -> *mut Value {
     unsafe {
         raised(nth_index(index).and_then(|i| interfaces::nth_or(coll, i, not_found)))
     }
@@ -141,45 +188,79 @@ pub(crate) fn clorus_nth(coll: *mut Value, index: i64) -> *mut Value {
 }
 
 /// `(seqable? x)`: can `seq` be called on `x`?
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_seqable(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_seqable(x: *mut Value) -> *mut Value {
     Value::boolean(unsafe { interfaces::type_of(x).seqable().is_some() })
 }
 
 /// `(seq coll)`.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_seq(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_seq(coll: *mut Value) -> *mut Value {
     unsafe { raised(interfaces::seq(coll)) }
 }
 
 /// `(first coll)`.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_first(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_first(coll: *mut Value) -> *mut Value {
     unsafe { raised(interfaces::first(coll)) }
 }
 
 /// `(rest coll)`.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_rest(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_rest(coll: *mut Value) -> *mut Value {
     unsafe { raised(interfaces::rest(coll)) }
 }
 
 /// `(last coll)`.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_last(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_last(coll: *mut Value) -> *mut Value {
     unsafe { raised(interfaces::last(coll)) }
 }
 
 /// `(count coll)`.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_count_value(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_count_value(coll: *mut Value) -> *mut Value {
     unsafe { interfaces::count(coll).map_or_else(|exception| exception, Value::long) }
 }
 
 /// The count of a collection the compiler or runtime built (an argument
 /// vector, say), as a machine integer.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_count(coll: *mut Value) -> i64 {
+pub unsafe extern "C" fn clorus_count(coll: *mut Value) -> i64 {
     unsafe {
         interfaces::count(coll).unwrap_or_else(|exception| {
             crate::value::clorus_release(exception);
@@ -189,14 +270,24 @@ pub extern "C" fn clorus_count(coll: *mut Value) -> i64 {
 }
 
 /// `(empty coll)`.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_empty(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_empty(coll: *mut Value) -> *mut Value {
     unsafe { raised(interfaces::empty(coll)) }
 }
 
 /// `(conj coll x)`.
+///
+/// # Safety
+///
+/// `coll` and `elem` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_conj(coll: *mut Value, elem: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_conj(coll: *mut Value, elem: *mut Value) -> *mut Value {
     unsafe { crate::value::keeping_meta(coll, raised(interfaces::conj(coll, elem))) }
 }
 
@@ -226,8 +317,12 @@ unsafe fn build_from(
 
 /// A vector of the `count` values at `items`, in order: a vector literal.
 /// Borrows the values.
+///
+/// # Safety
+///
+/// `values` points to `count` live values, borrowed; it may be null when `count` is 0.
 #[no_mangle]
-pub extern "C" fn clorus_vector_of(values: *const *mut Value, count: u32) -> *mut Value {
+pub unsafe extern "C" fn clorus_vector_of(values: *const *mut Value, count: u32) -> *mut Value {
     unsafe {
         let vector = crate::vector::PersistentVector::from_slice(items(values, count));
         Value::from_ptr(ValueTag::Vector, vector as *mut u8)
@@ -236,8 +331,12 @@ pub extern "C" fn clorus_vector_of(values: *const *mut Value, count: u32) -> *mu
 
 /// A list of the `count` values at `items`, in order: `(list ...)`. Borrows
 /// them.
+///
+/// # Safety
+///
+/// `values` points to `count` live values, borrowed; it may be null when `count` is 0.
 #[no_mangle]
-pub extern "C" fn clorus_list_of(values: *const *mut Value, count: u32) -> *mut Value {
+pub unsafe extern "C" fn clorus_list_of(values: *const *mut Value, count: u32) -> *mut Value {
     unsafe {
         let reversed: Vec<*mut Value> = items(values, count).iter().rev().copied().collect();
         build_from(crate::list::clorus_list_empty(), &reversed, 1, |list, item| {
@@ -247,8 +346,12 @@ pub extern "C" fn clorus_list_of(values: *const *mut Value, count: u32) -> *mut 
 }
 
 /// A set of the `count` values at `items`: a set literal. Borrows them.
+///
+/// # Safety
+///
+/// `values` points to `count` live values, borrowed; it may be null when `count` is 0.
 #[no_mangle]
-pub extern "C" fn clorus_set_of(values: *const *mut Value, count: u32) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_of(values: *const *mut Value, count: u32) -> *mut Value {
     unsafe {
         build_from(crate::set::clorus_set_empty(), items(values, count), 1, |set, item| {
             crate::set::clorus_set_conj(set, item[0])
@@ -258,8 +361,13 @@ pub extern "C" fn clorus_set_of(values: *const *mut Value, count: u32) -> *mut V
 
 /// A map of the `count` key-value pairs at `items` (keys and values
 /// alternating): a map literal. Borrows them.
+///
+/// # Safety
+///
+/// `values` points to `count` live values, keys and values alternating, borrowed; it may be
+/// null when `count` is 0.
 #[no_mangle]
-pub extern "C" fn clorus_map_of(values: *const *mut Value, count: u32) -> *mut Value {
+pub unsafe extern "C" fn clorus_map_of(values: *const *mut Value, count: u32) -> *mut Value {
     unsafe {
         build_from(crate::map::clorus_map_empty(), items(values, count * 2), 2, |map, entry| {
             crate::map::clorus_map_assoc(map, entry[0], entry[1])
@@ -339,17 +447,17 @@ mod tests {
         let val1 = Value::double(1.0);
         let val2 = Value::double(2.0);
 
-        assert_eq!(clorus_count(vec), 0);
+        assert_eq!(unsafe { clorus_count(vec) }, 0);
 
-        let vec1 = crate::vector::clorus_vector_conj(vec, val1);
-        assert_eq!(clorus_count(vec1), 1);
+        let vec1 = unsafe { crate::vector::clorus_vector_conj(vec, val1) };
+        assert_eq!(unsafe { clorus_count(vec1) }, 1);
 
-        let vec2 = crate::vector::clorus_vector_conj(vec1, val2);
-        assert_eq!(clorus_count(vec2), 2);
+        let vec2 = unsafe { crate::vector::clorus_vector_conj(vec1, val2) };
+        assert_eq!(unsafe { clorus_count(vec2) }, 2);
 
-        crate::value::clorus_release(vec);
-        crate::value::clorus_release(vec1);
-        crate::value::clorus_release(vec2);
+        unsafe { crate::value::clorus_release(vec) };
+        unsafe { crate::value::clorus_release(vec1) };
+        unsafe { crate::value::clorus_release(vec2) };
     }
 
     #[test]

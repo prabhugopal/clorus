@@ -8,11 +8,6 @@
 //! As Java arrays, they are not synchronized: elements are read and written
 //! without locking, and concurrent writers must coordinate themselves.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::release_all;
 use crate::interfaces::{Counted, ILookup, Indexed, Raises, Seqable, ValueType};
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
@@ -146,7 +141,7 @@ unsafe impl Sync for Array {}
 impl Drop for Array {
     fn drop(&mut self) {
         if let Elements::Object(items) = self.elements.get_mut() {
-            items.iter().for_each(|&v| clorus_release(v));
+            items.iter().for_each(|&v| unsafe { clorus_release(v) });
         }
     }
 }
@@ -540,8 +535,13 @@ unsafe fn owned_items(coll: *mut Value) -> Raises<Vec<*mut Value>> {
 
 /// `(long-array size-or-seq)` and the others: `size` default elements, or
 /// the items of a seq converted to `kind` (a type name: `"long"`).
+///
+/// # Safety
+///
+/// `kind` and `size_or_seq` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_array_new(kind: *mut Value, size_or_seq: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_array_new(kind: *mut Value, size_or_seq: *mut Value) -> *mut Value {
     unsafe {
         let kind = kind_arg(kind);
         let result = if matches!(kind_of(size_or_seq), Some(Kind::Long | Kind::Double)) {
@@ -559,8 +559,13 @@ pub extern "C" fn clorus_array_new(kind: *mut Value, size_or_seq: *mut Value) ->
 
 /// `(long-array size init-or-seq)`: `size` elements, each `init` when it
 /// is a value of the kind, else the first items of a seq, then defaults.
+///
+/// # Safety
+///
+/// `kind`, `size` and `init` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_array_new_init(kind: *mut Value, size: *mut Value, init: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_array_new_init(kind: *mut Value, size: *mut Value, init: *mut Value) -> *mut Value {
     unsafe {
         let kind = kind_arg(kind);
         let fill = match kind {
@@ -589,8 +594,13 @@ pub extern "C" fn clorus_array_new_init(kind: *mut Value, size: *mut Value, init
 /// `(into-array type coll)`: an array of `type` (a primitive name, or a
 /// class for an object array) of coll's items; with a nil type, an object
 /// array of the first item's class, each item an instance of it.
+///
+/// # Safety
+///
+/// `class` and `coll` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_into_array(class: *mut Value, coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_into_array(class: *mut Value, coll: *mut Value) -> *mut Value {
     unsafe {
         let result = owned_items(coll).and_then(|items| {
             let array = if crate::interfaces::is_nil(class) {
@@ -653,8 +663,13 @@ fn host_class(name: &str) -> String {
 
 /// `(make-array type dim)`: an array of `dim` default elements of `type`
 /// (a primitive name or a class).
+///
+/// # Safety
+///
+/// `class` and `dim` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_make_array(class: *mut Value, dim: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_make_array(class: *mut Value, dim: *mut Value) -> *mut Value {
     unsafe {
         let name = crate::string::value_to_rust_string(class);
         let kind = Kind::named(&name);
@@ -665,8 +680,13 @@ pub extern "C" fn clorus_make_array(class: *mut Value, dim: *mut Value) -> *mut 
 
 /// An object array of the arrays in `items`, for `make-array` of several
 /// dimensions, its class that of an array of theirs (`[[J`).
+///
+/// # Safety
+///
+/// `items` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_array_of_arrays(items: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_array_of_arrays(items: *mut Value) -> *mut Value {
     unsafe {
         let result = owned_items(items).and_then(|items| {
             let element_class = items.first().and_then(|&a| array_of(a)).map(|a| a.class_name());
@@ -679,8 +699,13 @@ pub extern "C" fn clorus_array_of_arrays(items: *mut Value) -> *mut Value {
 }
 
 /// `(aget array index)`: the element, owned.
+///
+/// # Safety
+///
+/// `array` and `index` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_aget(array: *mut Value, index: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_aget(array: *mut Value, index: *mut Value) -> *mut Value {
     unsafe {
         let result = array_or_error(array).and_then(|a| {
             let i = checked_index(a, index)?;
@@ -694,8 +719,12 @@ pub extern "C" fn clorus_aget(array: *mut Value, index: *mut Value) -> *mut Valu
 /// `kind` (a `Kind` discriminant, from a hint or the array's constructor)
 /// is not one: Clojure's cast error, naming the array class (`[D`).
 /// Borrows `val`.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_array_cast_error(val: *mut Value, kind: i64) -> *mut Value {
+pub unsafe extern "C" fn clorus_array_cast_error(val: *mut Value, kind: i64) -> *mut Value {
     let class = [Kind::Long, Kind::Double, Kind::Boolean, Kind::Byte, Kind::Char, Kind::Short, Kind::Int, Kind::Float]
         .into_iter()
         .find(|k| *k as i64 == kind)
@@ -719,8 +748,13 @@ pub extern "C" fn clorus_array_store_error() -> *mut Value {
 
 /// `(aset array index val)`: stores val, converted as `stored` does, and
 /// returns it. Borrows its arguments.
+///
+/// # Safety
+///
+/// `array`, `index` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_aset(array: *mut Value, index: *mut Value, val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_aset(array: *mut Value, index: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         let result = array_or_error(array).and_then(|a| {
             let i = checked_index(a, index)?;
@@ -734,8 +768,13 @@ pub extern "C" fn clorus_aset(array: *mut Value, index: *mut Value, val: *mut Va
 /// `(aset-long array index val)` and the others: val, already converted to
 /// the setter's kind (`kind`, a type name), stored if that kind widens to
 /// the array's, as Java's `Array.setLong`.
+///
+/// # Safety
+///
+/// `kind`, `array`, `index` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_aset_kind(kind: *mut Value, array: *mut Value, index: *mut Value, val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_aset_kind(kind: *mut Value, array: *mut Value, index: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         let kind = kind_arg(kind);
         let result = array_or_error(array).and_then(|a| {
@@ -751,14 +790,24 @@ pub extern "C" fn clorus_aset_kind(kind: *mut Value, array: *mut Value, index: *
 }
 
 /// `(alength array)`.
+///
+/// # Safety
+///
+/// `array` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_alength(array: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_alength(array: *mut Value) -> *mut Value {
     unsafe { array_or_error(array).map_or_else(|e| e, |a| Value::long(a.len() as i64)) }
 }
 
 /// `(aclone array)`: a new array with the same elements.
+///
+/// # Safety
+///
+/// `array` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_aclone(array: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_aclone(array: *mut Value) -> *mut Value {
     unsafe {
         let result = array_or_error(array).map(|a| {
             let elements = match a.elements() {
@@ -784,8 +833,12 @@ pub extern "C" fn clorus_aclone(array: *mut Value) -> *mut Value {
 /// `(longs x)`, `(bytes? x)` and the others ask for this: the name of an
 /// array's element type (`"long"`, `"java.lang.Object"`), or nil for what
 /// is not an array.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_array_kind(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_array_kind(x: *mut Value) -> *mut Value {
     unsafe {
         match array_of(x) {
             Some(a) => Value::string(a.element_class.as_deref().unwrap_or(a.kind().name())),

@@ -11,11 +11,6 @@
 //! package (`String`, `Long`); a record, `deftype` or `reify` by its
 //! namespace-qualified name (`user.Point`), kept in its map's `TypeInfo`.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -290,8 +285,13 @@ pub(crate) fn cast_error(val: *mut Value, target: &str) -> *mut Value {
 
 /// `(cast-error x target)`: the exception for `x` used as `target` (a
 /// string). Borrows both.
+///
+/// # Safety
+///
+/// `val` and `target` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_cast_error(val: *mut Value, target: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_cast_error(val: *mut Value, target: *mut Value) -> *mut Value {
     let target = unsafe {
         if !target.is_null() && crate::value::tag_of(target) == ValueTag::String { (*target).as_string().to_string() } else { "Object".into() }
     };
@@ -300,8 +300,13 @@ pub extern "C" fn clorus_cast_error(val: *mut Value, target: *mut Value) -> *mut
 
 /// `(.-field x)`: the field of a record or type instance, by its keyword;
 /// what has no such field raises Clojure's error. Borrows its arguments.
+///
+/// # Safety
+///
+/// `val` and `field` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mut Value {
     unsafe {
         // A keyword names a declared field by its position: the record's or
         // type's map keeps its fields first, in order.
@@ -338,8 +343,13 @@ crate::error::raise(crate::error::Kind::IllegalArgument,
 
 /// Is `val` an instance of the type whose empty instance is `prototype`?
 /// Constant time: instances share their type's `TypeInfo`. Borrows both.
+///
+/// # Safety
+///
+/// `val` and `prototype` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_same_type(val: *mut Value, prototype: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_same_type(val: *mut Value, prototype: *mut Value) -> *mut Value {
     let same = unsafe {
         match (type_info(val), type_info(prototype)) {
             (Some(a), Some(b)) => std::ptr::eq(a, b),
@@ -350,8 +360,12 @@ pub extern "C" fn clorus_same_type(val: *mut Value, prototype: *mut Value) -> *m
 }
 
 /// `x`'s class name, a string. Borrows `x`.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_class_name(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_class_name(val: *mut Value) -> *mut Value {
     Value::string(&unsafe { class_name(val) })
 }
 
@@ -652,8 +666,13 @@ pub(crate) unsafe fn items_of(coll: *mut Value) -> Vec<*mut Value> {
 /// Register `implementation` (a function value) for `(protocol/method,
 /// type)`, replacing any earlier one, as re-extending does in Clojure.
 /// Borrows its arguments.
+///
+/// # Safety
+///
+/// `key`, `type_name` and `implementation` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_extend(
+pub unsafe extern "C" fn clorus_protocol_extend(
     key: *mut Value,
     type_name: *mut Value,
     implementation: *mut Value,
@@ -664,8 +683,13 @@ pub extern "C" fn clorus_protocol_extend(
 /// `clorus_protocol_extend` for a method the type defines itself (a
 /// `defrecord`'s or `deftype`'s): one an implementation in a value's
 /// metadata does not replace.
+///
+/// # Safety
+///
+/// `key`, `type_name` and `implementation` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_implement(
+pub unsafe extern "C" fn clorus_protocol_implement(
     key: *mut Value,
     type_name: *mut Value,
     implementation: *mut Value,
@@ -743,28 +767,50 @@ unsafe fn invoke_with(key: *mut Value, args: &[*mut Value]) -> *mut Value {
 
 /// Protocol method `key` called with one to four arguments, passed as they
 /// are (see `invoke_with`). Borrows its arguments.
+///
+/// # Safety
+///
+/// `key` and `a` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_invoke1(key: *mut Value, a: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_invoke1(key: *mut Value, a: *mut Value) -> *mut Value {
     unsafe { invoke_with(key, &[a]) }
 }
+/// # Safety
+///
+/// `key`, `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_invoke2(key: *mut Value, a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_invoke2(key: *mut Value, a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe { invoke_with(key, &[a, b]) }
 }
+/// # Safety
+///
+/// `key`, `a`, `b` and `c` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_invoke3(key: *mut Value, a: *mut Value, b: *mut Value, c: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_invoke3(key: *mut Value, a: *mut Value, b: *mut Value, c: *mut Value) -> *mut Value {
     unsafe { invoke_with(key, &[a, b, c]) }
 }
+/// # Safety
+///
+/// `key`, `a`, `b`, `c` and `d` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_invoke4(key: *mut Value, a: *mut Value, b: *mut Value, c: *mut Value, d: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_invoke4(key: *mut Value, a: *mut Value, b: *mut Value, c: *mut Value, d: *mut Value) -> *mut Value {
     unsafe { invoke_with(key, &[a, b, c, d]) }
 }
 
 /// Call protocol method `key` ("ns/Protocol/method") with the arguments in
 /// `args` (a sequential collection); the first is the dispatch value.
 /// Borrows its arguments.
+///
+/// # Safety
+///
+/// `key` and `args` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
         let items = items_of(args);
         let result = invoke_with(key, &items);
@@ -780,8 +826,13 @@ pub extern "C" fn clorus_protocol_invoke(key: *mut Value, args: *mut Value) -> *
 /// protocol extended through metadata: owned; nil when it gives none, or
 /// when `val`'s own type implements the method (a `deftype`'s, record's or
 /// `reify`'s), which comes first, as Clojure's does. Borrows both.
+///
+/// # Safety
+///
+/// `key` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_by_metadata(key: *mut Value, val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_by_metadata(key: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         let Some(name) = string_of(key) else { return Value::nil() };
         if let Some(info) = type_info(val) {
@@ -807,8 +858,13 @@ pub extern "C" fn clorus_protocol_by_metadata(key: *mut Value, val: *mut Value) 
 
 /// Does `val` satisfy `protocol` (a protocol name): is any method of it
 /// implemented for `val`'s type chain or by `val` itself?
+///
+/// # Safety
+///
+/// `protocol_value` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_satisfies(protocol_value: *mut Value, val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_satisfies(protocol_value: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         let Some(protocol) = string_of(protocol_value) else {
             return crate::error::raise(crate::error::Kind::IllegalArgument, "satisfies?: expected a protocol");
@@ -847,8 +903,13 @@ unsafe fn satisfies(protocol: &str, val: *mut Value) -> bool {
 }
 
 /// Is `protocol` extended to the type named `type_name` (exactly)?
+///
+/// # Safety
+///
+/// `protocol` and `type_name` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_extends(protocol: *mut Value, type_name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_extends(protocol: *mut Value, type_name: *mut Value) -> *mut Value {
     unsafe {
         let (Some(protocol), Some(type_name)) = (string_of(protocol), string_of(type_name)) else {
             return crate::error::raise(crate::error::Kind::IllegalArgument, "extends?: expected a protocol and a type");
@@ -864,8 +925,13 @@ pub extern "C" fn clorus_protocol_extends(protocol: *mut Value, type_name: *mut 
 
 /// `(extenders protocol)`: the types `protocol` (a protocol name) is
 /// extended to, as a seq of their class symbols (nil for nil), or nil.
+///
+/// # Safety
+///
+/// `protocol` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_protocol_extenders(protocol: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_protocol_extenders(protocol: *mut Value) -> *mut Value {
     unsafe {
         let Some(protocol) = string_of(protocol) else {
             return crate::error::raise(crate::error::Kind::IllegalArgument, "extenders: expected a protocol");
@@ -894,8 +960,13 @@ pub extern "C" fn clorus_protocol_extenders(protocol: *mut Value) -> *mut Value 
 
 /// The type name of `val`, as a string: its record or type name, or its
 /// Clojure class name without the package.
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_type_name(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_type_name(val: *mut Value) -> *mut Value {
     unsafe {
         if val.is_null() || crate::value::tag_of(val) == ValueTag::Nil {
             return Value::nil();
@@ -906,8 +977,13 @@ pub extern "C" fn clorus_type_name(val: *mut Value) -> *mut Value {
 
 /// Is `val` an instance of the type named `type_name` (a string), counting
 /// the types it inherits from?
+///
+/// # Safety
+///
+/// `type_name_value` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_instance_of(type_name_value: *mut Value, val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_instance_of(type_name_value: *mut Value, val: *mut Value) -> *mut Value {
     unsafe {
         // A class is its name, a symbol, or the name as a string.
         let class_name = if !type_name_value.is_null() && crate::value::tag_of(type_name_value) == ValueTag::Symbol {
@@ -939,8 +1015,13 @@ pub extern "C" fn clorus_instance_of(type_name_value: *mut Value, val: *mut Valu
 /// the function calling an instance runs, or nil, and `field_types` each
 /// field's type (`:long`, `:double`, or nil for any value). Constructors merge field
 /// values into it. Borrows its arguments.
+///
+/// # Safety
+///
+/// `kind`, `name`, `fields`, `methods`, `invoke`, `field_types` and `declared` are live
+/// values, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_define_type(
+pub unsafe extern "C" fn clorus_define_type(
     kind: *mut Value,
     name: *mut Value,
     fields: *mut Value,
@@ -1030,8 +1111,13 @@ pub extern "C" fn clorus_define_type(
 /// An instance of the type `prototype` (from `clorus_define_type`): each
 /// declared field from `fields` (nil when absent), then `fields`' other
 /// entries. Borrows its arguments.
+///
+/// # Safety
+///
+/// `prototype` and `fields` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut Value) -> *mut Value {
     unsafe {
         let Some(info) = type_info(prototype) else {
             return crate::error::raise(crate::error::Kind::IllegalArgument, "new instance: not a type");

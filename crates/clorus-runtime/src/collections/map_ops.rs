@@ -1,8 +1,3 @@
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use crate::vector::PersistentVector;
 use crate::list::PersistentList;
@@ -10,8 +5,13 @@ use crate::map::ClorusHashMap;
 use crate::collections::{clorus_contains, clorus_get, clorus_nth};
 
 /// Remove a key from a map (dissoc)
+///
+/// # Safety
+///
+/// `map_val` and `key` are live values (`map_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mut Value {
     if map_val.is_null() {
         return crate::map::clorus_map_empty();
     }
@@ -42,13 +42,26 @@ pub extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mu
 }
 
 /// Get nested value from a map using a path of keys (get-in)
+///
+/// # Safety
+///
+/// `map_val` and `keys` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_get_in(map_val: *mut Value, keys: *mut Value) -> *mut Value {
-    clorus_map_get_in_or(map_val, keys, Value::nil())
+pub unsafe extern "C" fn clorus_map_get_in(map_val: *mut Value, keys: *mut Value) -> *mut Value {
+    let nil = Value::nil();
+    let found = clorus_map_get_in_or(map_val, keys, nil);
+    crate::value::clorus_release(nil);
+    found
 }
 
 /// Get nested value from a map using a path of keys, with explicit not-found.
-pub extern "C" fn clorus_map_get_in_or(
+///
+/// # Safety
+///
+/// `map_val`, `keys` and `not_found` are live values (`map_val` may be null), borrowed: see
+/// the [calling convention](crate#calling-convention).
+pub unsafe extern "C" fn clorus_map_get_in_or(
     map_val: *mut Value,
     keys: *mut Value,
     not_found: *mut Value,

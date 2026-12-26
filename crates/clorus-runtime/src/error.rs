@@ -9,11 +9,6 @@
 //! `(inc nil)` is `:nil`, as Clojure's is a NullPointerException;
 //! `(count 5)` is `:unsupported`.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::map::{ClorusHashMap, FieldType, TypeInfo, TypeKind};
 use crate::value::{clorus_release, Value, ValueTag};
 use clorus_syntax::classes::{self, Class};
@@ -179,9 +174,9 @@ pub fn raise_compile(message: &str, phase: &str, source: &str, line: usize, colu
     ]);
     let payload = exception_of(Kind::Compile.class(), Value::string(message), data, Value::nil());
     let (key, value) = (Value::keyword("report"), Value::string(report));
-    let reported = crate::map::clorus_map_assoc(payload, key, value);
+    let reported = unsafe { crate::map::clorus_map_assoc(payload, key, value) };
     for taken in [key, value, payload] {
-        clorus_release(taken);
+        unsafe { clorus_release(taken) };
     }
     thrown(reported)
 }
@@ -200,7 +195,7 @@ pub fn raise_class(class: &str, message: &str) -> *mut Value {
 /// The exception value thrown with `payload` (taken).
 fn thrown(payload: *mut Value) -> *mut Value {
     let exception = Value::exception(payload);
-    clorus_release(payload);
+    unsafe { clorus_release(payload) };
     exception
 }
 
@@ -241,12 +236,12 @@ pub fn exception_of(class: &'static Class, message: *mut Value, data: *mut Value
         if !is_nil(value) {
             // assoc leaves the map it is given as it is: release it.
             let key = Value::keyword(key);
-            let next = crate::map::clorus_map_assoc(payload, key, value);
-            clorus_release(key);
-            clorus_release(payload);
+            let next = unsafe { crate::map::clorus_map_assoc(payload, key, value) };
+            unsafe { clorus_release(key) };
+            unsafe { clorus_release(payload) };
             payload = next;
         }
-        clorus_release(value);
+        unsafe { clorus_release(value) };
     }
     payload
 }
@@ -265,25 +260,33 @@ fn class_kind(class: &'static Class) -> Option<Kind> {
 
 /// The class of `payload` (borrowed) when it is an exception, as `catch`
 /// binds one.
-pub fn payload_class(payload: *mut Value) -> Option<&'static Class> {
+pub(crate) fn payload_class(payload: *mut Value) -> Option<&'static Class> {
     let info = unsafe { crate::protocols::type_info(payload)? };
     (info.kind == TypeKind::Exception).then(|| classes::find(&info.name)).flatten()
 }
 
 /// The field `key` of the exception `payload` (borrowed), retained, or
 /// nil.
-pub fn field(payload: *mut Value, key: &str) -> *mut Value {
+///
+/// # Safety
+///
+/// `payload` is a live value, borrowed: see the [calling convention](crate#calling-convention).
+pub unsafe fn field(payload: *mut Value, key: &str) -> *mut Value {
     let key = Value::keyword(key);
-    let value = crate::map::clorus_map_get(payload, key);
-    clorus_release(key);
+    let value = unsafe { crate::map::clorus_map_get(payload, key) };
+    unsafe { clorus_release(key) };
     value
 }
 
 /// An error of kind `kind` caused by `exception` (taken), which says
 /// what it says: as Clojure's loader wraps what a loaded form throws, so
 /// `ex-cause` is what was thrown.
-pub fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
-    let cause = crate::value::clorus_exception_payload(exception);
+///
+/// # Safety
+///
+/// `exception` is a live value; it takes the caller's reference to it: see the [calling convention](crate#calling-convention).
+pub unsafe fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
+    let cause = unsafe { crate::value::clorus_exception_payload(exception) };
     let message = payload_class(cause)
         .map(|_| field(cause, "message"))
         .filter(|m| !is_nil(*m))
@@ -295,21 +298,26 @@ pub fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
                     crate::string::value_to_print_string(m)
                 }
             };
-            clorus_release(m);
+            unsafe { clorus_release(m) };
             text
         })
         .unwrap_or_else(|| format!("threw {}", described(cause)));
     if !cause.is_null() {
         unsafe { crate::value::header_of(cause).retain() };
     }
-    clorus_release(exception);
+    unsafe { clorus_release(exception) };
     thrown(exception_of(kind.class(), Value::string(&message), Value::nil(), cause))
 }
 
 /// `(__clorus_error kind message)`: an error of the kind named by the
 /// keyword `kind`, for errors raised in Clorus code. Borrows both.
+///
+/// # Safety
+///
+/// `kind` and `message` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_error(kind: *mut Value, message: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_error(kind: *mut Value, message: *mut Value) -> *mut Value {
     unsafe {
         let named = (!kind.is_null() && crate::value::tag_of(kind) == ValueTag::Keyword)
             .then(|| crate::string::value_to_print_string(kind))
@@ -410,7 +418,7 @@ fn array_noun(class: &str) -> Option<String> {
 
 /// `val` for an error message: "nil", "the string \"a\"", "the vector
 /// [1 2]", "a function". Long values are cut short.
-pub fn described(val: *mut Value) -> String {
+pub(crate) fn described(val: *mut Value) -> String {
     if is_nil(val) {
         return "nil".to_string();
     }
@@ -451,7 +459,7 @@ pub fn described(val: *mut Value) -> String {
 
 /// The kind of value `val` is, in Clorus's words: "long", "string",
 /// "vector", "long array", a record's or type's own name.
-pub fn value_noun(val: *mut Value) -> String {
+pub(crate) fn value_noun(val: *mut Value) -> String {
     if is_nil(val) {
         return "nil".to_string();
     }
@@ -507,8 +515,13 @@ pub fn catch_classes() -> impl Iterator<Item = &'static str> {
 /// what was thrown with the payload `payload` (borrowed): 1 or 0. An
 /// exception is caught by its class and every class it inherits from; a
 /// value thrown as it is, by Throwable, Exception and RuntimeException.
+///
+/// # Safety
+///
+/// `payload` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_catches(payload: *mut Value, class: u32) -> i32 {
+pub unsafe extern "C" fn clorus_catches(payload: *mut Value, class: u32) -> i32 {
     let Some(catch) = catchable().get(class as usize) else { return 0 };
     let caught = match catch.name {
         "Throwable" | "Object" => true,
@@ -533,20 +546,33 @@ pub fn is_exception_payload(payload: *mut Value) -> bool {
 
 /// The kind of error `exception` (an exception value, borrowed) is, if it
 /// has one (an ExceptionInfo has none).
-pub fn kind_of(exception: *mut Value) -> Option<Kind> {
-    payload_class(crate::value::clorus_exception_payload(exception)).and_then(class_kind)
+///
+/// # Safety
+///
+/// `exception` is a live value, borrowed: see the [calling convention](crate#calling-convention).
+pub unsafe fn kind_of(exception: *mut Value) -> Option<Kind> {
+    payload_class(unsafe { crate::value::clorus_exception_payload(exception) }).and_then(class_kind)
 }
 
 /// `(__clorus_exception? x)`: is `x` an exception?
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_exception_payload(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_is_exception_payload(x: *mut Value) -> *mut Value {
     Value::boolean(is_exception_payload(x))
 }
 
 /// `(ex-info message data cause)`: an ExceptionInfo, its data a map (nil
 /// is the empty map, as in Clojure). Borrows its arguments.
+///
+/// # Safety
+///
+/// `message`, `data` and `cause` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ex_info(message: *mut Value, data: *mut Value, cause: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ex_info(message: *mut Value, data: *mut Value, cause: *mut Value) -> *mut Value {
     let info = classes::find("ExceptionInfo").expect("ExceptionInfo is in the class table");
     if is_nil(data) {
         let empty = crate::map::clorus_map_empty();
@@ -562,8 +588,13 @@ pub extern "C" fn clorus_ex_info(message: *mut Value, data: *mut Value, cause: *
 
 /// `(Class. message cause)`, an exception of the class named `class` (a
 /// string) with `message` and `cause` (either nil). Borrows its arguments.
+///
+/// # Safety
+///
+/// `class`, `message` and `cause` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_new_exception(class: *mut Value, message: *mut Value, cause: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_new_exception(class: *mut Value, message: *mut Value, cause: *mut Value) -> *mut Value {
     let named = unsafe { (!is_nil(class) && crate::value::tag_of(class) == ValueTag::String).then(|| (*class).as_string()) };
     match named.and_then(classes::find).filter(|c| c.is_throwable()) {
         Some(class) => construct(class, message, Value::nil(), cause),
@@ -573,7 +604,7 @@ pub extern "C" fn clorus_new_exception(class: *mut Value, message: *mut Value, c
 
 fn construct(class: &'static Class, message: *mut Value, data: *mut Value, cause: *mut Value) -> *mut Value {
     for v in [message, data, cause] {
-        crate::value::clorus_retain(v);
+        unsafe { crate::value::clorus_retain(v) };
     }
     exception_of(class, message, data, cause)
 }
@@ -595,11 +626,11 @@ mod tests {
     fn describes_values() {
         let s = Value::string("a");
         assert_eq!(described(s), "the string \"a\"");
-        clorus_release(s);
+        unsafe { clorus_release(s) };
         assert_eq!(described(Value::nil()), "nil");
         let long = Value::long(5000);
         assert_eq!(described(long), "the long 5000");
-        clorus_release(long);
+        unsafe { clorus_release(long) };
     }
 
     #[test]
@@ -636,8 +667,8 @@ mod tests {
     fn catches_by_java_hierarchy() {
         let class = |name| catch_class(name).unwrap();
         let caught = |error: *mut Value, name| {
-            let payload = crate::value::clorus_exception_payload(error);
-            clorus_catches(payload, class(name)) == 1
+            let payload = unsafe { crate::value::clorus_exception_payload(error) };
+            (unsafe { clorus_catches(payload, class(name)) }) == 1
         };
         let cast = raise(Kind::Cast, "x");
         assert!(caught(cast, "ClassCastException"));
@@ -652,7 +683,7 @@ mod tests {
         assert!(caught(assertion, "Error"));
         assert!(catch_class("Foo").is_none());
         for error in [cast, arity, assertion] {
-            clorus_release(error);
+            unsafe { clorus_release(error) };
         }
     }
 }

@@ -182,7 +182,7 @@ pub type Form = unsafe extern "C" fn() -> *mut u8;
 /// Run `forms` in order. Returns what the last evaluates to (nil when there
 /// is none); an exception nothing caught ends the run, as in Clojure.
 pub fn run_forms(forms: &[Form]) -> Result<Owned, String> {
-    Owned::new(run_forms_raw(forms)).into_result()
+    unsafe { Owned::new(run_forms_raw(forms)) }.into_result()
 }
 
 /// Run `forms` in order: what the last evaluates to (nil when there is
@@ -190,10 +190,10 @@ pub fn run_forms(forms: &[Form]) -> Result<Owned, String> {
 pub fn run_forms_raw(forms: &[Form]) -> *mut Value {
     let mut result: *mut Value = std::ptr::null_mut();
     for form in forms {
-        clorus_runtime::value::clorus_release(result);
+        unsafe { clorus_runtime::value::clorus_release(result) };
         // SAFETY: each is a compiled top-level form, which takes nothing.
         result = unsafe { form() } as *mut Value;
-        if clorus_runtime::value::clorus_is_exception(result) {
+        if unsafe { clorus_runtime::value::clorus_is_exception(result) } {
             break;
         }
     }
@@ -206,8 +206,18 @@ pub struct Owned(*mut Value);
 
 impl Owned {
     /// Take the reference to `value` the caller holds (null is nil).
-    pub fn new(value: *mut Value) -> Self {
+    ///
+    /// # Safety
+    ///
+    /// `value` is null or a live value, and the caller's reference to it
+    /// is this one's from now on: it is released when this is dropped (see the runtime's [calling convention](clorus_runtime#calling-convention)).
+    pub unsafe fn new(value: *mut Value) -> Self {
         Owned(value)
+    }
+
+    /// The value as `pr-str` prints it.
+    pub fn printed(&self) -> String {
+        unsafe { printed(self.0) }
     }
 
     pub fn as_ptr(&self) -> *mut Value {
@@ -217,8 +227,8 @@ impl Owned {
     /// The value, or an error naming the exception it is (one nothing
     /// caught).
     pub fn into_result(self) -> Result<Owned, String> {
-        if clorus_runtime::value::clorus_is_exception(self.0) {
-            return Err(clorus_runtime::trace::report(self.0));
+        if unsafe { clorus_runtime::value::clorus_is_exception(self.0) } {
+            return Err(unsafe { clorus_runtime::trace::report(self.0) });
         }
         Ok(self)
     }
@@ -226,18 +236,22 @@ impl Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        clorus_runtime::value::clorus_release(self.0);
+        unsafe { clorus_runtime::value::clorus_release(self.0) };
     }
 }
 
 /// A value as `pr-str` prints it.
-pub fn printed(value: *mut clorus_runtime::value::Value) -> String {
-    let rendered = clorus_runtime::string::clorus_pr_str(value);
+///
+/// # Safety
+///
+/// `value` is null or a live value, borrowed (see the runtime's [calling convention](clorus_runtime#calling-convention)).
+pub unsafe fn printed(value: *mut clorus_runtime::value::Value) -> String {
+    let rendered = unsafe { clorus_runtime::string::clorus_pr_str(value) };
     if rendered.is_null() {
         return "nil".to_string();
     }
     let text = unsafe { (*rendered).as_string().to_string() };
-    clorus_runtime::value::clorus_release(rendered);
+    unsafe { clorus_runtime::value::clorus_release(rendered) };
     text
 }
 

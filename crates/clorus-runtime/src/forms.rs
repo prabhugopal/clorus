@@ -2,11 +2,6 @@
 //! receive the forms of their call as values and return a form as a value,
 //! and for `read-string` and `clojure.edn`, which read text to values.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use std::ffi::CString;
 
 use crate::value::{clorus_release, Value, ValueTag};
@@ -21,7 +16,7 @@ use clorus_syntax::reader::Form;
 pub fn to_value(form: &Form) -> *mut Value {
     Values { positions: true, tagged: &mut |tag: &str, value| {
         let result = crate::instant::default_reader(tag, value);
-        crate::value::clorus_release(value);
+        unsafe { crate::value::clorus_release(value) };
         result.unwrap_or_else(|| unreachable!("the reader rejects the tag #{tag} in code"))
     } }
     .of(form)
@@ -45,7 +40,7 @@ impl Values<'_> {
         let value = self.convert(form, &mut thrown);
         match thrown {
             Some(exception) => {
-                clorus_release(value);
+                unsafe { clorus_release(value) };
                 exception
             }
             None => value,
@@ -67,11 +62,11 @@ impl Values<'_> {
             Form::Regex(source) => borrowed(Value::string(source), crate::regex::clorus_re_pattern),
             Form::Symbol(name) => {
                 let name = CString::new(name.as_str()).expect("symbol names hold no NUL");
-                crate::value::clorus_symbol(name.as_ptr())
+                unsafe { crate::value::clorus_symbol(name.as_ptr()) }
             }
             Form::Keyword(name) => {
                 let name = CString::new(name.as_str()).expect("keyword names hold no NUL");
-                crate::keyword::clorus_keyword(name.as_ptr())
+                unsafe { crate::keyword::clorus_keyword(name.as_ptr()) }
             }
             // Built back to front: cons adds at the front. Its place in the
             // source is its :line and :column metadata, as Clojure's reader
@@ -90,7 +85,7 @@ impl Values<'_> {
                     (Form::Keyword("column".into()), Form::Long(pos.column as i64)),
                 ]);
                 let meta = self.convert(&at, thrown);
-                let with = crate::var::clorus_with_meta(list, meta);
+                let with = unsafe { crate::var::clorus_with_meta(list, meta) };
                 crate::value::release_all([list, meta]);
                 with
             }
@@ -114,7 +109,7 @@ impl Values<'_> {
                 let mut map = map::clorus_map_empty();
                 for (k, v) in entries {
                     let (key, value) = (self.convert(k, thrown), self.convert(v, thrown));
-                    let next = map::clorus_map_assoc(map, key, value);
+                    let next = unsafe { map::clorus_map_assoc(map, key, value) };
                     crate::value::release_all([map, key, value]);
                     map = next;
                 }
@@ -122,7 +117,7 @@ impl Values<'_> {
             }
             Form::Meta { meta, form } => {
                 let (value, meta) = (self.convert(form, thrown), self.convert(meta, thrown));
-                let with = crate::var::clorus_with_meta(value, meta);
+                let with = unsafe { crate::var::clorus_with_meta(value, meta) };
                 crate::value::release_all([value, meta]);
                 with
             }
@@ -132,7 +127,7 @@ impl Values<'_> {
                     return value;
                 }
                 let result = (self.tagged)(tag, value);
-                if crate::value::clorus_is_exception(result) {
+                if unsafe { crate::value::clorus_is_exception(result) } {
                     *thrown = Some(result);
                     return Value::nil();
                 }
@@ -144,23 +139,27 @@ impl Values<'_> {
 
 /// `add(coll, item)`, releasing both: the runtime's collection functions
 /// borrow their arguments.
-fn conj(coll: *mut Value, item: *mut Value, add: extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
-    let next = add(coll, item);
-    clorus_release(coll);
-    clorus_release(item);
+fn conj(coll: *mut Value, item: *mut Value, add: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
+    let next = unsafe { add(coll, item) };
+    unsafe { clorus_release(coll) };
+    unsafe { clorus_release(item) };
     next
 }
 
-fn borrowed(arg: *mut Value, f: extern "C" fn(*mut Value) -> *mut Value) -> *mut Value {
-    let result = f(arg);
-    clorus_release(arg);
+fn borrowed(arg: *mut Value, f: unsafe extern "C" fn(*mut Value) -> *mut Value) -> *mut Value {
+    let result = unsafe { f(arg) };
+    unsafe { clorus_release(arg) };
     result
 }
 
 /// The form `value` is, for the compiler to analyze. Borrows `value`.
 /// Values that are not code (an atom, a function) are an error, as
 /// Clojure's compiler can't embed them in code it compiles either.
-pub fn from_value(value: *mut Value) -> Result<Form, String> {
+///
+/// # Safety
+///
+/// `value` is null or a live value, borrowed: see the [calling convention](crate#calling-convention).
+pub unsafe fn from_value(value: *mut Value) -> Result<Form, String> {
     if value.is_null() {
         return Ok(Form::Nil);
     }
@@ -219,35 +218,35 @@ fn elements(coll: *mut Value) -> Result<Vec<Form>, String> {
     use crate::collections::{clorus_first, clorus_rest, clorus_seq};
     let is_empty = |seq: *mut Value| seq.is_null() || unsafe { crate::value::tag_of(seq) } == ValueTag::Nil;
     let mut forms = Vec::new();
-    let mut seq = clorus_seq(coll);
+    let mut seq = unsafe { clorus_seq(coll) };
     while !is_empty(seq) {
-        let first = clorus_first(seq);
-        let form = from_value(first);
-        clorus_release(first);
-        let rest = clorus_rest(seq);
-        clorus_release(seq);
-        seq = clorus_seq(rest);
-        clorus_release(rest);
+        let first = unsafe { clorus_first(seq) };
+        let form = unsafe { from_value(first) };
+        unsafe { clorus_release(first) };
+        let rest = unsafe { clorus_rest(seq) };
+        unsafe { clorus_release(seq) };
+        seq = unsafe { clorus_seq(rest) };
+        unsafe { clorus_release(rest) };
         forms.push(form?);
     }
     if !seq.is_null() {
-        clorus_release(seq);
+        unsafe { clorus_release(seq) };
     }
     Ok(forms)
 }
 
 /// `form` with the metadata `value` carries, if any.
 fn with_meta(value: *mut Value, form: Form) -> Result<Form, String> {
-    let meta = crate::var::clorus_meta(value);
+    let meta = unsafe { crate::var::clorus_meta(value) };
     if meta.is_null() {
         return Ok(form);
     }
     let result = if unsafe { crate::value::tag_of(meta) } == ValueTag::Nil {
         Ok(form)
     } else {
-        from_value(meta).map(|meta| placed(form, meta))
+        unsafe { from_value(meta) }.map(|meta| placed(form, meta))
     };
-    clorus_release(meta);
+    unsafe { clorus_release(meta) };
     result
 }
 

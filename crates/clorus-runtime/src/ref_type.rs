@@ -14,11 +14,6 @@
 //!   (alter to + 100))
 //! ```
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::release_all;
 use crate::transaction as tx;
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
@@ -47,9 +42,9 @@ unsafe impl Send for RefValue {}
 
 impl ClorusRef {
     /// A ref of `initial` (borrowed).
-    pub fn new(initial: *mut Value) -> Self {
+    pub(crate) fn new(initial: *mut Value) -> Self {
         let initial = if initial.is_null() { Value::nil() } else {
-            clorus_retain(initial);
+            unsafe { clorus_retain(initial) };
             initial
         };
         ClorusRef {
@@ -75,20 +70,21 @@ impl ClorusRef {
     /// it between the read and the retain.
     pub(crate) fn snapshot(&self) -> (*mut Value, u64) {
         if let Some((value, version)) = tx::held(self.id()) {
-            clorus_retain(value);
+            unsafe { clorus_retain(value) };
             return (value, version);
         }
         let guard = self.lock();
-        clorus_retain(guard.value);
+        unsafe { clorus_retain(guard.value) };
         (guard.value, guard.version)
     }
 
     /// Makes `new_value` (borrowed) the committed value, a new version;
     /// returns the old value, owned. For tests, which commit around a
     /// transaction to make it conflict.
-    pub fn set_versioned(&self, new_value: *mut Value) -> *mut Value {
+    #[cfg(test)]
+    pub(crate) fn set_versioned(&self, new_value: *mut Value) -> *mut Value {
         let mut guard = self.lock();
-        clorus_retain(new_value);
+        unsafe { clorus_retain(new_value) };
         guard.version += 1;
         std::mem::replace(&mut guard.value, new_value)
     }
@@ -105,7 +101,7 @@ impl ClorusRef {
 
 impl Drop for ClorusRef {
     fn drop(&mut self) {
-        clorus_release(self.lock().value);
+        unsafe { clorus_release(self.lock().value) };
     }
 }
 
@@ -145,16 +141,26 @@ unsafe fn items(args: *mut Value) -> Result<Vec<*mut Value>, *mut Value> {
 // ============================================================================
 
 /// `(ref x)`: a ref of `x`. Borrows it.
+///
+/// # Safety
+///
+/// `initial` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ref(initial: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ref(initial: *mut Value) -> *mut Value {
     let r = Box::new(ClorusRef::new(initial));
     Value::from_ptr(ValueTag::Ref, Box::into_raw(r) as *mut u8)
 }
 
 /// `@ref`: in a transaction, the value it has there (what it wrote, or
 /// the committed value, its version recorded); else the committed value.
+///
+/// # Safety
+///
+/// `ref_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ref_deref(ref_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ref_deref(ref_val: *mut Value) -> *mut Value {
     unsafe {
         match ref_of(ref_val) {
             Ok(r) => tx::read(ref_val, r).unwrap_or_else(|| r.deref()),
@@ -164,8 +170,13 @@ pub extern "C" fn clorus_ref_deref(ref_val: *mut Value) -> *mut Value {
 }
 
 /// `(ref-set ref x)` in a transaction: returns x. Borrows both.
+///
+/// # Safety
+///
+/// `ref_val` and `new_value` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ref_set(ref_val: *mut Value, new_value: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ref_set(ref_val: *mut Value, new_value: *mut Value) -> *mut Value {
     unsafe {
         let r = match ref_of(ref_val) {
             Ok(r) => r,
@@ -184,8 +195,13 @@ pub extern "C" fn clorus_ref_set(ref_val: *mut Value, new_value: *mut Value) -> 
 
 /// `(alter ref f & args)` in a transaction: the ref becomes
 /// `(f value args...)`, which it returns. Borrows its arguments.
+///
+/// # Safety
+///
+/// `ref_val`, `f` and `args` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_alter(ref_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_alter(ref_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
         let r = match ref_of(ref_val) {
             Ok(r) => r,
@@ -220,8 +236,13 @@ pub extern "C" fn clorus_alter(ref_val: *mut Value, f: *mut Value, args: *mut Va
 /// `(f value args...)` here, and at commit `f` is applied again to the
 /// value committed by then, so concurrent commutes never conflict.
 /// Returns the value here. Borrows its arguments.
+///
+/// # Safety
+///
+/// `ref_val`, `f` and `args` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_commute(ref_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_commute(ref_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
         let r = match ref_of(ref_val) {
             Ok(r) => r,
@@ -251,8 +272,13 @@ pub extern "C" fn clorus_commute(ref_val: *mut Value, f: *mut Value, args: *mut 
 
 /// `(ensure ref)` in a transaction: its value there, and no other
 /// transaction may change it before this one commits.
+///
+/// # Safety
+///
+/// `ref_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ensure(ref_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ensure(ref_val: *mut Value) -> *mut Value {
     unsafe {
         if let Err(e) = ref_of(ref_val) {
             return e;
@@ -266,8 +292,13 @@ pub extern "C" fn clorus_ensure(ref_val: *mut Value) -> *mut Value {
 
 /// `(ref-min-history ref)` and `(ref-max-history ref)` (max true): the
 /// setting, when `n` is nil; else it becomes `n`, and the ref is returned.
+///
+/// # Safety
+///
+/// `ref_val`, `max` and `n` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ref_history(ref_val: *mut Value, max: *mut Value, n: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ref_history(ref_val: *mut Value, max: *mut Value, n: *mut Value) -> *mut Value {
     unsafe {
         let r = match ref_of(ref_val) {
             Ok(r) => r,
@@ -288,8 +319,13 @@ pub extern "C" fn clorus_ref_history(ref_val: *mut Value, max: *mut Value, n: *m
 
 /// `(ref-history-count ref)`: how many past values it keeps, always 0
 /// (see `ClorusRef::min_history`).
+///
+/// # Safety
+///
+/// `ref_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ref_history_count(ref_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ref_history_count(ref_val: *mut Value) -> *mut Value {
     unsafe {
         match ref_of(ref_val) {
             Ok(_) => Value::long(0),
@@ -324,20 +360,20 @@ mod tests {
     #[test]
     fn deref_of_a_non_ref_is_the_cast_error() {
         let num = Value::double(99.0);
-        let result = clorus_ref_deref(num);
+        let result = unsafe { clorus_ref_deref(num) };
         assert!(crate::error::is_exception(result));
-        clorus_release(result);
-        clorus_release(num);
+        unsafe { clorus_release(result) };
+        unsafe { clorus_release(num) };
     }
 
     #[test]
     fn changes_need_a_transaction() {
-        let ref_val = clorus_ref(Value::nil());
+        let ref_val = unsafe { clorus_ref(Value::nil()) };
         let one = Value::long(1);
-        let result = clorus_ref_set(ref_val, one);
+        let result = unsafe { clorus_ref_set(ref_val, one) };
         assert!(crate::error::is_exception(result));
-        clorus_release(result);
-        clorus_release(one);
-        clorus_release(ref_val);
+        unsafe { clorus_release(result) };
+        unsafe { clorus_release(one) };
+        unsafe { clorus_release(ref_val) };
     }
 }

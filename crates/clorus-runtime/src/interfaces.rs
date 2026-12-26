@@ -734,8 +734,13 @@ pub(crate) unsafe fn reduce(f: *mut Value, init: *mut Value, coll: *mut Value, r
 /// `(__clorus_reduce f init coll reduced-type)`: `reduce` (see above),
 /// where a reduced value is an instance of the type whose empty instance
 /// is `reduced_type` (core's `Reduced`). Borrows its arguments.
+///
+/// # Safety
+///
+/// `f`, `init`, `coll` and `reduced_type` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_reduce(f: *mut Value, init: *mut Value, coll: *mut Value, reduced_type: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_reduce(f: *mut Value, init: *mut Value, coll: *mut Value, reduced_type: *mut Value) -> *mut Value {
     unsafe {
         let reduced_info = crate::protocols::type_info(reduced_type);
         let reduced = |acc: *mut Value| match (crate::protocols::type_info(acc), reduced_info) {

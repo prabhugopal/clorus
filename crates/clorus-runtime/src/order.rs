@@ -16,11 +16,6 @@
 //! [`compare`] is what `compare`, `sort` and the sorted collections use;
 //! [`compare_with`] calls a comparator function as Clojure calls one.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use std::cmp::Ordering;
 
@@ -179,8 +174,13 @@ pub(crate) unsafe fn compare_with(f: *mut Value, a: *mut Value, b: *mut Value) -
 
 /// `(compare a b)`: a long, or the exception for values that do not order.
 /// Borrows both.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_compare(a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_compare(a: *mut Value, b: *mut Value) -> *mut Value {
     match unsafe { compare(a, b) } {
         Ok(order) => Value::long(order),
         Err(e) => e,
@@ -189,8 +189,13 @@ pub extern "C" fn clorus_compare(a: *mut Value, b: *mut Value) -> *mut Value {
 
 /// `(.compare comp a b)`: `a` and `b` ordered by the comparator function
 /// `comp`, as a long. Borrows its arguments.
+///
+/// # Safety
+///
+/// `comp`, `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_compare_with(comp: *mut Value, a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_compare_with(comp: *mut Value, a: *mut Value, b: *mut Value) -> *mut Value {
     match unsafe { compare_with(comp, a, b) } {
         Ok(n) => Value::long(n),
         Err(e) => e,
@@ -201,8 +206,13 @@ pub extern "C" fn clorus_compare_with(comp: *mut Value, a: *mut Value, b: *mut V
 /// stable sort by `comp` (nil for `compare`), as a list; the empty list
 /// for none. A comparator that throws, or items `compare` cannot order,
 /// raise that exception. Borrows its arguments.
+///
+/// # Safety
+///
+/// `comp` and `coll` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_sort(comp: *mut Value, coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_sort(comp: *mut Value, coll: *mut Value) -> *mut Value {
     let mut items = match crate::function::realize_items(coll) {
         Ok(items) => items,
         Err(e) => return e,
@@ -244,8 +254,8 @@ mod tests {
 
     fn cmp(a: *mut Value, b: *mut Value) -> Result<i64, String> {
         let r = unsafe { compare(a, b) };
-        crate::value::clorus_release(a);
-        crate::value::clorus_release(b);
+        unsafe { crate::value::clorus_release(a) };
+        unsafe { crate::value::clorus_release(b) };
         r.map_err(|e| unsafe { crate::string::value_to_rust_string(e) })
     }
 

@@ -6,11 +6,6 @@
 //! them. One value tag holds them all, so a new kind of object needs no
 //! change to how values are compared, hashed, printed or freed.
 
-// Some unsafe functions here do not yet document their `# Safety` contract.
-// Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::missing_safety_doc)]
-
 use crate::value::{Value, ValueTag};
 use std::any::Any;
 use std::cmp::Ordering;
@@ -21,6 +16,11 @@ pub trait HostObject: Any + Send + Sync {
 
     /// `(.name this args…)`: the result (owned), or None when it has no
     /// method `name` taking `args`. Arguments are borrowed.
+    ///
+    /// # Safety
+    ///
+    /// `this` is the live value holding this object and each of `args` a
+    /// live value: see the [calling convention](crate#calling-convention).
     unsafe fn method(&self, this: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value>;
 
     /// Java's `equals` with another object of the same Rust type (`other`
@@ -41,6 +41,10 @@ pub trait HostObject: Any + Send + Sync {
 
     /// `(this args…)`, for an object that is a function (Clojure's IFn);
     /// None when it is not one. Arguments are borrowed.
+    ///
+    /// # Safety
+    ///
+    /// Each of `args` is a live value: see the [calling convention](crate#calling-convention).
     unsafe fn invoke(&self, _args: &[*mut Value]) -> Option<*mut Value> {
         None
     }
@@ -61,12 +65,12 @@ pub fn host_value(object: impl HostObject) -> *mut Value {
 }
 
 /// The host object `val` holds, borrowed.
-pub unsafe fn host_of<'a>(val: *mut Value) -> Option<&'a dyn HostObject> {
+pub(crate) unsafe fn host_of<'a>(val: *mut Value) -> Option<&'a dyn HostObject> {
     (!val.is_null() && crate::value::tag_of(val) == ValueTag::Host).then(|| &**((*val).as_ptr() as *const Box<dyn HostObject>))
 }
 
 /// The host object `val` holds, when it is a `T`.
-pub unsafe fn downcast<'a, T: HostObject>(val: *mut Value) -> Option<&'a T> {
+pub(crate) unsafe fn downcast<'a, T: HostObject>(val: *mut Value) -> Option<&'a T> {
     host_of(val).and_then(|object| object.as_any().downcast_ref::<T>())
 }
 

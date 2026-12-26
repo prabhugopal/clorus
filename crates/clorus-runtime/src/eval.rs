@@ -6,11 +6,6 @@
 //! starts; a program built ahead of time does not, and `eval` there is an
 //! error that says so, rather than every binary carrying LLVM.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use std::sync::OnceLock;
 
 use crate::error::{self, Kind};
@@ -50,15 +45,25 @@ fn evaluate(input: Input) -> *mut Value {
 }
 
 /// `(eval form)`: `form` (borrowed), compiled and run.
+///
+/// # Safety
+///
+/// `form` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_eval(form: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_eval(form: *mut Value) -> *mut Value {
     evaluate(Input::Form(form))
 }
 
 /// `(load-string s)`: every form of `s` (borrowed), compiled and run in
 /// order; what the last evaluates to, nil when there is none.
+///
+/// # Safety
+///
+/// `source` is a live value (`source` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_load_string(source: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_load_string(source: *mut Value) -> *mut Value {
     if source.is_null() || unsafe { crate::value::tag_of(source) } != ValueTag::String {
         return error::expected_but(source, "a string");
     }
@@ -68,8 +73,13 @@ pub extern "C" fn clorus_load_string(source: *mut Value) -> *mut Value {
 /// `(load-file path)`: every form of the file at `path` (a string,
 /// borrowed), compiled and run in order, as loading a file does; what the
 /// last evaluates to.
+///
+/// # Safety
+///
+/// `path` is a live value (`path` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_load_file(path: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_load_file(path: *mut Value) -> *mut Value {
     if path.is_null() || unsafe { crate::value::tag_of(path) } != ValueTag::String {
         return error::expected_but(path, "a string");
     }
@@ -78,8 +88,13 @@ pub extern "C" fn clorus_load_file(path: *mut Value) -> *mut Value {
 
 /// `(load path)`, for one path: the lib at `path` (a string, borrowed,
 /// relative to the source paths and without its extension) loaded again.
+///
+/// # Safety
+///
+/// `path` is a live value (`path` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_load_lib(path: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_load_lib(path: *mut Value) -> *mut Value {
     if path.is_null() || unsafe { crate::value::tag_of(path) } != ValueTag::String {
         return error::expected_but(path, "a string");
     }

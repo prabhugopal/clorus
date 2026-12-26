@@ -4,11 +4,6 @@
 //! otherwise. Arguments are numbers, converted to double as a `^double`
 //! parameter converts them.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::error::{self, Kind};
 use crate::value::Value;
 
@@ -120,8 +115,13 @@ fn round(x: f64) -> i64 {
 
 /// `(op x)`: `op` a keyword naming one of clojure.math's one-argument
 /// functions. Borrows its arguments.
+///
+/// # Safety
+///
+/// `op` and `x` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_math1(op: *mut Value, x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_math1(op: *mut Value, x: *mut Value) -> *mut Value {
     unsafe {
         let op = (*op).as_keyword();
         let x = match double_arg(x) {
@@ -146,8 +146,13 @@ pub extern "C" fn clorus_math1(op: *mut Value, x: *mut Value) -> *mut Value {
 /// `(op x y)`: `op` a keyword naming one of clojure.math's two-argument
 /// functions of doubles, or `scalb` (a double and an int). Borrows its
 /// arguments.
+///
+/// # Safety
+///
+/// `op`, `x` and `y` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_math2(op: *mut Value, x: *mut Value, y: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_math2(op: *mut Value, x: *mut Value, y: *mut Value) -> *mut Value {
     unsafe {
         let op = (*op).as_keyword();
         let (x, y) = match (double_arg(x), double_arg(y)) {

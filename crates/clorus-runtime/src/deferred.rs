@@ -4,11 +4,6 @@
 //! delivered once and deref blocks until then; a future runs its thunk on
 //! another thread; a volatile is a mutable box without atomic updates.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -66,7 +61,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(v) = *self.value.get_mut().unwrap_or_else(|e| e.into_inner()) {
             if !v.is_null() {
-                clorus_release(v);
+                unsafe { clorus_release(v) };
             }
         }
     }
@@ -148,7 +143,7 @@ impl Drop for Deferred {
         if let Deferred::Volatile(v) = self {
             let v = v.get_mut();
             if !v.is_null() {
-                clorus_release(v);
+                unsafe { clorus_release(v) };
             }
         }
     }
@@ -200,8 +195,13 @@ pub(crate) unsafe fn deferred_of(val: *mut Value) -> Option<&'static Deferred> {
 }
 
 /// `(delay body)` is `(__clorus_delay_new (fn [] body))`.
+///
+/// # Safety
+///
+/// `thunk` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_delay_new(thunk: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_delay_new(thunk: *mut Value) -> *mut Value {
     unsafe { deferred_value(Deferred::Delay(OnceCell::new(thunk))) }
 }
 
@@ -213,8 +213,13 @@ pub extern "C" fn clorus_promise_new() -> *mut Value {
 
 /// `(deliver p v)`: the promise when this delivered it, nil when it had
 /// already been delivered.
+///
+/// # Safety
+///
+/// `promise` and `v` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_promise_deliver(promise: *mut Value, v: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_promise_deliver(promise: *mut Value, v: *mut Value) -> *mut Value {
     unsafe {
         match deferred_of(promise) {
             Some(Deferred::Promise(slot)) => {
@@ -233,8 +238,13 @@ pub extern "C" fn clorus_promise_deliver(promise: *mut Value, v: *mut Value) -> 
 /// `(future body)` is `(__clorus_future_new (fn [] body))`: the thunk runs
 /// on the cached pool (see `thread_pool::run_detached`); deref waits for its
 /// result (or rethrows its exception).
+///
+/// # Safety
+///
+/// `thunk` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_future_new(thunk: *mut Value) -> *mut Value {
     unsafe {
         let future = deferred_value(Deferred::Future(Slot::new(), Mutex::new(Cancel::default())));
         clorus_retain(future);
@@ -311,8 +321,13 @@ pub(crate) unsafe fn on_cancel(future: *mut Value, hook: clorus_interop::CancelH
 /// its Rust future is dropped at once, as Rust cancels. A `(future ...)`'s
 /// thread is not interrupted: it runs to its end and its result is
 /// discarded.
+///
+/// # Safety
+///
+/// `future` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_future_cancel(future: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_future_cancel(future: *mut Value) -> *mut Value {
     unsafe {
         let Some(Deferred::Future(slot, cancel)) = deferred_of(future) else {
             return raise(Kind::IllegalArgument, "future-cancel expects a future");
@@ -334,8 +349,13 @@ pub extern "C" fn clorus_future_cancel(future: *mut Value) -> *mut Value {
 }
 
 /// `(future-cancelled? f)`
+///
+/// # Safety
+///
+/// `future` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_future_cancelled(future: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_future_cancelled(future: *mut Value) -> *mut Value {
     unsafe {
         match deferred_of(future) {
             Some(Deferred::Future(_, cancel)) => {
@@ -347,8 +367,13 @@ pub extern "C" fn clorus_future_cancelled(future: *mut Value) -> *mut Value {
 }
 
 /// `(volatile! v)`
+///
+/// # Safety
+///
+/// `v` is a live value (`v` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_volatile_new(v: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_volatile_new(v: *mut Value) -> *mut Value {
     if !v.is_null() {
         clorus_retain(v);
     }
@@ -356,8 +381,13 @@ pub extern "C" fn clorus_volatile_new(v: *mut Value) -> *mut Value {
 }
 
 /// `(vreset! vol v)`: sets and returns `v`.
+///
+/// # Safety
+///
+/// `volatile` and `v` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_vreset(volatile: *mut Value, v: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_vreset(volatile: *mut Value, v: *mut Value) -> *mut Value {
     unsafe {
         let Some(Deferred::Volatile(slot)) = deferred_of(volatile) else {
             return raise(Kind::IllegalArgument, "vreset! expects a volatile");
@@ -406,8 +436,13 @@ pub(crate) unsafe fn deref(d: &Deferred, timeout: Option<Duration>) -> Result<Op
 }
 
 /// `(deref ref timeout-ms timeout-val)` for promises and futures.
+///
+/// # Safety
+///
+/// `r`, `ms` and `timeout_val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_deref_timeout(r: *mut Value, ms: *mut Value, timeout_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_deref_timeout(r: *mut Value, ms: *mut Value, timeout_val: *mut Value) -> *mut Value {
     unsafe {
         let Some(d) = deferred_of(r).filter(|d| matches!(d, Deferred::Promise(_) | Deferred::Future(..))) else {
             return raise(Kind::IllegalArgument, "deref with a timeout expects a promise or a future");
@@ -430,8 +465,12 @@ pub extern "C" fn clorus_deref_timeout(r: *mut Value, ms: *mut Value, timeout_va
 }
 
 /// `(realized? x)`: delays, promises, futures and lazy sequences.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_realized(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_realized(x: *mut Value) -> *mut Value {
     unsafe {
         if let Some(d) = deferred_of(x) {
             return Value::boolean(d.is_realized());
@@ -452,8 +491,12 @@ pub extern "C" fn clorus_realized(x: *mut Value) -> *mut Value {
 }
 
 /// `(__clorus_deferred_kind x)`: :delay, :promise, :future, :volatile or nil.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_deferred_kind(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_deferred_kind(x: *mut Value) -> *mut Value {
     unsafe {
         let name = match deferred_of(x) {
             Some(Deferred::Delay(_)) => "delay",

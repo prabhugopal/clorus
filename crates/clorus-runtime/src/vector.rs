@@ -10,12 +10,6 @@
 //! only its owner can see (a transient's) is changed in place instead: see
 //! `conj_mut`.
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use crate::value::{Value, ValueTag};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -289,12 +283,12 @@ impl PersistentVector {
     }
 
     #[inline]
-    pub unsafe fn count(&self) -> u64 {
+    pub(crate) unsafe fn count(&self) -> u64 {
         self.count
     }
 
     #[inline]
-    pub unsafe fn is_empty(&self) -> bool {
+    pub(crate) unsafe fn is_empty(&self) -> bool {
         self.count == 0
     }
 
@@ -317,7 +311,7 @@ impl PersistentVector {
     }
 
     /// The vector with `value` (borrowed) added at the end.
-    pub unsafe fn conj(vec: *const Self, value: *mut Value) -> *mut Self {
+    pub(crate) unsafe fn conj(vec: *const Self, value: *mut Value) -> *mut Self {
         let v = &*vec;
         crate::value::clorus_retain(value);
         if (v.tail_len as usize) < BRANCHING_FACTOR {
@@ -424,7 +418,7 @@ impl PersistentVector {
     }
 
     /// The element at `index`, retained; nil when there is none.
-    pub unsafe fn nth(vec: *const Self, index: u64) -> *mut Value {
+    pub(crate) unsafe fn nth(vec: *const Self, index: u64) -> *mut Value {
         let v = &*vec;
         if index >= v.count {
             return Value::nil();
@@ -522,7 +516,7 @@ impl PersistentVector {
 
     /// The vector with the element at `index` (in range, else null)
     /// replaced by `value` (borrowed).
-    pub unsafe fn assoc(vec: *const Self, index: u64, value: *mut Value) -> *mut Self {
+    pub(crate) unsafe fn assoc(vec: *const Self, index: u64, value: *mut Value) -> *mut Self {
         let v = &*vec;
         if index >= v.count {
             return null_mut();
@@ -542,7 +536,7 @@ impl PersistentVector {
 
     /// The vector without its last element, as Clojure's pop: O(log n),
     /// sharing everything but the path to the last leaf. None when empty.
-    pub unsafe fn pop(vec: *const Self) -> Option<*mut Self> {
+    pub(crate) unsafe fn pop(vec: *const Self) -> Option<*mut Self> {
         let v = &*vec;
         match v.count {
             0 => return None,
@@ -658,8 +652,12 @@ pub extern "C" fn clorus_vector_empty() -> *mut Value {
     Value::from_ptr(ValueTag::Vector, vec as *mut u8)
 }
 
+/// # Safety
+///
+/// `vec_val` and `elem` are live values (`vec_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_vector_conj(vec_val: *mut Value, elem: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_vector_conj(vec_val: *mut Value, elem: *mut Value) -> *mut Value {
     if vec_val.is_null() {
         return clorus_vector_empty();
     }
@@ -686,7 +684,7 @@ pub extern "C" fn clorus_vector_conj(vec_val: *mut Value, elem: *mut Value) -> *
 unsafe fn cast(prim: crate::array::Kind, x: *mut Value) -> Result<*mut Value, *mut Value> {
     use crate::array::Kind;
     use crate::arithmetic as a;
-    let cast: extern "C" fn(*mut Value) -> *mut Value = match prim {
+    let cast: unsafe extern "C" fn(*mut Value) -> *mut Value = match prim {
         Kind::Long => a::clorus_to_long,
         Kind::Int => a::clorus_to_int,
         Kind::Short => a::clorus_to_short,
@@ -711,8 +709,12 @@ unsafe fn cast(prim: crate::array::Kind, x: *mut Value) -> Result<*mut Value, *m
 /// `(vector-of t)`: an empty vector whose elements are of type `t`, a
 /// keyword (`:long`, `:int`, `:short`, `:byte`, `:char`, `:double`,
 /// `:float`, `:boolean`). Borrows `t`.
+///
+/// # Safety
+///
+/// `t` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_typed_vector(t: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_typed_vector(t: *mut Value) -> *mut Value {
     unsafe {
         let kind = (!t.is_null() && crate::value::tag_of(t) == ValueTag::Keyword)
             .then(|| crate::array::Kind::named((*t).as_keyword()))
@@ -744,8 +746,12 @@ pub(crate) unsafe fn is_typed(v: *mut Value) -> bool {
     !v.is_null() && crate::value::tag_of(v) == ValueTag::Vector && (*vector_of(v)).prim.is_some()
 }
 
+/// # Safety
+///
+/// `vec_val` is a live value (`vec_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_vector_nth(vec_val: *mut Value, index: u64) -> *mut Value {
+pub unsafe extern "C" fn clorus_vector_nth(vec_val: *mut Value, index: u64) -> *mut Value {
     if vec_val.is_null() {
         return Value::nil();
     }
@@ -756,8 +762,12 @@ pub extern "C" fn clorus_vector_nth(vec_val: *mut Value, index: u64) -> *mut Val
     }
 }
 
+/// # Safety
+///
+/// `vec_val` and `elem` are live values (`vec_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_vector_assoc(
+pub unsafe extern "C" fn clorus_vector_assoc(
     vec_val: *mut Value,
     index: u64,
     elem: *mut Value,
@@ -789,8 +799,13 @@ pub extern "C" fn clorus_vector_assoc(
 
 /// `(pop v)` of a vector: it without its last element, or the error
 /// Clojure raises when it is empty. Borrows `vec_val`.
+///
+/// # Safety
+///
+/// `vec_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_vector_pop(vec_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_vector_pop(vec_val: *mut Value) -> *mut Value {
     unsafe {
         let vec_ptr = (*vec_val).as_ptr() as *mut PersistentVector;
         match PersistentVector::pop(vec_ptr) {
@@ -800,8 +815,12 @@ pub extern "C" fn clorus_vector_pop(vec_val: *mut Value) -> *mut Value {
     }
 }
 
+/// # Safety
+///
+/// `vec_val` is a live value (`vec_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_vector_count(vec_val: *mut Value) -> u64 {
+pub unsafe extern "C" fn clorus_vector_count(vec_val: *mut Value) -> u64 {
     if vec_val.is_null() {
         return 0;
     }

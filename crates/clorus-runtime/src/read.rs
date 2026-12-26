@@ -22,15 +22,25 @@ use crate::value::{clorus_release, Value, ValueTag};
 /// `:read-cond :allow` and `:features`, and `:readers` and `:default` for
 /// tagged literals (`read-string` in core passes `*data-readers*` and
 /// `*default-data-reader-fn*` as these). Returns an owned value.
+///
+/// # Safety
+///
+/// `opts` and `source` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_read_string(opts: *mut Value, source: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_read_string(opts: *mut Value, source: *mut Value) -> *mut Value {
     read(Mode::Code, opts, source)
 }
 
 /// `(clojure.edn/read-string opts s)`: the first form of `s`, read as edn;
 /// nil for nil or for text with no form (unless `:eof` says otherwise).
+///
+/// # Safety
+///
+/// `opts` and `source` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_read_edn(opts: *mut Value, source: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_read_edn(opts: *mut Value, source: *mut Value) -> *mut Value {
     read(Mode::Edn, opts, source)
 }
 
@@ -64,15 +74,25 @@ fn read(mode: Mode, opts: *mut Value, source: *mut Value) -> *mut Value {
 /// read as `read-string` reads; with `with_text` true, `[form text]`, the
 /// form and the text it was read from, as `read+string` gives. Reads more
 /// of the stream while a form is unfinished. Borrows its arguments.
+///
+/// # Safety
+///
+/// `opts`, `stream` and `with_text` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_read_from(opts: *mut Value, stream: *mut Value, with_text: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_read_from(opts: *mut Value, stream: *mut Value, with_text: *mut Value) -> *mut Value {
     read_stream(Mode::Code, opts, stream, crate::value::clorus_is_truthy(with_text) != 0)
 }
 
 /// `(clojure.edn/read opts stream)`: the next form of the reader `stream`,
 /// read as edn. At its end: the `:eof` option's value, else an error.
+///
+/// # Safety
+///
+/// `opts` and `stream` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_read_edn_from(opts: *mut Value, stream: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_read_edn_from(opts: *mut Value, stream: *mut Value) -> *mut Value {
     read_stream(Mode::Edn, opts, stream, false)
 }
 
@@ -151,8 +171,8 @@ fn at_end(nil_at_end: bool, opts: *mut Value, with_text: bool) -> *mut Value {
 /// `[a b]`, taking both.
 fn pair(a: *mut Value, b: *mut Value) -> *mut Value {
     let empty = crate::vector::clorus_vector_empty();
-    let one = crate::vector::clorus_vector_conj(empty, a);
-    let two = crate::vector::clorus_vector_conj(one, b);
+    let one = unsafe { crate::vector::clorus_vector_conj(empty, a) };
+    let two = unsafe { crate::vector::clorus_vector_conj(one, b) };
     crate::value::release_all([empty, one, a, b]);
     two
 }
@@ -172,11 +192,11 @@ fn reader_options(mode: Mode, opts: *mut Value) -> Result<ReadOptions, *mut Valu
     let mut options = ReadOptions::data();
     options.read_cond = match option(opts, "read-cond") {
         Some(how) if is_keyword(how, "allow") => {
-            clorus_release(how);
+            unsafe { clorus_release(how) };
             ReadCond::Allow
         }
         Some(how) if is_keyword(how, "preserve") => {
-            clorus_release(how);
+            unsafe { clorus_release(how) };
             return Err(error::raise(
                 Kind::Unsupported,
                 "read-string: {:read-cond :preserve} is not supported: Clorus has no reader-conditional values",
@@ -188,20 +208,20 @@ fn reader_options(mode: Mode, opts: *mut Value) -> Result<ReadOptions, *mut Valu
         }
     };
     if let Some(features) = option(opts, "features") {
-        let mut seq = crate::collections::clorus_seq(features);
+        let mut seq = unsafe { crate::collections::clorus_seq(features) };
         while !is_nil(seq) {
-            let feature = crate::collections::clorus_first(seq);
+            let feature = unsafe { crate::collections::clorus_first(seq) };
             if tag(feature) == ValueTag::Keyword {
                 options.features.push(unsafe { (*feature).as_keyword() }.to_string());
             }
-            clorus_release(feature);
-            let rest = crate::collections::clorus_rest(seq);
-            clorus_release(seq);
-            seq = crate::collections::clorus_seq(rest);
-            clorus_release(rest);
+            unsafe { clorus_release(feature) };
+            let rest = unsafe { crate::collections::clorus_rest(seq) };
+            unsafe { clorus_release(seq) };
+            seq = unsafe { crate::collections::clorus_seq(rest) };
+            unsafe { clorus_release(rest) };
         }
-        clorus_release(seq);
-        clorus_release(features);
+        unsafe { clorus_release(seq) };
+        unsafe { clorus_release(features) };
     }
     Ok(options)
 }
@@ -212,11 +232,11 @@ fn reader_options(mode: Mode, opts: *mut Value) -> Result<ReadOptions, *mut Valu
 /// else `default` called with the symbol and the value, else an error.
 fn tagged(tag: &str, value: *mut Value, readers: Option<*mut Value>, default: Option<*mut Value>) -> *mut Value {
     let symbol = Value::symbol(tag);
-    let reader = readers.map(|readers| crate::map::clorus_map_get(readers, symbol)).filter(|f| !is_nil(*f));
+    let reader = readers.map(|readers| unsafe { crate::map::clorus_map_get(readers, symbol) }).filter(|f| !is_nil(*f));
     let result = match (reader, default.filter(|f| !is_nil(*f))) {
         (Some(reader), _) => {
             let result = call(reader, &[value]);
-            clorus_release(reader);
+            unsafe { clorus_release(reader) };
             result
         }
         (None, default) => match (crate::instant::default_reader(tag, value), default) {
@@ -225,14 +245,14 @@ fn tagged(tag: &str, value: *mut Value, readers: Option<*mut Value>, default: Op
             (None, None) => error::raise(Kind::Read, &format!("No reader function for tag {tag}")),
         },
     };
-    clorus_release(symbol);
-    clorus_release(value);
+    unsafe { clorus_release(symbol) };
+    unsafe { clorus_release(value) };
     result
 }
 
 /// `f` called with `args` (borrowed); its value, owned.
 fn call(f: *mut Value, args: &[*mut Value]) -> *mut Value {
-    crate::function::clorus_function_call(f, args.as_ptr(), args.len() as i32)
+    unsafe { crate::function::clorus_function_call(f, args.as_ptr(), args.len() as i32) }
 }
 
 /// The reader's error `message`: a duplicate key is an illegal argument,
@@ -249,10 +269,10 @@ fn option(opts: *mut Value, key: &str) -> Option<*mut Value> {
         return None;
     }
     let key = Value::keyword(key);
-    let present = crate::collections::clorus_contains(opts, key);
-    let value = (crate::value::clorus_is_truthy(present) != 0).then(|| crate::map::clorus_map_get(opts, key));
-    clorus_release(present);
-    clorus_release(key);
+    let present = unsafe { crate::collections::clorus_contains(opts, key) };
+    let value = (unsafe { crate::value::clorus_is_truthy(present) } != 0).then(|| unsafe { crate::map::clorus_map_get(opts, key) });
+    unsafe { clorus_release(present) };
+    unsafe { clorus_release(key) };
     value
 }
 

@@ -250,8 +250,12 @@ impl Transaction {
 /// what `f` returns, or the exception it, a commuted function, a
 /// validator or a watch threw (nothing it changed is committed, but for a
 /// watch's, which is told after). Borrows `f`.
+///
+/// # Safety
+///
+/// `f` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_run_in_transaction(f: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_run_in_transaction(f: *mut Value) -> *mut Value {
     if running() {
         return crate::function::clorus_function_call(f, std::ptr::null(), 0);
     }
@@ -306,8 +310,8 @@ mod tests {
     use crate::ref_type::{clorus_alter, clorus_commute, clorus_ref, clorus_ref_deref, clorus_ref_set};
 
     /// A function value calling `code`, which takes no arguments.
-    fn thunk(code: extern "C" fn(*mut i8) -> *mut Value, env: *const *mut Value, n: u32) -> *mut Value {
-        crate::function::clorus_function_new(code as *const u8, 0, env, n)
+    fn thunk(code: unsafe extern "C" fn(*mut i8) -> *mut Value, env: *const *mut Value, n: u32) -> *mut Value {
+        unsafe { crate::function::clorus_function_new(code as *const u8, 0, env, n) }
     }
 
     extern "C" fn inc(x: *mut Value, _env: *mut i8) -> *mut Value {

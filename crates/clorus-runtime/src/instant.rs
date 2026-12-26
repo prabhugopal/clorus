@@ -4,11 +4,6 @@
 //! `inst-ms` work on them. The text of each is read and written by
 //! `clorus_syntax::data_readers`, which the compiler shares.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::error::{self, Kind};
 use crate::value::{Value, ValueTag};
 use clorus_syntax::data_readers;
@@ -16,17 +11,17 @@ use clorus_syntax::data_readers;
 /// The value of `#tag value` for a tag of `default-data-readers`, owned
 /// (an exception value when `value` is not one); None for any other tag.
 /// Borrows `value`.
-pub fn default_reader(tag: &str, value: *mut Value) -> Option<*mut Value> {
+pub(crate) fn default_reader(tag: &str, value: *mut Value) -> Option<*mut Value> {
     match tag {
-        "uuid" => Some(clorus_read_uuid(value)),
-        "inst" => Some(clorus_read_inst(value)),
+        "uuid" => Some(unsafe { clorus_read_uuid(value) }),
+        "inst" => Some(unsafe { clorus_read_inst(value) }),
         _ => None,
     }
 }
 
 /// The text of a UUID or instant as its tagged literal reads it (`#uuid
 /// "…"`): the tag and the string. None for any other value.
-pub fn literal(value: *mut Value) -> Option<(&'static str, String)> {
+pub(crate) fn literal(value: *mut Value) -> Option<(&'static str, String)> {
     unsafe {
         match crate::value::tag_of(value) {
             ValueTag::Uuid => Some(("uuid", data_readers::format_uuid((*value).as_uuid()))),
@@ -50,8 +45,12 @@ fn text_of(value: *mut Value) -> Result<String, *mut Value> {
 
 /// `#uuid s`: the UUID the string `s` names, as Java's `UUID.fromString`
 /// reads it; an illegal-argument error when it names none. Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_read_uuid(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_read_uuid(s: *mut Value) -> *mut Value {
     match text_of(s) {
         Ok(text) => match data_readers::uuid(&text) {
             Ok(bits) => Value::uuid(bits),
@@ -63,8 +62,12 @@ pub extern "C" fn clorus_read_uuid(s: *mut Value) -> *mut Value {
 
 /// `#inst s`: the instant the RFC 3339 timestamp `s` names; Clojure's
 /// error (a plain RuntimeException there) when it names none. Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_read_inst(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_read_inst(s: *mut Value) -> *mut Value {
     match text_of(s) {
         Ok(text) => match data_readers::instant(&text) {
             Ok(millis) => Value::inst(millis),
@@ -86,15 +89,24 @@ pub extern "C" fn clorus_random_uuid() -> *mut Value {
 }
 
 /// Whether `x` is a UUID.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_uuid_p(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_uuid_p(x: *mut Value) -> *mut Value {
     Value::boolean(!x.is_null() && unsafe { crate::value::tag_of(x) } == ValueTag::Uuid)
 }
 
 /// The milliseconds since the epoch of the instant `x` (Clojure's
 /// `inst-ms*` for a `java.util.Date`). Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value (`x` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_inst_millis(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_inst_millis(x: *mut Value) -> *mut Value {
     unsafe {
         if !x.is_null() && crate::value::tag_of(x) == ValueTag::Inst {
             Value::long((*x).as_inst())
@@ -245,6 +257,6 @@ mod tests {
         let text = literal(value).unwrap().1;
         assert_eq!(&text[14..15], "4");
         assert!("89ab".contains(&text[19..20]));
-        crate::value::clorus_release(value);
+        unsafe { crate::value::clorus_release(value) };
     }
 }

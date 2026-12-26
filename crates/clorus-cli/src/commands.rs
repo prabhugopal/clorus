@@ -233,8 +233,8 @@ pub fn test(namespaces: Vec<String>) -> Result<(), String> {
          (let [s (clojure.test/run-tests {quoted})] [(:test s) (:fail s) (:error s)])"
     );
     let mut counts = String::new();
-    let outcome = session.program.eval(&source, |value| counts = clorus::load::printed(value.as_ptr()));
-    clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_flush());
+    let outcome = session.program.eval(&source, |value| counts = value.printed());
+    unsafe { clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_flush()) };
     outcome?;
 
     let numbers: Vec<u64> =
@@ -845,7 +845,7 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
     struct FlushOut;
     impl Drop for FlushOut {
         fn drop(&mut self) {
-            clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_flush());
+            unsafe { clorus_runtime::value::clorus_release(clorus_runtime::io::clorus_flush()) };
         }
     }
     let _flush_out = FlushOut;
@@ -870,7 +870,7 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
             for arg in &extra_args {
                 let c_str = std::ffi::CString::new(arg.as_str())
                     .map_err(|_| "Invalid argument string".to_string())?;
-                args_vec = clorus_vector_conj(args_vec, clorus_value_string(c_str.as_ptr()));
+                args_vec = unsafe { clorus_vector_conj(args_vec, clorus_value_string(c_str.as_ptr())) };
             }
             args_vec
         };
@@ -878,7 +878,7 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
         let returned = program.run(clorus_codegen::CodeGen::ENTRY_POINT, |entry: EntryFunc| unsafe {
             entry(args_vec as *mut u8)
         })?;
-        result = clorus::load::Owned::new(returned as *mut clorus_runtime::value::Value).into_result()?;
+        result = unsafe { clorus::load::Owned::new(returned as *mut clorus_runtime::value::Value) }.into_result()?;
         if verbose {
             eprintln!("   [DEBUG] -main returned successfully");
         }

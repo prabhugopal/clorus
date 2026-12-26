@@ -4,12 +4,6 @@
 //! match as a string, or as a vector of the whole match and its groups when
 //! the pattern has groups.
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use crate::value::{clorus_release, Value, ValueTag};
 use fancy_regex::Regex;
 
@@ -215,7 +209,7 @@ pub fn match_failed(message: String) -> *mut Value {
 }
 
 /// The pattern `val` holds, if it is one.
-pub unsafe fn pattern_of(val: *mut Value) -> Option<&'static Pattern> {
+pub(crate) unsafe fn pattern_of(val: *mut Value) -> Option<&'static Pattern> {
     if val.is_null() || crate::value::tag_of(val) != ValueTag::Regex {
         return None;
     }
@@ -223,7 +217,7 @@ pub unsafe fn pattern_of(val: *mut Value) -> Option<&'static Pattern> {
 }
 
 /// Free a pattern when its value is released.
-pub unsafe fn release_pattern(ptr: *mut Pattern) {
+pub(crate) unsafe fn release_pattern(ptr: *mut Pattern) {
     if !ptr.is_null() {
         drop(Box::from_raw(ptr));
     }
@@ -247,7 +241,7 @@ unsafe fn type_error(what: &str, val: *mut Value) -> *mut Value {
 
 /// A match in `s`: the matched text, or `[whole group1 ...]` when the
 /// pattern has groups (an unmatched group is nil).
-pub unsafe fn match_value(s: &str, groups: &Groups) -> *mut Value {
+pub(crate) unsafe fn match_value(s: &str, groups: &Groups) -> *mut Value {
     let text = |g: &Option<(usize, usize)>| g.map_or_else(Value::nil, |(a, b)| Value::string(&s[a..b]));
     if groups.len() <= 1 {
         return groups.first().map_or_else(Value::nil, text);
@@ -264,8 +258,13 @@ pub unsafe fn match_value(s: &str, groups: &Groups) -> *mut Value {
 }
 
 /// `(re-pattern s)`: the pattern for source `s`; a pattern is returned as is.
+///
+/// # Safety
+///
+/// `source` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_re_pattern(source: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_re_pattern(source: *mut Value) -> *mut Value {
     unsafe {
         if pattern_of(source).is_some() {
             crate::value::clorus_retain(source);
@@ -297,8 +296,13 @@ unsafe fn pattern_and_input(
 }
 
 /// `(re-find re s)`: the first match in `s`, or nil.
+///
+/// # Safety
+///
+/// `pattern` and `input` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_re_find(pattern: *mut Value, input: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_re_find(pattern: *mut Value, input: *mut Value) -> *mut Value {
     unsafe {
         match pattern_and_input("re-find", pattern, input) {
             Ok((p, s)) => match p.find_at(s, 0) {
@@ -311,8 +315,13 @@ pub extern "C" fn clorus_re_find(pattern: *mut Value, input: *mut Value) -> *mut
 }
 
 /// `(re-matches re s)`: the match when the whole of `s` matches, or nil.
+///
+/// # Safety
+///
+/// `pattern` and `input` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_re_matches(pattern: *mut Value, input: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_re_matches(pattern: *mut Value, input: *mut Value) -> *mut Value {
     unsafe {
         match pattern_and_input("re-matches", pattern, input) {
             Ok((p, s)) => match p.whole_match(s) {
@@ -326,8 +335,13 @@ pub extern "C" fn clorus_re_matches(pattern: *mut Value, input: *mut Value) -> *
 
 /// `(re-seq re s)`: the successive matches in `s` as a seq, or nil when
 /// there are none.
+///
+/// # Safety
+///
+/// `pattern` and `input` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_re_seq(pattern: *mut Value, input: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_re_seq(pattern: *mut Value, input: *mut Value) -> *mut Value {
     unsafe {
         match pattern_and_input("re-seq", pattern, input) {
             Ok((p, s)) => {
@@ -548,8 +562,13 @@ impl crate::host::HostObject for Matcher {
 
 /// `(re-matcher re s)`: a matcher of the pattern `re` over the string `s`.
 /// Borrows its arguments.
+///
+/// # Safety
+///
+/// `pattern` and `input` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_re_matcher(pattern: *mut Value, input: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_re_matcher(pattern: *mut Value, input: *mut Value) -> *mut Value {
     unsafe {
         match pattern_and_input("re-matcher", pattern, input) {
             Ok((p, s)) => crate::host::host_value(Matcher {

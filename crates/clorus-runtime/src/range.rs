@@ -3,11 +3,6 @@
 //! cells. `count` and `nth` take constant time and `reduce` is a counting
 //! loop; walked as a seq, each `rest` is a range one shorter.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::interfaces::{Counted, IPersistentCollection, ISeq, Indexed, Raises, Seqable, ValueType};
 use crate::value::{Value, ValueTag};
 
@@ -47,8 +42,13 @@ pub(crate) unsafe fn release(val: *mut Value) {
 /// `(range start end step)` of three longs and a step that is not 0, as
 /// Clojure's `LongRange/create`: the empty list when it has no items.
 /// Borrows its arguments.
+///
+/// # Safety
+///
+/// `start`, `end` and `step` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_long_range(start: *mut Value, end: *mut Value, step: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_long_range(start: *mut Value, end: *mut Value, step: *mut Value) -> *mut Value {
     let (start, end, step) = unsafe { (crate::value::long_of(start), crate::value::long_of(end), crate::value::long_of(step)) };
     // The count, in 128 bits so no difference overflows.
     let (span, by) = if step > 0 { (end as i128 - start as i128, step as i128) } else { (start as i128 - end as i128, -(step as i128)) };

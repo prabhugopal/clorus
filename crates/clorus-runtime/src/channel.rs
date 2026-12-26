@@ -11,11 +11,6 @@
 //! (close! ch)
 //! ```
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use crate::parking::ParkedTask;
 use std::collections::VecDeque;
@@ -62,12 +57,12 @@ impl Buffer {
         match self.kind {
             BufferKind::Sliding if self.items.len() >= self.size => {
                 if let Some(oldest) = self.items.pop_front() {
-                    crate::value::clorus_release(oldest);
+                    unsafe { crate::value::clorus_release(oldest) };
                 }
                 self.items.push_back(value);
             }
-            BufferKind::Dropping if self.items.len() >= self.size => crate::value::clorus_release(value),
-            BufferKind::Promise if !self.items.is_empty() => crate::value::clorus_release(value),
+            BufferKind::Dropping if self.items.len() >= self.size => unsafe { crate::value::clorus_release(value) },
+            BufferKind::Promise if !self.items.is_empty() => unsafe { crate::value::clorus_release(value) },
             _ => self.items.push_back(value),
         }
     }
@@ -76,7 +71,7 @@ impl Buffer {
     fn remove(&mut self) -> Option<*mut Value> {
         if self.kind == BufferKind::Promise {
             let value = *self.items.front()?;
-            crate::value::clorus_retain(value);
+            unsafe { crate::value::clorus_retain(value) };
             return Some(value);
         }
         self.items.pop_front()
@@ -121,7 +116,7 @@ impl ParkedPut {
 impl Drop for ParkedPut {
     fn drop(&mut self) {
         if let Some(value) = self.value.take() {
-            crate::value::clorus_release(value)
+            unsafe { crate::value::clorus_release(value) }
         }
     }
 }
@@ -189,7 +184,7 @@ impl ClorusChannel {
     /// Put a value into the channel (blocking)
     ///
     /// Returns true if successful, false if channel closed
-    pub fn put(&self, value: *mut Value) -> bool {
+    pub(crate) fn put(&self, value: *mut Value) -> bool {
         if self.xform.is_some() {
             return self.put_transformed(value, None);
         }
@@ -225,7 +220,7 @@ impl ClorusChannel {
     /// Put a value with timeout (milliseconds)
     ///
     /// Returns true if successful, false if timeout or closed
-    pub fn put_timeout(&self, value: *mut Value, timeout_ms: u64) -> bool {
+    pub(crate) fn put_timeout(&self, value: *mut Value, timeout_ms: u64) -> bool {
         if self.xform.is_some() {
             let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
             return self.put_transformed(value, Some(deadline));
@@ -577,7 +572,7 @@ impl ClorusChannel {
                 }
             };
             self.add_transformed(value);
-            crate::value::clorus_release(value);
+            unsafe { crate::value::clorus_release(value) };
             unsafe { task.resume(Value::boolean(true)); }
         }
     }
@@ -610,8 +605,8 @@ impl ClorusChannel {
     }
 
     fn transfer_taken_value(&self, value: *mut Value) -> *mut Value {
-        crate::value::clorus_retain(value);
-        crate::value::clorus_release(value);
+        unsafe { crate::value::clorus_retain(value) };
+        unsafe { crate::value::clorus_release(value) };
         self.not_full.notify_one();
                 value
     }
@@ -812,11 +807,11 @@ impl Drop for ClorusChannel {
         // Release all values in buffer
         let state = self.state.lock().unwrap();
         for value in state.buffer.items.iter() {
-            crate::value::clorus_release(*value);
+            unsafe { crate::value::clorus_release(*value) };
         }
         if let Some(xform) = &self.xform {
-            crate::value::clorus_release(xform.step);
-            crate::value::clorus_release(xform.complete);
+            unsafe { crate::value::clorus_release(xform.step) };
+            unsafe { crate::value::clorus_release(xform.complete) };
         }
     }
 
@@ -847,8 +842,13 @@ pub extern "C" fn clorus_chan(capacity: i64) -> *mut Value {
 /// Put a value into a channel (blocking)
 ///
 /// (>!! chan value) => true or false
+///
+/// # Safety
+///
+/// `chan_val` and `value` are live values (`chan_val` may be null), borrowed: see the
+/// [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_put(chan_val: *mut Value, value: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chan_put(chan_val: *mut Value, value: *mut Value) -> *mut Value {
     unsafe {
         if chan_val.is_null() || crate::value::header_of(chan_val).tag() != ValueTag::Channel {
             return crate::error::cast(chan_val, "Channel");
@@ -863,8 +863,13 @@ pub extern "C" fn clorus_chan_put(chan_val: *mut Value, value: *mut Value) -> *m
 
 /// Put `value` into a channel only if it has room now, as Java's
 /// `BlockingQueue.offer`: true if it was put. Borrows both.
+///
+/// # Safety
+///
+/// `chan_val` and `value` are live values (`chan_val` may be null), borrowed: see the
+/// [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_offer(chan_val: *mut Value, value: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chan_offer(chan_val: *mut Value, value: *mut Value) -> *mut Value {
     unsafe {
         if chan_val.is_null() || crate::value::tag_of(chan_val) != ValueTag::Channel {
             return crate::error::cast(chan_val, "Channel");
@@ -877,8 +882,13 @@ pub extern "C" fn clorus_chan_offer(chan_val: *mut Value, value: *mut Value) -> 
 /// Take a value from a channel (blocking)
 ///
 /// (<!! chan) => value or nil
+///
+/// # Safety
+///
+/// `chan_val` is a live value (`chan_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_take(chan_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chan_take(chan_val: *mut Value) -> *mut Value {
     unsafe {
         if chan_val.is_null() || crate::value::header_of(chan_val).tag() != ValueTag::Channel {
             return crate::error::cast(chan_val, "Channel");
@@ -906,8 +916,13 @@ unsafe fn parked_task_from_ffi(
 
 /// Register a compiled continuation for a parking take. `continuation` uses
 /// `ParkedTask`'s `(captures, resumed-value, result-channel)` ABI.
+///
+/// # Safety
+///
+/// `chan_val`, `continuation`, `captures` and `result_channel` are live values (`chan_val`
+/// may be null), borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_park_take(
+pub unsafe extern "C" fn clorus_chan_park_take(
     chan_val: *mut Value,
     continuation: *mut Value,
     captures: *mut Value,
@@ -929,8 +944,13 @@ pub extern "C" fn clorus_chan_park_take(
 }
 
 /// Register a compiled continuation for a parking put.
+///
+/// # Safety
+///
+/// `chan_val`, `value`, `continuation`, `captures` and `result_channel` are live values,
+/// borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_park_put(
+pub unsafe extern "C" fn clorus_chan_park_put(
     chan_val: *mut Value,
     value: *mut Value,
     continuation: *mut Value,
@@ -951,8 +971,13 @@ pub extern "C" fn clorus_chan_park_put(
 
 /// Native parking select. A choice is either a channel take or [channel value]
 /// put. All alternatives share one continuation and at most one can commit.
+///
+/// # Safety
+///
+/// `ports`, `continuation`, `captures` and `result_channel` are live values, borrowed: see
+/// the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_park_alts(
+pub unsafe extern "C" fn clorus_chan_park_alts(
     ports: *mut Value,
     continuation: *mut Value,
     captures: *mut Value,
@@ -969,8 +994,13 @@ pub extern "C" fn clorus_chan_park_alts(
 /// Close a channel
 ///
 /// (close! chan) => nil
+///
+/// # Safety
+///
+/// `chan_val` is a live value (`chan_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_close(chan_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chan_close(chan_val: *mut Value) -> *mut Value {
     unsafe {
         if chan_val.is_null() || crate::value::header_of(chan_val).tag() != ValueTag::Channel {
             return crate::error::cast(chan_val, "Channel");
@@ -1021,8 +1051,13 @@ unsafe fn channel_of<'a>(val: *mut Value) -> Option<&'a ClorusChannel> {
 /// unbuffered channel), `kind` the buffer's kind (`:fixed`, `:sliding`,
 /// `:dropping` or `:promise`), and `step` and `complete` a transducer's
 /// functions (see `outputs`), or nil. Borrows its arguments.
+///
+/// # Safety
+///
+/// `size`, `kind`, `step` and `complete` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_new(size: *mut Value, kind: *mut Value, step: *mut Value, complete: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chan_new(size: *mut Value, kind: *mut Value, step: *mut Value, complete: *mut Value) -> *mut Value {
     unsafe {
         let capacity = match crate::host::int_arg(size) {
             Some(n) => Some(n.max(0) as usize),
@@ -1047,8 +1082,13 @@ pub extern "C" fn clorus_chan_new(size: *mut Value, kind: *mut Value, step: *mut
 
 /// `(poll! c)`: a value taken from `c` now, or nil when there is none (or
 /// it is closed). Borrows `c`.
+///
+/// # Safety
+///
+/// `chan_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_poll(chan_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chan_poll(chan_val: *mut Value) -> *mut Value {
     unsafe {
         match channel_of(chan_val) {
             Some(chan) => chan.try_take().unwrap_or_else(Value::nil),
@@ -1058,8 +1098,13 @@ pub extern "C" fn clorus_chan_poll(chan_val: *mut Value) -> *mut Value {
 }
 
 /// Whether the channel `c` is closed. Borrows `c`.
+///
+/// # Safety
+///
+/// `chan_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_closed(chan_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chan_closed(chan_val: *mut Value) -> *mut Value {
     unsafe {
         match channel_of(chan_val) {
             Some(chan) => Value::boolean(chan.is_closed()),
@@ -1072,8 +1117,13 @@ pub extern "C" fn clorus_chan_closed(chan_val: *mut Value) -> *mut Value {
 /// in order, that completes now, as `[value port]`: a take's value, or a
 /// put's true (false on a closed channel). Nil when none does. Borrows
 /// `ports`.
+///
+/// # Safety
+///
+/// `ports` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chan_alts_now(ports: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chan_alts_now(ports: *mut Value) -> *mut Value {
     unsafe {
         let count = if ports.is_null() || crate::value::tag_of(ports) == ValueTag::Nil { 0 } else { crate::collections::clorus_count(ports) };
         for i in 0..count {
@@ -1121,8 +1171,12 @@ pub extern "C" fn clorus_chan_alts_now(ports: *mut Value) -> *mut Value {
 
 /// `(timeout ms)`: a channel that closes after `ms` milliseconds. One
 /// timer thread closes every timeout channel, in deadline order.
+///
+/// # Safety
+///
+/// `ms` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_timeout(ms: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_timeout(ms: *mut Value) -> *mut Value {
     use std::collections::BinaryHeap;
     use std::cmp::Reverse;
     use std::time::Instant;

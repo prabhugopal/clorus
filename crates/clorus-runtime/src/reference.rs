@@ -6,11 +6,6 @@
 //! value. Unused, it costs one atomic load per change: the validator and
 //! the watches are only locked once one has been set.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -57,7 +52,7 @@ impl Clone for Owned {
 impl Drop for Owned {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            clorus_release(self.0);
+            unsafe { clorus_release(self.0) };
         }
     }
 }
@@ -204,8 +199,13 @@ fn not_a_reference(val: *mut Value) -> *mut Value {
 }
 
 /// `(add-watch reference key f)`: returns the reference. Borrows all.
+///
+/// # Safety
+///
+/// `reference`, `key` and `f` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_add_watch(reference: *mut Value, key: *mut Value, f: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_add_watch(reference: *mut Value, key: *mut Value, f: *mut Value) -> *mut Value {
     unsafe {
         let Some(r) = reference_of(reference) else {
             return not_a_reference(reference);
@@ -217,8 +217,13 @@ pub extern "C" fn clorus_add_watch(reference: *mut Value, key: *mut Value, f: *m
 }
 
 /// `(remove-watch reference key)`: returns the reference. Borrows all.
+///
+/// # Safety
+///
+/// `reference` and `key` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_remove_watch(reference: *mut Value, key: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_remove_watch(reference: *mut Value, key: *mut Value) -> *mut Value {
     unsafe {
         let Some(r) = reference_of(reference) else {
             return not_a_reference(reference);
@@ -232,8 +237,13 @@ pub extern "C" fn clorus_remove_watch(reference: *mut Value, key: *mut Value) ->
 /// `(set-validator! reference f)`: f (nil for none) must accept the
 /// current value, or it raises what `validate` does and is not set.
 /// Returns nil. Borrows all.
+///
+/// # Safety
+///
+/// `reference` and `f` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_validator(reference: *mut Value, f: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_validator(reference: *mut Value, f: *mut Value) -> *mut Value {
     unsafe {
         let Some(r) = reference_of(reference) else {
             return not_a_reference(reference);
@@ -252,8 +262,13 @@ pub extern "C" fn clorus_set_validator(reference: *mut Value, f: *mut Value) -> 
 }
 
 /// `(get-validator reference)`: its validator, or nil. Borrows it.
+///
+/// # Safety
+///
+/// `reference` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_get_validator(reference: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_get_validator(reference: *mut Value) -> *mut Value {
     unsafe {
         let Some(r) = reference_of(reference) else {
             return not_a_reference(reference);

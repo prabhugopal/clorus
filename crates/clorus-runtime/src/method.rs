@@ -6,18 +6,18 @@
 //! classes: these are the methods Clojure code calls on the values it
 //! prints to, closes and catches.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::error::{self, Kind};
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 
 /// `(.name target args…)`: `name` a string, `args` a vector of the other
 /// arguments. Borrows its arguments; the result is owned.
+///
+/// # Safety
+///
+/// `target`, `name` and `args` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_method_call(target: *mut Value, name: *mut Value, args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_method_call(target: *mut Value, name: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
         let name = (*name).as_string().to_string();
         let args: Vec<*mut Value> =

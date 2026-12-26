@@ -8,11 +8,6 @@
 //! emitted (which live as long as the program: modules are never unloaded)
 //! and a line and column, so recording one builds no values.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -119,7 +114,7 @@ pub(crate) fn forget(val: *mut Value) {
 }
 
 /// The frames of the exception whose payload is `payload`, innermost first.
-pub fn frames(payload: *mut Value) -> Vec<Frame> {
+pub(crate) fn frames(payload: *mut Value) -> Vec<Frame> {
     if payload.is_null() || !unsafe { crate::value::header_of(payload).has_flag(HEADER_HAS_TRACE) } {
         return Vec::new();
     }
@@ -132,8 +127,13 @@ pub fn frames(payload: *mut Value) -> Vec<Frame> {
 /// `Throwable->map` gives its stack: `[user/f invoke "user.clrs" 3]` for
 /// each, the file by its name alone, as Java's stack elements have it. A
 /// value that is not an exception is a cast error.
+///
+/// # Safety
+///
+/// `caught` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_exception_trace(caught: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_exception_trace(caught: *mut Value) -> *mut Value {
     if !crate::error::is_exception_payload(caught) {
         return crate::error::cast(caught, "java.lang.Throwable");
     }
@@ -163,8 +163,13 @@ pub extern "C" fn clorus_exception_trace(caught: *mut Value) -> *mut Value {
 /// `(__clorus_exception_report e)`: the report of `e`, an exception as
 /// `catch` binds it (borrowed), as a string: as an uncaught one is shown.
 /// clojure.test shows errors in tests with it.
+///
+/// # Safety
+///
+/// `caught` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_exception_report(caught: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_exception_report(caught: *mut Value) -> *mut Value {
     let exception = Value::exception(caught);
     let text = report(exception);
     clorus_release(exception);
@@ -185,8 +190,14 @@ fn headline(payload: *mut Value) -> String {
     })
 }
 
-pub fn report(exception: *mut Value) -> String {
-    let payload = clorus_exception_payload(exception);
+/// The report of `exception`, one nothing caught: its message, notes on
+/// its data and causes, and where it came from.
+///
+/// # Safety
+///
+/// `exception` is a live value, borrowed: see the [calling convention](crate#calling-convention).
+pub unsafe fn report(exception: *mut Value) -> String {
+    let payload = unsafe { clorus_exception_payload(exception) };
     // A compile error is shown where in the source it is, as compiling
     // showed it.
     if let Some(report) = field(payload, "report") {
@@ -203,7 +214,7 @@ pub fn report(exception: *mut Value) -> String {
     while let Some(value) = cause {
         notes.push(format!("caused by: {}", headline(value)));
         let next = field_value(value, "cause");
-        clorus_release(value);
+        unsafe { clorus_release(value) };
         cause = next;
     }
     let at = frames.iter().position(|f| !f.is_library()).or((!frames.is_empty()).then_some(0));
@@ -252,7 +263,7 @@ fn trace_line(frames: &[Frame], at: Option<usize>, full: bool) -> Option<String>
 fn field(map: *mut Value, key: &str) -> Option<String> {
     let value = field_value(map, key)?;
     let text = unsafe { (crate::value::tag_of(value) == ValueTag::String).then(|| (*value).as_string().to_string()) };
-    clorus_release(value);
+    unsafe { clorus_release(value) };
     text
 }
 
@@ -260,7 +271,7 @@ fn field(map: *mut Value, key: &str) -> Option<String> {
 fn field_printed(map: *mut Value, key: &str) -> Option<String> {
     let value = field_value(map, key)?;
     let text = printed(value);
-    clorus_release(value);
+    unsafe { clorus_release(value) };
     Some(text)
 }
 
@@ -270,10 +281,10 @@ fn field_value(map: *mut Value, key: &str) -> Option<*mut Value> {
         return None;
     }
     let key = Value::keyword(key);
-    let value = crate::map::clorus_map_get(map, key);
-    clorus_release(key);
+    let value = unsafe { crate::map::clorus_map_get(map, key) };
+    unsafe { clorus_release(key) };
     if value.is_null() || unsafe { crate::value::tag_of(value) } == ValueTag::Nil {
-        clorus_release(value);
+        unsafe { clorus_release(value) };
         return None;
     }
     Some(value)
@@ -281,11 +292,11 @@ fn field_value(map: *mut Value, key: &str) -> Option<*mut Value> {
 
 /// `value` as `pr-str` prints it.
 fn printed(value: *mut Value) -> String {
-    let rendered = crate::string::clorus_pr_str(value);
+    let rendered = unsafe { crate::string::clorus_pr_str(value) };
     if rendered.is_null() {
         return "nil".to_string();
     }
     let text = unsafe { (*rendered).as_string().to_string() };
-    clorus_release(rendered);
+    unsafe { clorus_release(rendered) };
     text
 }

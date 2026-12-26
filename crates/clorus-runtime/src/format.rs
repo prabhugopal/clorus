@@ -14,12 +14,6 @@
 //! `%c` takes a long as well as a character: Clorus' ints are longs, and
 //! Clojure's `(format "%c" (int 65))` gives "A".
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use crate::value::{Value, ValueTag};
 
 /// One parsed specifier.
@@ -411,7 +405,7 @@ fn truncate(spec: &Spec, text: String) -> String {
 }
 
 /// Format `template` with `args`, as Java's `String.format`.
-pub unsafe fn format(template: &str, args: &[*mut Value]) -> Result<String, String> {
+pub(crate) unsafe fn format(template: &str, args: &[*mut Value]) -> Result<String, String> {
     let chars: Vec<char> = template.chars().collect();
     let mut out = String::new();
     let mut next = 0;
@@ -444,8 +438,13 @@ pub unsafe fn format(template: &str, args: &[*mut Value]) -> Result<String, Stri
 }
 
 /// `(format fmt & args)`: `args` is a vector (or nil). Borrows both.
+///
+/// # Safety
+///
+/// `template` and `args` are live values (`template` may be null), borrowed: see the
+/// [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_format(template: *mut Value, args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_format(template: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
         if template.is_null() || crate::value::tag_of(template) != ValueTag::String {
             return crate::protocols::cast_error(template, "java.lang.String");
@@ -475,7 +474,7 @@ mod tests {
     fn f(template: &str, args: Vec<*mut Value>) -> Result<String, String> {
         let result = unsafe { format(template, &args) };
         for a in args {
-            crate::value::clorus_release(a);
+            unsafe { crate::value::clorus_release(a) };
         }
         result
     }
