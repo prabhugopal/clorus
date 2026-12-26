@@ -1,0 +1,6 @@
+[package]
+name = "repl-entry-namespace"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"

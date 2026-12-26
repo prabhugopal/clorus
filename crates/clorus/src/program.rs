@@ -56,6 +56,22 @@ impl LoadStart {
     }
 }
 
+/// Whether the file at `path`, of namespace `namespace`, defines `name`
+/// at its top level (a `def`, `defn`, `defmacro` or any other `def...`
+/// form naming it), read without being loaded.
+fn source_defines(path: &Path, namespace: &str, name: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Ok(forms) = clorus_syntax::reader::read_all(&text, &FileNamespace::new(namespace)) else { return false };
+    forms.iter().any(|form| match form {
+        Form::List(items, ..) => matches!(
+            (items.first(), items.get(1).map(clorus_syntax::reader::without_meta)),
+            (Some(Form::Symbol(head)), Some(Form::Symbol(defined)))
+                if head.rsplit('/').next().is_some_and(|h| h.starts_with("def")) && defined == name
+        ),
+        _ => false,
+    })
+}
+
 /// Whether a compiled form is one of the program's forms, those a build
 /// compiles ahead of time.
 #[derive(Clone, Copy, PartialEq)]
@@ -524,9 +540,22 @@ impl<'ctx> Program<'ctx> {
                 return diagnostic::similar(name, names.iter().map(String::as_str))
                     .map(|found| format!("`{alias}/{found}` exists"));
             }
-            return crate::toolchain::available_namespaces(&self.project_root, &self.source_dirs)
+            // A namespace the alias could abbreviate; of those, one known
+            // to define the name called (`s/upper-case`: clojure.string,
+            // not clojure.set).
+            let candidates: Vec<String> = crate::toolchain::available_namespaces(&self.project_root, &self.source_dirs)
                 .into_iter()
-                .find(|ns| ns.rsplit('.').next().is_some_and(|last| last.starts_with(alias)))
+                .filter(|ns| ns.rsplit('.').next().is_some_and(|last| last.starts_with(alias)))
+                .collect();
+            let defines = |ns: &&String| match vars.by_namespace.get(ns.as_str()) {
+                Some(names) => names.contains(name),
+                None => crate::toolchain::resolve_namespace(ns, &self.project_root, &self.source_dirs)
+                    .is_ok_and(|path| source_defines(&path, ns, name)),
+            };
+            return candidates
+                .iter()
+                .find(defines)
+                .or_else(|| candidates.first())
                 .map(|ns| format!("no namespace is required as `{alias}` here: add `(:require [{ns} :as {alias}])` to the ns form"));
         }
         let symbol = subject.symbol.as_str();
@@ -542,10 +571,12 @@ impl<'ctx> Program<'ctx> {
     /// Start the REPL in `namespace` (a loaded program's), as if by
     /// `(ns namespace)`.
     pub fn enter_namespace(&self, namespace: &str) {
-        *self.repl.borrow_mut() = Some(ReplScope {
-            file: Rc::new(FileNamespace::new(namespace)),
-            namespace: NamespaceContext::new(namespace),
-        });
+        let (context, file) = self
+            .left
+            .borrow_mut()
+            .remove(namespace)
+            .unwrap_or_else(|| (NamespaceContext::new(namespace), FileNamespace::new(namespace)));
+        *self.repl.borrow_mut() = Some(ReplScope { file: Rc::new(file), namespace: context });
     }
 
     /// The names a REPL completes: core vars, and the REPL namespace's own
@@ -848,7 +879,12 @@ impl<'ctx> Program<'ctx> {
     fn load_path(&self, path: &Path, namespace: Option<&str>) -> Result<String, LoadError> {
         let initial = namespace.unwrap_or(USER_NAMESPACE);
         let file = Rc::new(FileNamespace::new(initial));
-        self.load_source(path, NamespaceContext::new(initial), file, namespace.is_some()).map(|(ended, _)| ended)
+        let (ended, context) = self.load_source(path, NamespaceContext::new(initial), file.clone(), namespace.is_some())?;
+        // The load leaves the namespace it ended in, as `in-ns` leaves one:
+        // entering it again (the REPL, `in-ns`) finds its aliases, refers
+        // and Rust imports as the file left them.
+        self.left.borrow_mut().insert(ended.clone(), (context, FileNamespace::clone(&file)));
+        Ok(ended)
     }
 
     /// `(load "lib")` at the top level, as Clojure's `load` evaluates the

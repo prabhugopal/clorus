@@ -1,0 +1,6 @@
+;; An alias no namespace is required as: the namespace to require, the one
+;; of those it could abbreviate that defines the name called
+;; (clojure.string, not clojure.set).
+(ns user)
+(defn -main []
+  (s/upper-case "x"))
