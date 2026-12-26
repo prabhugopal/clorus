@@ -49,12 +49,17 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
       - name: Build workspace (release, all targets)
         run: cargo build --release --workspace --all-targets
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust unit/doc tests
         run: cargo test --workspace --release

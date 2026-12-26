@@ -11,6 +11,11 @@
 //! package (`String`, `Long`); a record, `deftype` or `reify` by its
 //! namespace-qualified name (`user.Point`), kept in its map's `TypeInfo`.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -563,7 +568,7 @@ impl ValueType for TypeInfo {
     }
     /// Declared `Sequential`, as Clojure's marker interface.
     fn sequential(&self) -> bool {
-        self.declared.iter().any(|class| *class == "Sequential")
+        self.declared.contains(&"Sequential")
     }
     fn counted(&self) -> Option<&dyn Counted> {
         self.implements(COUNT).then_some(self as &dyn Counted)

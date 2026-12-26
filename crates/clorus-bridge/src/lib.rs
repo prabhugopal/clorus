@@ -476,7 +476,7 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         // tried again with the call's value settled as data.
         let plain = combinations(&[1], &Passing::default());
         let data = combinations(&[1], &Passing { data: true, ..Passing::default() });
-        assert!(plain.iter().all(|(_, t)| !uses_data(&[t.clone()])));
+        assert!(plain.iter().all(|(_, t)| !uses_data(std::slice::from_ref(t))));
         assert_eq!(data.len(), (plain.len() + AS_DATA.len()) * 2);
         let ways: Vec<&Vec<String>> = data.iter().map(|(_, t)| t).collect();
         assert_eq!(ways[plain.len()], &vec![AS_DATA[0].to_string()]);

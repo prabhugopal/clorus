@@ -1,4 +1,4 @@
-/// Lexer/Tokenizer for Clojure-like syntax
+//! Lexer/Tokenizer for Clojure-like syntax
 
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -549,11 +549,11 @@ impl Lexer {
                     let span = self.make_span(start_pos, start_line, start_col);
                     Ok(Token::Tag(tag, span))
                 } else {
-                    return Err(match self.peek_char(1) {
+                    Err(match self.peek_char(1) {
                         Some('=') => "#= (read-eval) is not supported: read the form, then eval it".to_string(),
                         Some(ch) => format!("No dispatch macro for: {ch}"),
                         None => "EOF while reading a dispatch macro".to_string(),
-                    });
+                    })
                 }
             }
 
@@ -631,7 +631,7 @@ impl Lexer {
 
             Some(ch)
                 if ch.is_ascii_digit()
-                    || (matches!(ch, '-' | '+') && self.peek_char(1).map_or(false, |c| c.is_ascii_digit())) =>
+                    || (matches!(ch, '-' | '+') && self.peek_char(1).is_some_and(|c| c.is_ascii_digit())) =>
             {
                 self.read_number()
             }
@@ -777,7 +777,7 @@ pub fn number(text: &str) -> Result<Number, String> {
         None => (float, None),
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let exponent_ok = exponent.map_or(true, |e| digits(e.strip_prefix(['-', '+']).unwrap_or(e)));
+    let exponent_ok = exponent.is_none_or(|e| digits(e.strip_prefix(['-', '+']).unwrap_or(e)));
     if !digits(whole) || !(fraction.is_empty() || digits(fraction)) || !exponent_ok {
         return Err(invalid());
     }
@@ -893,10 +893,10 @@ mod tests {
 
     #[test]
     fn test_numbers() {
-        let mut lexer = Lexer::new("42 3.14 -10");
+        let mut lexer = Lexer::new("42 2.75 -10");
         let tokens = lexer.tokenize().unwrap();
         assert!(matches!(tokens[0], Token::Long(42, _)));
-        assert!(matches!(tokens[1], Token::Double(v, _) if (v - 3.14).abs() < 0.001));
+        assert!(matches!(tokens[1], Token::Double(v, _) if v == 2.75));
         assert!(matches!(tokens[2], Token::Long(-10, _)));
     }
 

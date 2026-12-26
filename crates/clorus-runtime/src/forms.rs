@@ -2,6 +2,11 @@
 //! receive the forms of their call as values and return a form as a value,
 //! and for `read-string` and `clojure.edn`, which read text to values.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::ffi::CString;
 
 use crate::value::{clorus_release, Value, ValueTag};

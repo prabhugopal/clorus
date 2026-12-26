@@ -1,6 +1,6 @@
-/// Example: Complete rust.fs function call demonstration
-///
-/// Shows that fs/* functions can be called with string literals
+//! Example: Complete rust.fs function call demonstration
+//!
+//! Shows that fs/* functions can be called with string literals
 
 use inkwell::context::Context;
 use clorus_codegen::CodeGen;

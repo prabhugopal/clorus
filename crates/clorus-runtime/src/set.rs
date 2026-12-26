@@ -1,10 +1,16 @@
-/// Persistent hash set for Clorus.
-///
-/// As Clojure's `PersistentHashSet`, a set is a hash map from each element
-/// to itself: it shares `ClorusHashMap`'s trie (and so its iteration order,
-/// which is Clojure's), in the map's always-hashed mode. `conj`/`disj` never
-/// mutate an existing set: every update returns a new set, sharing
-/// unrelated subtrees.
+//! Persistent hash set for Clorus.
+//!
+//! As Clojure's `PersistentHashSet`, a set is a hash map from each element
+//! to itself: it shares `ClorusHashMap`'s trie (and so its iteration order,
+//! which is Clojure's), in the map's always-hashed mode. `conj`/`disj` never
+//! mutate an existing set: every update returns a new set, sharing
+//! unrelated subtrees.
+
+// The C ABI that compiled code calls: some exports take raw value pointers
+// but are not yet marked `unsafe`, and some unsafe functions do not yet
+// document their `# Safety` contract. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use crate::map::ClorusHashMap;
 use crate::value::{Value, ValueTag};
@@ -141,6 +147,84 @@ pub extern "C" fn clorus_set_contains(set_val: *mut Value, val: *mut Value) -> *
 #[no_mangle]
 pub extern "C" fn clorus_set_count(set_val: *mut Value) -> u64 {
     unsafe { set_of(set_val).map_or(0, |set| (*set).count()) }
+}
+
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{retained, ContainsKey, Counted, ILookup, IPersistentCollection, Raises, Seqable, ValueType};
+
+/// A set: hash, array or sorted.
+pub(crate) struct SetType;
+pub(crate) static SET: SetType = SetType;
+
+impl crate::interfaces::IObj for SetType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let set = (*this).as_ptr() as *mut ClorusHashSet;
+        (*set).0.retain();
+        Ok(Value::from_ptr(ValueTag::HashSet, set as *mut u8))
+    }
+}
+
+unsafe fn this_set<'a>(this: *mut Value) -> &'a ClorusHashSet {
+    &*((*this).as_ptr() as *const ClorusHashSet)
+}
+
+impl ValueType for SetType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        Some(self)
+    }
+    fn contains(&self) -> Option<&dyn ContainsKey> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+}
+
+impl Seqable for SetType {
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(crate::interfaces::list_seq(&this_set(this).values()))
+    }
+}
+
+impl Counted for SetType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok(this_set(this).count() as i64)
+    }
+}
+
+impl ILookup for SetType {
+    /// The item itself when the set has it.
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+        Ok(this_set(this).lookup(key)?.then(|| retained(key)))
+    }
+}
+
+impl ContainsKey for SetType {
+    unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
+        this_set(this).lookup(key)
+    }
+}
+
+impl IPersistentCollection for SetType {
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        let set = ClorusHashSet::conj(this_set(this), item)?;
+        Ok(Value::from_ptr(ValueTag::HashSet, set as *mut u8))
+    }
+    unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(Value::from_ptr(ValueTag::HashSet, this_set(this).as_map().empty_like() as *mut u8))
+    }
 }
 
 #[cfg(test)]
@@ -284,83 +368,5 @@ mod tests {
                 release_set(set);
             }
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Interfaces (see crate::interfaces)
-// ---------------------------------------------------------------------------
-
-use crate::interfaces::{retained, ContainsKey, Counted, ILookup, IPersistentCollection, Raises, Seqable, ValueType};
-
-/// A set: hash, array or sorted.
-pub(crate) struct SetType;
-pub(crate) static SET: SetType = SetType;
-
-impl crate::interfaces::IObj for SetType {
-    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        let set = (*this).as_ptr() as *mut ClorusHashSet;
-        (*set).0.retain();
-        Ok(Value::from_ptr(ValueTag::HashSet, set as *mut u8))
-    }
-}
-
-unsafe fn this_set<'a>(this: *mut Value) -> &'a ClorusHashSet {
-    &*((*this).as_ptr() as *const ClorusHashSet)
-}
-
-impl ValueType for SetType {
-    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
-        Some(self)
-    }
-    fn seqable(&self) -> Option<&dyn Seqable> {
-        Some(self)
-    }
-    fn counted(&self) -> Option<&dyn Counted> {
-        Some(self)
-    }
-    fn lookup(&self) -> Option<&dyn ILookup> {
-        Some(self)
-    }
-    fn contains(&self) -> Option<&dyn ContainsKey> {
-        Some(self)
-    }
-    fn collection(&self) -> Option<&dyn IPersistentCollection> {
-        Some(self)
-    }
-}
-
-impl Seqable for SetType {
-    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(crate::interfaces::list_seq(&this_set(this).values()))
-    }
-}
-
-impl Counted for SetType {
-    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        Ok(this_set(this).count() as i64)
-    }
-}
-
-impl ILookup for SetType {
-    /// The item itself when the set has it.
-    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
-        Ok(this_set(this).lookup(key)?.then(|| retained(key)))
-    }
-}
-
-impl ContainsKey for SetType {
-    unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
-        this_set(this).lookup(key)
-    }
-}
-
-impl IPersistentCollection for SetType {
-    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        let set = ClorusHashSet::conj(this_set(this), item)?;
-        Ok(Value::from_ptr(ValueTag::HashSet, set as *mut u8))
-    }
-    unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(Value::from_ptr(ValueTag::HashSet, this_set(this).as_map().empty_like() as *mut u8))
     }
 }

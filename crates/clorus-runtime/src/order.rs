@@ -16,6 +16,11 @@
 //! [`compare`] is what `compare`, `sort` and the sorted collections use;
 //! [`compare_with`] calls a comparator function as Clojure calls one.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{Value, ValueTag};
 use std::cmp::Ordering;
 
@@ -182,37 +187,6 @@ pub extern "C" fn clorus_compare(a: *mut Value, b: *mut Value) -> *mut Value {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cmp(a: *mut Value, b: *mut Value) -> Result<i64, String> {
-        let r = unsafe { compare(a, b) };
-        crate::value::clorus_release(a);
-        crate::value::clorus_release(b);
-        r.map_err(|e| unsafe { crate::string::value_to_rust_string(e) })
-    }
-
-    #[test]
-    fn orders_as_clojure() {
-        let s = Value::string;
-        let k = Value::keyword;
-        assert_eq!(cmp(s("a"), s("c")), Ok(-2));
-        assert_eq!(cmp(s("abc"), s("ab")), Ok(1));
-        assert_eq!(cmp(s(""), s("a")), Ok(-1));
-        assert_eq!(cmp(s("é"), s("e")), Ok(132));
-        assert_eq!(cmp(k("a"), k("c")), Ok(-2));
-        assert_eq!(cmp(k("b/x"), k("a/y")), Ok(1));
-        assert_eq!(cmp(k("a/b"), k("a")), Ok(1));
-        assert_eq!(cmp(Value::char('a'), Value::char('d')), Ok(-3));
-        assert_eq!(cmp(Value::long(9007199254740993), Value::long(9007199254740992)), Ok(1));
-        assert_eq!(cmp(Value::double(1.5), Value::double(f64::NAN)), Ok(0));
-        assert_eq!(cmp(Value::long(1), Value::double(1.5)), Ok(-1));
-        assert_eq!(cmp(Value::boolean(false), Value::nil()), Ok(1));
-        assert!(cmp(Value::long(1), s("a")).is_err());
-    }
-}
-
 /// `(.compare comp a b)`: `a` and `b` ordered by the comparator function
 /// `comp`, as a long. Borrows its arguments.
 #[no_mangle]
@@ -262,4 +236,35 @@ pub extern "C" fn clorus_sort(comp: *mut Value, coll: *mut Value) -> *mut Value 
     };
     items.into_iter().for_each(|item| crate::value::clorus_release(item));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmp(a: *mut Value, b: *mut Value) -> Result<i64, String> {
+        let r = unsafe { compare(a, b) };
+        crate::value::clorus_release(a);
+        crate::value::clorus_release(b);
+        r.map_err(|e| unsafe { crate::string::value_to_rust_string(e) })
+    }
+
+    #[test]
+    fn orders_as_clojure() {
+        let s = Value::string;
+        let k = Value::keyword;
+        assert_eq!(cmp(s("a"), s("c")), Ok(-2));
+        assert_eq!(cmp(s("abc"), s("ab")), Ok(1));
+        assert_eq!(cmp(s(""), s("a")), Ok(-1));
+        assert_eq!(cmp(s("é"), s("e")), Ok(132));
+        assert_eq!(cmp(k("a"), k("c")), Ok(-2));
+        assert_eq!(cmp(k("b/x"), k("a/y")), Ok(1));
+        assert_eq!(cmp(k("a/b"), k("a")), Ok(1));
+        assert_eq!(cmp(Value::char('a'), Value::char('d')), Ok(-3));
+        assert_eq!(cmp(Value::long(9007199254740993), Value::long(9007199254740992)), Ok(1));
+        assert_eq!(cmp(Value::double(1.5), Value::double(f64::NAN)), Ok(0));
+        assert_eq!(cmp(Value::long(1), Value::double(1.5)), Ok(-1));
+        assert_eq!(cmp(Value::boolean(false), Value::nil()), Ok(1));
+        assert!(cmp(Value::long(1), s("a")).is_err());
+    }
 }

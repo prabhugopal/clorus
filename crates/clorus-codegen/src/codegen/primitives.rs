@@ -1163,8 +1163,8 @@ impl<'ctx> CodeGen<'ctx> {
             Some(Prim::Double) => {
                 let x = self.compile_prim(arg, Prim::Double)?.into_float_value();
                 let f64_type = self.context.f64_type();
-                let low = self.builder.build_float_compare(FloatPredicate::OLT, x, f64_type.const_float(-9.223372036854775808e18), "below").unwrap();
-                let high = self.builder.build_float_compare(FloatPredicate::OGT, x, f64_type.const_float(9.223372036854775808e18), "above").unwrap();
+                let low = self.builder.build_float_compare(FloatPredicate::OLT, x, f64_type.const_float(-9.223_372_036_854_776e18), "below").unwrap();
+                let high = self.builder.build_float_compare(FloatPredicate::OGT, x, f64_type.const_float(9.223_372_036_854_776e18), "above").unwrap();
                 let out_of_range = self.builder.build_or(low, high, "out_of_range").unwrap();
                 let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("long outside a function")?;
                 let slow = self.context.append_basic_block(function, "to_long_slow");

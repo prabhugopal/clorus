@@ -68,9 +68,10 @@ pub(crate) unsafe fn call(s: &str, name: &str, args: &[*mut Value]) -> Option<*m
             }
             Value::string(&s.repeat(n as usize))
         }
-        ("replace", [from, to]) => match (needle_of(*from)?, needle_of(*to)?) {
-            (from, to) => Value::string(&s.replace(&from, &to)),
-        },
+        ("replace", [from, to]) => {
+            let (from, to) = (needle_of(*from)?, needle_of(*to)?);
+            Value::string(&s.replace(&from, &to))
+        }
         ("replaceAll", [pattern, replacement]) => replace(s, *pattern, *replacement, usize::MAX)?,
         ("replaceFirst", [pattern, replacement]) => replace(s, *pattern, *replacement, 1)?,
         ("matches", [pattern]) => match crate::regex::compile(string_arg(*pattern)?) {

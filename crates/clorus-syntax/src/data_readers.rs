@@ -51,9 +51,9 @@ pub fn instant(text: &str) -> Result<i64, String> {
     let leap = years % 4 == 0 && (years % 100 != 0 || years % 400 == 0);
     let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let checks = [
-        (1 <= months && months <= 12, "(<= 1 months 12)"),
+        ((1..=12).contains(&months), "(<= 1 months 12)"),
         (
-            1 <= days && months >= 1 && months <= 12 && days <= month_days[(months - 1).clamp(0, 11) as usize],
+            1 <= days && (1..=12).contains(&months) && days <= month_days[(months - 1).clamp(0, 11) as usize],
             "(<= 1 days (days-in-month months leap-year?))",
         ),
         ((0..=23).contains(&hours), "(<= 0 hours 23)"),
@@ -235,6 +235,6 @@ mod tests {
         assert_eq!(instant("nope"), Err("Unrecognized date/time syntax: nope".to_string()));
         assert_eq!(instant("2020-13-01"), Err("failed: (<= 1 months 12)".to_string()));
         assert_eq!(instant("2021-02-29").map_err(|e| e.starts_with("failed: (<= 1 days")), Err(true));
-        assert_eq!(instant("2020-02-29").is_ok(), true);
+        assert!(instant("2020-02-29").is_ok());
     }
 }

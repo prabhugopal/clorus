@@ -7,6 +7,11 @@
 //! `*out*` captures all of them, compiled `print` and `println` included.
 //! A string writer reads back with `str`, as Java's StringWriter does.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{Value, ValueTag};
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};

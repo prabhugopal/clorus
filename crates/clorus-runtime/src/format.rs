@@ -14,6 +14,12 @@
 //! `%c` takes a long as well as a character: Clorus' ints are longs, and
 //! Clojure's `(format "%c" (int 65))` gives "A".
 
+// The C ABI that compiled code calls: some exports take raw value pointers
+// but are not yet marked `unsafe`, and some unsafe functions do not yet
+// document their `# Safety` contract. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
+
 use crate::value::{Value, ValueTag};
 
 /// One parsed specifier.
@@ -134,7 +140,7 @@ fn upper_if(spec: &Spec, s: String) -> String {
 fn group(digits: &str) -> String {
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -480,8 +486,8 @@ mod tests {
         let d = Value::double;
         assert_eq!(f("%d|%5d|%-5d|%05d|%+d|%,d", vec![l(42), l(42), l(42), l(42), l(42), l(1234567)]).unwrap(),
                    "42|   42|42   |00042|+42|1,234,567");
-        assert_eq!(f("%f|%.2f|%8.3f|%-8.1f|%.0f", vec![d(3.14159), d(3.14159), d(3.14159), d(3.14159), d(2.5)]).unwrap(),
-                   "3.141590|3.14|   3.142|3.1     |3");
+        assert_eq!(f("%f|%.2f|%8.3f|%-8.1f|%.0f", vec![d(1.23456), d(1.23456), d(1.23456), d(1.23456), d(2.5)]).unwrap(),
+                   "1.234560|1.23|   1.235|1.2     |3");
         assert_eq!(f("%e|%.2e|%E", vec![d(12345.678), d(12345.678), d(0.00012)]).unwrap(),
                    "1.234568e+04|1.23e+04|1.200000E-04");
         assert_eq!(f("%x|%X|%o|%08x", vec![l(255), l(255), l(8), l(255)]).unwrap(), "ff|FF|10|000000ff");

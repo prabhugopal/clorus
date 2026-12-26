@@ -13,6 +13,11 @@
 //! for a value whose type, a type it implements, or `:type` metadata is one
 //! of them: printing anything else stays here.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{clorus_release, Value, ValueTag};
 use crate::vector::PersistentVector;
 use std::collections::BTreeSet;
@@ -415,13 +420,11 @@ impl Printer {
             ValueTag::Channel => "#<channel>".to_string(),
             ValueTag::Var => {
                 let var_ptr = (*val).as_var();
-                if var_ptr.is_null() {
-                    "#<var>".to_string()
-                } else if (&(*var_ptr).name).is_empty() {
+                match var_ptr.as_ref() {
+                    None => "#<var>".to_string(),
                     // A var with no name, as with-local-vars makes.
-                    "#<Var: --unnamed-->".to_string()
-                } else {
-                    format!("#'{}", (*var_ptr).name)
+                    Some(var) if var.name.is_empty() => "#<Var: --unnamed-->".to_string(),
+                    Some(var) => format!("#'{}", var.name),
                 }
             }
             // As Java prints an object: its class and identity.

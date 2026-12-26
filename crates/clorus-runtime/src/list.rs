@@ -1,7 +1,12 @@
-/// Persistent List implementation
-///
-/// A simple singly-linked list with structural sharing.
-/// Based on Okasaki's "Purely Functional Data Structures" Chapter 2.
+//! Persistent List implementation
+//!
+//! A simple singly-linked list with structural sharing.
+//! Based on Okasaki's "Purely Functional Data Structures" Chapter 2.
+
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::value::{Value, ValueTag};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -311,107 +316,6 @@ pub extern "C" fn clorus_vector_to_list(coll_val: *mut Value) -> *mut Value {
     Value::from_ptr(ValueTag::List, new_ptr)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::value::Value;
-
-    #[test]
-    fn test_empty_list() {
-        let list = PersistentList::empty();
-        assert!(list.is_empty());
-        assert_eq!(list.count(), 0);
-        assert!(list.first().is_null());
-    }
-
-    #[test]
-    fn test_cons() {
-        let list = PersistentList::empty();
-
-        let val1 = Value::double(1.0);
-        let list1 = list.cons(val1);
-        assert!(!list1.is_empty());
-        assert_eq!(list1.count(), 1);
-
-        let val2 = Value::double(2.0);
-        let list2 = list1.cons(val2);
-        assert_eq!(list2.count(), 2);
-
-        // Original list still empty
-        assert!(list.is_empty());
-    }
-
-    #[test]
-    fn test_first_rest() {
-        let list = PersistentList::empty();
-
-        let val1 = Value::double(1.0);
-        let val2 = Value::double(2.0);
-        let val3 = Value::double(3.0);
-
-        let list = list.cons(val3).cons(val2).cons(val1);
-        // List is now [1, 2, 3]
-
-        unsafe {
-            assert_eq!((*list.first()).as_double(), 1.0);
-
-            let rest = list.rest();
-            assert_eq!((*rest.first()).as_double(), 2.0);
-
-            let rest2 = rest.rest();
-            assert_eq!((*rest2.first()).as_double(), 3.0);
-
-            let rest3 = rest2.rest();
-            assert!(rest3.is_empty());
-        }
-    }
-
-    #[test]
-    fn test_structural_sharing() {
-        let list1 = PersistentList::empty();
-
-        let val1 = Value::double(1.0);
-        let val2 = Value::double(2.0);
-        let val3 = Value::double(3.0);
-
-        let list1 = list1.cons(val1).cons(val2);
-        // list1 = [2, 1]
-
-        let list2 = list1.cons(val3);
-        // list2 = [3, 2, 1]
-
-        // Both lists should share the [2, 1] tail
-        // Verify by checking refcount on shared nodes
-        unsafe {
-            // The tail of list2 should be list1's head
-            assert_eq!((*list2.head).tail, list1.head);
-
-            // The shared node should have refcount > 1
-            assert!((*list1.head).refcount() >= 1);
-        }
-    }
-
-    #[test]
-    fn test_ffi_functions() {
-        let empty = clorus_list_empty();
-        assert_eq!(clorus_list_count(empty), 0);
-
-        let val1 = Value::double(42.0);
-        let list1 = clorus_list_cons(empty, val1);
-        assert_eq!(clorus_list_count(list1), 1);
-
-        let first = clorus_list_first(list1);
-        unsafe {
-            assert_eq!((*first).as_double(), 42.0);
-        }
-
-        // Clean up
-        crate::value::clorus_release(empty);
-        crate::value::clorus_release(list1);
-        crate::value::clorus_release(first);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Interfaces (see crate::interfaces)
 // ---------------------------------------------------------------------------
@@ -519,5 +423,106 @@ impl IPersistentCollection for ListType {
     }
     unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
         Ok(clorus_list_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::Value;
+
+    #[test]
+    fn test_empty_list() {
+        let list = PersistentList::empty();
+        assert!(list.is_empty());
+        assert_eq!(list.count(), 0);
+        assert!(list.first().is_null());
+    }
+
+    #[test]
+    fn test_cons() {
+        let list = PersistentList::empty();
+
+        let val1 = Value::double(1.0);
+        let list1 = list.cons(val1);
+        assert!(!list1.is_empty());
+        assert_eq!(list1.count(), 1);
+
+        let val2 = Value::double(2.0);
+        let list2 = list1.cons(val2);
+        assert_eq!(list2.count(), 2);
+
+        // Original list still empty
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn test_first_rest() {
+        let list = PersistentList::empty();
+
+        let val1 = Value::double(1.0);
+        let val2 = Value::double(2.0);
+        let val3 = Value::double(3.0);
+
+        let list = list.cons(val3).cons(val2).cons(val1);
+        // List is now [1, 2, 3]
+
+        unsafe {
+            assert_eq!((*list.first()).as_double(), 1.0);
+
+            let rest = list.rest();
+            assert_eq!((*rest.first()).as_double(), 2.0);
+
+            let rest2 = rest.rest();
+            assert_eq!((*rest2.first()).as_double(), 3.0);
+
+            let rest3 = rest2.rest();
+            assert!(rest3.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_structural_sharing() {
+        let list1 = PersistentList::empty();
+
+        let val1 = Value::double(1.0);
+        let val2 = Value::double(2.0);
+        let val3 = Value::double(3.0);
+
+        let list1 = list1.cons(val1).cons(val2);
+        // list1 = [2, 1]
+
+        let list2 = list1.cons(val3);
+        // list2 = [3, 2, 1]
+
+        // Both lists should share the [2, 1] tail
+        // Verify by checking refcount on shared nodes
+        unsafe {
+            // The tail of list2 should be list1's head
+            assert_eq!((*list2.head).tail, list1.head);
+
+            // The shared node should have refcount > 1
+            assert!((*list1.head).refcount() >= 1);
+        }
+    }
+
+    #[test]
+    fn test_ffi_functions() {
+        let empty = clorus_list_empty();
+        assert_eq!(clorus_list_count(empty), 0);
+
+        let val1 = Value::double(42.0);
+        let list1 = clorus_list_cons(empty, val1);
+        assert_eq!(clorus_list_count(list1), 1);
+
+        let first = clorus_list_first(list1);
+        unsafe {
+            assert_eq!((*first).as_double(), 42.0);
+        }
+
+        // Clean up
+        crate::value::clorus_release(empty);
+        crate::value::clorus_release(list1);
+        crate::value::clorus_release(first);
     }
 }

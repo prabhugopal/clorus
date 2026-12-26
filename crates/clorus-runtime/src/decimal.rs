@@ -16,6 +16,12 @@
 //! Arithmetic between kinds is in crate::arithmetic, which ranks decimals
 //! between ratios and doubles, as Clojure's `Numbers.ops` does.
 
+// The C ABI that compiled code calls: some exports take raw value pointers
+// but are not yet marked `unsafe`, and some unsafe functions do not yet
+// document their `# Safety` contract. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
+
 use crate::error::{raise, Kind};
 use crate::host::HostObject;
 use crate::value::{Value, ValueTag};
@@ -699,7 +705,7 @@ pub extern "C" fn clorus_bigdec(x: *mut Value) -> *mut Value {
                 let r = crate::bignum::as_ratio(x);
                 Decimal::of_integer(r.numer().clone())
                     .divide(&Decimal::of_integer(r.denom().clone()), context())
-                    .map_err(|e| arithmetic(e))
+                    .map_err(arithmetic)
             }
             ValueTag::String => Decimal::parse((*x).as_string()).map_err(|e| number_format(&e)),
             _ => return crate::protocols::cast_error(x, "java.lang.Number"),

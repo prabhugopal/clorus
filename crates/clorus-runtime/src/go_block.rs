@@ -1,3 +1,8 @@
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 /// Go blocks for concurrent execution
 ///
 /// Go blocks execute code asynchronously on the thread pool.
@@ -109,7 +114,14 @@ pub extern "C" fn clorus_go_start(continuation: *mut Value, captures: *mut Value
     let result = crate::channel::clorus_chan(1);
     unsafe {
         let mut task =
-            crate::parking::ParkedTask::new(std::mem::transmute(continuation), captures, result);
+            crate::parking::ParkedTask::new(
+                std::mem::transmute::<
+                    *mut Value,
+                    unsafe extern "C" fn(*mut Value, *mut Value, *mut Value) -> *mut Value,
+                >(continuation),
+                captures,
+                result,
+            );
         task.retain_compiled_code();
         task.resume(Value::nil());
     }

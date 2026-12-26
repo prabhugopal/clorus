@@ -117,7 +117,7 @@ impl<'ctx> CodeGen<'ctx> {
     ) -> Result<PointerValue<'ctx>, String> {
         // Generate mangled name based on current namespace
         // math/add -> clorus_math_add
-        let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
+        let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
 
         // Create function type: all parameters are Value*, return is Value*
         let value_ptr_type = self.context.ptr_type(AddressSpace::default());
@@ -236,7 +236,7 @@ impl<'ctx> CodeGen<'ctx> {
         // Multi-arity functions: generate one function per arity
         // Each arity gets a mangled name: foo_arity_0, foo_arity_1, foo_arity_2
 
-        let base_name = Self::mangle_symbol(&self.namespace.current, &name);
+        let base_name = Self::mangle_symbol(&self.namespace.current, name);
 
         let value_ptr_type = self.context.ptr_type(AddressSpace::default());
 

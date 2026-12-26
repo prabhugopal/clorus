@@ -10,6 +10,11 @@
 //! operation using it returns. Failures raise Java's exceptions, with the
 //! OS's message: BindException, ConnectException, SocketException.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::error;
 use crate::host::{host_value, int_arg, string_arg, HostObject};
 use crate::value::Value;

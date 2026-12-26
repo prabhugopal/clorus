@@ -182,6 +182,9 @@ impl GoPlan {
         Ok(bindings)
     }
 
+    // One step of the go-block lowering: the arguments are the scope and
+    // loop state that every step threads through.
+    #[allow(clippy::too_many_arguments)]
     fn lower_bindings(
         &mut self,
         bindings: &[(Pattern, Box<Expr>)],
@@ -410,7 +413,7 @@ impl GoPlan {
                 let (lowered, extended, operands) = self.operands(&items, scope, None);
                 let rebuilt = Expr::Map(
                     lowered
-                        .chunks_exact(2)
+                        .as_chunks::<2>().0.iter()
                         .map(|p| (p[0].clone(), p[1].clone()))
                         .collect(),
                 );

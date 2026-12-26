@@ -22,6 +22,11 @@
 //! take the variadic calling convention (a vector of arguments plus an
 //! unused environment pointer) and borrow the vector.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::decimal::{Decimal, MathContext};
 use crate::error::{raise, Kind};
 use crate::value::{Value, ValueTag};
@@ -743,7 +748,7 @@ mod tests {
     #[test]
     fn mixed_promotes_to_double() {
         unsafe {
-            let r = with2(Value::long(42), Value::double(3.14), |a, b| clorus_add(a, b));
+            let r = with2(Value::long(42), Value::double(2.5), |a, b| clorus_add(a, b));
             assert_eq!(crate::value::tag_of(r), ValueTag::Double);
             assert!(((*r).as_double() - 45.14).abs() < 1e-9);
             clorus_release(r);

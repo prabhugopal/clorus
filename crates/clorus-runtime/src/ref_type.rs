@@ -14,6 +14,11 @@
 //!   (alter to + 100))
 //! ```
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::transaction as tx;
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::atomic::{AtomicI64, Ordering};

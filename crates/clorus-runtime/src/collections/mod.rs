@@ -3,6 +3,11 @@
 //! dispatches on the interfaces a value implements. Every function borrows
 //! its arguments and returns an owned value; an exception value is raised.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::interfaces::{self, Raises};
 use crate::value::{Value, ValueTag};
 
@@ -460,7 +465,7 @@ mod tests {
     fn test_get_map() {
         unsafe {
             let map = crate::map::clorus_map_empty();
-            let key = crate::keyword::clorus_keyword(b"name\0".as_ptr() as *const i8);
+            let key = crate::keyword::clorus_keyword(c"name".as_ptr());
             let val = Value::string("Alice");
 
             let map1 = crate::map::clorus_map_assoc(map, key, val);

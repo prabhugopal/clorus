@@ -3,6 +3,11 @@
 //! cells. `count` and `nth` take constant time and `reduce` is a counting
 //! loop; walked as a seq, each `rest` is a range one shorter.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::interfaces::{Counted, IPersistentCollection, ISeq, Indexed, Raises, Seqable, ValueType};
 use crate::value::{Value, ValueTag};
 

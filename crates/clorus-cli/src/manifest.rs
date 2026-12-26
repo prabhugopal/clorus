@@ -67,11 +67,10 @@ impl WorkspaceConfig {
                                 .map_err(|e| format!("Glob error: {}", e))?;
 
                             // Only include directories that have Clorus.toml
-                            if path.is_dir() && path.join("Clorus.toml").exists() {
-                                if !self.is_excluded(&path, workspace_root) {
+                            if path.is_dir() && path.join("Clorus.toml").exists()
+                                && !self.is_excluded(&path, workspace_root) {
                                     members.push(path);
                                 }
-                            }
                         }
                     }
                     Err(e) => {
@@ -273,6 +272,7 @@ pub struct Package {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[derive(Default)]
 pub struct Build {
     /// Entry point for applications (e.g., "src/my_app/core.clrs")
     /// For libraries, omit this and use src/lib.clrs or lib.clrs instead
@@ -292,16 +292,6 @@ pub struct Build {
     pub stdlib: Option<bool>,
 }
 
-impl Default for Build {
-    fn default() -> Self {
-        Build {
-            entry: None,  // Applications: use entry, Libraries: use src/lib.clrs
-            src: Vec::new(),
-            test: Vec::new(),
-            stdlib: None,
-        }
-    }
-}
 
 impl Manifest {
     /// The directories `clorus test` looks in: `build.test`, or `test`.

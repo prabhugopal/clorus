@@ -227,7 +227,7 @@ pub const STATIC_PREFIX: &str = "__clorus-static-";
 pub fn host_static_method(symbol: &str) -> Option<String> {
     let (class, method) = symbol.split_once('/')?;
     let class = match class.strip_prefix("java.lang.").unwrap_or(class) {
-        lang if STATIC_CLASSES.contains(&lang) && crate::classes::find(lang).map_or(true, |c| c.package == "java.lang") => {
+        lang if STATIC_CLASSES.contains(&lang) && crate::classes::find(lang).is_none_or(|c| c.package == "java.lang") => {
             lang.to_string()
         }
         other => host_class_name(other)?,
@@ -948,11 +948,10 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
                 _ => return Err("Malformed member expression, expecting (. target member ...)".to_string()),
             };
             let member = member_name(member);
-            if let Expr::Symbol(class) = target {
-                if let Some(core) = host_static_method(&format!("{class}/{member}")) {
+            if let Expr::Symbol(class) = target
+                && let Some(core) = host_static_method(&format!("{class}/{member}")) {
                     return Ok(call(&core, rest.to_vec()));
                 }
-            }
             Ok(method_call(target, member, rest))
         }
         _ => Ok(call(func, args)),

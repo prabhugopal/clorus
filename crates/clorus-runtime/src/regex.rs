@@ -4,6 +4,12 @@
 //! match as a string, or as a vector of the whole match and its groups when
 //! the pattern has groups.
 
+// The C ABI that compiled code calls: some exports take raw value pointers
+// but are not yet marked `unsafe`, and some unsafe functions do not yet
+// document their `# Safety` contract. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
+
 use crate::value::{clorus_release, Value, ValueTag};
 use fancy_regex::Regex;
 

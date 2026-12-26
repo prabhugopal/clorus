@@ -320,7 +320,7 @@ macro_rules! forward {
     ($symbol:literal $(, $arg:ident)*) => {
         // `CLORUS_LOADED_AT`: the generation of the library the adapter is
         // in, which defines it (see `next_generation`).
-        if let Some(newer) = $crate::newer(&crate::CLORUS_LOADED_AT, $symbol) {
+        if let Some(newer) = $crate::newer(&$crate::CLORUS_LOADED_AT, $symbol) {
             let newer: unsafe extern "C" fn($($crate::forward!(@raw $arg)),*) -> $crate::RawValue = unsafe { ::std::mem::transmute(newer) };
             return unsafe { newer($($arg),*) };
         }

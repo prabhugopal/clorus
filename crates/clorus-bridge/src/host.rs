@@ -3,6 +3,10 @@
 
 use crate::*;
 
+/// A function call, the positions of its open arguments, and the types
+/// they are passed as in each way it is called.
+pub(crate) type FunctionCall = (clorus::RustCall, Vec<usize>, Vec<Vec<String>>);
+
 /// A generic call `rustc` settled: its adapter, and which arguments were
 /// open and the types each accepted combination passes them as.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -604,7 +608,7 @@ impl BridgeHost {
 
     /// Each function call, with the types its open arguments are passed as
     /// in each way it is called: what names the types it returns.
-    pub(crate) fn function_calls(&self) -> Vec<(clorus::RustCall, Vec<usize>, Vec<Vec<String>>)> {
+    pub(crate) fn function_calls(&self) -> Vec<FunctionCall> {
         self.functions()
             .map(|call| match (self.resolved.get(&call.symbol), self.typed(&call.symbol).and_then(|item| item.params.clone())) {
                 // A function used as a value returns what a call of it does.

@@ -665,9 +665,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// When the call's closures make it one of its own (see
     /// `RustCall::returning`), the arguments calling it by its own name.
     pub(super) fn record_rust_method(&mut self, args: &[Expr]) -> Option<Vec<Expr>> {
-        if self.rust_bridge.is_none() {
-            return None;
-        }
+        self.rust_bridge.as_ref()?;
         let [target, Expr::String(name), Expr::Vector(arguments)] = args else { return None };
         let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).hinting(arguments).knowing(self.known_kinds(arguments)).untold_of(arguments);
         self.record_rust_call(&call);

@@ -749,7 +749,7 @@ impl<'ctx> CodeGen<'ctx> {
                 _ => self.compile_expr(&raise("arity", format!("Wrong number of args (0) passed to: clojure.core/{name}"))),
             };
         }
-        if (args.len() - 1) % width != 0 {
+        if !(args.len() - 1).is_multiple_of(width) {
             let mut exprs = args.to_vec();
             // Fewer than one group is no arity of it, as in Clojure.
             exprs.push(if args.len() <= width {

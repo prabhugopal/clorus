@@ -15,6 +15,11 @@
 //! finishes, and dropped if it fails, as are actions sent in a transaction
 //! until it commits.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::reference::Owned;
 use crate::thread_pool::ThreadPool;
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
@@ -269,7 +274,7 @@ pub extern "C" fn clorus_send(agent_val: *mut Value, f: *mut Value, args: *mut V
             return failed_error();
         }
         let args = match crate::function::realize_items(args) {
-            Ok(args) => args.into_iter().map(|arg| Owned::take(arg)).collect(),
+            Ok(args) => args.into_iter().map(Owned::take).collect(),
             Err(e) => return e,
         };
         let action = Action {

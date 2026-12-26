@@ -95,37 +95,6 @@ pub(crate) unsafe fn seq_node_tail(value: *mut Value) -> *mut Value {
     (*node).tail()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{clorus_seq_cons, seq_node_head, seq_node_tail};
-    use crate::lazy_seq::clorus_lazy_seq_new;
-    use crate::value::{clorus_release, Value, ValueTag};
-
-    #[test]
-    fn sequence_step_owns_head_and_lazy_tail() {
-        unsafe {
-            let head = Value::long(7);
-            let lazy_tail = clorus_lazy_seq_new(std::ptr::null_mut());
-            let step = clorus_seq_cons(head, lazy_tail);
-            assert_eq!(crate::value::tag_of(step), ValueTag::SeqNode);
-
-            // The step's retained references must remain valid after callers
-            // release their original head and tail references.
-            clorus_release(head);
-            clorus_release(lazy_tail);
-
-            let observed_head = seq_node_head(step);
-            assert_eq!(crate::value::long_of(observed_head), 7);
-            clorus_release(observed_head);
-
-            let observed_tail = seq_node_tail(step);
-            assert_eq!(crate::value::tag_of(observed_tail), ValueTag::LazySeq);
-            clorus_release(observed_tail);
-            clorus_release(step);
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Interfaces (see crate::interfaces)
 // ---------------------------------------------------------------------------
@@ -194,5 +163,36 @@ impl IPersistentCollection for SeqNodeType {
     }
     unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
         Ok(crate::list::clorus_list_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clorus_seq_cons, seq_node_head, seq_node_tail};
+    use crate::lazy_seq::clorus_lazy_seq_new;
+    use crate::value::{clorus_release, Value, ValueTag};
+
+    #[test]
+    fn sequence_step_owns_head_and_lazy_tail() {
+        unsafe {
+            let head = Value::long(7);
+            let lazy_tail = clorus_lazy_seq_new(std::ptr::null_mut());
+            let step = clorus_seq_cons(head, lazy_tail);
+            assert_eq!(crate::value::tag_of(step), ValueTag::SeqNode);
+
+            // The step's retained references must remain valid after callers
+            // release their original head and tail references.
+            clorus_release(head);
+            clorus_release(lazy_tail);
+
+            let observed_head = seq_node_head(step);
+            assert_eq!(crate::value::long_of(observed_head), 7);
+            clorus_release(observed_head);
+
+            let observed_tail = seq_node_tail(step);
+            assert_eq!(crate::value::tag_of(observed_tail), ValueTag::LazySeq);
+            clorus_release(observed_tail);
+            clorus_release(step);
+        }
     }
 }

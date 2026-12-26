@@ -10,6 +10,12 @@
 //! only its owner can see (a transient's) is changed in place instead: see
 //! `conj_mut`.
 
+// The C ABI that compiled code calls: some exports take raw value pointers
+// but are not yet marked `unsafe`, and some unsafe functions do not yet
+// document their `# Safety` contract. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
+
 use crate::value::{Value, ValueTag};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -806,6 +812,146 @@ pub extern "C" fn clorus_vector_count(vec_val: *mut Value) -> u64 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Interfaces (see crate::interfaces)
+// ---------------------------------------------------------------------------
+
+use crate::interfaces::{
+    index_of, Associative, ContainsKey, Counted, ILookup, IPersistentCollection, Indexed, Raises, Seqable, ValueType,
+};
+
+/// A vector, Clojure's PersistentVector.
+pub(crate) struct VectorType;
+pub(crate) static VECTOR: VectorType = VectorType;
+
+impl crate::interfaces::IObj for VectorType {
+    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
+        let vector = (*this).as_ptr() as *mut PersistentVector;
+        (*vector).refcount.fetch_add(1, Ordering::Relaxed);
+        Ok(Value::from_ptr(ValueTag::Vector, vector as *mut u8))
+    }
+}
+
+unsafe fn vector_of(this: *mut Value) -> *mut PersistentVector {
+    (*this).as_ptr() as *mut PersistentVector
+}
+
+/// The item at `index`, if the vector has one there.
+unsafe fn item_at(this: *mut Value, index: i64) -> Option<*mut Value> {
+    let vec = vector_of(this);
+    (0..(*vec).count() as i64).contains(&index).then(|| PersistentVector::nth(vec, index as u64))
+}
+
+impl ValueType for VectorType {
+    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
+        Some(self)
+    }
+    fn idrop(&self) -> Option<&dyn crate::interfaces::IDrop> {
+        Some(self)
+    }
+    fn seqable(&self) -> Option<&dyn Seqable> {
+        Some(self)
+    }
+    fn counted(&self) -> Option<&dyn Counted> {
+        Some(self)
+    }
+    fn indexed(&self) -> Option<&dyn Indexed> {
+        Some(self)
+    }
+    fn lookup(&self) -> Option<&dyn ILookup> {
+        Some(self)
+    }
+    fn contains(&self) -> Option<&dyn ContainsKey> {
+        Some(self)
+    }
+    fn associative(&self) -> Option<&dyn Associative> {
+        Some(self)
+    }
+    fn collection(&self) -> Option<&dyn IPersistentCollection> {
+        Some(self)
+    }
+    fn reducible(&self) -> Option<&dyn crate::interfaces::IReduceInit> {
+        Some(self)
+    }
+    fn sequential(&self) -> bool {
+        true
+    }
+}
+
+impl crate::interfaces::IDrop for VectorType {
+    /// A seq over the vector from `n` on, sharing it, as Clojure's
+    /// `PersistentVector.drop`.
+    unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
+        let vector = (*this).as_ptr() as *mut PersistentVector;
+        Ok(if n < (*vector).count() { Value::from_vector_seq(this, n) } else { Value::nil() })
+    }
+}
+
+impl crate::interfaces::IReduceInit for VectorType {
+    unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
+        PersistentVector::reduce_from(vector_of(this), 0, f, init, reduced)
+    }
+}
+
+impl Seqable for VectorType {
+    /// A cursor into the vector: no copy.
+    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(if (*vector_of(this)).is_empty() { Value::nil() } else { Value::from_vector_seq(this, 0) })
+    }
+}
+
+impl Counted for VectorType {
+    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
+        Ok((*vector_of(this)).count() as i64)
+    }
+}
+
+impl Indexed for VectorType {
+    unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
+        Ok(item_at(this, index))
+    }
+}
+
+impl ILookup for VectorType {
+    /// An integer key is an index; any other key is absent.
+    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
+        Ok(index_of(key).and_then(|i| item_at(this, i)))
+    }
+}
+
+impl ContainsKey for VectorType {
+    unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
+        Ok(index_of(key).is_some_and(|i| (0..(*vector_of(this)).count() as i64).contains(&i)))
+    }
+}
+
+impl Associative for VectorType {
+    /// The item at index `key` replaced, or added when `key` is the count.
+    unsafe fn assoc(&self, this: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
+        let Some(index) = index_of(key) else {
+            return Err(crate::error::raise(crate::error::Kind::IllegalArgument, "Key must be integer"));
+        };
+        let count = (*vector_of(this)).count() as i64;
+        if index == count {
+            Ok(clorus_vector_conj(this, val))
+        } else if (0..count).contains(&index) {
+            Ok(clorus_vector_assoc(this, index as u64, val))
+        } else {
+            Err(crate::error::index(index, count))
+        }
+    }
+}
+
+impl IPersistentCollection for VectorType {
+    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
+        Ok(clorus_vector_conj(this, item))
+    }
+    /// An empty vector of the same element type.
+    unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
+        Ok(Value::from_ptr(ValueTag::Vector, PersistentVector::empty_of((*vector_of(this)).prim) as *mut u8))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1000,145 +1146,5 @@ mod tests {
             release_vector(current);
             release_vector(vec2);
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Interfaces (see crate::interfaces)
-// ---------------------------------------------------------------------------
-
-use crate::interfaces::{
-    index_of, Associative, ContainsKey, Counted, ILookup, IPersistentCollection, Indexed, Raises, Seqable, ValueType,
-};
-
-/// A vector, Clojure's PersistentVector.
-pub(crate) struct VectorType;
-pub(crate) static VECTOR: VectorType = VectorType;
-
-impl crate::interfaces::IObj for VectorType {
-    unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        let vector = (*this).as_ptr() as *mut PersistentVector;
-        (*vector).refcount.fetch_add(1, Ordering::Relaxed);
-        Ok(Value::from_ptr(ValueTag::Vector, vector as *mut u8))
-    }
-}
-
-unsafe fn vector_of(this: *mut Value) -> *mut PersistentVector {
-    (*this).as_ptr() as *mut PersistentVector
-}
-
-/// The item at `index`, if the vector has one there.
-unsafe fn item_at(this: *mut Value, index: i64) -> Option<*mut Value> {
-    let vec = vector_of(this);
-    (0..(*vec).count() as i64).contains(&index).then(|| PersistentVector::nth(vec, index as u64))
-}
-
-impl ValueType for VectorType {
-    fn iobj(&self) -> Option<&dyn crate::interfaces::IObj> {
-        Some(self)
-    }
-    fn idrop(&self) -> Option<&dyn crate::interfaces::IDrop> {
-        Some(self)
-    }
-    fn seqable(&self) -> Option<&dyn Seqable> {
-        Some(self)
-    }
-    fn counted(&self) -> Option<&dyn Counted> {
-        Some(self)
-    }
-    fn indexed(&self) -> Option<&dyn Indexed> {
-        Some(self)
-    }
-    fn lookup(&self) -> Option<&dyn ILookup> {
-        Some(self)
-    }
-    fn contains(&self) -> Option<&dyn ContainsKey> {
-        Some(self)
-    }
-    fn associative(&self) -> Option<&dyn Associative> {
-        Some(self)
-    }
-    fn collection(&self) -> Option<&dyn IPersistentCollection> {
-        Some(self)
-    }
-    fn reducible(&self) -> Option<&dyn crate::interfaces::IReduceInit> {
-        Some(self)
-    }
-    fn sequential(&self) -> bool {
-        true
-    }
-}
-
-impl crate::interfaces::IDrop for VectorType {
-    /// A seq over the vector from `n` on, sharing it, as Clojure's
-    /// `PersistentVector.drop`.
-    unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
-        let vector = (*this).as_ptr() as *mut PersistentVector;
-        Ok(if n < (*vector).count() { Value::from_vector_seq(this, n) } else { Value::nil() })
-    }
-}
-
-impl crate::interfaces::IReduceInit for VectorType {
-    unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-        PersistentVector::reduce_from(vector_of(this), 0, f, init, reduced)
-    }
-}
-
-impl Seqable for VectorType {
-    /// A cursor into the vector: no copy.
-    unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(if (*vector_of(this)).is_empty() { Value::nil() } else { Value::from_vector_seq(this, 0) })
-    }
-}
-
-impl Counted for VectorType {
-    unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        Ok((*vector_of(this)).count() as i64)
-    }
-}
-
-impl Indexed for VectorType {
-    unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
-        Ok(item_at(this, index))
-    }
-}
-
-impl ILookup for VectorType {
-    /// An integer key is an index; any other key is absent.
-    unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
-        Ok(index_of(key).and_then(|i| item_at(this, i)))
-    }
-}
-
-impl ContainsKey for VectorType {
-    unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
-        Ok(index_of(key).is_some_and(|i| (0..(*vector_of(this)).count() as i64).contains(&i)))
-    }
-}
-
-impl Associative for VectorType {
-    /// The item at index `key` replaced, or added when `key` is the count.
-    unsafe fn assoc(&self, this: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
-        let Some(index) = index_of(key) else {
-            return Err(crate::error::raise(crate::error::Kind::IllegalArgument, "Key must be integer"));
-        };
-        let count = (*vector_of(this)).count() as i64;
-        if index == count {
-            Ok(clorus_vector_conj(this, val))
-        } else if (0..count).contains(&index) {
-            Ok(clorus_vector_assoc(this, index as u64, val))
-        } else {
-            Err(crate::error::index(index, count))
-        }
-    }
-}
-
-impl IPersistentCollection for VectorType {
-    unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        Ok(clorus_vector_conj(this, item))
-    }
-    /// An empty vector of the same element type.
-    unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(Value::from_ptr(ValueTag::Vector, PersistentVector::empty_of((*vector_of(this)).prim) as *mut u8))
     }
 }

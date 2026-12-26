@@ -3,6 +3,11 @@
 //! values hash equally, `(hash x)` returns Clojure's number, and the hash
 //! tries of maps and sets, shaped as Clojure's, iterate in Clojure's order.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{Value, ValueTag};
 
 const C1: i32 = 0xcc9e2d51_u32 as i32;
@@ -51,7 +56,7 @@ pub fn hash_long(input: i64) -> i32 {
 fn hash_unencoded_chars(s: &str) -> i32 {
     let units: Vec<u16> = s.encode_utf16().collect();
     let mut h1 = 0;
-    for pair in units.chunks_exact(2) {
+    for pair in units.as_chunks::<2>().0 {
         h1 = mix_h1(h1, mix_k1(pair[0] as i32 | (pair[1] as i32) << 16));
     }
     if let [.., last] = units.as_slice() {

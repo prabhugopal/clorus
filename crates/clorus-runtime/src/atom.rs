@@ -1,5 +1,11 @@
-/// Atom implementation for Clorus
-/// Provides thread-safe mutable references with atomic updates
+//! Atom implementation for Clorus
+//! Provides thread-safe mutable references with atomic updates
+
+// The C ABI that compiled code calls: some exports take raw value pointers
+// but are not yet marked `unsafe`, and some unsafe functions do not yet
+// document their `# Safety` contract. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::{Mutex, MutexGuard};

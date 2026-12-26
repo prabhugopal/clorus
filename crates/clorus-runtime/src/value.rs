@@ -1,7 +1,13 @@
-/// Core Value type for Clorus runtime
-///
-/// All values in Clorus are represented as tagged pointers with reference counting.
-/// This enables efficient persistent data structures with structural sharing.
+//! Core Value type for Clorus runtime
+//!
+//! All values in Clorus are represented as tagged pointers with reference counting.
+//! This enables efficient persistent data structures with structural sharing.
+
+// The C ABI that compiled code calls: some exports take raw value pointers
+// but are not yet marked `unsafe`, and some unsafe functions do not yet
+// document their `# Safety` contract. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::fmt;
@@ -2015,6 +2021,7 @@ pub extern "C" fn clorus_is_var_i32(val: *mut Value) -> i32 { bool_to_i32(clorus
 /// - Booleans: boolean comparison
 /// - Nil: both must be nil
 /// - Other types: pointer equality for now
+///
 /// Equality comparison, boxed as a Value (parity with clorus_lt/clorus_gt/etc,
 /// which all return a boxed Value rather than a raw bool). Used wherever `=`
 /// needs to be treated uniformly with the other comparison operators, e.g.
@@ -2253,6 +2260,46 @@ pub extern "C" fn clorus_gensym(prefix_ptr: *const std::os::raw::c_char) -> *mut
     clorus_symbol(c.as_ptr())
 }
 
+/// Clojure's `identical?`: the same object. Values that Clojure keeps as
+/// one object per value (nil, booleans, characters, keywords, and the long
+/// a program sees as a literal) are identical when they are equal; every
+/// other value only to itself.
+pub(crate) unsafe fn identical(a: *mut Value, b: *mut Value) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_null() || b.is_null() {
+        return false;
+    }
+    let scalar = |v: *mut Value| {
+        matches!(tag_of(v), ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword)
+    };
+    scalar(a) && scalar(b) && clorus_equals(a, b)
+}
+
+/// Drop one reference from `refcount`; true when it was the last, and the
+/// caller now frees what it counts. Every refcounted thing in the runtime
+/// (values, list, vector, map and set nodes) releases through this. As in
+/// `Arc::drop`, the decrement is `Release` and the last owner then
+/// synchronizes with every earlier decrement, so other threads' writes
+/// happen before the free. An `Acquire` load does that as a fence would,
+/// and ThreadSanitizer understands it (it does not model fences; `Arc`
+/// makes the same choice).
+#[inline]
+pub fn last_reference(refcount: &AtomicU64) -> bool {
+    if refcount.fetch_sub(1, Ordering::Release) != 1 {
+        return false;
+    }
+    refcount.load(Ordering::Acquire);
+    true
+}
+
+/// `(identical? a b)`. Borrows both arguments.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_identical(a: *mut Value, b: *mut Value) -> *mut Value {
+    Value::boolean(identical(a, b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2307,10 +2354,10 @@ mod tests {
 
     #[test]
     fn test_double_value() {
-        let val = Value::double(3.14);
+        let val = Value::double(2.5);
         unsafe {
             assert_eq!(header_of(val).tag(), ValueTag::Double);
-            assert_eq!((*val).as_double(), 3.14);
+            assert_eq!((*val).as_double(), 2.5);
             assert_eq!(header_of(val).refcount(), 1);
         }
         clorus_release(val);
@@ -2341,7 +2388,7 @@ mod tests {
 
     #[test]
     fn test_refcounting() {
-        let val = Value::double(3.14);
+        let val = Value::double(2.5);
 
         // Initial refcount
         assert_eq!(unsafe { header_of(val).refcount() }, 1);
@@ -2372,10 +2419,10 @@ mod tests {
 
         unsafe {
             assert_eq!(header_of(val_true).tag(), ValueTag::Bool);
-            assert_eq!((*val_true).as_bool(), true);
+            assert!((*val_true).as_bool());
 
             assert_eq!(header_of(val_false).tag(), ValueTag::Bool);
-            assert_eq!((*val_false).as_bool(), false);
+            assert!(!(*val_false).as_bool());
 
         }
         clorus_release(val_true);
@@ -2545,44 +2592,4 @@ mod tests {
         clorus_release(k2b);
         clorus_release(v2b);
     }
-}
-
-/// Clojure's `identical?`: the same object. Values that Clojure keeps as
-/// one object per value (nil, booleans, characters, keywords, and the long
-/// a program sees as a literal) are identical when they are equal; every
-/// other value only to itself.
-pub(crate) unsafe fn identical(a: *mut Value, b: *mut Value) -> bool {
-    if a == b {
-        return true;
-    }
-    if a.is_null() || b.is_null() {
-        return false;
-    }
-    let scalar = |v: *mut Value| {
-        matches!(tag_of(v), ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword)
-    };
-    scalar(a) && scalar(b) && clorus_equals(a, b)
-}
-
-/// Drop one reference from `refcount`; true when it was the last, and the
-/// caller now frees what it counts. Every refcounted thing in the runtime
-/// (values, list, vector, map and set nodes) releases through this. As in
-/// `Arc::drop`, the decrement is `Release` and the last owner then
-/// synchronizes with every earlier decrement, so other threads' writes
-/// happen before the free. An `Acquire` load does that as a fence would,
-/// and ThreadSanitizer understands it (it does not model fences; `Arc`
-/// makes the same choice).
-#[inline]
-pub fn last_reference(refcount: &AtomicU64) -> bool {
-    if refcount.fetch_sub(1, Ordering::Release) != 1 {
-        return false;
-    }
-    refcount.load(Ordering::Acquire);
-    true
-}
-
-/// `(identical? a b)`. Borrows both arguments.
-#[no_mangle]
-pub unsafe extern "C" fn clorus_identical(a: *mut Value, b: *mut Value) -> *mut Value {
-    Value::boolean(identical(a, b))
 }

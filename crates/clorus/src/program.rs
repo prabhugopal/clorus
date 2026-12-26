@@ -902,7 +902,8 @@ impl<'ctx> Program<'ctx> {
         if let Some(namespace) = in_ns_target(&expanded) {
             self.switch_namespace(&namespace, file);
         }
-        if let Err((message, place)) = self.check_private_access(&expanded, Pos::NONE, file) {
+        if let Err(refused) = self.check_private_access(&expanded, Pos::NONE, file) {
+            let (message, place) = *refused;
             *self.error_place.borrow_mut() = Some(place);
             return Err(LoadError::Here(message));
         }
@@ -991,7 +992,7 @@ impl<'ctx> Program<'ctx> {
     /// one anywhere else in `form` (fully expanded) is an error.
     /// `at` is the position of the list `form` is in, where an error
     /// about a symbol in it is placed.
-    fn check_private_access(&self, form: &Form, at: Pos, file: &FileNamespace) -> Result<(), (String, ErrorPlace)> {
+    fn check_private_access(&self, form: &Form, at: Pos, file: &FileNamespace) -> Result<(), Box<(String, ErrorPlace)>> {
         match form {
             Form::Symbol(symbol) => {
                 let Some((prefix, name)) = symbol.split_once('/').filter(|(p, n)| !p.is_empty() && !n.is_empty()) else {
@@ -1006,7 +1007,7 @@ impl<'ctx> Program<'ctx> {
                         help: None,
                     };
                     let place = ErrorPlace { pos: at, subject: Some(subject), file: None };
-                    return Err((format!("var: #'{namespace}/{name} is not public"), place));
+                    return Err(Box::new((format!("var: #'{namespace}/{name} is not public"), place)));
                 }
                 Ok(())
             }

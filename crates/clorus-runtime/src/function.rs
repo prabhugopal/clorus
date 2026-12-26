@@ -1,7 +1,12 @@
-/// Function runtime support for Clorus
-///
-/// Functions are first-class values that can capture their environment (closures).
-/// They are represented as FunctionData structures with optional captured values.
+//! Function runtime support for Clorus
+//!
+//! Functions are first-class values that can capture their environment (closures).
+//! They are represented as FunctionData structures with optional captured values.
+
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::value::Value;
 

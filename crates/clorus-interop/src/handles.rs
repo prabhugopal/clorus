@@ -499,7 +499,7 @@ pub unsafe extern "C" fn display_of<T: std::fmt::Display>(object: *mut c_void, c
 /// # Safety
 /// `object` is a `Slot<T>` held by a handle.
 pub unsafe extern "C" fn debug_of<T: std::fmt::Debug>(object: *mut c_void, context: *mut c_void, write: WriteFn) {
-    let text = read_object::<T>(object).map(|v| format!("{:?}", &*v)).unwrap_or_else(unreadable);
+    let text = read_object::<T>(object).map(|v| format!("{:?}", *v)).unwrap_or_else(unreadable);
     write_text(context, write, &text);
 }
 

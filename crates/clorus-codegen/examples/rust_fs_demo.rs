@@ -1,6 +1,6 @@
-/// Example: rust.fs integration - Generate LLVM IR
-///
-/// Shows that (use rust.fs) declares the functions properly
+//! Example: rust.fs integration - Generate LLVM IR
+//!
+//! Shows that (use rust.fs) declares the functions properly
 
 use inkwell::context::Context;
 use clorus_codegen::CodeGen;

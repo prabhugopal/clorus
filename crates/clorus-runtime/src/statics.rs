@@ -4,6 +4,11 @@
 //! a core function (see `clorus_syntax::protocols::host_static_method`)
 //! that calls one of these.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::error::{self, Kind};
 use crate::host::{int_arg, string_arg};
 use crate::value::{Value, ValueTag};
@@ -36,7 +41,7 @@ pub extern "C" fn clorus_character(op: *mut Value, c: *mut Value) -> *mut Value 
             }
         };
         match op {
-            "isDigit" => Value::boolean(ch.is_numeric() && ch.to_digit(10).is_some() || is_unicode_digit(ch)),
+            "isDigit" => Value::boolean(ch.is_numeric() && ch.is_ascii_digit() || is_unicode_digit(ch)),
             "isLetter" | "isAlphabetic" => Value::boolean(ch.is_alphabetic()),
             "isLetterOrDigit" => Value::boolean(ch.is_alphanumeric()),
             // Java's isWhitespace: Unicode spaces but the no-break ones,
@@ -98,7 +103,7 @@ pub extern "C" fn clorus_character_for_digit(d: *mut Value, radix: *mut Value) -
     unsafe {
         match (int_arg(d), int_arg(radix)) {
             (Some(d), Some(radix)) => Value::char(
-                (radix >= 2 && radix <= 36 && d >= 0 && d < radix)
+                ((2..=36).contains(&radix) && d >= 0 && d < radix)
                     .then(|| char::from_digit(d as u32, radix as u32))
                     .flatten()
                     .unwrap_or('\0'),

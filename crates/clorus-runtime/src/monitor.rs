@@ -6,6 +6,11 @@
 //! it. Values `identical?` share one (two equal keywords, longs or
 //! characters, as Java's interned keywords and cached numbers do).
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{Value, ValueTag};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -39,8 +44,10 @@ struct Monitor {
 }
 
 /// Each monitor in use, with how many threads hold or wait for it.
-fn monitors() -> &'static Mutex<HashMap<Key, (Arc<Monitor>, usize)>> {
-    static MONITORS: OnceLock<Mutex<HashMap<Key, (Arc<Monitor>, usize)>>> = OnceLock::new();
+type Monitors = Mutex<HashMap<Key, (Arc<Monitor>, usize)>>;
+
+fn monitors() -> &'static Monitors {
+    static MONITORS: OnceLock<Monitors> = OnceLock::new();
     MONITORS.get_or_init(Default::default)
 }
 

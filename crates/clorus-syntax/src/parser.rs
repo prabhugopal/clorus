@@ -5,7 +5,7 @@ use crate::lexer::{Lexer, Span, Token};
 use std::cell::Cell;
 
 thread_local! {
-    static PARSE_DEPTH: Cell<usize> = Cell::new(0);
+    static PARSE_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Clojure's own namespaces that Clorus provides (`clojure.<name>`).
@@ -576,11 +576,10 @@ impl Parser {
     fn parse_defmacro(&mut self) -> Result<Expr, String> {
         // (defmacro when [test & body] `(if ~test (do ~@body) nil))
         // Already saw 'defmacro', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "defmacro" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "defmacro" {
                 self.advance();
             }
-        }
 
         // Get macro name
         let name = self.defined_name("defmacro requires a macro name")?;
@@ -609,8 +608,8 @@ impl Parser {
             }
 
             // Check for & symbol (rest parameter marker)
-            if let Token::Symbol(s, _) = self.current_token() {
-                if s == "&" {
+            if let Token::Symbol(s, _) = self.current_token()
+                && s == "&" {
                     self.advance(); // consume &
 
                     // Next symbol should be the rest parameter name
@@ -628,7 +627,6 @@ impl Parser {
                     }
                     break;
                 }
-            }
 
             // Get parameter name (must be a symbol for macros)
             let param = match self.current_token() {
@@ -661,11 +659,10 @@ impl Parser {
         //   (render [this ctx] ...))
 
         // Already saw 'defrecord', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "defrecord" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "defrecord" {
                 self.advance();
             }
-        }
 
         // Get record type name
         let name = match self.current_token() {
@@ -737,11 +734,10 @@ impl Parser {
         //   (layout [this bounds] ...))
 
         // Already saw 'deftype', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "deftype" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "deftype" {
                 self.advance();
             }
-        }
 
         // Get type name
         let name = match self.current_token() {
@@ -785,11 +781,10 @@ impl Parser {
     fn parse_defprotocol(&mut self) -> Result<Expr, String> {
         // (defprotocol Drawable (draw [this]) (bounds [this]))
         // Already saw 'defprotocol', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "defprotocol" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "defprotocol" {
                 self.advance();
             }
-        }
 
         // Get protocol name; metadata on it (^{:added "1.3"}) documents it.
         self.parse_tag()?;
@@ -903,11 +898,10 @@ impl Parser {
     fn parse_extend_type(&mut self) -> Result<Expr, String> {
         // (extend-type Point Drawable (draw [this] ...) (bounds [this] ...))
         // Already saw 'extend-type', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "extend-type" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "extend-type" {
                 self.advance();
             }
-        }
 
         // Get type name
         let type_name = match self.current_token() {
@@ -940,11 +934,10 @@ impl Parser {
     fn parse_defmulti(&mut self) -> Result<Expr, String> {
         // (defmulti area :type)
         // Already saw 'defmulti', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "defmulti" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "defmulti" {
                 self.advance();
             }
-        }
 
         // Metadata on the name (^{:private true}), as defn's.
         let mut metadata = Vec::new();
@@ -1002,11 +995,10 @@ impl Parser {
     fn parse_defmethod(&mut self) -> Result<Expr, String> {
         // (defmethod area :circle [shape] (* 3.14 ...))
         // Already saw 'defmethod', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "defmethod" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "defmethod" {
                 self.advance();
             }
-        }
 
         // Get multimethod name
         let name = match self.current_token() {
@@ -1030,11 +1022,10 @@ impl Parser {
 
     fn parse_fn(&mut self) -> Result<Expr, String> {
         // Already saw 'fn', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "fn" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "fn" {
                 self.advance();
             }
-        }
 
         // `(fn name ...)`: the function sees itself by name, which is what
         // `letfn` gives its members.
@@ -1159,11 +1150,10 @@ impl Parser {
         if fixed.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err("Can't have 2 overloads with same arity".to_string());
         }
-        if let (Some(&rest_at), Some(&most)) = (variadic.first(), fixed.last()) {
-            if most > rest_at {
+        if let (Some(&rest_at), Some(&most)) = (variadic.first(), fixed.last())
+            && most > rest_at {
                 return Err("Can't have fixed arity function with more params than variadic function".to_string());
             }
-        }
         Ok(())
     }
 
@@ -1211,11 +1201,10 @@ impl Parser {
 
     fn parse_let(&mut self) -> Result<Expr, String> {
         // Already saw 'let', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "let" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "let" {
                 self.advance();
             }
-        }
 
         // Expect binding vector: [x 10 y 20]
         if !matches!(self.current_token(), Token::LBracket(_)) {
@@ -1262,11 +1251,10 @@ impl Parser {
     /// Creates local function bindings with mutual recursion support
     fn parse_letfn(&mut self) -> Result<Expr, String> {
         // Already saw 'letfn', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "letfn" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "letfn" {
                 self.advance();
             }
-        }
 
         // Expect binding vector: [(f [x] ...) (g [y] ...)]
         if !matches!(self.current_token(), Token::LBracket(_)) {
@@ -1371,11 +1359,10 @@ impl Parser {
 
     fn parse_def(&mut self) -> Result<Expr, String> {
         // Already saw 'def', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "def" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "def" {
                 self.advance();
             }
-        }
 
         // Optional metadata prefixes before var name:
         // (def ^:dynamic *x* 1)
@@ -1480,11 +1467,10 @@ impl Parser {
 
     fn parse_do(&mut self) -> Result<Expr, String> {
         // Already saw 'do', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "do" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "do" {
                 self.advance();
             }
-        }
 
         // Parse all expressions until )
         let mut exprs = Vec::new();
@@ -1529,11 +1515,10 @@ impl Parser {
     fn parse_quote(&mut self) -> Result<Expr, String> {
         // (quote x)
         // Already saw 'quote', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "quote" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "quote" {
                 self.advance();
             }
-        }
 
         // The quoted form, as data.
         let quoted_expr = self.parse_datum()?;
@@ -1603,11 +1588,10 @@ impl Parser {
     fn parse_loop(&mut self) -> Result<Expr, String> {
         // (loop [x 0 y 10] body)
         // Already saw 'loop', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "loop" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "loop" {
                 self.advance();
             }
-        }
 
         // Expect binding vector: [x 0 y 10]
         if !matches!(self.current_token(), Token::LBracket(_)) {
@@ -1637,11 +1621,10 @@ impl Parser {
 
     fn parse_binding(&mut self) -> Result<Expr, String> {
         // Already saw 'binding', consume it.
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "binding" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "binding" {
                 self.advance();
             }
-        }
 
         // Expect binding vector: [*x* 1 *y* 2]
         if !matches!(self.current_token(), Token::LBracket(_)) {
@@ -1691,11 +1674,10 @@ impl Parser {
     fn parse_recur(&mut self) -> Result<Expr, String> {
         // (recur new-x new-y)
         // Already saw 'recur', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "recur" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "recur" {
                 self.advance();
             }
-        }
 
         // Parse arguments
         let mut args = Vec::new();
@@ -1719,11 +1701,10 @@ impl Parser {
         //   (finally cleanup-expr))
 
         // Already saw 'try', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "try" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "try" {
                 self.advance();
             }
-        }
 
         // Body forms run until the first (catch ...) or (finally ...) clause.
         let mut body_exprs = Vec::new();
@@ -1840,11 +1821,10 @@ impl Parser {
     fn parse_throw(&mut self, at: Pos) -> Result<Expr, String> {
         // (throw exception-expr)
         // Already saw 'throw', consume it
-        if let Token::Symbol(s, _) = self.current_token() {
-            if s == "throw" {
+        if let Token::Symbol(s, _) = self.current_token()
+            && s == "throw" {
                 self.advance();
             }
-        }
 
         // Parse the expression to throw
         let expr = self.parse_expr()?;
@@ -2428,7 +2408,7 @@ mod tests {
             Expr::Call { func: "+".to_string(), args: vec![Expr::Long(1), Expr::Long(2)], pos: Pos::NONE }
         );
         // A list headed by something else stays a list.
-        assert!(matches!(parse_str("(1 2)").unwrap()[0], Expr::List(_, ..)));
+        assert!(matches!(parse_str("(1 2)").unwrap()[0], Expr::List(..)));
     }
 
     #[test]

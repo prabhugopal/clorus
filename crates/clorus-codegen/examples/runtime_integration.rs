@@ -1,7 +1,7 @@
-/// Example demonstrating runtime integration with LLVM codegen
-///
-/// This shows how to generate LLVM IR that calls the clorus-runtime functions
-/// for creating and manipulating persistent vectors.
+//! Example demonstrating runtime integration with LLVM codegen
+//!
+//! This shows how to generate LLVM IR that calls the clorus-runtime functions
+//! for creating and manipulating persistent vectors.
 
 use inkwell::context::Context;
 use inkwell::execution_engine::JitFunction;
