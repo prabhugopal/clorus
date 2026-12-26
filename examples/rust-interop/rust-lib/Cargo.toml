@@ -6,5 +6,7 @@ description = "Plain Rust that Clorus calls through its bridge: no wrappers, no 
 
 [dependencies]
 
-[lints]
-workspace = true
+# The workspace's rule, stated here so the crate builds on its own too, as
+# a copy of an example does.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
