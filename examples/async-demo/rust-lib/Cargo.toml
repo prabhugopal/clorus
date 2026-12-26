@@ -6,3 +6,6 @@ description = "Async demo with smol runtime"
 
 [dependencies]
 smol = "2.0"
+
+[lints]
+workspace = true

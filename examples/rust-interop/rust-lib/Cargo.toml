@@ -5,3 +5,6 @@ edition = "2021"
 description = "Plain Rust that Clorus calls through its bridge: no wrappers, no FFI types"
 
 [dependencies]
+
+[lints]
+workspace = true

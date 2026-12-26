@@ -32,6 +32,30 @@ const CORE_NAMESPACE: &str = "clojure.core";
 /// (Clojure's name for it).
 const EVAL_SOURCE: &str = "NO_SOURCE_PATH";
 
+/// Where the loader stood when the standard library began loading.
+#[derive(Clone, Copy)]
+struct LoadStart {
+    forms: usize,
+    modules: usize,
+}
+
+impl LoadStart {
+    fn of(loader: &crate::load::Loader) -> Self {
+        LoadStart { forms: loader.forms_loaded(), modules: loader.module_ends().len() }
+    }
+
+    /// After how many of the `recorded` forms loaded since each module the
+    /// loader added since ended. None recorded when the loader loaded forms
+    /// that were not recorded: the ends could not be found again from the
+    /// recorded forms alone.
+    fn module_ends(self, loader: &crate::load::Loader, recorded: usize) -> Vec<usize> {
+        if loader.forms_loaded() - self.forms != recorded {
+            return Vec::new();
+        }
+        loader.module_ends()[self.modules..].iter().map(|end| end - self.forms).collect()
+    }
+}
+
 /// Whether a compiled form is one of the program's forms, those a build
 /// compiles ahead of time.
 #[derive(Clone, Copy, PartialEq)]
@@ -559,6 +583,7 @@ impl<'ctx> Program<'ctx> {
         }
 
         let first = self.forms.borrow().len();
+        let start = LoadStart::of(&self.loader.borrow());
         for (relative, (path, _)) in crate::toolchain::STARTUP_STDLIB.iter().zip(&sources) {
             // Each in the namespace its path names (clojure/core.clrs is
             // clojure.core).
@@ -569,14 +594,16 @@ impl<'ctx> Program<'ctx> {
         if let Some((dir, key)) = &cache {
             // A cache that cannot be written leaves every run to load the
             // sources, as without one.
-            let _ = stdlib_cache::write(dir, key, &self.loaded_stdlib(first));
+            let _ = stdlib_cache::write(dir, key, &self.loaded_stdlib(first, start));
         }
         Ok(())
     }
 
-    /// What loading the standard library gave, its forms from `first` on.
-    fn loaded_stdlib(&self, first: usize) -> stdlib_cache::LoadedStdlib {
+    /// What loading the standard library gave, its forms from `first` on,
+    /// the loader's state when it began being `start`.
+    fn loaded_stdlib(&self, first: usize, start: LoadStart) -> stdlib_cache::LoadedStdlib {
         let forms = &self.forms.borrow_mut()[first..];
+        let module_ends = start.module_ends(&self.loader.borrow(), forms.len());
         let mut files: Vec<(PathBuf, String)> = Vec::new();
         for form in forms {
             if files.iter().all(|(path, _)| *path != form.origin) {
@@ -601,6 +628,8 @@ impl<'ctx> Program<'ctx> {
             loaded: self.loaded.borrow().clone(),
             runtime_namespace: self.runtime_namespace.borrow().clone(),
             files,
+            module_ends,
+            next_gensym_ids: (clorus_syntax::reader::next_gensym_id(), clorus_runtime::value::next_gensym_id()),
         }
     }
 
@@ -608,6 +637,8 @@ impl<'ctx> Program<'ctx> {
     /// form compiled in the namespace it was compiled in then.
     fn load_cached_stdlib(&self, stdlib: stdlib_cache::LoadedStdlib) -> Result<(), String> {
         let saved = self.codegen.borrow().get_namespace().clone();
+        let start = self.loader.borrow().forms_loaded();
+        let mut ends = stdlib.module_ends.iter().peekable();
         for form in stdlib.forms {
             self.codegen.borrow_mut().set_namespace(form.namespace.clone());
             self.codegen.borrow_mut().set_source_file(crate::diagnostic::file_of(&form.location));
@@ -623,6 +654,15 @@ impl<'ctx> Program<'ctx> {
                 namespace: form.namespace,
                 expr: form.expr,
             });
+            // A module ends where the load from source ended one, so each
+            // is the module it was then, and reuses its machine code.
+            let loaded = self.loader.borrow().forms_loaded() - start;
+            if ends.next_if(|&&end| end == loaded).is_some()
+                && let Err(e) = self.flush()
+            {
+                self.codegen.borrow_mut().set_namespace(saved);
+                return Err(e);
+            }
         }
         self.codegen.borrow_mut().set_namespace(saved);
         self.macros.borrow_mut().extend(stdlib.macros);
@@ -634,6 +674,9 @@ impl<'ctx> Program<'ctx> {
         drop(vars);
         self.loaded.borrow_mut().extend(stdlib.loaded);
         *self.runtime_namespace.borrow_mut() = stdlib.runtime_namespace;
+        let (read, called) = stdlib.next_gensym_ids;
+        clorus_syntax::reader::skip_gensym_ids_to(read);
+        clorus_runtime::value::skip_gensym_ids_to(called);
         Ok(())
     }
 

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bump when what is stored changes meaning without the compiler binary
 /// changing (it always changes with the compiler otherwise).
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// The loaded standard library.
 #[derive(Serialize, Deserialize)]
@@ -39,6 +39,16 @@ pub(crate) struct LoadedStdlib {
     pub runtime_namespace: Option<String>,
     /// Every file the load read, with a hash of its contents.
     pub files: Vec<(PathBuf, String)>,
+    /// After how many of `forms` each module the load added ended. Loading
+    /// from this cache ends its modules there too: the load from source
+    /// ended one wherever a macro had to run, and the machine code cached
+    /// for a module is reused only by the same module.
+    pub module_ends: Vec<usize>,
+    /// The numbers the next gensyms had once it loaded: a syntax-quote
+    /// one (`x#`, numbered as the reader reads) and a `gensym` call's.
+    /// Loading from this cache reads and expands nothing, so it restores
+    /// them, and code loaded after it gets the names it got then.
+    pub next_gensym_ids: (u64, u64),
 }
 
 /// A hash of `text`, as entries record the files they were loaded from.
