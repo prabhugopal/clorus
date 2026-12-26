@@ -3,6 +3,37 @@
 
 use crate::*;
 
+/// Codes of the errors that say a value borrows another for longer than
+/// the call: what a handle cannot hold.
+pub(crate) const BORROWING: &[&str] = &["E0597", "E0716", "E0515", "E0521", "E0310", "E0759", "E0505"];
+
+/// How an adapter returns its call's value: kept (converted, or a handle),
+/// or, for a value that borrows what the call was given (an iterator over
+/// a slice), its items walked during the call (`returned_items!`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Returning {
+    #[default]
+    Kept,
+    Items,
+}
+
+impl Returning {
+    /// The macro returning a value this way.
+    pub(crate) fn returned(self, value: &str) -> String {
+        match self {
+            Returning::Kept => format!("clorus_interop::returned!({value})"),
+            Returning::Items => format!("clorus_interop::returned_items!({value})"),
+        }
+    }
+}
+
+/// Why a call whose value borrows what it was given cannot be returned:
+/// `who` names the call, `walked` says whether its items were tried.
+pub(crate) fn borrowing_refusal(who: &str, walked: bool) -> String {
+    let not_items = if walked { ", and it is no iterator whose items Clorus could copy out" } else { "" };
+    format!("{who} returns a value that borrows what it is called on or given, which Clorus cannot hold{not_items}")
+}
+
 /// What `rustc` said of an adapter it rejected.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rejected {
@@ -40,6 +71,12 @@ pub struct Rejected {
 pub(crate) const MALFORMED: &str = "malformed";
 
 impl Rejected {
+    /// Whether it says the call's value borrows what the call was given or
+    /// called on, for longer than the call.
+    pub(crate) fn borrows(&self) -> bool {
+        self.codes.iter().any(|code| BORROWING.contains(&code.as_str()))
+    }
+
     /// What a probe that is not Rust is rejected with, unchecked.
     pub(crate) fn malformed() -> Self {
         let said = "the generated Rust is not Rust".to_string();
@@ -315,6 +352,21 @@ fn noted_found(diagnostic: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_borrowing_value_is_returned_as_its_items_or_refused_saying_why() {
+        assert_eq!(Returning::Kept.returned("f(x)"), "clorus_interop::returned!(f(x))");
+        assert_eq!(Returning::Items.returned("f(x)"), "clorus_interop::returned_items!(f(x))");
+        let borrowing = Rejected { codes: ["E0597".to_string()].into(), ..Rejected::default() };
+        let other = Rejected { codes: ["E0308".to_string()].into(), ..Rejected::default() };
+        assert!(borrowing.borrows() && !other.borrows());
+        assert_eq!(
+            borrowing_refusal("Point.view", true),
+            "Point.view returns a value that borrows what it is called on or given, which Clorus cannot hold, \
+             and it is no iterator whose items Clorus could copy out"
+        );
+        assert!(!borrowing_refusal("Point.view", false).contains("iterator"));
+    }
 
     #[test]
     fn a_long_found_type_is_read_whole_from_its_note() {

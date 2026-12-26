@@ -33,6 +33,45 @@ macro_rules! returned {
     };
 }
 
+/// How an adapter returns a value that borrows what its call was given or
+/// called on (`slice::Iter<'_, f64>`, `str::Chars<'_>`), which no handle can
+/// hold past the call: its items, walked while the borrow lasts, as a list,
+/// each item returned as [`returned!`] returns a value. The bridge uses it
+/// for a call whose value `rustc` says borrows, when the value is one Rust
+/// can iterate (`IntoIterator`); the items are copied at the call, never
+/// read later.
+#[macro_export]
+macro_rules! returned_items {
+    ($value:expr) => {
+        match $value {
+            value => {
+                let mut items: ::std::vec::Vec<$crate::RawValue> = ::std::vec::Vec::new();
+                for item in value {
+                    let item: ::std::result::Result<$crate::Owned, $crate::Error> = (move || $crate::returned_now!(item))();
+                    match item {
+                        Ok(item) => items.push(item.into_raw()),
+                        Err(error) => {
+                            for raw in items {
+                                // SAFETY: each made above, owned here.
+                                drop(unsafe { $crate::Owned::from_raw(raw) });
+                            }
+                            return Err(error);
+                        }
+                    }
+                }
+                $crate::list_of(items)
+            }
+        }
+    };
+}
+
+/// A list of `items`, each owned and taken by the list: what
+/// [`returned_items!`] returns.
+pub fn list_of(items: Vec<crate::RawValue>) -> Result<crate::Owned, crate::Error> {
+    // SAFETY: the runtime takes the items and makes a new list.
+    crate::owned(unsafe { (crate::api().list)(items.as_ptr(), items.len()) })
+}
+
 /// What [`returned!`] does with a value that is not a future.
 #[macro_export]
 #[doc(hidden)]

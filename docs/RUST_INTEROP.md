@@ -438,10 +438,22 @@ settled:
   `Styled::bg` though the program never names `Styled`: when `rustc` says
   a method is a trait's that is not in scope, the bridge brings that trait
   into scope for the call, as `rustc` suggests.
+- **A value that borrows what the call was given or called on** cannot
+  outlive the call, so no handle can hold it. When it is an iterator
+  (`.iter` of a `Vec`, `str::chars`, `slice::Iter`, an `impl Iterator +
+  '_`), its items are walked during the call and returned as a list, each
+  item as any returned value is: `(.coords p)` is `(2.0)`, `(g/letters
+  "hey")` is `(h e y)`. The items are copied at the call, never read
+  later. A function's or a method's, alike; the bridge tries it when
+  `rustc` says the value borrows. Clojure's own functions on Rust values
+  keep their ways (`seq` of an iterator that cannot be copied moves it
+  into a lazy seq).
 - **What cannot be called** is said when it is called: a type without the
   method (or not taking that many arguments) is the runtime's "no method"
   error naming the type, and a method that is there but returns a value
-  borrowing what it was called on (`.iter`) raises why.
+  borrowing what it was called on that is no iterator raises why ("…which
+  Clorus cannot hold, and it is no iterator whose items Clorus could copy
+  out").
 
 Generic method arguments are settled as a function's are. An error at one
 argument may hide another's (gpui's `open_window`, whose options must be

@@ -59,6 +59,11 @@ pub struct RustCall {
     /// bridge settles when `rustc` rejects them on the type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub generics_on_function: bool,
+    /// Whether its value borrows what it is given (an iterator over a
+    /// slice argument), so its items are returned, walked during the call:
+    /// what the bridge settles when `rustc` says the value borrows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returns_items: bool,
     /// For a function written in Rust in the program (`rust/defn`), its
     /// item: the bridge holds it in the module `path` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,6 +332,7 @@ impl RustCall {
             hinted: Vec::new(),
             known: Vec::new(),
             generics_on_function: false,
+            returns_items: false,
             source: None,
             reified: Vec::new(),
             hints: Vec::new(),
@@ -395,6 +401,7 @@ impl RustCall {
             hinted: Vec::new(),
             known: Vec::new(),
             generics_on_function: false,
+            returns_items: false,
             source: None,
             reified: Vec::new(),
             hints: Vec::new(),
@@ -430,6 +437,7 @@ impl RustCall {
             hinted: Vec::new(),
             known: Vec::new(),
             generics_on_function: false,
+            returns_items: false,
             source: None,
             reified: methods,
             hints,
@@ -468,6 +476,7 @@ impl RustCall {
                 hinted: Vec::new(),
                 known: Vec::new(),
                 generics_on_function: false,
+                returns_items: false,
                 source: None,
                 reified: Vec::new(),
             hints: Vec::new(),
