@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Weekly, on main: the Clippy step alone, on whatever Rust is stable that
+  # day, so a new lint shows up here before it fails someone's pull request.
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -56,20 +61,29 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build workspace (release, all targets)
+        if: github.event_name != 'schedule'
         run: cargo build --release --workspace --all-targets
 
+      # Every warning fails, not only new ones; the versions say which Rust
+      # found them.
       - name: Clippy (warnings are errors)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          rustc -Vv
+          cargo clippy --version
+          cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust unit/doc tests
+        if: github.event_name != 'schedule'
         run: cargo test --workspace --release
 
       - name: Run differential Clojure core parity
+        if: github.event_name != 'schedule'
         run: CLORUS_BIN=./target/release/clorus python3 tests/parity/run_core_parity.py
 
       # The suite runs every test and reports them all, exiting non-zero on
       # any failure; one job per core.
       - name: Run dual-engine language/stdlib test suite
+        if: github.event_name != 'schedule'
         run: CLORUS_TEST_JOBS=$(getconf _NPROCESSORS_ONLN) ./tests/run_all_tests.sh
 
       # What failed, and how: the suite writes each failure's output there.
