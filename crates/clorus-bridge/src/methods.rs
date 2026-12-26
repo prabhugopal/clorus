@@ -652,7 +652,7 @@ impl BridgeHost {
                 self.methods.settled.entry(call.symbol.clone()).or_default().insert(k, settled);
             }
             if !to_probe.is_empty() {
-                self.probe_methods(&spec, &to_probe)?;
+                self.probe_methods(&spec, &to_probe, &mut walking)?;
             }
         }
         Ok(())
@@ -677,7 +677,15 @@ impl BridgeHost {
     /// Settle methods generic in their arguments: for each way of passing
     /// the value that `rustc` could not tell an argument's type for, which
     /// types it accepts; the first way any is accepted for is the entry.
-    fn probe_methods(&mut self, spec: &BridgeSpec, methods: &[(clorus::RustCall, usize, Vec<Rejected>)]) -> Result<(), String> {
+    /// A method in `walking` is probed returning its items (its value
+    /// borrows); one whose every way `rustc` refuses for borrowing is added
+    /// and probed again so.
+    fn probe_methods(
+        &mut self,
+        spec: &BridgeSpec,
+        methods: &[(clorus::RustCall, usize, Vec<Rejected>)],
+        walking: &mut BTreeSet<(String, usize)>,
+    ) -> Result<(), String> {
         let reified = self.reified_ways();
         let data = Uses::in_target(&self.target).serde;
         // The program's handle types, each a way of passing a handle.
@@ -699,6 +707,7 @@ impl BridgeHost {
         let mut probes = BTreeMap::new();
         for ((call, k, said), passing) in methods.iter().zip(&passings) {
             let expr = &self.methods.candidates[*k].expr;
+            let returning = if walking.contains(&(call.symbol.clone(), *k)) { Returning::Items } else { Returning::Kept };
             for ((receiver, rejected), passing) in receivers(call).iter().zip(said).zip(passing) {
                 let open = rejected.passed();
                 if open.is_empty() || rejected.open.len() > MOST_PROBED {
@@ -707,7 +716,7 @@ impl BridgeHost {
                 for (i, (_, types)) in combinations(&open, passing).into_iter().enumerate() {
                     let name = format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag());
                     let types: Vec<Vec<String>> = vec![types];
-                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, (&open, &types), Returning::Kept, false, self.methods.traits_of(&call.symbol, *k)));
+                    probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, (&open, &types), returning, false, self.methods.traits_of(&call.symbol, *k)));
                 }
             }
         }
@@ -716,7 +725,11 @@ impl BridgeHost {
         let mut wider = Vec::new();
         for ((call, k, said), passing) in methods.iter().zip(&passings) {
             let type_name = self.methods.handle_name(*k).unwrap_or("?").to_string();
+            let walked = walking.contains(&(call.symbol.clone(), *k));
+            let returning = if walked { Returning::Items } else { Returning::Kept };
             let mut settled = None;
+            // Whether a probe was refused for its value borrowing.
+            let mut borrowed = false;
             for ((receiver, rejected), passing) in receivers(call).iter().zip(said).zip(passing) {
                 let open = rejected.passed();
                 if open.is_empty() || rejected.open.len() > MOST_PROBED {
@@ -727,11 +740,19 @@ impl BridgeHost {
                     .enumerate()
                     .map(|(i, (_, types))| (refused.get(&format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag())), types))
                     .collect();
+                borrowed |= tried.iter().any(|(refusal, _)| refusal.is_some_and(Rejected::borrows));
                 let types: Vec<Vec<String>> = tried.iter().filter(|(refusal, _)| refusal.is_none()).map(|(_, types)| types.clone()).collect();
                 if !types.is_empty() {
-                    settled = Some(Settled::Entry { receiver: *receiver, open, types, returning: Returning::Kept });
+                    settled = Some(Settled::Entry { receiver: *receiver, open, types, returning });
                     break;
                 }
+            }
+            // Its value borrows: probed again returning its items (as in
+            // `settle_methods`, never one of Clojure's functions).
+            if settled.is_none() && borrowed && !walked && !call.is_clojure_function() {
+                walking.insert((call.symbol.clone(), *k));
+                wider.push((call.clone(), *k, said.clone()));
+                continue;
             }
             if settled.is_none() {
                 // Probed again with the arguments the probes found.
@@ -750,23 +771,24 @@ impl BridgeHost {
                 }
             }
             let settled = settled.unwrap_or_else(|| {
-                cannot_settle(
-                    call,
+                let message = if walked || borrowed {
+                    borrowing_refusal(&format!("{type_name}.{}", call.path), walked)
+                } else {
                     format!(
                         "{type_name}.{} cannot be called with {} argument{}: no kind of value Clorus passes is one it takes",
                         call.path,
                         call.arity,
                         plural(call.arity)
-                    ),
-                    &self.calls,
-                )
+                    )
+                };
+                cannot_settle(call, message, &self.calls)
             });
             self.methods.settled.entry(call.symbol.clone()).or_default().insert(*k, settled);
         }
         // Each time with more arguments, at most as many times as a call
         // has arguments.
         if !wider.is_empty() {
-            return self.probe_methods(spec, &wider);
+            return self.probe_methods(spec, &wider, walking);
         }
         Ok(())
     }
