@@ -37,6 +37,9 @@ pub struct Loader<'ctx> {
     /// External symbols already found in this process.
     resolved: std::collections::HashSet<String>,
     forms_loaded: usize,
+    /// How many forms had been loaded when each module after the first was
+    /// added, in order: where this session's modules end.
+    module_ends: Vec<usize>,
     /// This machine, which the optimizations are for.
     target: TargetMachine,
     /// Declared last: dropped after the engine, which uses it.
@@ -59,6 +62,7 @@ impl<'ctx> Loader<'ctx> {
             pending: Vec::new(),
             resolved: Default::default(),
             forms_loaded: 0,
+            module_ends: Vec::new(),
             target,
             object_cache,
         };
@@ -74,6 +78,18 @@ impl<'ctx> Loader<'ctx> {
         let wrapper = codegen.wrap_in_function(expr, &format!("clorus_form_{}", self.forms_loaded))?;
         self.pending.push(wrapper.get_name().to_string_lossy().into_owned());
         Ok(())
+    }
+
+    /// How many forms have been loaded so far.
+    pub fn forms_loaded(&self) -> usize {
+        self.forms_loaded
+    }
+
+    /// How many forms had been loaded when each module was added, in order.
+    /// The machine code cache is keyed by module, so code loaded again
+    /// reuses it only when its modules end where they ended before.
+    pub fn module_ends(&self) -> &[usize] {
+        &self.module_ends
     }
 
     /// Forget the forms compiled since the last flush without running them
@@ -149,6 +165,7 @@ impl<'ctx> Loader<'ctx> {
         self.check_externals_resolve(&module, codegen)?;
         self.engine.add_module(&module).map_err(|()| "JIT: module added twice".to_string())?;
         self.modules.push(module);
+        self.module_ends.push(self.forms_loaded);
         Ok(())
     }
 

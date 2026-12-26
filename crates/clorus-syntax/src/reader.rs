@@ -840,10 +840,23 @@ fn qualify_key(key: Form, ns: &str) -> Form {
     }
 }
 
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 fn next_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The number the next syntax-quote gensym (`x#`) will have.
+pub fn next_gensym_id() -> u64 {
+    NEXT_ID.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Make the next syntax-quote gensym number at least `id`, as reading
+/// what a cached load skipped would have: code read later then gets the
+/// names it got after reading it, so it compiles to the same code. Never
+/// goes back, so no name is made twice.
+pub fn skip_gensym_ids_to(id: u64) {
+    NEXT_ID.fetch_max(id, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A syntax-quote gensym, `x#`: `x__12__auto__`, as Clojure's.

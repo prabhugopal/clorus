@@ -1,0 +1,14 @@
+twice 21 = 42
+sum = 55
+exit 0
+twice 21 = 42
+sum = 55
+exit 0
+second run added 0 JIT objects
+twice 21 = 42
+sum = 55
+exit 0
+twice 21 = 42
+sum = 55
+exit 0
+second build added 0 AOT objects

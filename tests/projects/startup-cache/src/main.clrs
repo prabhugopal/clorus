@@ -1,0 +1,10 @@
+(ns main)
+
+;; Names made while expanding: a syntax-quote gensym and a gensym call.
+(defmacro twice [x]
+  (let [n (gensym "n")]
+    `(let [v# ~x ~n v#] (+ v# ~n))))
+
+(defn -main [& _]
+  (println "twice 21 =" (twice 21))
+  (println "sum =" (reduce + (map inc (range 10)))))

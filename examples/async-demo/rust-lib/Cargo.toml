@@ -6,3 +6,8 @@ description = "Async demo with smol runtime"
 
 [dependencies]
 smol = "2.0"
+
+# The workspace's rule, stated here so the crate builds on its own too, as
+# a copy of an example does.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

@@ -2407,6 +2407,18 @@ pub unsafe extern "C" fn clorus_symbol(name_ptr: *const std::os::raw::c_char) ->
     crate::symbol::intern_symbol(&name)
 }
 
+/// The number the next `gensym` will have.
+pub fn next_gensym_id() -> u64 {
+    GENSYM_SEQ.load(Ordering::Relaxed)
+}
+
+/// Make the next `gensym` number at least `id`, as running what a cached
+/// load skipped (macroexpansions) would have. Never goes back, so no name
+/// is made twice.
+pub fn skip_gensym_ids_to(id: u64) {
+    GENSYM_SEQ.fetch_max(id, Ordering::Relaxed);
+}
+
 /// `(gensym prefix)`: a new symbol, `prefix` followed by a number no
 /// other gensym has, as Clojure's; `prefix_ptr` null is `G__`.
 ///
