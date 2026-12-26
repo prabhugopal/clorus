@@ -61,8 +61,8 @@ mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
 borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
-taken the geo::PathBuilder was taken by a call that takes it by value
-taken argument 1 the geo::PathBuilder was taken by a call that takes it by value
+taken the geo::PathBuilder was taken by PathBuilder.build, which takes self by value: this handle holds nothing now
+taken argument 1 the geo::PathBuilder was taken by geo::path_of, which takes its argument 1 by value: this handle holds nothing now
 generic calls 1 "b" a 2.5 sq: 4 7: 9 9 b
 zip [[1 3] [2 4]] [[1 a] [2 b]] [[1 a] [2 b]] std::iter::zip: argument 1 must be a collection of integers; argument 2 must be a collection of reifies of geo::Gauge, reifies of geo::Screen, reifies of geo::Shape, reifies of geo::Source, reifies of geo::Tool, reifies of geo::View, integers, doubles, strings or booleans [[1 a] [2 b]]
 map {}
@@ -105,8 +105,8 @@ mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
 borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
-taken the geo::PathBuilder was taken by a call that takes it by value
-taken argument 1 the geo::PathBuilder was taken by a call that takes it by value
+taken the geo::PathBuilder was taken by PathBuilder.build, which takes self by value: this handle holds nothing now
+taken argument 1 the geo::PathBuilder was taken by geo::path_of, which takes its argument 1 by value: this handle holds nothing now
 generic calls 1 "b" a 2.5 sq: 4 7: 9 9 b
 zip [[1 3] [2 4]] [[1 a] [2 b]] [[1 a] [2 b]] std::iter::zip: argument 1 must be a collection of integers; argument 2 must be a collection of reifies of geo::Gauge, reifies of geo::Screen, reifies of geo::Shape, reifies of geo::Source, reifies of geo::Tool, reifies of geo::View, integers, doubles, strings or booleans [[1 a] [2 b]]
 map {}
@@ -146,8 +146,8 @@ mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
 borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
-taken the geo::PathBuilder was taken by a call that takes it by value
-taken argument 1 the geo::PathBuilder was taken by a call that takes it by value
+taken the geo::PathBuilder was taken by PathBuilder.build, which takes self by value: this handle holds nothing now
+taken argument 1 the geo::PathBuilder was taken by geo::path_of, which takes its argument 1 by value: this handle holds nothing now
 generic calls 1 "b" a 2.5 sq: 4 7: 9 9 b
 zip [[1 3] [2 4]] [[1 a] [2 b]] [[1 a] [2 b]] std::iter::zip: argument 1 must be a collection of integers; argument 2 must be a collection of reifies of geo::Gauge, reifies of geo::Screen, reifies of geo::Shape, reifies of geo::Source, reifies of geo::Tool, reifies of geo::View, integers, doubles, strings or booleans [[1 a] [2 b]]
 map {}

@@ -117,6 +117,28 @@ pub(crate) struct Borrows {
     /// One entry per `&` borrow, by the thread holding it.
     pub(crate) shared: Vec<ThreadId>,
     pub(crate) exclusive: Option<ThreadId>,
+    /// What took the value, once taken: what using the handle again names.
+    pub(crate) taken_by: Option<Taker>,
+}
+
+/// What took a handle's value by value: a function, as one of its
+/// arguments; a method, as its receiver; or Rust, as the value a Clorus
+/// function or reify returned to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taker {
+    Argument { callee: &'static str, position: usize },
+    Receiver { method: &'static str },
+    Returned,
+}
+
+impl std::fmt::Display for Taker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Taker::Argument { callee, position } => write!(f, "{callee}, which takes its argument {position} by value"),
+            Taker::Receiver { method } => write!(f, "{method}, which takes self by value"),
+            Taker::Returned => write!(f, "Rust, as a value Clorus code returned to it"),
+        }
+    }
 }
 
 // SAFETY: the value is reached only through `read` and `write`, which give
@@ -151,8 +173,8 @@ impl<T> Slot<T> {
         Slot { borrows: Mutex::default(), released: Condvar::new(), owner, sync: false, value: UnsafeCell::new(None), loan }
     }
 
-    /// Why its value cannot be reached, if it cannot: taken, or a loan
-    /// whose call has returned.
+    /// Why a lent value cannot be reached, if it cannot: its call has
+    /// returned. (A taken value is [`Slot::unreachable`]'s.)
     pub(crate) fn unavailable(&self) -> Option<Error> {
         match &self.loan {
             Some(loan) if !loan.live.load(Ordering::Acquire) => Some(Error::new(
@@ -163,7 +185,7 @@ impl<T> Slot<T> {
                 ),
             )),
             Some(_) => None,
-            None => self.is_taken().then(|| self.taken()),
+            None => None,
         }
     }
 
@@ -189,11 +211,22 @@ impl<T> Slot<T> {
         }
     }
 
-    pub(crate) fn taken(&self) -> Error {
-        Error::new(
-            ErrorKind::IllegalState,
-            format!("the {} was taken by a call that takes it by value", std::any::type_name::<T>()),
-        )
+    /// The error for a handle whose value was taken, naming what took it.
+    fn taken_error(taker: Option<Taker>) -> Error {
+        let by = match taker {
+            Some(taker) => taker.to_string(),
+            None => "a call that takes it by value".to_string(),
+        };
+        Error::new(ErrorKind::IllegalState, format!("the {} was taken by {by}: this handle holds nothing now", std::any::type_name::<T>()))
+    }
+
+    /// Why its value cannot be reached with `borrows` locked: as
+    /// [`Slot::unavailable`], or taken.
+    fn unreachable(&self, borrows: &Borrows) -> Option<Error> {
+        match self.loan {
+            Some(_) => self.unavailable(),
+            None => self.is_taken().then(|| Self::taken_error(borrows.taken_by)),
+        }
     }
 
     pub(crate) fn is_taken(&self) -> bool {
@@ -219,7 +252,7 @@ impl<T> Slot<T> {
             }
             let alongside = self.sync || borrows.shared.iter().all(|t| *t == me);
             if borrows.exclusive.is_none() && alongside {
-                if let Some(error) = self.unavailable() {
+                if let Some(error) = self.unreachable(&borrows) {
                     return Err(error);
                 }
                 borrows.shared.push(me);
@@ -238,7 +271,7 @@ impl<T> Slot<T> {
                 return Err(self.already_borrowed(""));
             }
             if borrows.exclusive.is_none() && borrows.shared.is_empty() {
-                if let Some(error) = self.unavailable() {
+                if let Some(error) = self.unreachable(&borrows) {
                     return Err(error);
                 }
                 if self.loan.as_ref().is_some_and(|loan| !loan.mutable) {
@@ -254,9 +287,10 @@ impl<T> Slot<T> {
         }
     }
 
-    /// The value itself, for a method taking `self`: the handle holds
-    /// nothing after.
-    pub fn take(&self) -> Result<T, Error> {
+    /// The value itself, taken by `taker` (a method taking `self`, or a
+    /// function taking it by value): the handle holds nothing after, and
+    /// using it again names `taker`.
+    pub fn take(&self, taker: Taker) -> Result<T, Error> {
         if self.loan.is_some() {
             return Err(Error::new(
                 ErrorKind::IllegalState,
@@ -266,6 +300,7 @@ impl<T> Slot<T> {
         let borrowed = self.write()?;
         // SAFETY: the one borrow there is, which `borrowed` holds.
         let value = unsafe { (*self.value.get()).take() };
+        self.borrows().taken_by = Some(taker);
         drop(borrowed);
         Ok(value.expect("write checked it is there"))
     }

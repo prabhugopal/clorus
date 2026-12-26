@@ -209,7 +209,7 @@ pub fn arg_at<'b, T: FromArg<'b>>(arg: &'b Arg) -> Result<T, Error> {
 pub fn taken<T: 'static>(arg: &Arg) -> Result<T, Error> {
     let value = arg.value();
     let taken = match slot_of::<T>(value) {
-        Some(slot) => slot.take(),
+        Some(slot) => slot.take(Taker::Argument { callee: arg.callee, position: arg.position }),
         None => Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))),
     };
     taken.map_err(|error| arg.named(error))

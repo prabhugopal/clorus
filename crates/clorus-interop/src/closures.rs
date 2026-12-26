@@ -325,7 +325,7 @@ impl<T: 'static> WantTaken<T> for Want<T> {
     fn want(&self) -> Result<T, Error> {
         let value = self.value();
         match slot_of::<T>(value.borrow()) {
-            Some(slot) => slot.take(),
+            Some(slot) => slot.take(Taker::Returned),
             None => Err(Error::expected(&format!("a {}", std::any::type_name::<T>()), value.borrow())),
         }
     }
