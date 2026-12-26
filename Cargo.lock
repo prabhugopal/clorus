@@ -488,6 +488,7 @@ name = "clorus-repl"
 version = "0.1.0"
 dependencies = [
  "clorus",
+ "clorus-bridge",
  "clorus-syntax",
  "rustyline",
 ]

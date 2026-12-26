@@ -85,7 +85,7 @@ use host::*;
 use layout::*;
 use rejection::*;
 use ways::*;
-pub use building::{build, build_static, cannot_run, check};
+pub use building::{build, build_static, cannot_run, check, while_waiting_for_cargo};
 pub use host::BridgeHost;
 pub use loading::{load, load_dynamic_library, LoadedBridge};
 pub use adapters::adapter_source;

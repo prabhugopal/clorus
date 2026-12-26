@@ -172,6 +172,50 @@ pub(crate) fn killed(status: &std::process::ExitStatus, stderr: &str) -> bool {
     stderr.lines().any(|line| line.contains("didn't exit successfully") && line.contains("(signal: "))
 }
 
+/// What a thread waiting for Cargo does meanwhile (see
+/// `while_waiting_for_cargo`); None, it blocks.
+static WHILE_WAITING: std::sync::RwLock<Option<fn()>> = std::sync::RwLock::new(None);
+
+/// Have every thread that waits for Cargo call `waiting` over and over
+/// until Cargo exits, instead of blocking: for a host whose thread must
+/// keep working meanwhile (a GUI REPL's main thread, which keeps its
+/// windows drawn). `waiting` returns after a short while each time, and
+/// decides for itself what a thread that is not its own does (sleep).
+/// None goes back to blocking.
+pub fn while_waiting_for_cargo(waiting: Option<fn()>) {
+    *WHILE_WAITING.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = waiting;
+}
+
+/// `command`'s output, as `Command::output` gives it, calling `waiting`
+/// until it exits when there is one. Its output is read as it comes, on
+/// threads of its own, so a full pipe never stops it.
+fn output_while(command: &mut Command, waiting: Option<fn()>) -> std::io::Result<std::process::Output> {
+    let Some(waiting) = waiting else { return command.output() };
+    use std::process::Stdio;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    fn read_all(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut read = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut read);
+            }
+            read
+        })
+    }
+    let (stdout, stderr) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        waiting();
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 /// Run Cargo in the bridge crate at `dir`, its output under its own
 /// directory (wherever the environment would put Cargo's: a
 /// `CARGO_TARGET_DIR` of the user's, or of a build running Clorus). When
@@ -189,7 +233,8 @@ pub(crate) fn cargo(spec: &BridgeSpec, dir: &Path, args: &[&str]) -> Result<std:
             cargo.arg("--offline");
         }
         cargo.args(passed);
-        cargo.output().map_err(|e| cannot_run("cargo", &e))
+        let waiting = *WHILE_WAITING.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        output_while(&mut cargo, waiting).map_err(|e| cannot_run("cargo", &e))
     };
     if spec.dependencies.values().all(|d| d.get_path().is_some()) {
         let output = run(true)?;
@@ -368,6 +413,28 @@ pub(crate) fn copy_atomically(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Waiting for a command with something to do meanwhile gives what
+    /// `Command::output` gives, and does it while the command runs.
+    #[cfg(unix)]
+    #[test]
+    fn output_while_waiting_is_the_commands_output() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn waiting() {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // More than a pipe holds, on both streams, so nothing is read only
+        // at the end.
+        let script = "i=0; while [ $i -lt 20000 ]; do echo out$i; echo err$i >&2; i=$((i+1)); done; sleep 0.1; exit 3";
+        let plain = Command::new("sh").args(["-c", script]).output().unwrap();
+        let waited = output_while(Command::new("sh").args(["-c", script]), Some(waiting)).unwrap();
+        assert_eq!(waited.status.code(), Some(3));
+        assert_eq!(waited.stdout, plain.stdout);
+        assert_eq!(waited.stderr, plain.stderr);
+        assert!(CALLS.load(Ordering::SeqCst) > 0);
+    }
 
     fn exited(code: i32) -> std::process::ExitStatus {
         #[cfg(unix)]
