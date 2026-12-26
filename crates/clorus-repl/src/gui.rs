@@ -14,7 +14,10 @@
 //! result is printed when its evaluation returns.
 //!
 //! While an evaluation runs, its windows are not redrawn, as in any GUI
-//! program's main thread: long work belongs in a `future`.
+//! program's main thread: long work belongs in a `future`. The exception
+//! is the slow part of compiling one, building the Rust bridge: Cargo runs
+//! while the event loop goes on, windows being drawn and answering, and
+//! the inputs typed meanwhile wait until the build is done.
 
 #[cfg(target_os = "macos")]
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -51,12 +54,15 @@ pub(crate) fn run(program: &Program, reader: Reader) -> Result<(), String> {
         .name("clorus-repl-input".to_string())
         .spawn(move || read_inputs(reader, &from_main, &to_main, &waker))
         .map_err(|e| format!("cannot start the REPL's input thread: {e}"))?;
+    // A Rust bridge an input needs is built while the event loop runs on.
+    clorus_bridge::while_waiting_for_cargo(Some(platform::keep_drawing));
     event_loop.serve(
         inputs,
         &|source| crate::eval(program, source),
         &|| Prompt { namespace: program.repl_namespace(), names: program.var_names() },
         prompts,
     );
+    clorus_bridge::while_waiting_for_cargo(None);
     reading.join().unwrap_or_else(|_| Err("the REPL's input thread panicked".to_string()))
 }
 
@@ -141,11 +147,9 @@ mod platform {
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         static kCFRunLoopCommonModes: Mode;
-        #[cfg(test)]
         static kCFRunLoopDefaultMode: Mode;
         fn CFRunLoopGetCurrent() -> RunLoop;
         fn CFRunLoopRun();
-        #[cfg(test)]
         fn CFRunLoopRunInMode(mode: Mode, seconds: f64, return_after_source_handled: u8) -> i32;
         fn CFRunLoopStop(run_loop: RunLoop);
         fn CFRunLoopWakeUp(run_loop: RunLoop);
@@ -165,6 +169,37 @@ mod platform {
         fn CFRunLoopObserverInvalidate(observer: Observer);
         fn CFRetain(object: *const c_void) -> *const c_void;
         fn CFRelease(object: *const c_void);
+    }
+
+    thread_local! {
+        /// The input source of the `serve` running on this thread; null
+        /// when none is.
+        static SERVED: Cell<Source> = const { Cell::new(ptr::null_mut()) };
+        /// Whether this thread waits for a build (`keep_drawing`): inputs
+        /// and the prompt wait until it is done.
+        static BUILDING: Cell<bool> = const { Cell::new(false) };
+        /// Whether an input arrived while it did.
+        static HELD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// What a thread waiting for Cargo does meanwhile. The thread serving
+    /// runs its event loop a short while, so its windows go on being drawn
+    /// and answering, but evaluates nothing: an input arriving meanwhile is
+    /// looked for again after. Any other thread sleeps as long.
+    pub(crate) fn keep_drawing() {
+        let source = SERVED.with(Cell::get);
+        if source.is_null() || BUILDING.with(Cell::get) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            return;
+        }
+        BUILDING.with(|building| building.set(true));
+        // SAFETY: this thread's run loop, in the mode toolkits draw in.
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, 0) };
+        BUILDING.with(|building| building.set(false));
+        if HELD.with(|held| held.replace(false)) {
+            // SAFETY: the source of the `serve` running, live while it runs.
+            unsafe { CFRunLoopSourceSignal(source) };
+        }
     }
 
     /// The current thread's run loop, with a source for the REPL's inputs.
@@ -290,6 +325,7 @@ mod platform {
                 copy_description: ptr::null(),
             };
             self.serving.set(info);
+            SERVED.with(|served| served.set(self.source));
             // SAFETY: `state` outlives the observer, invalidated below, and
             // the source's use of it, which `serving` ends below.
             unsafe {
@@ -301,6 +337,7 @@ mod platform {
                 CFRunLoopObserverInvalidate(observer);
                 CFRelease(observer);
             }
+            SERVED.with(|served| served.set(ptr::null_mut()));
             self.serving.set(ptr::null());
         }
     }
@@ -324,6 +361,10 @@ mod platform {
         let Some(state) = (unsafe { (*info.cast::<Cell<*const c_void>>()).get().cast::<State>().as_ref() }) else {
             return;
         };
+        if BUILDING.with(Cell::get) {
+            HELD.with(|held| held.set(true));
+            return;
+        }
         match state.inputs.try_recv() {
             Ok(Message::Input(source)) => {
                 state.prompt_owed.set(true);
@@ -353,7 +394,7 @@ mod platform {
         // SAFETY: `info` is the `State` of the `serve` that made the
         // observer, which outlives it.
         let state = unsafe { &*info.cast::<State>() };
-        if state.prompt_owed.replace(false) {
+        if !BUILDING.with(Cell::get) && state.prompt_owed.replace(false) {
             let _ = state.prompts.send((state.prompt)());
         }
     }
@@ -415,6 +456,100 @@ mod platform {
             assert_eq!(
                 log.into_inner(),
                 ["start nest", "start inside", "end inside", "start stop", "end stop", "end nest"]
+            );
+        }
+
+        /// While an input waits for a build, the event loop goes on (a
+        /// window's source keeps firing), and an input arriving meanwhile
+        /// is evaluated after it, not inside it.
+        #[test]
+        fn the_event_loop_runs_on_while_an_input_waits_for_a_build() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static DRAWN: AtomicUsize = AtomicUsize::new(0);
+            unsafe extern "C" fn draw(_: *const c_void) {
+                DRAWN.fetch_add(1, Ordering::SeqCst);
+            }
+            // A window being redrawn: a source of its own, signaled from
+            // another thread as a display link would.
+            let mut context = SourceContext {
+                version: 0,
+                info: ptr::null_mut(),
+                retain: ptr::null(),
+                release: ptr::null(),
+                copy_description: ptr::null(),
+                equal: ptr::null(),
+                hash: ptr::null(),
+                schedule: ptr::null(),
+                cancel: ptr::null(),
+                perform: draw,
+            };
+            // SAFETY: this thread's run loop; the source is invalidated below.
+            let (run_loop, window) = unsafe {
+                let run_loop = CFRunLoopGetCurrent();
+                let window = CFRunLoopSourceCreate(ptr::null(), 0, &mut context);
+                CFRunLoopAddSource(run_loop, window, kCFRunLoopDefaultMode);
+                CFRetain(run_loop);
+                CFRetain(window);
+                (run_loop, window)
+            };
+            let display = Waker { run_loop, source: window };
+            let drawing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let still = drawing.clone();
+            let display_link = std::thread::spawn(move || {
+                while still.load(Ordering::SeqCst) {
+                    display.wake();
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            });
+
+            let event_loop = EventLoop::new().unwrap();
+            let waker = event_loop.waker();
+            let (to_main, inputs) = mpsc::channel();
+            let (prompts, from_main) = mpsc::channel::<Prompt>();
+            let (building, build_started) = mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                from_main.recv().unwrap();
+                to_main.send(Message::Input("build".to_string())).unwrap();
+                waker.wake();
+                // Typed ahead, while the build runs.
+                build_started.recv().unwrap();
+                to_main.send(Message::Input("inside".to_string())).unwrap();
+                waker.wake();
+                // One prompt for both: `inside` is evaluated as soon as the
+                // build is done, before the loop next waits.
+                from_main.recv().unwrap();
+                to_main.send(Message::Quit).unwrap();
+                waker.wake();
+            });
+            let log = RefCell::new(Vec::new());
+            let eval = |input: &str| {
+                log.borrow_mut().push(format!("start {input}"));
+                if input == "build" {
+                    let before = DRAWN.load(Ordering::SeqCst);
+                    building.send(()).unwrap();
+                    // As the bridge waits for Cargo.
+                    let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+                    while std::time::Instant::now() < until {
+                        keep_drawing();
+                    }
+                    let drawn = DRAWN.load(Ordering::SeqCst) - before;
+                    log.borrow_mut().push(format!("drawn while building: {}", drawn > 10));
+                }
+                log.borrow_mut().push(format!("end {input}"));
+            };
+            let prompt = || Prompt { namespace: "user".to_string(), names: Vec::new() };
+            event_loop.serve(inputs, &eval, &prompt, prompts);
+            reader.join().unwrap();
+            drawing.store(false, Ordering::SeqCst);
+            display_link.join().unwrap();
+            // SAFETY: made above.
+            unsafe {
+                CFRunLoopSourceInvalidate(window);
+                CFRelease(window);
+            }
+            assert_eq!(
+                log.into_inner(),
+                ["start build", "drawn while building: true", "end build", "start inside", "end inside"]
             );
         }
     }

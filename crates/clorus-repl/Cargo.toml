@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 clorus = { path = "../clorus" }
 clorus-syntax = { path = "../clorus-syntax" }
+clorus-bridge = { path = "../clorus-bridge" }
 rustyline = "14.0"
 
 [lints]
