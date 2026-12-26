@@ -1,0 +1,60 @@
+---
+title: Clorus
+description: Clojure, compiled to native code, with Rust crates as its host library.
+template: splash
+editUrl: false
+hero:
+  tagline: Clojure, compiled to native code. No JVM; Rust crates are its host library, as Java's are Clojure's.
+  image:
+    file: ../../assets/logo.svg
+  actions:
+    - text: Get started
+      link: learn/getting-started/
+      icon: right-arrow
+    - text: Rust interop
+      link: guides/rust-interop/
+      variant: minimal
+    - text: GitHub
+      link: https://github.com/prabhugopal/clorus
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+```clojure title="src/shapes/core.clrs"
+;; With uuid added: clorus add uuid --features v4
+(ns shapes.core
+  (:require [clojure.core.async :refer [go <!!]])
+  (:rust [uuid::Uuid]))
+
+(defprotocol Shape (area [s]))
+(defrecord Circle [r] Shape (area [_] (* Math/PI r r)))
+
+(defn -main [& _]
+  (println (map area [(->Circle 1) (->Circle 2)]))
+  (println (<!! (go (reduce + (range 10)))))
+  (println (str (Uuid/new-v4))))
+```
+
+<CardGrid>
+  <Card title="It is Clojure" icon="seti:clojure">
+    Persistent collections, macros, protocols, records, lazy seqs and
+    transducers, atoms, refs, agents and core.async. Clojure code runs on it
+    unchanged, and its tests run on Clojure 1.12 as well.
+  </Card>
+  <Card title="Rust crates, called as they are" icon="seti:rust">
+    `clorus add` a crate and `:rust` it in `ns`: functions, methods,
+    generics, traits with `reify`, async functions as futures, streams as
+    seqs. Clorus writes the glue and `rustc` checks it.
+  </Card>
+  <Card title="A JIT and native executables" icon="rocket">
+    `clorus run` compiles in the process and caches what it compiled;
+    `clorus build` makes a standalone executable that needs no JVM, no
+    Clorus and no Rust to run.
+  </Card>
+  <Card title="Errors that point at the form" icon="warning">
+    An error names the form that failed and underlines its source line, in
+    Clorus's own words, and is still a catchable Clojure exception.
+  </Card>
+</CardGrid>

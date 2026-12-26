@@ -1,0 +1,20 @@
+/* Clorus's look: the logo's oxide orange (Rust) as the accent, its blue
+   (the lambda) for links in prose, IBM Plex for text and code. */
+:root {
+  --sl-font: 'IBM Plex Sans', system-ui, sans-serif;
+  --sl-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --clorus-oxide: #e0642e;
+  --clorus-blue: #5b8def;
+  --sl-color-accent-low: #3b1c0f;
+  --sl-color-accent: #e0642e;
+  --sl-color-accent-high: #fbd3bf;
+}
+:root[data-theme='light'] {
+  --clorus-blue: #2f63c8;
+  --sl-color-accent-low: #fde2d4;
+  --sl-color-accent: #b4461b;
+  --sl-color-accent-high: #4a1906;
+}
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--clorus-blue);
+}
