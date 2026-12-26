@@ -51,9 +51,15 @@ impl Point {
         &self.x
     }
 
-    /// A value that borrows the point: Clorus cannot hold it.
+    /// An iterator that borrows the point: its items, walked in the call.
     pub fn coords(&self) -> std::slice::Iter<'_, f64> {
         std::slice::from_ref(&self.x).iter()
+    }
+
+    /// A value that borrows the point and is no iterator: Clorus cannot
+    /// hold it.
+    pub fn view(&self) -> PointView<'_> {
+        PointView { point: self }
     }
 
     /// Generic in what it returns: the program says which type.
@@ -126,6 +132,21 @@ pub fn countdown(n: u32) -> Countdown {
 }
 
 /// The path a builder builds, taking it, as it cannot be copied.
+/// A view of a point, borrowing it.
+pub struct PointView<'a> {
+    pub point: &'a Point,
+}
+
+/// An iterator borrowing its argument: its items, walked in the call.
+pub fn evens(xs: &[i64]) -> impl Iterator<Item = i64> + '_ {
+    xs.iter().copied().filter(|x| x % 2 == 0)
+}
+
+/// Each `char` of a string argument, borrowed.
+pub fn letters(s: &str) -> std::str::Chars<'_> {
+    s.chars()
+}
+
 pub fn path_of(builder: PathBuilder) -> Path {
     builder.build()
 }

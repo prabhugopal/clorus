@@ -21,16 +21,16 @@
    Compiling Rust bridge (40 adapters)
     Checking Rust traits the program reifies (2)
     Checking Rust functions used as values (3)
-   Compiling Rust bridge (102 adapters)
+   Compiling Rust bridge (104 adapters)
     Checking Rust calls generic in their arguments (48)
     Checking Rust calls generic in their arguments (2)
-   Compiling Rust bridge (102 adapters)
-    Checking Rust methods (42 on 89 types)
-    Checking Rust methods (42 on 169 types)
-    Checking Rust methods (42 on 171 types)
-    Checking Rust methods (42 on 183 types)
-    Checking Rust methods (42 on 187 types)
-   Compiling Rust bridge (202 adapters)
+   Compiling Rust bridge (104 adapters)
+    Checking Rust methods (43 on 89 types)
+    Checking Rust methods (43 on 169 types)
+    Checking Rust methods (43 on 171 types)
+    Checking Rust methods (43 on 183 types)
+    Checking Rust methods (43 on 187 types)
+   Compiling Rust bridge (205 adapters)
 traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
 trait collections 14.0 14.0 [shape circle shape] 9.0 -0.0 a dot of area 1 geo::total_area: argument 1 must be a collection of reifies of geo::Shape
@@ -58,7 +58,7 @@ caught by Rust panicked: after catching (true)
 boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
-borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
+borrowing (2.0) true (2 4) (h e y) Point.view returns a value that borrows what it is called on or given, which Clorus cannot hold, and it is no iterator whose items Clorus could copy out
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
 taken the geo::PathBuilder was taken by PathBuilder.build, which takes self by value: this handle holds nothing now
@@ -102,7 +102,7 @@ caught by Rust panicked: after catching (true)
 boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
-borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
+borrowing (2.0) true (2 4) (h e y) Point.view returns a value that borrows what it is called on or given, which Clorus cannot hold, and it is no iterator whose items Clorus could copy out
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
 taken the geo::PathBuilder was taken by PathBuilder.build, which takes self by value: this handle holds nothing now
@@ -143,7 +143,7 @@ caught by Rust panicked: after catching (true)
 boxed closures 2 40 3.0 [0 1 2] 2 [a:click click!]
 method (3, 6) 2.23606797749979 1.0 [1.0 2.0] (1, 2)
 mutated (2, 3) at (2, 3) Point.label: argument 1 must be a string
-borrowing Point.coords returns a value that borrows what it is called on or given, which Clorus cannot hold
+borrowing (2.0) true (2 4) (h e y) Point.view returns a value that borrows what it is called on or given, which Clorus cannot hold, and it is no iterator whose items Clorus could copy out
 no method no method fly taking 0 arguments for a geo::Point
 path 4 3.0
 taken the geo::PathBuilder was taken by PathBuilder.build, which takes self by value: this handle holds nothing now
@@ -190,10 +190,10 @@ exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (203 adapters)
-    Checking Rust methods (42 on 188 types)
-    Checking Rust methods (42 on 189 types)
-   Compiling Rust bridge (204 adapters)
+   Compiling Rust bridge (206 adapters)
+    Checking Rust methods (43 on 188 types)
+    Checking Rust methods (43 on 189 types)
+   Compiling Rust bridge (207 adapters)
     Checking Rust functions used as values (1)
 error: geo::shout is generic, so it cannot be a value: Clorus finds its argument types at a call; call it in a function, as #(rust/geo::shout %)
   --> src/main.clrs:94:23
@@ -204,7 +204,7 @@ exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (205 adapters)
+   Compiling Rust bridge (208 adapters)
 error: geo::by_pointer: argument 1 is a Rust function pointer (`fn(i64) -> i64`), which cannot hold a Clorus function; call it from Rust code written with rust/defn
    --> src/main.clrs:151:31
     |
@@ -215,15 +215,15 @@ exit 1
     Finished parsing in Ns
      Running `src/main.clrs`
 error: std::iter::zip: argument 1 is hinted `Vec<i64`, which is not a Rust type
-   --> src/main.clrs:183:21
+   --> src/main.clrs:184:21
     |
-183 |                (vec (rust/std::iter::zip ^"Vec<i64" [1 2] ^"Vec<String>" ["a" "b"]))
+184 |                (vec (rust/std::iter::zip ^"Vec<i64" [1 2] ^"Vec<String>" ["a" "b"]))
     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (205 adapters)
+   Compiling Rust bridge (208 adapters)
 error: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
    --> src/main.clrs:109:20
     |

@@ -106,6 +106,7 @@ pub mod streams;
 
 #[macro_use]
 mod returning;
+pub use returning::list_of;
 
 /// What [`returned!`] expands to use. Each capability has two traits with
 /// one method name: `…Yes`, implemented on `Probe<T>` when `T` has the

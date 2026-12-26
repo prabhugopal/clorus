@@ -478,6 +478,13 @@ impl BridgeHost {
                     });
                     continue;
                 }
+                // A value that borrows what the call is given (an iterator
+                // over a slice argument) is returned as its items, walked
+                // during the call, once.
+                if rejected.borrows() && !call.returns_items {
+                    self.calls.get_mut(symbol).expect("just found").returns_items = true;
+                    continue;
+                }
                 // Generic arguments `rustc` rejects on a type go on its
                 // function instead (`Point::convert::<f64>`), once.
                 if !call.types.is_empty() && call.of_a_type() && !call.generics_on_function {
@@ -503,6 +510,7 @@ impl BridgeHost {
                             item.at,
                             rejected.said
                         ),
+                        (None, None) if call.returns_items => borrowing_refusal(&call.path, true),
                         (None, None) => cannot_call(&call, &rejected.said, &self.calls),
                     };
                     ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message });
