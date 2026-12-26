@@ -164,7 +164,7 @@
       (.map-coords p #(/ % 10.0))
       (println "mutated" (str p) (.label p "at ")
                (try (.label q 'p) (catch Exception e (ex-message e))))
-      (println "borrowing" (.coords p) (seq? (.coords p)) (g/evens [1 2 3 4]) (g/letters "hey")
+      (println "borrowing" (.coords p) (seq? (.coords p)) (g/evens [1 2 3 4]) (g/letters "hey") (.scaled-coords p 2.0)
                (try (.view p) (catch Exception e (ex-message e))))
       (println "no method" (try (.fly p) (catch Exception e (ex-message e))))
       (let [b (PathBuilder/new)]

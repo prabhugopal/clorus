@@ -56,6 +56,13 @@ impl Point {
         std::slice::from_ref(&self.x).iter()
     }
 
+    /// An iterator that borrows the point, from a method generic in its
+    /// argument: its items, walked in the call.
+    pub fn scaled_coords<T: Into<f64>>(&self, by: T) -> impl Iterator<Item = f64> + '_ {
+        let by = by.into();
+        [&self.x, &self.y].into_iter().map(move |c| c * by)
+    }
+
     /// A value that borrows the point and is no iterator: Clorus cannot
     /// hold it.
     pub fn view(&self) -> PointView<'_> {
