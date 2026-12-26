@@ -16,6 +16,7 @@
 //! While an evaluation runs, its windows are not redrawn, as in any GUI
 //! program's main thread: long work belongs in a `future`.
 
+#[cfg(target_os = "macos")]
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use clorus::program::Program;
@@ -23,6 +24,7 @@ use clorus::program::Program;
 use crate::Reader;
 
 /// What the reading thread sends the main thread.
+#[cfg(target_os = "macos")]
 pub(crate) enum Message {
     /// A complete input, to evaluate.
     Input(String),
@@ -31,6 +33,7 @@ pub(crate) enum Message {
 }
 
 /// What the main thread sends back when it is ready for the next input.
+#[cfg(target_os = "macos")]
 pub(crate) struct Prompt {
     /// The namespace the next input is read in.
     pub namespace: String,
@@ -38,6 +41,7 @@ pub(crate) struct Prompt {
     pub names: Vec<String>,
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn run(program: &Program, reader: Reader) -> Result<(), String> {
     let event_loop = platform::EventLoop::new()?;
     let waker = event_loop.waker();
@@ -56,8 +60,16 @@ pub(crate) fn run(program: &Program, reader: Reader) -> Result<(), String> {
     reading.join().unwrap_or_else(|_| Err("the REPL's input thread panicked".to_string()))
 }
 
+/// The platforms the GUI REPL does not support yet: it says so before
+/// reading anything.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn run(_: &Program, _: Reader) -> Result<(), String> {
+    Err("`clorus repl --gui` runs on macOS so far; on this platform use `clorus repl`".to_string())
+}
+
 /// Read an input each time the main thread asks for one, until `:quit` or
 /// the end of input.
+#[cfg(target_os = "macos")]
 fn read_inputs(mut reader: Reader, prompts: &Receiver<Prompt>, inputs: &Sender<Message>, waker: &platform::Waker) -> Result<(), String> {
     let outcome = loop {
         let Ok(prompt) = prompts.recv() else { break Ok(()) };
@@ -405,33 +417,5 @@ mod platform {
                 ["start nest", "start inside", "end inside", "start stop", "end stop", "end nest"]
             );
         }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod platform {
-    //! The platforms the GUI REPL does not support yet.
-
-    use std::sync::mpsc::{Receiver, Sender};
-
-    use super::{Message, Prompt};
-
-    pub(crate) struct EventLoop;
-    pub(crate) struct Waker;
-
-    impl EventLoop {
-        pub(crate) fn new() -> Result<Self, String> {
-            Err("`clorus repl --gui` runs on macOS so far; on this platform use `clorus repl`".to_string())
-        }
-
-        pub(crate) fn waker(&self) -> Waker {
-            Waker
-        }
-
-        pub(crate) fn serve(&self, _: Receiver<Message>, _: &dyn Fn(&str), _: &dyn Fn() -> Prompt, _: Sender<Prompt>) {}
-    }
-
-    impl Waker {
-        pub(crate) fn wake(&self) {}
     }
 }
