@@ -5,11 +5,6 @@
 //! owned for the duration of the continuation call.
 
 
-// Some unsafe functions here do not yet document their `# Safety` contract.
-// Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::missing_safety_doc)]
-
 use crate::value::{clorus_release, Value};
 use std::sync::Arc;
 
@@ -29,7 +24,7 @@ unsafe impl Send for ParkedTask {}
 
 impl ParkedTask {
     /// Retains the values that must outlive the suspended compiled frame.
-    pub unsafe fn new(
+    pub(crate) unsafe fn new(
         continuation: Continuation,
         captures: *mut Value,
         result_channel: *mut Value,
@@ -58,7 +53,7 @@ impl ParkedTask {
     /// of `value`; it is released after the compiled continuation has consumed
     /// it. Scheduling rather than invoking inline prevents channel wakeups
     /// from recursively running arbitrary compiled code.
-    pub unsafe fn resume(self, value: *mut Value) {
+    pub(crate) unsafe fn resume(self, value: *mut Value) {
         crate::go_block::schedule_parked_resume(self, value);
     }
 
@@ -87,10 +82,10 @@ impl ParkedTask {
 impl Drop for ParkedTask {
     fn drop(&mut self) {
         if !self.captures.is_null() {
-            clorus_release(self.captures);
+            unsafe { clorus_release(self.captures) };
         }
         if !self.result_channel.is_null() {
-            clorus_release(self.result_channel);
+            unsafe { clorus_release(self.result_channel) };
         }
     }
 }

@@ -125,7 +125,7 @@ impl ValueSlot {
         }
         let _held = self.lock.lock();
         let value = Self::value_of(self.value.load(Ordering::Acquire));
-        crate::value::clorus_retain(value);
+        unsafe { crate::value::clorus_retain(value) };
         value
     }
 
@@ -197,11 +197,11 @@ mod value_slot_tests {
         let mut slot = ValueSlot::new(v);
         let read = slot.get_owned();
         assert_eq!(read, v);
-        assert_eq!(crate::value::clorus_refcount(v), 2);
-        clorus_release(read);
+        assert_eq!(unsafe { crate::value::clorus_refcount(v) }, 2);
+        unsafe { clorus_release(read) };
         let old = slot.replace(std::ptr::null_mut());
         assert_eq!(old, v);
-        clorus_release(old);
+        unsafe { clorus_release(old) };
         assert!(slot.get_mut().is_null());
     }
 }

@@ -279,7 +279,7 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
         assert_eq!(unsafe { clorus_runtime::value::tag_of(result) }, clorus_runtime::value::ValueTag::Long);
         let n = unsafe { clorus_runtime::value::long_of(result) };
         for v in [w, h, result] {
-            clorus_runtime::value::clorus_release(v);
+            unsafe { clorus_runtime::value::clorus_release(v) };
         }
         n
     }
@@ -324,10 +324,10 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
 
     /// `value` printed as `pr-str` prints it; released.
     fn printed(value: *mut clorus_runtime::value::Value) -> String {
-        let text = clorus_runtime::string::clorus_pr_str(value);
+        let text = unsafe { clorus_runtime::string::clorus_pr_str(value) };
         let printed = unsafe { (*text).as_string().to_string() };
-        clorus_runtime::value::clorus_release(text);
-        clorus_runtime::value::clorus_release(value);
+        unsafe { clorus_runtime::value::clorus_release(text) };
+        unsafe { clorus_runtime::value::clorus_release(value) };
         printed
     }
 
@@ -353,7 +353,7 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
             }
         };
         for arg in args {
-            clorus_runtime::value::clorus_release(arg);
+            unsafe { clorus_runtime::value::clorus_release(arg) };
         }
         let result = result.0 as *mut clorus_runtime::value::Value;
         if unsafe { clorus_runtime::value::tag_of(result) } == clorus_runtime::value::ValueTag::Exception {
@@ -524,7 +524,7 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
                     unsafe { library.get(by("square").symbol.as_bytes()) }.unwrap();
                 let side = long(side);
                 let result = unsafe { f(clorus_interop::RawValue(side as *mut std::ffi::c_void)) }.0 as *mut clorus_runtime::value::Value;
-                clorus_runtime::value::clorus_release(side);
+                unsafe { clorus_runtime::value::clorus_release(side) };
                 result
             };
             assert!(call_through(&host, by("square"), vec![long(3)]).contains("\"square 3\""));
@@ -536,9 +536,9 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
             assert!(raised.starts_with("raised") && raised.contains("invalid digit found in string"), "{raised}");
             let vector = |items: &[i64]| {
                 let items: Vec<_> = items.iter().map(|n| long(*n)).collect();
-                let vector = clorus_runtime::collections::clorus_vector_of(items.as_ptr(), items.len() as u32);
+                let vector = unsafe { clorus_runtime::collections::clorus_vector_of(items.as_ptr(), items.len() as u32) };
                 for item in items {
-                    clorus_runtime::value::clorus_release(item);
+                    unsafe { clorus_runtime::value::clorus_release(item) };
                 }
                 vector
             };

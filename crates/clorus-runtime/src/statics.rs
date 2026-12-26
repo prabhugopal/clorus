@@ -4,11 +4,6 @@
 //! a core function (see `clorus_syntax::protocols::host_static_method`)
 //! that calls one of these.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::error::{self, Kind};
 use crate::host::{int_arg, string_arg};
 use crate::value::{Value, ValueTag};
@@ -26,8 +21,13 @@ unsafe fn char_arg(val: *mut Value) -> Option<char> {
 /// argument methods. The case conversions give back what they were
 /// given: a character for a character, a code point for a code point.
 /// Borrows its arguments.
+///
+/// # Safety
+///
+/// `op` and `c` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_character(op: *mut Value, c: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_character(op: *mut Value, c: *mut Value) -> *mut Value {
     unsafe {
         let op = (*op).as_keyword();
         let Some(ch) = char_arg(c) else {
@@ -82,8 +82,13 @@ fn is_unicode_digit(ch: char) -> bool {
 
 /// `(Character/digit c radix)`: the value of the digit `c` in `radix`,
 /// or -1. Borrows its arguments.
+///
+/// # Safety
+///
+/// `c` and `radix` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_character_digit(c: *mut Value, radix: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_character_digit(c: *mut Value, radix: *mut Value) -> *mut Value {
     unsafe {
         match (char_arg(c), int_arg(radix)) {
             (Some(ch), Some(radix)) if (2..=36).contains(&radix) => {
@@ -98,8 +103,13 @@ pub extern "C" fn clorus_character_digit(c: *mut Value, radix: *mut Value) -> *m
 
 /// `(Character/forDigit d radix)`: the character of the digit `d` in
 /// `radix`, lower case, or the null character. Borrows its arguments.
+///
+/// # Safety
+///
+/// `d` and `radix` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_character_for_digit(d: *mut Value, radix: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_character_for_digit(d: *mut Value, radix: *mut Value) -> *mut Value {
     unsafe {
         match (int_arg(d), int_arg(radix)) {
             (Some(d), Some(radix)) => Value::char(
@@ -117,8 +127,13 @@ pub extern "C" fn clorus_character_for_digit(d: *mut Value, radix: *mut Value) -
 /// `(Integer/parseInt s radix)` and `Long/parseLong`: `s` read as an
 /// integer in `radix`, in the range of an integer of `bits` bits; a
 /// NumberFormatException for anything else. Borrows its arguments.
+///
+/// # Safety
+///
+/// `s`, `radix` and `bits` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_parse_integer(s: *mut Value, radix: *mut Value, bits: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_parse_integer(s: *mut Value, radix: *mut Value, bits: *mut Value) -> *mut Value {
     unsafe {
         let Some(text) = string_arg(s) else {
             return error::cast(s, "java.lang.String");
@@ -149,8 +164,13 @@ pub extern "C" fn clorus_parse_integer(s: *mut Value, radix: *mut Value, bits: *
 /// written in `radix`, signed (`signed` true) or, for the binary, octal
 /// and hexadecimal strings, as the unsigned integer of `bits` bits whose
 /// two's complement it is. Borrows its arguments.
+///
+/// # Safety
+///
+/// `n`, `radix`, `bits` and `signed` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_integer_string(n: *mut Value, radix: *mut Value, bits: *mut Value, signed: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_integer_string(n: *mut Value, radix: *mut Value, bits: *mut Value, signed: *mut Value) -> *mut Value {
     unsafe {
         let (Some(n), Some(radix), Some(bits)) = (int_arg(n), int_arg(radix), int_arg(bits)) else {
             return error::cast(n, "java.lang.Number");
@@ -183,8 +203,13 @@ fn to_radix(mut n: u128, radix: u32) -> String {
 
 /// `(Double/parseDouble s)`'s error: a NumberFormatException, as Java's,
 /// for the string `s` that is not a double. Borrows its argument.
+///
+/// # Safety
+///
+/// `message` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_number_format(message: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_number_format(message: *mut Value) -> *mut Value {
     unsafe {
         match string_arg(message) {
             Some(message) => error::raise_class("NumberFormatException", message),

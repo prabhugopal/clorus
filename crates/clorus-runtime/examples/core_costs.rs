@@ -40,17 +40,17 @@ fn main() {
     let mut xb = Value::double(0.05);
     let mut vb = Value::double(0.0);
     for _ in 0..n {
-        let a = clorus_mul(kb, xb);
-        let b = clorus_mul(a, dtb);
-        let nv = clorus_sub(vb, b);
-        clorus_release(a);
-        clorus_release(b);
-        clorus_release(vb);
+        let a = unsafe { clorus_mul(kb, xb) };
+        let b = unsafe { clorus_mul(a, dtb) };
+        let nv = unsafe { clorus_sub(vb, b) };
+        unsafe { clorus_release(a) };
+        unsafe { clorus_release(b) };
+        unsafe { clorus_release(vb) };
         vb = nv;
-        let c = clorus_mul(vb, dtb);
-        let nx = clorus_add(xb, c);
-        clorus_release(c);
-        clorus_release(xb);
+        let c = unsafe { clorus_mul(vb, dtb) };
+        let nx = unsafe { clorus_add(xb, c) };
+        unsafe { clorus_release(c) };
+        unsafe { clorus_release(xb) };
         xb = nx;
     }
     let boxed = ms(t);
@@ -61,9 +61,9 @@ fn main() {
     let mut vec = clorus_vector_empty();
     for i in 0..n as i64 {
         let e = Value::long(i);
-        let next = clorus_vector_conj(vec, e);
-        clorus_release(e);
-        clorus_release(vec);
+        let next = unsafe { clorus_vector_conj(vec, e) };
+        unsafe { clorus_release(e) };
+        unsafe { clorus_release(vec) };
         vec = next;
     }
     let conj = ms(t);
@@ -80,9 +80,9 @@ fn main() {
     let mut m = clorus_map_empty();
     for i in 0..100_000 {
         let k = Value::long(i);
-        let next = clorus_map_assoc(m, k, k);
-        clorus_release(k);
-        clorus_release(m);
+        let next = unsafe { clorus_map_assoc(m, k, k) };
+        unsafe { clorus_release(k) };
+        unsafe { clorus_release(m) };
         m = next;
     }
     let assoc = ms(t);
@@ -91,7 +91,7 @@ fn main() {
     let name = std::ffi::CString::new("pos").unwrap();
     let t = Instant::now();
     for _ in 0..n {
-        std::hint::black_box(clorus_keyword(name.as_ptr()));
+        std::hint::black_box(unsafe { clorus_keyword(name.as_ptr()) });
     }
     let kw = ms(t);
 
@@ -100,7 +100,7 @@ fn main() {
     let t = Instant::now();
     for i in 0..parts {
         let v = Value::double(i as f64);
-        clorus_release(v);
+        unsafe { clorus_release(v) };
     }
     let alloc = per_op_ns(t, parts);
     let t = Instant::now();
@@ -112,8 +112,8 @@ fn main() {
     let one = Value::double(1.5);
     let t = Instant::now();
     for _ in 0..parts {
-        clorus_retain(one);
-        clorus_release(one);
+        unsafe { clorus_retain(one) };
+        unsafe { clorus_release(one) };
     }
     let rc = per_op_ns(t, parts);
 

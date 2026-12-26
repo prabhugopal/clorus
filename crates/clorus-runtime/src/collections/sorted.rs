@@ -4,26 +4,29 @@
 //! crate::map), and a sorted set the set of a sorted map, so every other
 //! map and set function works on them unchanged.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::map::ClorusHashMap;
 use crate::set::ClorusHashSet;
 use crate::value::{Value, ValueTag};
 
 /// An empty sorted map, ordered by the comparator `by` (borrowed), or by
 /// `compare` when it is nil.
+///
+/// # Safety
+///
+/// `by` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_sorted_map(by: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_sorted_map(by: *mut Value) -> *mut Value {
     Value::from_ptr(ValueTag::HashMap, ClorusHashMap::empty_sorted(by) as *mut u8)
 }
 
 /// An empty sorted set, ordered by the comparator `by` (borrowed), or by
 /// `compare` when it is nil.
+///
+/// # Safety
+///
+/// `by` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_sorted_set(by: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_sorted_set(by: *mut Value) -> *mut Value {
     Value::from_ptr(ValueTag::HashSet, ClorusHashSet::empty_sorted(by) as *mut u8)
 }
 
@@ -42,8 +45,13 @@ pub(crate) unsafe fn sorted_map_of<'a>(coll: *mut Value) -> Option<(&'a ClorusHa
 
 /// `a` and `b` ordered as the sorted collection `coll` orders its keys:
 /// negative, zero or positive. Borrows its arguments.
+///
+/// # Safety
+///
+/// `coll`, `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_sorted_compare(coll: *mut Value, a: *mut Value, b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_sorted_compare(coll: *mut Value, a: *mut Value, b: *mut Value) -> *mut Value {
     unsafe {
         match sorted_map_of(coll).and_then(|(map, _)| map.sorted_compare(a, b)) {
             Some(Ok(order)) => Value::long(order),
@@ -59,8 +67,13 @@ pub extern "C" fn clorus_sorted_compare(coll: *mut Value, a: *mut Value, b: *mut
 /// none. Raises for a collection that is not sorted, as Clojure's `rseq`
 /// and `subseq` do, and when `from` does not order with the keys.
 /// Borrows its arguments.
+///
+/// # Safety
+///
+/// `coll`, `ascending` and `from` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_sorted_seq(coll: *mut Value, ascending: *mut Value, from: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_sorted_seq(coll: *mut Value, ascending: *mut Value, from: *mut Value) -> *mut Value {
     unsafe {
         let Some((map, as_map)) = sorted_map_of(coll) else {
             return crate::protocols::cast_error(coll, "clojure.lang.Sorted");

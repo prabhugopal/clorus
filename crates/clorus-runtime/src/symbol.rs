@@ -1,11 +1,6 @@
 //! Symbol support for Clorus
 //! Symbols are interned named identifiers (without leading `:`).
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -34,15 +29,21 @@ pub fn intern_symbol(name: &str) -> *mut Value {
         unsafe { crate::value::make_permanent(symbol) };
         symbol as usize
     }) as *mut Value;
-    crate::value::clorus_retain(symbol);
+    unsafe { crate::value::clorus_retain(symbol) };
     symbol
 }
 
 /// A quoted symbol's symbol, kept in `slot`, which compiled code has one of
 /// for each quoted symbol it holds: interned on first evaluation, then read
 /// from the slot (see `intern_symbol`). Owned.
+///
+/// # Safety
+///
+/// `slot` points to a slot that lives as long as the program and holds null or what this
+/// export stored in it, as compiled code's literal slots do; `name_ptr` is a NUL-terminated
+/// string.
 #[no_mangle]
-pub extern "C" fn clorus_symbol_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, name_ptr: *const std::os::raw::c_char) -> *mut Value {
+pub unsafe extern "C" fn clorus_symbol_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, name_ptr: *const std::os::raw::c_char) -> *mut Value {
     use std::sync::atomic::Ordering;
     let slot = unsafe { &*slot };
     let mut symbol = slot.load(Ordering::Acquire);
@@ -86,8 +87,8 @@ mod tests {
         // Permanent, as a string literal is: releasing the references
         // handed out leaves it whole, and interning again finds it.
         assert!(unsafe { crate::value::header_of(a).is_literal() });
-        clorus_release(a);
-        clorus_release(b);
+        unsafe { clorus_release(a) };
+        unsafe { clorus_release(b) };
         assert_eq!(unsafe { (*a).as_symbol() }, "interned-test-symbol");
         assert_eq!(intern_symbol("interned-test-symbol"), a);
     }

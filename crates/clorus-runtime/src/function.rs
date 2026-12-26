@@ -3,11 +3,6 @@
 //! Functions are first-class values that can capture their environment (closures).
 //! They are represented as FunctionData structures with optional captured values.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::Value;
 
 /// Calling convention used by a function value.
@@ -30,8 +25,13 @@ fn call_error(kind: crate::error::Kind, message: String) -> *mut Value {
 /// string `name`, when `var` is null) with `arg_count` arguments raises
 /// when the function has no arity for that many, as Clojure's
 /// ArityException: "Wrong number of args (n) passed to: ns/name".
+///
+/// # Safety
+///
+/// `var` is a live value, borrowed: see the [calling convention](crate#calling-convention).
+/// `name` is a NUL-terminated string, read only when `var` is null.
 #[no_mangle]
-pub extern "C" fn clorus_arity_error(var: *mut Value, name: *const std::os::raw::c_char, arg_count: i32) -> *mut Value {
+pub unsafe extern "C" fn clorus_arity_error(var: *mut Value, name: *const std::os::raw::c_char, arg_count: i32) -> *mut Value {
     let name = unsafe {
         if !var.is_null() && crate::value::tag_of(var) == crate::value::ValueTag::Var {
             (*crate::var::clorus_value_as_var(var)).name.clone()
@@ -74,7 +74,7 @@ fn wrong_arg_count(arg_count: i32) -> *mut Value {
 /// maps, sets, vectors, keywords, symbols and transients, and instances of
 /// types that implement `invoke`. The calls `invoke_value` makes are
 /// exactly these.
-pub fn is_ifn(value: *mut Value) -> bool {
+pub(crate) fn is_ifn(value: *mut Value) -> bool {
     use crate::value::ValueTag;
     if value.is_null() {
         return false;
@@ -88,8 +88,13 @@ pub fn is_ifn(value: *mut Value) -> bool {
 }
 
 /// `(ifn? x)`. Borrows its argument.
+///
+/// # Safety
+///
+/// `value` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_ifn(value: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_ifn(value: *mut Value) -> *mut Value {
     Value::boolean(is_ifn(value))
 }
 
@@ -259,8 +264,14 @@ impl FunctionData {
 }
 
 /// Create a new function with captured environment
+///
+/// # Safety
+///
+/// `func_ptr` is the address of a compiled function taking `arity` values, as
+/// `Function::call` calls it. `env` points to `env_size` values, each live or null, which
+/// it retains; it may be null when `env_size` is 0.
 #[no_mangle]
-pub extern "C" fn clorus_function_new(
+pub unsafe extern "C" fn clorus_function_new(
     func_ptr: *const u8,
     arity: i32,
     env: *const *mut Value,
@@ -276,8 +287,14 @@ pub extern "C" fn clorus_function_new(
 /// continue to register small, typed native callbacks through the legacy API,
 /// while generated language functions are no longer limited by a handwritten
 /// set of host signatures.
+///
+/// # Safety
+///
+/// `func_ptr` is the address of a function with the call-frame signature `extern "C"
+/// fn(*const *mut Value, i32, *mut i8) -> *mut Value`. `env` points to `env_size` values,
+/// each live or null, which it retains; it may be null when `env_size` is 0.
 #[no_mangle]
-pub extern "C" fn clorus_function_new_call_frame(
+pub unsafe extern "C" fn clorus_function_new_call_frame(
     func_ptr: *const u8,
     arity: i32,
     env: *const *mut Value,
@@ -352,8 +369,13 @@ const APPLIED_REST: i32 = 1 << 30;
 /// function. Zero trailing arguments use nil, matching direct variadic calls
 /// and keeping the representation independent of the caller (JIT or AOT).
 /// A frame `apply` made holds the rest seq itself (see `APPLIED_REST`).
+///
+/// # Safety
+///
+/// `args` points to the call frame's live values, borrowed: `arg_count` of them, or, when
+/// `apply` set `APPLIED_REST` on it, `start + 1`, the last the rest seq.
 #[no_mangle]
-pub extern "C" fn clorus_call_frame_rest(
+pub unsafe extern "C" fn clorus_call_frame_rest(
     args: *const *mut Value,
     start: i32,
     arg_count: i32,
@@ -388,31 +410,31 @@ unsafe fn call_non_variadic_function(
 ) -> *mut Value {
     match arg_count {
         0 => {
-            let f: extern "C" fn(*mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(env_ptr)
         }
         1 => {
-            let f: extern "C" fn(*mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), env_ptr)
         }
         2 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), env_ptr)
         }
         3 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), *args.offset(2), env_ptr)
         }
         4 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), env_ptr)
         }
         5 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), *args.offset(4), env_ptr)
         }
         6 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), *args.offset(4), *args.offset(5), env_ptr)
         }
         _ => {
@@ -450,27 +472,27 @@ unsafe fn call_variadic_with_rest(
 ) -> *mut Value {
     match fixed_count {
         0 => {
-            let f: extern "C" fn(*mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(rest_vec, env_ptr)
         }
         1 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), rest_vec, env_ptr)
         }
         2 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), rest_vec, env_ptr)
         }
         3 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), *args.offset(2), rest_vec, env_ptr)
         }
         4 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), rest_vec, env_ptr)
         }
         5 => {
-            let f: extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
+            let f: unsafe extern "C" fn(*mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut Value, *mut i8) -> *mut Value = std::mem::transmute(func_ptr);
             f(*args.offset(0), *args.offset(1), *args.offset(2), *args.offset(3), *args.offset(4), rest_vec, env_ptr)
         }
         _ => {
@@ -583,8 +605,12 @@ pub(crate) unsafe fn call(f: *mut Value, args: &[*mut Value]) -> crate::interfac
     }
 }
 
+/// # Safety
+///
+/// `f` and `args` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
     // A type implementing IFn's applyTo takes the arguments as one seq.
     if let Some(apply_to) = unsafe { crate::protocols::own_implementation(f, "clojure.lang.IFn/applyTo") } {
         return unsafe {
@@ -611,8 +637,12 @@ pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
     }
 }
 
+/// # Safety
+///
+/// `func_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_function_call(
+pub unsafe extern "C" fn clorus_function_call(
     func_val: *mut Value,
     args: *const *mut Value,
     arg_count: i32,
@@ -701,66 +731,19 @@ pub extern "C" fn clorus_function_call(
     }
 }
 
-/// Call a function with a vector of arguments (convenience for apply)
-#[no_mangle]
-pub extern "C" fn clorus_call_with_vector(
-    func_val: *mut Value,
-    args_vector: *mut Value,
-) -> *mut Value {
-    // Nil-safe: real Clojure's `(apply f nil)` calls f with no args, and
-    // the raw clorus_vector_count/clorus_vector_nth assume their input
-    // is always an actual PersistentVector, crashing on nil (see
-    // clorus_vector_rest's doc comment for why nil -- not an empty
-    // vector -- is now a normal, common "no args" representation).
-    let count = crate::collections::clorus_count(args_vector) as u64;
-
-    // Extract arguments from vector into array
-    let mut args_array: Vec<*mut Value> = Vec::with_capacity(count as usize);
-    for i in 0..count {
-        let arg = crate::collections::clorus_nth(args_vector, i as i64);
-        args_array.push(arg);
-    }
-
-    // The arguments were borrowed by the call; release ours after it.
-    let result = clorus_function_call(func_val, args_array.as_ptr(), count as i32);
-    for arg in args_array {
-        crate::value::clorus_release(arg);
-    }
-    result
-}
-
-/// Allocate environment array for closures
-/// Returns a pointer to an array of `size` Value pointers
-#[no_mangle]
-pub extern "C" fn clorus_alloc_env(size: u32) -> *mut *mut Value {
-    use std::alloc::{alloc, Layout};
-
-    unsafe {
-        if size == 0 {
-            return std::ptr::null_mut();
-        }
-
-        // Allocate array of Value pointers
-        let array_size = (size as usize) * std::mem::size_of::<*mut Value>();
-        let layout = Layout::from_size_align_unchecked(array_size, 8);
-        let ptr = alloc(layout) as *mut *mut Value;
-
-        // Initialize to null
-        for i in 0..size {
-            *ptr.offset(i as isize) = std::ptr::null_mut();
-        }
-
-        ptr
-    }
-}
-
 /// Create a new multi-arity function
 /// arities: array of (arity, func_ptr) pairs
 /// arity_count: number of arity variants
 /// env: captured environment (shared across all arities)
 /// env_size: number of captured values
+///
+/// # Safety
+///
+/// `arities` points to `arity_count` variants, each the address of a compiled function
+/// taking the arity it names. `env` points to `env_size` values, each live or null, which
+/// it retains; it may be null when `env_size` is 0.
 #[no_mangle]
-pub extern "C" fn clorus_multi_arity_function_new(
+pub unsafe extern "C" fn clorus_multi_arity_function_new(
     arities: *const ArityVariant,
     arity_count: u32,
     env: *const *mut Value,
@@ -777,8 +760,14 @@ pub extern "C" fn clorus_multi_arity_function_new(
 
 /// Create a multi-arity compiler-generated closure whose variants all use the
 /// uniform call-frame ABI documented by `clorus_function_new_call_frame`.
+///
+/// # Safety
+///
+/// `arities` points to `arity_count` variants, each the address of a call-frame function
+/// (see `clorus_function_new_call_frame`). `env` points to `env_size` values, each live or
+/// null, which it retains; it may be null when `env_size` is 0.
 #[no_mangle]
-pub extern "C" fn clorus_multi_arity_function_new_call_frame(
+pub unsafe extern "C" fn clorus_multi_arity_function_new_call_frame(
     arities: *const ArityVariant,
     arity_count: u32,
     env: *const *mut Value,
@@ -870,8 +859,13 @@ fn multi_arity_function_new_with_convention(
 }
 
 /// Call a multi-arity function with runtime dispatch
+///
+/// # Safety
+///
+/// `func_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_multi_arity_function_call(
+pub unsafe extern "C" fn clorus_multi_arity_function_call(
     func_val: *mut Value,
     args: *const *mut Value,
     arg_count: i32,

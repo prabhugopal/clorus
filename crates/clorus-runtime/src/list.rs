@@ -3,11 +3,6 @@
 //! A simple singly-linked list with structural sharing.
 //! Based on Okasaki's "Purely Functional Data Structures" Chapter 2.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::ptr::null_mut;
@@ -188,8 +183,13 @@ pub extern "C" fn clorus_list_empty() -> *mut Value {
 }
 
 /// Add element to front of list (cons)
+///
+/// # Safety
+///
+/// `list_val` and `elem` are live values (`list_val` may be null), borrowed: see the
+/// [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value) -> *mut Value {
     if list_val.is_null() {
         // Create single-element list
         let empty = PersistentList::empty();
@@ -243,8 +243,13 @@ pub extern "C" fn clorus_list_cons(list_val: *mut Value, elem: *mut Value) -> *m
 }
 
 /// Get first element of list
+///
+/// # Safety
+///
+/// `list_val` is a live value (`list_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_list_first(list_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_list_first(list_val: *mut Value) -> *mut Value {
     if list_val.is_null() {
         return Value::nil();
     }
@@ -265,8 +270,13 @@ pub extern "C" fn clorus_list_first(list_val: *mut Value) -> *mut Value {
 }
 
 /// Get rest of list (all but first)
+///
+/// # Safety
+///
+/// `list_val` is a live value (`list_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_list_rest(list_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_list_rest(list_val: *mut Value) -> *mut Value {
     if list_val.is_null() {
         return clorus_list_empty();
     }
@@ -282,8 +292,13 @@ pub extern "C" fn clorus_list_rest(list_val: *mut Value) -> *mut Value {
 }
 
 /// Count elements in list
+///
+/// # Safety
+///
+/// `list_val` is a live value (`list_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_list_count(list_val: *mut Value) -> u64 {
+pub unsafe extern "C" fn clorus_list_count(list_val: *mut Value) -> u64 {
     if list_val.is_null() {
         return 0;
     }
@@ -301,8 +316,13 @@ pub extern "C" fn clorus_list_count(list_val: *mut Value) -> u64 {
 /// `` `(1 ~@xs 4) `` accumulates as a vector throughout and gets converted to
 /// a real list at the very end, via the same generic clorus_count/clorus_nth
 /// polymorphic accessors used elsewhere for cross-type sequence ops.
+///
+/// # Safety
+///
+/// `coll_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_vector_to_list(coll_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_vector_to_list(coll_val: *mut Value) -> *mut Value {
     let count = crate::collections::clorus_count(coll_val);
     let mut result = PersistentList::empty();
     for i in (0..count).rev() {
@@ -509,20 +529,20 @@ mod tests {
     #[test]
     fn test_ffi_functions() {
         let empty = clorus_list_empty();
-        assert_eq!(clorus_list_count(empty), 0);
+        assert_eq!(unsafe { clorus_list_count(empty) }, 0);
 
         let val1 = Value::double(42.0);
-        let list1 = clorus_list_cons(empty, val1);
-        assert_eq!(clorus_list_count(list1), 1);
+        let list1 = unsafe { clorus_list_cons(empty, val1) };
+        assert_eq!(unsafe { clorus_list_count(list1) }, 1);
 
-        let first = clorus_list_first(list1);
+        let first = unsafe { clorus_list_first(list1) };
         unsafe {
             assert_eq!((*first).as_double(), 42.0);
         }
 
         // Clean up
-        crate::value::clorus_release(empty);
-        crate::value::clorus_release(list1);
-        crate::value::clorus_release(first);
+        unsafe { crate::value::clorus_release(empty) };
+        unsafe { crate::value::clorus_release(list1) };
+        unsafe { crate::value::clorus_release(first) };
     }
 }

@@ -7,11 +7,6 @@
 //! character) and `read` (a form) all take from the buffer, pulling more a
 //! line at a time, so they can be mixed on one reader as on Java's.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use std::io::{BufRead, BufReader};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -239,8 +234,13 @@ pub extern "C" fn clorus_stdin_reader() -> *mut Value {
 }
 
 /// A reader of the string `s`, as `with-in-str` reads. Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value (`s` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_string_reader(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_string_reader(s: *mut Value) -> *mut Value {
     unsafe {
         if s.is_null() || crate::value::tag_of(s) != ValueTag::String {
             return crate::protocols::cast_error(s, "java.lang.String");
@@ -250,8 +250,13 @@ pub extern "C" fn clorus_string_reader(s: *mut Value) -> *mut Value {
 }
 
 /// `(StringReader. s)`: a reader of the string `s`. Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value (`s` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_new_string_reader(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_new_string_reader(s: *mut Value) -> *mut Value {
     unsafe {
         if s.is_null() || crate::value::tag_of(s) != ValueTag::String {
             return crate::protocols::cast_error(s, "java.lang.String");
@@ -274,20 +279,32 @@ fn wrapping(r: *mut Value, class: &'static str) -> *mut Value {
 }
 
 /// `(BufferedReader. r)`. Borrows `r`.
+///
+/// # Safety
+///
+/// `r` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_new_buffered_reader(r: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_new_buffered_reader(r: *mut Value) -> *mut Value {
     wrapping(r, "BufferedReader")
 }
 
 /// `(PushbackReader. r)`. Borrows `r`.
+///
+/// # Safety
+///
+/// `r` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_new_pushback_reader(r: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_new_pushback_reader(r: *mut Value) -> *mut Value {
     wrapping(r, "PushbackReader")
 }
 
 /// The rest of the reader `r`'s text, as `slurp` reads it. Borrows `r`.
+///
+/// # Safety
+///
+/// `r` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_reader_rest(r: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_reader_rest(r: *mut Value) -> *mut Value {
     match unsafe { reader_of(r) } {
         Some(reader) => Value::string(&reader.read_rest()),
         None => crate::error::expected_but(r, "a reader"),
@@ -297,8 +314,13 @@ pub extern "C" fn clorus_reader_rest(r: *mut Value) -> *mut Value {
 /// A reader of the file at `path` (a string), as `clojure.java.io/reader`
 /// opens one; a FileNotFoundException when it cannot be opened. Borrows
 /// `path`.
+///
+/// # Safety
+///
+/// `path` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_file_reader(path: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_file_reader(path: *mut Value) -> *mut Value {
     unsafe {
         let Some(path) = crate::host::string_arg(path) else {
             return crate::error::expected_but(path, "a file path");

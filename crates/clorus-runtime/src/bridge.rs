@@ -10,11 +10,6 @@
 //! its Rust type's `Display`, `PartialEq`, `Hash` and `PartialOrd`, where
 //! the type has them.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::host::HostObject;
 use crate::value::{clorus_release, clorus_retain, tag_of, Value, ValueTag};
 use crate::interfaces::{Counted, ILookup, Raises, Seqable, ValueType};
@@ -477,8 +472,12 @@ unsafe extern "C" fn datafy(value: RawValue) -> RawValue {
 /// `clojure.datafy/datafy` (a `Serialize` type's), or `x` itself when it is
 /// no Rust value or its type has none, as clojure.core.protocols' default
 /// `datafy` is identity. Borrows `x`; the result is owned.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_rust_datafy(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_rust_datafy(x: *mut Value) -> *mut Value {
     unsafe {
         match foreign_of(x).and_then(|foreign| foreign.function(clojure::DATAFY, 0)) {
             Some(f) => Foreign::call(f, x, &[]).unwrap_or_else(|exception| exception),
@@ -504,7 +503,7 @@ unsafe extern "C" fn future_complete(future: RawValue, value: RawValue) {
 
 unsafe extern "C" fn invoke(key: *const u8, len: usize, args: *const RawValue, n: usize) -> RawValue {
     let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len));
-    let args = std::slice::from_raw_parts(args as *const *mut Value, n);
+    let args: &[*mut Value] = if n == 0 { &[] } else { std::slice::from_raw_parts(args as *const *mut Value, n) };
     raw(crate::protocols::invoke_keyed(key, args))
 }
 
@@ -558,7 +557,7 @@ impl Drop for Foreign {
     fn drop(&mut self) {
         let items = *self.items.get_mut().unwrap_or_else(|e| e.into_inner());
         if !items.is_null() {
-            clorus_release(items);
+            unsafe { clorus_release(items) };
         }
         unsafe { (self.class.drop)(self.object) }
     }
@@ -883,13 +882,13 @@ mod tests {
             let _: i64 = a.call_back(&three);
             unreachable!("raised")
         });
-        assert!(crate::value::clorus_is_exception(val(raised)));
-        crate::value::clorus_release(val(raised));
+        assert!(unsafe { crate::value::clorus_is_exception(val(raised)) });
+        unsafe { crate::value::clorus_release(val(raised)) };
         // A value it cannot be, named as the argument it was passed as.
         let raised = clorus_interop::call(|| a.call_back::<String>(std::slice::from_ref(&map)).into_clorus());
         let message = str_of(val(raised));
         assert!(message.contains("test: argument 1, a function, returned a value Rust cannot take"), "{message}");
-        crate::value::clorus_release(val(raised));
+        unsafe { crate::value::clorus_release(val(raised)) };
         // Not a function.
         let five = 5i64.into_clorus().unwrap();
         let arg = unsafe { Arg::new(five.borrow().raw(), 2, "test") };
@@ -934,10 +933,10 @@ mod tests {
         installed();
         let err = clorus_interop::call(|| Err::<i64, String>("no such file".into()).into_clorus());
         assert_eq!(unsafe { tag_of(val(err)) }, ValueTag::Exception);
-        clorus_release(val(err));
+        unsafe { clorus_release(val(err)) };
         let panic = clorus_interop::call(|| -> Result<Owned, clorus_interop::Error> { panic!("boom") });
         assert_eq!(unsafe { tag_of(val(panic)) }, ValueTag::Exception);
-        clorus_release(val(panic));
+        unsafe { clorus_release(val(panic)) };
     }
 
     /// `@f`: its value, or the exception it rethrows; and whether it was
@@ -1028,7 +1027,7 @@ mod tests {
         });
         // A deref already waiting is woken, and throws.
         // The waiter's own reference, which deref_future releases.
-        clorus_retain(val(f));
+        unsafe { clorus_retain(val(f)) };
         let waiting = val(f) as usize;
         let waiter = std::thread::spawn(move || deref_future(raw(waiting as *mut Value)).1);
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1044,7 +1043,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(dropped.load(Ordering::SeqCst), "the Rust future was not dropped");
-        clorus_release(val(f));
+        unsafe { clorus_release(val(f)) };
         // A done future cannot be cancelled, and keeps its result.
         let done = clorus_interop::call(|| clorus_interop::returned!(async { 7i64 }));
         unsafe {
@@ -1130,17 +1129,17 @@ mod tests {
         let error = clorus_interop::IntoClorus::into_clorus("bad input".to_string()).unwrap();
         let exception = clorus_interop::Error::returned("bad input".to_string(), error).into_exception();
         let exception = exception.0 as *mut Value;
-        assert!(crate::value::clorus_is_exception(exception));
-        let payload = crate::value::clorus_exception_payload(exception);
-        let data = crate::error::field(payload, "data");
+        assert!(unsafe { crate::value::clorus_is_exception(exception) });
+        let payload = unsafe { crate::value::clorus_exception_payload(exception) };
+        let data = unsafe { crate::error::field(payload, "data") };
         let key = Value::keyword("rust/error");
-        let held = crate::map::clorus_map_get(data, key);
+        let held = unsafe { crate::map::clorus_map_get(data, key) };
         assert_eq!(unsafe { crate::value::tag_of(held) }, ValueTag::String);
         assert_eq!(unsafe { crate::string::value_to_print_string(held) }, "bad input");
-        let said = crate::error::field(payload, "message");
+        let said = unsafe { crate::error::field(payload, "message") };
         assert_eq!(unsafe { (*said).as_string() }, "bad input");
         for v in [held, key, data, said, exception] {
-            crate::value::clorus_release(v);
+            unsafe { crate::value::clorus_release(v) };
         }
     }
 

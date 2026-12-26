@@ -13,11 +13,6 @@
 //! for a value whose type, a type it implements, or `:type` metadata is one
 //! of them: printing anything else stays here.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{clorus_release, Value, ValueTag};
 use crate::vector::PersistentVector;
 use std::collections::BTreeSet;
@@ -495,8 +490,13 @@ unsafe fn shared_namespace(entries: &[(*mut Value, *mut Value)]) -> Option<Strin
 /// The namespace every key of the map `m` shares, as a string, or nil:
 /// what clojure.core's private `lift-ns` lifts (which pprint calls), by the
 /// printer's own rule. Borrows `m`.
+///
+/// # Safety
+///
+/// `m` is a live value (`m` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_shared_namespace(m: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_map_shared_namespace(m: *mut Value) -> *mut Value {
     unsafe {
         if m.is_null() || crate::value::tag_of(m) != ValueTag::HashMap {
             return Value::nil();
@@ -651,8 +651,13 @@ unsafe fn has_method_for(dup: bool, val: *mut Value) -> bool {
 /// Record the dispatch values `print-method` (`dup` false) or `print-dup`
 /// (`dup` true) has methods for, `values` a seq of them; clojure.core
 /// calls it when their methods change. Borrows its arguments.
+///
+/// # Safety
+///
+/// `dup` and `values` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_print_dispatch_values(dup: *mut Value, values: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_print_dispatch_values(dup: *mut Value, values: *mut Value) -> *mut Value {
     unsafe {
         let index = (crate::value::clorus_is_truthy(dup) != 0) as usize;
         let mut names = BTreeSet::new();
@@ -683,8 +688,13 @@ pub extern "C" fn clorus_print_dispatch_values(dup: *mut Value, values: *mut Val
 /// `(print-method x w)`'s default: `x` as the runtime prints it, readably
 /// unless `*print-readably*` is false, written to `w`. Borrows its
 /// arguments.
+///
+/// # Safety
+///
+/// `x` and `writer` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_print_default(x: *mut Value, writer: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_print_default(x: *mut Value, writer: *mut Value) -> *mut Value {
     unsafe {
         match print_default(x, PrintMode::Readable) {
             Ok(text) => write_to(writer, &text),

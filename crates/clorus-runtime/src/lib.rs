@@ -2,6 +2,27 @@
 //!
 //! Provides persistent data structures with reference counting for the Clorus language.
 //! Designed to be called from LLVM-generated code.
+//!
+//! # Calling convention
+//!
+//! Compiled code calls the `clorus_*` exports through the C ABI. An export
+//! that reads through a pointer is an `unsafe fn`, and its `# Safety` section
+//! says what the caller must guarantee, in these terms:
+//!
+//! - A *live value* is a `*mut Value` the runtime made that has not been
+//!   released for the last time, or a long held in the pointer itself (see
+//!   [`value::is_immediate`]). Nil is a value like any other: null is not
+//!   nil, and an argument may be null only where its export says so.
+//! - Value arguments are *borrowed*: the export does not release them, and
+//!   retains what it keeps. The caller still owns its reference afterwards.
+//!   An export that *takes* an argument says so; the caller's reference to
+//!   it is then the export's, and the caller must not release it.
+//! - A returned value is *owned*: the caller releases it once. An error is
+//!   returned the same way, as an exception value.
+//!
+//! Reference counts are atomic and mutable state (atoms, refs, transients)
+//! is guarded, so a live value may be used from any thread. A Rust value a
+//! bridge holds that is not `Send` is dropped on the thread that made it.
 
 pub mod value;
 pub mod list;
@@ -83,8 +104,13 @@ pub use set::ClorusHashSet;
 pub use atom::ClorusAtom;
 
 /// Exported wrapper for 3-arity get-in semantics.
+///
+/// # Safety
+///
+/// `map_val`, `keys` and `not_found` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_get_in_or(
+pub unsafe extern "C" fn clorus_map_get_in_or(
     map_val: *mut Value,
     keys: *mut Value,
     not_found: *mut Value,

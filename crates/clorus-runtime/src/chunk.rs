@@ -15,11 +15,6 @@
 //! `IChunkedSeq`): `chunk-first` gives the first chunk and `chunk-next` /
 //! `chunk-rest` the seq after it.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use std::sync::Arc;
 
 use crate::interfaces::{Counted, ISeq, Indexed, Raises, Seqable, ValueType};
@@ -49,8 +44,8 @@ impl Items {
 impl Drop for Items {
     fn drop(&mut self) {
         match self {
-            Items::Own(items) => items.iter().for_each(|&item| clorus_release(item)),
-            Items::Of { holder, .. } => clorus_release(*holder),
+            Items::Own(items) => items.iter().for_each(|&item| unsafe { clorus_release(item) }),
+            Items::Of { holder, .. } => unsafe { clorus_release(*holder) },
         }
     }
 }
@@ -130,8 +125,8 @@ unsafe impl Sync for ChunkedCons {}
 
 impl Drop for ChunkedCons {
     fn drop(&mut self) {
-        clorus_release(self.chunk);
-        clorus_release(self.more);
+        unsafe { clorus_release(self.chunk) };
+        unsafe { clorus_release(self.more) };
     }
 }
 
@@ -330,22 +325,36 @@ fn raised(result: Raises<*mut Value>) -> *mut Value {
 }
 
 /// `(chunked-seq? s)`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_chunked_seq(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_is_chunked_seq(s: *mut Value) -> *mut Value {
     unsafe { Value::boolean(crate::interfaces::type_of(s).chunked().is_some()) }
 }
 
 /// Whether `coll` drops its first items at once (Clojure's `IDrop`).
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_idrop(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_is_idrop(coll: *mut Value) -> *mut Value {
     unsafe { Value::boolean(crate::interfaces::type_of(coll).idrop().is_some()) }
 }
 
 /// `(.drop coll n)` of a collection that implements `IDrop`, `n` a
 /// positive number: the seq after its first `n` items, a fraction rounded
 /// up as Clojure's `drop` does, or nil. Borrows both.
+///
+/// # Safety
+///
+/// `coll` and `n` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_idrop(coll: *mut Value, n: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_idrop(coll: *mut Value, n: *mut Value) -> *mut Value {
     unsafe {
         let n = match crate::arithmetic::num(n) {
             Ok(crate::arithmetic::Num::Long(n)) => n.max(0) as u64,
@@ -360,26 +369,43 @@ pub extern "C" fn clorus_idrop(coll: *mut Value, n: *mut Value) -> *mut Value {
 }
 
 /// `(chunk-first s)`: the first chunk of the chunked seq `s`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chunk_first(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chunk_first(s: *mut Value) -> *mut Value {
     unsafe { raised(chunked_seq(s).and_then(|c| c.chunked_first(s))) }
 }
 
 /// `(chunk-next s)`: the seq after `s`'s first chunk, or nil.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chunk_next(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chunk_next(s: *mut Value) -> *mut Value {
     unsafe { raised(chunked_seq(s).and_then(|c| c.chunked_next(s))) }
 }
 
 /// `(chunk-rest s)`: what follows `s`'s first chunk, not realized, or `()`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chunk_rest(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chunk_rest(s: *mut Value) -> *mut Value {
     unsafe { raised(chunked_seq(s).and_then(|c| c.chunked_more(s))) }
 }
 
 /// `(chunk-buffer capacity)`.
+///
+/// # Safety
+///
+/// `capacity` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chunk_buffer(capacity: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chunk_buffer(capacity: *mut Value) -> *mut Value {
     unsafe {
         let capacity = if !capacity.is_null() && crate::value::tag_of(capacity) == ValueTag::Long { crate::value::long_of(capacity).clamp(0, 1 << 20) } else { 32 };
         let buffer = ChunkBuffer(SpinLock::new(Collected { items: Some(Vec::with_capacity(capacity as usize)), count: 0 }));
@@ -388,8 +414,13 @@ pub extern "C" fn clorus_chunk_buffer(capacity: *mut Value) -> *mut Value {
 }
 
 /// `(chunk-append b x)`: `x` added to the chunk buffer `b`; nil.
+///
+/// # Safety
+///
+/// `b` and `x` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chunk_append(b: *mut Value, x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chunk_append(b: *mut Value, x: *mut Value) -> *mut Value {
     unsafe {
         let Some(buffer) = buffer_of(b) else {
             return crate::protocols::cast_error(b, "clojure.lang.ChunkBuffer");
@@ -405,8 +436,12 @@ pub extern "C" fn clorus_chunk_append(b: *mut Value, x: *mut Value) -> *mut Valu
 }
 
 /// `(chunk b)`: the chunk of the buffer `b`'s items; `b` takes no more.
+///
+/// # Safety
+///
+/// `b` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chunk(b: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chunk(b: *mut Value) -> *mut Value {
     unsafe {
         let Some(buffer) = buffer_of(b) else {
             return crate::protocols::cast_error(b, "clojure.lang.ChunkBuffer");
@@ -420,8 +455,13 @@ pub extern "C" fn clorus_chunk(b: *mut Value) -> *mut Value {
 
 /// `(chunk-cons chunk rest)`: `rest` itself when the chunk is empty, as
 /// Clojure's.
+///
+/// # Safety
+///
+/// `chunk` and `rest` are live values (`chunk` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_chunk_cons(chunk: *mut Value, rest: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_chunk_cons(chunk: *mut Value, rest: *mut Value) -> *mut Value {
     unsafe {
         if chunk.is_null() || crate::value::tag_of(chunk) != ValueTag::Chunk {
             return crate::protocols::cast_error(chunk, "clojure.lang.IChunk");

@@ -132,7 +132,7 @@ impl Drop for OnceCell {
             State::Realized(value) => value,
         };
         if !held.is_null() {
-            clorus_release(held);
+            unsafe { clorus_release(held) };
         }
     }
 }

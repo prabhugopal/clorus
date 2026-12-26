@@ -8,11 +8,6 @@
 //! In place or not, the result is the one the persistent operation gives;
 //! only the copy is saved.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{clorus_release, Value, ValueTag};
 
 /// Add `x` to `coll` in place, as `conj` would, when `coll` is the only
@@ -67,8 +62,13 @@ pub(crate) unsafe fn assoc(coll: *mut Value, k: *mut Value, v: *mut Value) -> bo
 
 /// `(conj coll x)` given the caller's reference to `coll`, which this takes:
 /// changed in place when it is the only one. Borrows `x`.
+///
+/// # Safety
+///
+/// `coll` and `x` are live values (`coll` may be null). It takes the caller's reference to
+/// `coll` and borrows `x`: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_conj_owned(coll: *mut Value, x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_conj_owned(coll: *mut Value, x: *mut Value) -> *mut Value {
     unsafe {
         if !coll.is_null() && conj(coll, x) {
             return coll;
@@ -81,8 +81,13 @@ pub extern "C" fn clorus_conj_owned(coll: *mut Value, x: *mut Value) -> *mut Val
 
 /// `(assoc coll k v)` given the caller's reference to `coll`, which this
 /// takes: changed in place when it is the only one. Borrows `k` and `v`.
+///
+/// # Safety
+///
+/// `coll`, `k` and `v` are live values. It takes the caller's reference to `coll` and
+/// borrows `k` and `v`: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_assoc_owned(coll: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_assoc_owned(coll: *mut Value, k: *mut Value, v: *mut Value) -> *mut Value {
     unsafe {
         if assoc(coll, k, v) {
             return coll;

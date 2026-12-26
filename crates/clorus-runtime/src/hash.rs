@@ -3,11 +3,6 @@
 //! values hash equally, `(hash x)` returns Clojure's number, and the hash
 //! tries of maps and sets, shaped as Clojure's, iterate in Clojure's order.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 
 const C1: i32 = 0xcc9e2d51_u32 as i32;
@@ -130,7 +125,7 @@ pub(crate) fn identity_hash(ptr: *mut u8) -> i32 {
 }
 
 /// `x`'s hash, as Clojure's `(hash x)`. Borrows `val`.
-pub fn hasheq(val: *mut Value) -> i32 {
+pub(crate) fn hasheq(val: *mut Value) -> i32 {
     if val.is_null() {
         return 0;
     }
@@ -303,8 +298,13 @@ fn long_or_raised(result: crate::interfaces::Raises<i32>) -> *mut Value {
 }
 
 /// `(hash-ordered-coll coll)`: `Murmur3.hashOrdered` of coll's items.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_hash_ordered_coll(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_hash_ordered_coll(coll: *mut Value) -> *mut Value {
     long_or_raised(unsafe {
         crate::interfaces::items(coll).map(|items| {
             let mut hash = Ordered::new();
@@ -318,8 +318,13 @@ pub extern "C" fn clorus_hash_ordered_coll(coll: *mut Value) -> *mut Value {
 }
 
 /// `(hash-unordered-coll coll)`: `Murmur3.hashUnordered` of coll's items.
+///
+/// # Safety
+///
+/// `coll` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_hash_unordered_coll(coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_hash_unordered_coll(coll: *mut Value) -> *mut Value {
     long_or_raised(unsafe {
         crate::interfaces::items(coll).map(|items| {
             let hash = unordered(items.iter().map(|&item| hasheq(item)));
@@ -330,26 +335,44 @@ pub extern "C" fn clorus_hash_unordered_coll(coll: *mut Value) -> *mut Value {
 }
 
 /// `(mix-collection-hash hash-basis count)`: `Murmur3.mixCollHash`.
+///
+/// # Safety
+///
+/// `basis` and `count` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_mix_collection_hash(basis: *mut Value, count: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_mix_collection_hash(basis: *mut Value, count: *mut Value) -> *mut Value {
     long_or_raised(unsafe { int_of(basis).and_then(|b| int_of(count).map(|n| mix_coll_hash(b, n))) })
 }
 
 /// `(hash-combine seed x)`: `Util.hashCombine(seed, Util.hash(x))`.
+///
+/// # Safety
+///
+/// `seed` and `x` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_hash_combine(seed: *mut Value, x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_hash_combine(seed: *mut Value, x: *mut Value) -> *mut Value {
     long_or_raised(unsafe { int_of(seed).and_then(|s| java_hash(x).map(|h| hash_combine(s, h))) })
 }
 
 /// `(hash x)`. Borrows its argument.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_hash_value(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_hash_value(val: *mut Value) -> *mut Value {
     Value::long(hasheq(val) as i64)
 }
 
 /// `x`'s hash as the hash tries index it: Clojure's 32 bits, zero-extended.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_hash(val: *mut Value) -> u64 {
+pub unsafe extern "C" fn clorus_hash(val: *mut Value) -> u64 {
     hasheq(val) as u32 as u64
 }
 

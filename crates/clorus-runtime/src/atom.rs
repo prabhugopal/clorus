@@ -1,12 +1,6 @@
 //! Atom implementation for Clorus
 //! Provides thread-safe mutable references with atomic updates
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::{Mutex, MutexGuard};
 
@@ -35,7 +29,7 @@ use crate::error::is_exception;
 
 impl ClorusAtom {
     /// Create a new atom with the given initial value
-    pub unsafe fn new(initial: *mut Value) -> *mut Self {
+    pub(crate) unsafe fn new(initial: *mut Value) -> *mut Self {
         if !initial.is_null() {
             clorus_retain(initial);
         }
@@ -50,7 +44,7 @@ impl ClorusAtom {
     }
 
     /// The current value, owned by the caller (deref).
-    pub unsafe fn deref(&self) -> *mut Value {
+    pub(crate) unsafe fn deref(&self) -> *mut Value {
         let slot = self.slot();
         if !slot.0.is_null() {
             clorus_retain(slot.0);
@@ -60,7 +54,7 @@ impl ClorusAtom {
 
     /// Set the value to `new_val`, borrowed, once the validator accepts
     /// it (reset!). Returns the old value, owned.
-    pub unsafe fn reset(&self, new_val: *mut Value) -> Result<*mut Value, *mut Value> {
+    pub(crate) unsafe fn reset(&self, new_val: *mut Value) -> Result<*mut Value, *mut Value> {
         self.reference.validate(new_val)?;
         if !new_val.is_null() {
             clorus_retain(new_val);
@@ -72,7 +66,7 @@ impl ClorusAtom {
     /// retried until no other thread changed it meanwhile. Returns the old
     /// and new values, owned; if `f` throws, the atom is unchanged and the
     /// exception is the error. Borrows `func_val` and `args`.
-    pub unsafe fn swap(&self, func_val: *mut Value, args: &[*mut Value]) -> Result<(*mut Value, *mut Value), *mut Value> {
+    pub(crate) unsafe fn swap(&self, func_val: *mut Value, args: &[*mut Value]) -> Result<(*mut Value, *mut Value), *mut Value> {
         let mut call_args = Vec::with_capacity(args.len() + 1);
         loop {
             let current = self.deref();
@@ -107,7 +101,7 @@ impl ClorusAtom {
     /// is identity, except for immutable scalars, which Clorus boxes afresh
     /// each time: two equal longs, keywords or characters are one value
     /// (Clojure interns keywords and caches small longs).
-    pub unsafe fn compare_and_set(&self, old: *mut Value, new: *mut Value) -> bool {
+    pub(crate) unsafe fn compare_and_set(&self, old: *mut Value, new: *mut Value) -> bool {
         let replaced = {
             let mut slot = self.slot();
             if !crate::value::identical(slot.0, old) {
@@ -132,7 +126,7 @@ impl ClorusAtom {
 }
 
 /// Release an atom and its contents
-pub unsafe fn release_atom(atom: *mut ClorusAtom) {
+pub(crate) unsafe fn release_atom(atom: *mut ClorusAtom) {
     if atom.is_null() {
         return;
     }
@@ -148,8 +142,13 @@ pub unsafe fn release_atom(atom: *mut ClorusAtom) {
 // ========================================
 
 /// Create a new atom
+///
+/// # Safety
+///
+/// `initial` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_atom(initial: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_atom(initial: *mut Value) -> *mut Value {
     unsafe {
         let atom_ptr = ClorusAtom::new(initial);
         Value::from_ptr(ValueTag::Atom, atom_ptr as *mut u8)
@@ -157,8 +156,13 @@ pub extern "C" fn clorus_atom(initial: *mut Value) -> *mut Value {
 }
 
 /// Dereference an atom - read its current value
+///
+/// # Safety
+///
+/// `atom_val` is a live value (`atom_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_deref(atom_val: *mut Value) -> *mut Value {
     if atom_val.is_null() {
         return Value::nil();
     }
@@ -248,8 +252,13 @@ unsafe fn reset_with(atom_val: *mut Value, new_val: *mut Value) -> Result<*mut V
 }
 
 /// `(reset! atom new)`: borrows `new_val`; returns it, owned.
+///
+/// # Safety
+///
+/// `atom_val` and `new_val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_reset(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_reset(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
     unsafe {
         match reset_with(atom_val, new_val) {
             Ok(old) => {
@@ -267,8 +276,13 @@ pub extern "C" fn clorus_reset(atom_val: *mut Value, new_val: *mut Value) -> *mu
 }
 
 /// `(reset-vals! atom new)`: `[old new]`. Borrows its arguments.
+///
+/// # Safety
+///
+/// `atom_val` and `new_val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_reset_vals(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_reset_vals(atom_val: *mut Value, new_val: *mut Value) -> *mut Value {
     unsafe {
         match reset_with(atom_val, new_val) {
             Ok(old) => {
@@ -298,8 +312,13 @@ unsafe fn swap_with(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> Re
 }
 
 /// `(swap! atom f & args)`: the new value, owned. Borrows its arguments.
+///
+/// # Safety
+///
+/// `atom_val`, `f` and `args` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_swap(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_swap(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
         match swap_with(atom_val, f, args) {
             Ok((old, new)) => {
@@ -314,8 +333,13 @@ pub extern "C" fn clorus_swap(atom_val: *mut Value, f: *mut Value, args: *mut Va
 }
 
 /// `(swap-vals! atom f & args)`: `[old new]`. Borrows its arguments.
+///
+/// # Safety
+///
+/// `atom_val`, `f` and `args` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_swap_vals(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_swap_vals(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> *mut Value {
     unsafe {
         match swap_with(atom_val, f, args) {
             Ok((old, new)) => old_and_new(old, new),
@@ -325,8 +349,13 @@ pub extern "C" fn clorus_swap_vals(atom_val: *mut Value, f: *mut Value, args: *m
 }
 
 /// `(compare-and-set! atom old new)`.
+///
+/// # Safety
+///
+/// `atom_val`, `old_val` and `new_val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_compare_and_set(atom_val: *mut Value, old_val: *mut Value, new_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_compare_and_set(atom_val: *mut Value, old_val: *mut Value, new_val: *mut Value) -> *mut Value {
     unsafe {
         let atom = match atom_of(atom_val) {
             Ok(atom) => atom,
@@ -353,7 +382,7 @@ mod tests {
     #[test]
     fn test_atom_create_and_deref() {
         let val = Value::double(42.0);
-        let atom = clorus_atom(val);
+        let atom = unsafe { clorus_atom(val) };
 
         unsafe {
             assert_eq!(crate::value::header_of(atom).tag(), ValueTag::Atom);
@@ -371,9 +400,9 @@ mod tests {
     fn test_atom_reset() {
         let val1 = Value::double(10.0);
         let val2 = Value::double(20.0);
-        let atom = clorus_atom(val1);
+        let atom = unsafe { clorus_atom(val1) };
 
-        let result = clorus_reset(atom, val2);
+        let result = unsafe { clorus_reset(atom, val2) };
         unsafe {
             assert_eq!((*result).as_double(), 20.0);
 
@@ -405,9 +434,9 @@ mod tests {
         const THREADS: usize = 8;
         const UPDATES: i64 = 2_000;
         let initial = Value::long(0);
-        let atom = clorus_atom(initial);
-        crate::value::clorus_release(initial);
-        let inc = crate::function::clorus_function_new(increment as *const u8, 1, std::ptr::null(), 0);
+        let atom = unsafe { clorus_atom(initial) };
+        unsafe { crate::value::clorus_release(initial) };
+        let inc = unsafe { crate::function::clorus_function_new(increment as *const u8, 1, std::ptr::null(), 0) };
 
         struct Shared(*mut Value, *mut Value);
         unsafe impl Send for Shared {}
@@ -421,12 +450,12 @@ mod tests {
                     let Shared(atom, inc) = *shared;
                     for _ in 0..UPDATES {
                         if i % 2 == 0 {
-                            let new = clorus_swap(atom, inc, std::ptr::null_mut());
-                            crate::value::clorus_release(new);
+                            let new = unsafe { clorus_swap(atom, inc, std::ptr::null_mut()) };
+                            unsafe { crate::value::clorus_release(new) };
                         } else {
-                            let seen = clorus_deref(atom);
+                            let seen = unsafe { clorus_deref(atom) };
                             assert_eq!(unsafe { crate::value::header_of(seen).tag() }, ValueTag::Long);
-                            crate::value::clorus_release(seen);
+                            unsafe { crate::value::clorus_release(seen) };
                         }
                     }
                 })
@@ -436,27 +465,27 @@ mod tests {
             thread.join().unwrap();
         }
 
-        let last = clorus_deref(atom);
+        let last = unsafe { clorus_deref(atom) };
         assert_eq!(unsafe { crate::value::long_of(last) }, (THREADS as i64 / 2) * UPDATES);
-        crate::value::clorus_release(last);
-        crate::value::clorus_release(inc);
-        crate::value::clorus_release(atom);
+        unsafe { crate::value::clorus_release(last) };
+        unsafe { crate::value::clorus_release(inc) };
+        unsafe { crate::value::clorus_release(atom) };
     }
 
     #[test]
     fn test_swap_that_raises_leaves_atom_unchanged() {
         let initial = Value::long(7);
-        let atom = clorus_atom(initial);
-        crate::value::clorus_release(initial);
-        let failing = crate::function::clorus_function_new(fail as *const u8, 1, std::ptr::null(), 0);
+        let atom = unsafe { clorus_atom(initial) };
+        unsafe { crate::value::clorus_release(initial) };
+        let failing = unsafe { crate::function::clorus_function_new(fail as *const u8, 1, std::ptr::null(), 0) };
 
-        let result = clorus_swap(atom, failing, std::ptr::null_mut());
+        let result = unsafe { clorus_swap(atom, failing, std::ptr::null_mut()) };
         assert!(is_exception(result));
-        let current = clorus_deref(atom);
+        let current = unsafe { clorus_deref(atom) };
         assert_eq!(unsafe { crate::value::long_of(current) }, 7);
 
         for value in [result, current, failing, atom] {
-            crate::value::clorus_release(value);
+            unsafe { crate::value::clorus_release(value) };
         }
     }
 }

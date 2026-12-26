@@ -2,11 +2,6 @@
 //! Keywords are interned symbols that start with :
 //! Same keyword always has the same pointer address for fast equality
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -51,8 +46,14 @@ pub fn intern_keyword(name: &str) -> *mut Value {
 /// of for each literal it holds: the first evaluation interns `name`, every
 /// later one reads the slot. Keywords live for the whole program, so the
 /// slot needs no reference of its own.
+///
+/// # Safety
+///
+/// `slot` points to a slot that lives as long as the program and holds null or what this
+/// export stored in it, as compiled code's literal slots do; `name_ptr` is a NUL-terminated
+/// string.
 #[no_mangle]
-pub extern "C" fn clorus_keyword_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, name_ptr: *const c_char) -> *mut Value {
+pub unsafe extern "C" fn clorus_keyword_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, name_ptr: *const c_char) -> *mut Value {
     use std::sync::atomic::Ordering;
     let slot = unsafe { &*slot };
     let keyword = slot.load(Ordering::Acquire);
@@ -65,8 +66,12 @@ pub extern "C" fn clorus_keyword_literal(slot: *const std::sync::atomic::AtomicP
 }
 
 /// FFI function to create a keyword from a C string
+///
+/// # Safety
+///
+/// `name_ptr` is null or a NUL-terminated string.
 #[no_mangle]
-pub extern "C" fn clorus_keyword(name_ptr: *const c_char) -> *mut Value {
+pub unsafe extern "C" fn clorus_keyword(name_ptr: *const c_char) -> *mut Value {
     if name_ptr.is_null() {
         return Value::nil();
     }
@@ -79,8 +84,13 @@ pub extern "C" fn clorus_keyword(name_ptr: *const c_char) -> *mut Value {
 }
 
 /// Check if a Value is a keyword
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_keyword(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_keyword(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -90,15 +100,23 @@ pub extern "C" fn clorus_is_keyword(val: *mut Value) -> bool {
     }
 }
 
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_keyword_i32(val: *mut Value) -> i32 {
+pub unsafe extern "C" fn clorus_is_keyword_i32(val: *mut Value) -> i32 {
     if clorus_is_keyword(val) { 1 } else { 0 }
 }
 
 /// Get the keyword name as a C string
 /// The returned string must be freed with clorus_free_cstring
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
+pub unsafe extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
     if val.is_null() {
         return std::ptr::null_mut();
     }
@@ -118,8 +136,12 @@ pub extern "C" fn clorus_keyword_name(val: *mut Value) -> *mut c_char {
 
 /// `(name x)`: the name of a keyword or symbol, without its namespace, or a
 /// string itself. Anything else is Clojure's error (nil a `:nil` one).
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_name(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_name(val: *mut Value) -> *mut Value {
     unsafe {
         match tag_of(val) {
             ValueTag::Keyword => Value::string(local_part((*val).as_keyword())),
@@ -135,8 +157,12 @@ pub extern "C" fn clorus_name(val: *mut Value) -> *mut Value {
 
 /// `(namespace x)`: the namespace of a keyword or symbol, or nil when it
 /// has none. Anything else is Clojure's error.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_namespace(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_namespace(val: *mut Value) -> *mut Value {
     unsafe {
         let qualified = match tag_of(val) {
             ValueTag::Keyword => (*val).as_keyword(),
@@ -150,8 +176,12 @@ pub extern "C" fn clorus_namespace(val: *mut Value) -> *mut Value {
 /// `(symbol x)`: a symbol itself; the symbol a string names; a keyword's
 /// symbol (`:a/b` is `a/b`); a var's qualified name. Anything else is
 /// Clojure's `:illegal-argument` error.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_symbol_of(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_symbol_of(val: *mut Value) -> *mut Value {
     unsafe {
         match tag_of(val) {
             ValueTag::Symbol => {
@@ -171,8 +201,13 @@ pub extern "C" fn clorus_symbol_of(val: *mut Value) -> *mut Value {
 
 /// `(symbol ns name)`: the symbol `ns/name`, or `name` when `ns` is nil.
 /// Both are strings, as in Clojure.
+///
+/// # Safety
+///
+/// `ns` and `name` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_symbol_in(ns: *mut Value, name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_symbol_in(ns: *mut Value, name: *mut Value) -> *mut Value {
     unsafe {
         if tag_of(name) != ValueTag::String {
             return crate::error::cast(name, "java.lang.String");
@@ -199,8 +234,13 @@ fn local_part(qualified: &str) -> &str {
 
 /// `(find-keyword name)`: the keyword named `name` (a string or symbol,
 /// borrowed) if one has been made, else nil; it makes none.
+///
+/// # Safety
+///
+/// `name` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_find_keyword(name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_find_keyword(name: *mut Value) -> *mut Value {
     unsafe {
         let text = match (!name.is_null()).then(|| crate::value::tag_of(name)) {
             Some(ValueTag::String) => (*name).as_string().to_string(),
@@ -240,13 +280,13 @@ mod tests {
     #[test]
     fn test_keyword_ffi() {
         let c_name = std::ffi::CString::new("test").unwrap();
-        let k1 = clorus_keyword(c_name.as_ptr());
-        let k2 = clorus_keyword(c_name.as_ptr());
+        let k1 = unsafe { clorus_keyword(c_name.as_ptr()) };
+        let k2 = unsafe { clorus_keyword(c_name.as_ptr()) };
 
         assert_eq!(k1, k2);
-        assert!(clorus_is_keyword(k1));
+        assert!(unsafe { clorus_is_keyword(k1) });
 
-        let name_ptr = clorus_keyword_name(k1);
+        let name_ptr = unsafe { clorus_keyword_name(k1) };
         unsafe {
             let name = CStr::from_ptr(name_ptr).to_str().unwrap();
             assert_eq!(name, "test");

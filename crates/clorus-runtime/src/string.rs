@@ -8,14 +8,8 @@
 //! - New strings are created with refcount 1
 //! - Caller owns the returned reference
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::value::{Value, ValueTag};
 use crate::vector::PersistentVector;
-use std::ffi::CStr;
 use std::os::raw::c_char;
 
 /// Return a reader-compatible spelling for a character value.
@@ -174,8 +168,13 @@ unsafe fn get_string_value(val: *mut Value) -> Option<String> {
 /// (str nil) => ""
 ///
 /// Takes a vector of values as argument
+///
+/// # Safety
+///
+/// `args` is a live value (`args` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_str(args: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_str(args: *mut Value) -> *mut Value {
     if args.is_null() {
         return unsafe { rust_string_to_value(String::new()) };
     }
@@ -219,8 +218,12 @@ pub extern "C" fn clorus_str(args: *mut Value) -> *mut Value {
 ///
 /// (subs "hello world" 6) => "world"
 /// (subs "hello" 1) => "ello"
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_subs2(s: *mut Value, start: i64) -> *mut Value {
+pub unsafe extern "C" fn clorus_subs2(s: *mut Value, start: i64) -> *mut Value {
     unsafe {
         let string = match get_string_value(s) {
             Some(s) => s,
@@ -243,8 +246,12 @@ pub extern "C" fn clorus_subs2(s: *mut Value, start: i64) -> *mut Value {
 ///
 /// (subs "hello world" 0 5) => "hello"
 /// (subs "hello" 1 4) => "ell"
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_subs3(s: *mut Value, start: i64, end: i64) -> *mut Value {
+pub unsafe extern "C" fn clorus_subs3(s: *mut Value, start: i64, end: i64) -> *mut Value {
     unsafe {
         let string = match get_string_value(s) {
             Some(s) => s,
@@ -272,8 +279,13 @@ pub extern "C" fn clorus_subs3(s: *mut Value, start: i64, end: i64) -> *mut Valu
 ///
 /// (join "," ["a" "b" "c"]) => "a,b,c"
 /// (join " " [1 2 3]) => "1 2 3"
+///
+/// # Safety
+///
+/// `sep` and `coll` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_join(sep: *mut Value, coll: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_join(sep: *mut Value, coll: *mut Value) -> *mut Value {
     unsafe {
         let separator = get_string_value(sep).unwrap_or_default();
 
@@ -329,8 +341,13 @@ pub extern "C" fn clorus_join(sep: *mut Value, coll: *mut Value) -> *mut Value {
 ///
 /// (string? "hello") => true
 /// (string? 42) => false
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_string(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_string(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -340,8 +357,11 @@ pub extern "C" fn clorus_is_string(val: *mut Value) -> bool {
     }
 }
 
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_string_i32(val: *mut Value) -> i32 {
+pub unsafe extern "C" fn clorus_is_string_i32(val: *mut Value) -> i32 {
     if clorus_is_string(val) { 1 } else { 0 }
 }
 
@@ -349,21 +369,6 @@ pub extern "C" fn clorus_is_string_i32(val: *mut Value) -> i32 {
 // String Comparison
 // ============================================================================
 
-
-/// Create a string value from a C string pointer
-/// Used for map destructuring with :strs
-#[no_mangle]
-pub extern "C" fn clorus_string(s_ptr: *const c_char) -> *mut Value {
-    if s_ptr.is_null() {
-        return Value::nil();
-    }
-
-    unsafe {
-        let c_str = CStr::from_ptr(s_ptr);
-        let s = c_str.to_str().unwrap_or("");
-        rust_string_to_value(s.to_string())
-    }
-}
 
 /// pr-str - Print to string with readable representation
 ///
@@ -377,8 +382,13 @@ pub extern "C" fn clorus_string(s_ptr: *const c_char) -> *mut Value {
 ///
 /// # Returns
 /// A new String Value with the readable representation
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_string_data(val: *mut Value) -> *const c_char {
+pub unsafe extern "C" fn clorus_string_data(val: *mut Value) -> *const c_char {
     unsafe {
         if val.is_null() {
             return std::ptr::null();
@@ -410,8 +420,12 @@ pub extern "C" fn clorus_string_data(val: *mut Value) -> *const c_char {
 ///
 /// # Returns
 /// A new String Value with the readable representation
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_pr_str(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_pr_str(val: *mut Value) -> *mut Value {
     unsafe {
         let result = value_to_pr_string(val);
         rust_string_to_value(result)

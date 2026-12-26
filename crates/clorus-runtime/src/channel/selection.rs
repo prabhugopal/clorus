@@ -4,10 +4,6 @@
 //! selection locks by ID. Cleanup runs only after the channel lock is released
 //! and holds at most one channel lock, preventing cross-channel lock cycles.
 
-// The parent module allows this lint for its C-ABI exports (issue #12);
-// this module has none, so it keeps the default.
-#![deny(clippy::not_unsafe_ptr_arg_deref)]
-
 use super::*;
 use crate::value::clorus_release;
 use std::sync::atomic::AtomicBool;
@@ -142,9 +138,9 @@ struct Operation {
 
 impl Drop for Operation {
     fn drop(&mut self) {
-        clorus_release(self.channel);
+        unsafe { clorus_release(self.channel) };
         if let Some(value) = self.put_value {
-            clorus_release(value);
+            unsafe { clorus_release(value) };
         }
     }
 }
@@ -302,7 +298,7 @@ mod tests {
 
     impl Drop for Owned {
         fn drop(&mut self) {
-            clorus_release(self.0);
+            unsafe { clorus_release(self.0) };
         }
     }
 
@@ -316,7 +312,7 @@ mod tests {
         fn vector(items: &[&Self]) -> Self {
             let mut vector = Self(clorus_vector_empty());
             for item in items {
-                vector = Self(clorus_vector_conj(vector.0, item.0));
+                vector = Self(unsafe { clorus_vector_conj(vector.0, item.0) });
             }
             vector
         }
@@ -327,7 +323,7 @@ mod tests {
             }
         }
         fn nth(&self, index: u64) -> Self {
-            Self(clorus_vector_nth(self.0, index))
+            Self(unsafe { clorus_vector_nth(self.0, index) })
         }
         fn tag(&self) -> ValueTag {
             unsafe { crate::value::tag_of(self.0) }
@@ -376,7 +372,7 @@ mod tests {
             ValueTag::Vector,
             "selection did not return a pair"
         );
-        assert_eq!(clorus_vector_count(pair.0), 2);
+        assert_eq!(unsafe { clorus_vector_count(pair.0) }, 2);
         assert_eq!(pair.nth(1).0, channel.0, "incorrect winning channel");
         pair.nth(0)
     }

@@ -16,12 +16,6 @@
 //! linearly. Adding a key past the limit moves the map into the trie, where
 //! it stays.
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use std::sync::Arc;
 use crate::value::Value;
 use std::ptr::null_mut;
@@ -626,7 +620,7 @@ impl Drop for TypeInfo {
         crate::dispatch_cache::invalidate();
         for owned in [self.methods, self.invoke] {
             if !owned.is_null() {
-                crate::value::clorus_release(owned);
+                unsafe { crate::value::clorus_release(owned) };
             }
         }
     }
@@ -735,7 +729,7 @@ impl ClorusHashMap {
 
     /// Where `key` is in an array map's entries.
     fn array_position(&self, key: *mut Value) -> Option<usize> {
-        self.array.iter().position(|(k, _)| *k == key || crate::value::clorus_equals(*k, key))
+        self.array.iter().position(|(k, _)| *k == key || unsafe { crate::value::clorus_equals(*k, key) })
     }
 
     /// The value of `key` when it is the key of the array entry at `at`, as a
@@ -756,7 +750,7 @@ impl ClorusHashMap {
     /// Return a new map with `key` associated to `val`. Does not modify
     /// `map` -- any other reference to it keeps seeing the old value. A
     /// sorted map raises when `key` does not order with its keys.
-    pub unsafe fn assoc(map: *const Self, key: *mut Value, val: *mut Value) -> Result<*mut Self, *mut Value> {
+    pub(crate) unsafe fn assoc(map: *const Self, key: *mut Value, val: *mut Value) -> Result<*mut Self, *mut Value> {
         let map_ref = &*map;
         let type_info = map_ref.type_info.clone();
         if let Some(sorted) = &map_ref.sorted {
@@ -853,7 +847,7 @@ impl ClorusHashMap {
     /// Return a new map without `key`, of the given type. Does not modify
     /// `map`. An array map stays one, keeping its order; a trie map copies
     /// only the path to the key.
-    pub unsafe fn dissoc(map: *const Self, key: *mut Value, type_info: Option<Arc<TypeInfo>>) -> Result<*mut Self, *mut Value> {
+    pub(crate) unsafe fn dissoc(map: *const Self, key: *mut Value, type_info: Option<Arc<TypeInfo>>) -> Result<*mut Self, *mut Value> {
         let map_ref = &*map;
         if let Some(sorted) = &map_ref.sorted {
             let (root, removed) = crate::tree::remove(&sorted.root, &sorted.order, key)?;
@@ -903,7 +897,7 @@ impl ClorusHashMap {
     pub fn get(&self, key: *mut Value) -> *mut Value {
         match self.lookup(key) {
             Ok(Some(v)) => {
-                crate::value::clorus_retain(v);
+                unsafe { crate::value::clorus_retain(v) };
                 v
             }
             Ok(None) => Value::nil(),
@@ -929,7 +923,7 @@ impl ClorusHashMap {
         match self.lookup(key) {
             Ok(found) => found,
             Err(e) => {
-                crate::value::clorus_release(e);
+                unsafe { crate::value::clorus_release(e) };
                 None
             }
         }
@@ -971,7 +965,7 @@ impl ClorusHashMap {
 
 /// Release a hash map: decrement its refcount and, once it reaches zero,
 /// release the trie and free the map itself.
-pub unsafe fn release_map(map: *mut ClorusHashMap) {
+pub(crate) unsafe fn release_map(map: *mut ClorusHashMap) {
     if map.is_null() {
         return;
     }
@@ -993,8 +987,12 @@ pub extern "C" fn clorus_map_empty() -> *mut Value {
     Value::from_ptr(crate::value::ValueTag::HashMap, map as *mut u8)
 }
 
+/// # Safety
+///
+/// `map_val`, `key` and `val` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_assoc(
+pub unsafe extern "C" fn clorus_map_assoc(
     map_val: *mut Value,
     key: *mut Value,
     val: *mut Value,
@@ -1027,8 +1025,12 @@ pub extern "C" fn clorus_map_assoc(
     }
 }
 
+/// # Safety
+///
+/// `map_val` and `key` are live values (`map_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_get(map_val: *mut Value, key: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_map_get(map_val: *mut Value, key: *mut Value) -> *mut Value {
     if map_val.is_null() {
         return Value::nil();
     }
@@ -1045,8 +1047,12 @@ pub extern "C" fn clorus_map_get(map_val: *mut Value, key: *mut Value) -> *mut V
     }
 }
 
+/// # Safety
+///
+/// `map_val` is a live value (`map_val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_map_count(map_val: *mut Value) -> u64 {
+pub unsafe extern "C" fn clorus_map_count(map_val: *mut Value) -> u64 {
     if map_val.is_null() {
         return 0;
     }
@@ -1249,7 +1255,7 @@ mod tests {
         unsafe {
             assert_eq!(crate::value::header_of(map_val).tag(), crate::value::ValueTag::HashMap);
         }
-        crate::value::clorus_release(map_val);
+        unsafe { crate::value::clorus_release(map_val) };
     }
 
     #[test]
@@ -1258,8 +1264,8 @@ mod tests {
         let key = Value::double(42.0);
         let val = Value::string("hello");
 
-        let map2 = clorus_map_assoc(map, key, val);
-        let result = clorus_map_get(map2, key);
+        let map2 = unsafe { clorus_map_assoc(map, key, val) };
+        let result = unsafe { clorus_map_get(map2, key) };
 
         unsafe {
             assert_eq!((*result).as_string(), "hello");
@@ -1280,8 +1286,8 @@ mod tests {
         let val_a = Value::string("a");
         let val_b = Value::string("b");
 
-        let map1 = clorus_map_assoc(map1, key, val_a);
-        let map2 = clorus_map_assoc(map1, key, val_b);
+        let map1 = unsafe { clorus_map_assoc(map1, key, val_a) };
+        let map2 = unsafe { clorus_map_assoc(map1, key, val_b) };
 
         unsafe {
             let from_map1 = clorus_map_get(map1, key);
@@ -1312,8 +1318,8 @@ mod tests {
         for i in 0..200i64 {
             let k = Value::long(i);
             let v = Value::long(i * 10);
-            let new_map = clorus_map_assoc(map, k, v);
-            crate::value::clorus_release(map);
+            let new_map = unsafe { clorus_map_assoc(map, k, v) };
+            unsafe { crate::value::clorus_release(map) };
             map = new_map;
             keys.push(k);
             vals.push(v);
@@ -1344,8 +1350,8 @@ mod tests {
         let val1 = Value::long(1);
         let val2 = Value::long(2);
 
-        let map1 = clorus_map_assoc(map, key, val1);
-        let map2 = clorus_map_assoc(map1, key, val2);
+        let map1 = unsafe { clorus_map_assoc(map, key, val1) };
+        let map2 = unsafe { clorus_map_assoc(map1, key, val2) };
 
         unsafe {
             assert_eq!(clorus_map_count(map2), 1);
@@ -1366,9 +1372,9 @@ mod tests {
         let mut map = clorus_map_empty();
         for &k in keys {
             let (key, val) = (Value::long(k), Value::long(k * 10));
-            let next = clorus_map_assoc(map, key, val);
+            let next = unsafe { clorus_map_assoc(map, key, val) };
             for v in [map, key, val] {
-                crate::value::clorus_release(v);
+                unsafe { crate::value::clorus_release(v) };
             }
             map = next;
         }

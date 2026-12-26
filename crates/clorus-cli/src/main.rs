@@ -21,10 +21,10 @@ static FORCE_LINK_CHAN_CLOSE: unsafe extern "C" fn(*mut Value) -> *mut Value = c
 #[used]
 static FORCE_LINK_GO: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value = clorus_runtime::go_block::clorus_go;
 #[used]
-static FORCE_LINK_PROTOCOL_INVOKE: extern "C" fn(*mut Value, *mut Value) -> *mut Value =
+static FORCE_LINK_PROTOCOL_INVOKE: unsafe extern "C" fn(*mut Value, *mut Value) -> *mut Value =
     clorus_runtime::protocols::clorus_protocol_invoke;
 #[used]
-static FORCE_LINK_GENSYM: extern "C" fn(*const std::ffi::c_char) -> *mut Value =
+static FORCE_LINK_GENSYM: unsafe extern "C" fn(*const std::ffi::c_char) -> *mut Value =
     clorus_runtime::value::clorus_gensym;
 
 #[derive(Parser)]

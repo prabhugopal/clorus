@@ -6,11 +6,6 @@
 //! interfaces it implements, its class and how it is freed, so another
 //! native seq needs no new tag.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::interfaces::{
     IPersistentCollection, IReduceInit, ISeq, Raises, Seqable, ValueType,
 };
@@ -109,7 +104,7 @@ unsafe impl Sync for Repeat {}
 
 impl Drop for Repeat {
     fn drop(&mut self) {
-        clorus_release(self.val);
+        unsafe { clorus_release(self.val) };
     }
 }
 
@@ -127,8 +122,13 @@ unsafe fn repeat_value(count: Option<u64>, val: *mut Value) -> *mut Value {
 
 /// `(repeat x)` when `n` is nil, else `(repeat n x)`: `()` when `n` is not
 /// positive. Borrows both.
+///
+/// # Safety
+///
+/// `n` and `x` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_repeat(n: *mut Value, x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_repeat(n: *mut Value, x: *mut Value) -> *mut Value {
     unsafe {
         if crate::interfaces::is_nil(n) {
             return repeat_value(None, x);
@@ -247,7 +247,7 @@ impl Drop for Iterate {
         let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
         for v in [self.f, self.prev, state.seed, state.next] {
             if !v.is_null() {
-                clorus_release(v);
+                unsafe { clorus_release(v) };
             }
         }
     }
@@ -265,8 +265,13 @@ unsafe fn iterate_value(f: *mut Value, prev: *mut Value, seed: *mut Value) -> *m
 }
 
 /// `(iterate f x)`. Borrows both.
+///
+/// # Safety
+///
+/// `f` and `x` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_iterate(f: *mut Value, x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_iterate(f: *mut Value, x: *mut Value) -> *mut Value {
     unsafe { iterate_value(f, std::ptr::null_mut(), x) }
 }
 
@@ -426,7 +431,7 @@ impl Drop for Cycle {
         let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
         for v in [self.all, self.prev, state.current, state.next] {
             if !v.is_null() {
-                clorus_release(v);
+                unsafe { clorus_release(v) };
             }
         }
     }
@@ -443,8 +448,12 @@ unsafe fn cycle_value(all: *mut Value, prev: *mut Value, current: *mut Value) ->
 
 /// `(cycle coll)` of the non-empty seq `s`, as Clojure's `Cycle/create`.
 /// Borrows `s`.
+///
+/// # Safety
+///
+/// `s` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_cycle(s: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_cycle(s: *mut Value) -> *mut Value {
     unsafe { cycle_value(s, std::ptr::null_mut(), s) }
 }
 
@@ -608,7 +617,7 @@ impl Drop for RustItems {
         let next = *self.next.get_mut().unwrap_or_else(|e| e.into_inner());
         for v in [self.handle, self.item, next] {
             if !v.is_null() {
-                clorus_release(v);
+                unsafe { clorus_release(v) };
             }
         }
     }

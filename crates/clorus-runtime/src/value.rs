@@ -3,12 +3,6 @@
 //! All values in Clorus are represented as tagged pointers with reference counting.
 //! This enables efficient persistent data structures with structural sharing.
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::fmt;
 use std::collections::HashMap;
@@ -38,7 +32,7 @@ pub(crate) fn value_meta_get(val: *mut Value) -> *mut Value {
     if meta.is_null() {
         return Value::nil();
     }
-    clorus_retain(meta);
+    unsafe { clorus_retain(meta) };
     meta
 }
 
@@ -99,10 +93,10 @@ pub fn keyword_map(entries: &[(&str, *mut Value)]) -> *mut Value {
     for (key, value) in entries {
         // assoc leaves the map it is given as it is: release it.
         let key = Value::keyword(key);
-        let next = crate::map::clorus_map_assoc(map, key, *value);
-        clorus_release(key);
-        clorus_release(*value);
-        clorus_release(map);
+        let next = unsafe { crate::map::clorus_map_assoc(map, key, *value) };
+        unsafe { clorus_release(key) };
+        unsafe { clorus_release(*value) };
+        unsafe { clorus_release(map) };
         map = next;
     }
     map
@@ -118,7 +112,7 @@ pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
         Some(_) => return,
     };
     if store {
-        clorus_retain(meta);
+        unsafe { clorus_retain(meta) };
     }
 
     let old = {
@@ -136,7 +130,7 @@ pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
     // Released after the lock is dropped: freeing the old map may free
     // values that have metadata of their own.
     if let Some(old) = old {
-        clorus_release(old as *mut Value);
+        unsafe { clorus_release(old as *mut Value) };
     }
 }
 
@@ -147,7 +141,7 @@ pub(crate) fn value_meta_clear(val: *mut Value) {
     let old = metadata_table().remove(&(val as usize));
     unsafe { header_of(val).set_has_metadata(false) };
     if let Some(old) = old {
-        clorus_release(old as *mut Value);
+        unsafe { clorus_release(old as *mut Value) };
     }
 }
 
@@ -277,7 +271,11 @@ pub fn is_immediate(val: *const Value) -> bool {
     val as usize & IMMEDIATE != 0
 }
 
-/// The tag of `val`, which must not be null: a held long's is Long.
+/// The tag of `val`: a held long's is Long.
+///
+/// # Safety
+///
+/// `val` is a live value: see the [calling convention](crate#calling-convention).
 #[inline(always)]
 pub unsafe fn tag_of(val: *const Value) -> ValueTag {
     if is_immediate(val) {
@@ -287,7 +285,11 @@ pub unsafe fn tag_of(val: *const Value) -> ValueTag {
     }
 }
 
-/// The long `val` holds, held in its pointer or boxed; `val` is a Long.
+/// The long `val` holds, held in its pointer or boxed.
+///
+/// # Safety
+///
+/// `val` is a live value whose tag is Long: see the [calling convention](crate#calling-convention).
 #[inline(always)]
 pub unsafe fn long_of(val: *const Value) -> i64 {
     if is_immediate(val) {
@@ -313,7 +315,7 @@ pub(crate) fn never_freed(val: *mut Value) -> bool {
 
 /// The header of `val`, which must not be null.
 #[inline(always)]
-pub unsafe fn header_of<'a>(val: *const Value) -> &'a Header {
+pub(crate) unsafe fn header_of<'a>(val: *const Value) -> &'a Header {
     if is_immediate(val) {
         &IMMEDIATE_HEADER
     } else {
@@ -736,7 +738,7 @@ impl Value {
     }
 
     /// The milliseconds of an instant (caller ensures the tag is Inst).
-    pub unsafe fn as_inst(&self) -> i64 {
+    pub(crate) unsafe fn as_inst(&self) -> i64 {
         self.data.long
     }
 
@@ -746,7 +748,7 @@ impl Value {
     }
 
     /// The bits of a UUID (caller ensures the tag is Uuid).
-    pub unsafe fn as_uuid(&self) -> u128 {
+    pub(crate) unsafe fn as_uuid(&self) -> u128 {
         *(self.data.ptr as *const u128)
     }
 
@@ -761,53 +763,63 @@ impl Value {
     }
 
     /// Get the Long value (unsafe - caller must ensure tag is Long)
-    pub unsafe fn as_long(&self) -> i64 {
+    pub(crate) unsafe fn as_long(&self) -> i64 {
         check_boxed(self);
         self.data.long
     }
 
-    /// Get the Double value (unsafe - caller must ensure tag is Double)
+    /// The double a Double holds.
+    ///
+    /// # Safety
+    ///
+    /// The value is boxed (not a long held in its pointer) and its tag is
+    /// Double.
     pub unsafe fn as_double(&self) -> f64 {
         check_boxed(self);
         self.data.double
     }
 
     /// Get the boolean value (unsafe - caller must ensure tag is Bool)
-    pub unsafe fn as_bool(&self) -> bool {
+    pub(crate) unsafe fn as_bool(&self) -> bool {
         self.data.boolean != 0.0
     }
 
     /// Get the character value (unsafe - caller must ensure tag is Char).
-    pub unsafe fn as_char(&self) -> char {
+    pub(crate) unsafe fn as_char(&self) -> char {
         char::from_u32(self.data.character).expect("Char Value contains a valid Unicode scalar")
     }
 
-    /// Get the string value (unsafe - caller must ensure tag is String)
+    /// The text a String holds, for as long as the value lives.
+    ///
+    /// # Safety
+    ///
+    /// The value is boxed (not a long held in its pointer) and its tag is
+    /// String; the text must not be used after the value's last release.
     pub unsafe fn as_string(&self) -> &str {
         let ptr = self.data.ptr as *const String;
         &*ptr
     }
 
     /// Get the keyword value (unsafe - caller must ensure tag is Keyword)
-    pub unsafe fn as_keyword(&self) -> &str {
+    pub(crate) unsafe fn as_keyword(&self) -> &str {
         let ptr = self.data.ptr as *const String;
         &*ptr
     }
 
     /// Get the symbol value (unsafe - caller must ensure tag is Symbol)
-    pub unsafe fn as_symbol(&self) -> &str {
+    pub(crate) unsafe fn as_symbol(&self) -> &str {
         let ptr = self.data.ptr as *const String;
         &*ptr
     }
 
     /// Get the pointer value (unsafe - caller must ensure tag is not Number/Bool/Nil)
-    pub unsafe fn as_ptr(&self) -> *mut u8 {
+    pub(crate) unsafe fn as_ptr(&self) -> *mut u8 {
         check_boxed(self);
         self.data.ptr
     }
 
     /// Create an exception value wrapping a payload.
-    pub fn exception(payload: *mut Value) -> *mut Self {
+    pub(crate) fn exception(payload: *mut Value) -> *mut Self {
         unsafe {
             if !payload.is_null() {
                 header_of(payload).retain();
@@ -817,7 +829,7 @@ impl Value {
     }
 
     /// Get the exception payload (unsafe - caller must ensure tag is Exception).
-    pub unsafe fn as_exception_payload(&self) -> *mut Value {
+    pub(crate) unsafe fn as_exception_payload(&self) -> *mut Value {
         self.data.ptr as *mut Value
     }
 
@@ -827,7 +839,7 @@ impl Value {
     }
 
     /// Get the function data (unsafe - caller must ensure tag is Function)
-    pub unsafe fn as_function(&self) -> *mut crate::function::FunctionData {
+    pub(crate) unsafe fn as_function(&self) -> *mut crate::function::FunctionData {
         self.data.ptr as *mut crate::function::FunctionData
     }
 
@@ -837,7 +849,7 @@ impl Value {
     }
 
     /// Get the multi-arity function data (unsafe - caller must ensure tag is MultiArityFunction)
-    pub unsafe fn as_multi_arity_function(&self) -> *mut crate::function::MultiArityFunctionData {
+    pub(crate) unsafe fn as_multi_arity_function(&self) -> *mut crate::function::MultiArityFunctionData {
         self.data.ptr as *mut crate::function::MultiArityFunctionData
     }
 
@@ -867,7 +879,7 @@ impl Value {
     }
 
     /// Create a var value from Var pointer
-    pub fn from_var(var_ptr: *mut crate::var::Var) -> *mut Self {
+    pub(crate) fn from_var(var_ptr: *mut crate::var::Var) -> *mut Self {
         let value = Self::from_ptr(ValueTag::Var, var_ptr as *mut u8);
         if !var_ptr.is_null() {
             unsafe { (*var_ptr).set_value(value) };
@@ -876,7 +888,7 @@ impl Value {
     }
 
     /// Get the var pointer (unsafe - caller must ensure tag is Var)
-    pub unsafe fn as_var(&self) -> *mut crate::var::Var {
+    pub(crate) unsafe fn as_var(&self) -> *mut crate::var::Var {
         self.data.ptr as *mut crate::var::Var
     }
 
@@ -921,8 +933,13 @@ impl fmt::Debug for Value {
 // FFI functions for LLVM-generated code
 
 /// Increment reference count
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_retain(val: *mut Value) {
+pub unsafe extern "C" fn clorus_retain(val: *mut Value) {
     if val.is_null() || is_immediate(val) {
         return;
     }
@@ -948,8 +965,13 @@ thread_local! {
 }
 
 /// Decrement the reference count, and free the value once it reaches zero.
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_release(val: *mut Value) {
+pub unsafe extern "C" fn clorus_release(val: *mut Value) {
     if val.is_null() || is_immediate(val) || !crate::rc_debug::before_release(val) {
         return;
     }
@@ -990,14 +1012,19 @@ pub extern "C" fn clorus_release(val: *mut Value) {
 /// Release each of `values`, as [`clorus_release`] does one.
 pub(crate) fn release_all(values: impl IntoIterator<Item = *mut Value>) {
     for value in values {
-        clorus_release(value);
+        unsafe { clorus_release(value) };
     }
 }
 
 
 /// Get reference count (for debugging)
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention). `val` is null or a live value.
 #[no_mangle]
-pub extern "C" fn clorus_refcount(val: *const Value) -> u64 {
+pub unsafe extern "C" fn clorus_refcount(val: *const Value) -> u64 {
     if val.is_null() {
         return 0;
     }
@@ -1023,13 +1050,22 @@ pub extern "C" fn clorus_value_boolean(b: bool) -> *mut Value {
 }
 
 /// Create an exception Value (for language-level throw/catch).
+///
+/// # Safety
+///
+/// `payload` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_value_exception(payload: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_value_exception(payload: *mut Value) -> *mut Value {
     Value::exception(payload)
 }
 
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_exception_payload(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_exception_payload(val: *mut Value) -> *mut Value {
     unsafe {
         if val.is_null() || header_of(val).tag() != ValueTag::Exception {
             return std::ptr::null_mut();
@@ -1038,8 +1074,12 @@ pub extern "C" fn clorus_exception_payload(val: *mut Value) -> *mut Value {
     }
 }
 
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_exception(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_exception(val: *mut Value) -> bool {
     unsafe {
         if val.is_null() {
             return false;
@@ -1048,8 +1088,11 @@ pub extern "C" fn clorus_is_exception(val: *mut Value) -> bool {
     }
 }
 
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_exception_i32(val: *mut Value) -> i32 {
+pub unsafe extern "C" fn clorus_is_exception_i32(val: *mut Value) -> i32 {
     if clorus_is_exception(val) { 1 } else { 0 }
 }
 
@@ -1059,8 +1102,12 @@ pub extern "C" fn clorus_is_exception_i32(val: *mut Value) -> i32 {
 /// process exit code the generated `main` should return -- an uncaught
 /// exception must never be indistinguishable from a normal successful
 /// result, or from exit code 0.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_report_uncaught_exception(val: *mut Value) -> i32 {
+pub unsafe extern "C" fn clorus_report_uncaught_exception(val: *mut Value) -> i32 {
     if !clorus_is_exception(val) {
         return 0;
     }
@@ -1072,8 +1119,13 @@ pub extern "C" fn clorus_report_uncaught_exception(val: *mut Value) -> i32 {
 /// Returns 1 for truthy, 0 for falsy
 /// Falsy values: nil, false. Everything else is truthy (matches Clojure
 /// semantics -- 0, 0.0, "", and empty collections are all truthy).
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_truthy(val: *mut Value) -> i32 {
+pub unsafe extern "C" fn clorus_is_truthy(val: *mut Value) -> i32 {
     if val.is_null() {
         return 0; // nil is falsy
     }
@@ -1111,8 +1163,13 @@ pub extern "C" fn clorus_value_bool(b: f64) -> *mut Value {
 
 /// Extract i64 from Value (for LLVM codegen)
 /// Returns 0 if the value is not a Long
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_value_as_long(val: *mut Value) -> i64 {
+pub unsafe extern "C" fn clorus_value_as_long(val: *mut Value) -> i64 {
     if val.is_null() {
         return 0;
     }
@@ -1127,8 +1184,13 @@ pub extern "C" fn clorus_value_as_long(val: *mut Value) -> i64 {
 
 /// Extract f64 from Value (for LLVM codegen)
 /// Returns 0.0 if the value is not a Double
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_value_as_double(val: *mut Value) -> f64 {
+pub unsafe extern "C" fn clorus_value_as_double(val: *mut Value) -> f64 {
     if val.is_null() {
         return 0.0;
     }
@@ -1143,8 +1205,13 @@ pub extern "C" fn clorus_value_as_double(val: *mut Value) -> f64 {
 
 /// Extract numeric value as f64 (handles both Long and Double)
 /// Returns 0.0 if the value is neither Long nor Double
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_value_as_number(val: *mut Value) -> f64 {
+pub unsafe extern "C" fn clorus_value_as_number(val: *mut Value) -> f64 {
     if val.is_null() {
         return 0.0;
     }
@@ -1165,8 +1232,13 @@ pub extern "C" fn clorus_value_as_number(val: *mut Value) -> f64 {
 
 /// Extract bool from Value (for REPL display)
 /// Returns false if the value is not a boolean
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_value_as_bool(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_value_as_bool(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1179,8 +1251,6 @@ pub extern "C" fn clorus_value_as_bool(val: *mut Value) -> bool {
     }
 }
 
-/// Create a Value from a C string (for LLVM codegen)
-/// Takes ownership of the string - the caller is responsible for freeing the input c_char*
 /// A string literal's value, kept in `slot`, which compiled code has one
 /// of for each literal it holds. A literal is a constant, as in Clojure:
 /// its first evaluation finds or makes the one string with its text (Java
@@ -1189,8 +1259,14 @@ pub extern "C" fn clorus_value_as_bool(val: *mut Value) -> bool {
 /// except in the memory-checking build: there the table of literals holds
 /// a counted reference and each evaluation retains it, so a release too
 /// many frees it while the table holds it, which that build reports.
+///
+/// # Safety
+///
+/// `slot` points to a slot that lives as long as the program and holds null or what this
+/// export stored in it, as compiled code's literal slots do; `text` is a NUL-terminated
+/// string.
 #[no_mangle]
-pub extern "C" fn clorus_string_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, text: *const c_char) -> *mut Value {
+pub unsafe extern "C" fn clorus_string_literal(slot: *const std::sync::atomic::AtomicPtr<Value>, text: *const c_char) -> *mut Value {
     use std::sync::atomic::Ordering;
     let counted = cfg!(feature = "debug-rc");
     let slot = unsafe { &*slot };
@@ -1212,8 +1288,11 @@ pub extern "C" fn clorus_string_literal(slot: *const std::sync::atomic::AtomicPt
     literal
 }
 
+/// # Safety
+///
+/// `ptr` is null or a NUL-terminated string.
 #[no_mangle]
-pub extern "C" fn clorus_value_string(ptr: *const c_char) -> *mut Value {
+pub unsafe extern "C" fn clorus_value_string(ptr: *const c_char) -> *mut Value {
     if ptr.is_null() {
         return Value::nil();
     }
@@ -1229,8 +1308,13 @@ pub extern "C" fn clorus_value_string(ptr: *const c_char) -> *mut Value {
 /// Extract a C string from Value (for LLVM codegen)
 /// Returns a newly allocated C string that the caller must free with clorus_free_cstring
 /// Returns null if the value is not a string
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_value_as_cstring(val: *mut Value) -> *mut c_char {
+pub unsafe extern "C" fn clorus_value_as_cstring(val: *mut Value) -> *mut c_char {
     if val.is_null() {
         return std::ptr::null_mut();
     }
@@ -1248,8 +1332,13 @@ pub extern "C" fn clorus_value_as_cstring(val: *mut Value) -> *mut c_char {
 }
 
 /// Free a C string returned by clorus_value_as_cstring
+///
+/// # Safety
+///
+/// `ptr` is null or a string `clorus_value_as_cstring` returned that has not been freed; it
+/// is freed here.
 #[no_mangle]
-pub extern "C" fn clorus_free_cstring(ptr: *mut c_char) {
+pub unsafe extern "C" fn clorus_free_cstring(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             let _ = CString::from_raw(ptr);
@@ -1258,8 +1347,12 @@ pub extern "C" fn clorus_free_cstring(ptr: *mut c_char) {
 }
 
 /// Get metadata attached to a value.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_value_meta(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_value_meta(val: *mut Value) -> *mut Value {
     value_meta_get(val)
 }
 
@@ -1287,8 +1380,13 @@ pub(crate) fn keeping_meta(from: *mut Value, result: *mut Value) -> *mut Value {
 }
 
 /// `(with-meta val meta)`: a new value equal to `val` whose metadata is `meta`.
+///
+/// # Safety
+///
+/// `val` and `meta` are live values (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_value_with_meta(val: *mut Value, meta: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_value_with_meta(val: *mut Value, meta: *mut Value) -> *mut Value {
     if val.is_null() {
         return std::ptr::null_mut();
     }
@@ -1671,7 +1769,7 @@ unsafe fn deallocate_value(val: *mut Value) {
             // Release var and free Value
             let var_ptr = (*val).as_var();
             if !var_ptr.is_null() {
-                crate::var::clorus_var_free(var_ptr);
+                crate::var::free_var(var_ptr);
             }
             free_box(val);
         }
@@ -1760,31 +1858,14 @@ unsafe fn deallocate_value(val: *mut Value) {
 // Type Predicates
 // ============================================================================
 
-/// Check if value is a Long (i64)
-#[no_mangle]
-pub extern "C" fn clorus_is_long(val: *mut Value) -> bool {
-    if val.is_null() {
-        return false;
-    }
-    unsafe {
-        header_of(val).tag() == ValueTag::Long
-    }
-}
-
-/// Check if value is a Double (f64)
-#[no_mangle]
-pub extern "C" fn clorus_is_double(val: *mut Value) -> bool {
-    if val.is_null() {
-        return false;
-    }
-    unsafe {
-        header_of(val).tag() == ValueTag::Double
-    }
-}
-
 /// Check if value is a number (a long, double, BigInt or ratio)
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_number(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_number(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1797,26 +1878,43 @@ pub extern "C" fn clorus_is_number(val: *mut Value) -> bool {
 /// `(int? x)`: a fixed-precision integer, Clojure's Long, Integer, Short
 /// or Byte. All are longs here (a narrowed one is a long marked with its
 /// box), so the tag says it.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_fixed_integer(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_is_fixed_integer(val: *mut Value) -> *mut Value {
     Value::boolean(!val.is_null() && unsafe { tag_of(val) } == ValueTag::Long)
 }
 
 /// `(integer? x)`: a fixed-precision integer or a BigInt.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_integer(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_is_integer(val: *mut Value) -> *mut Value {
     Value::boolean(!val.is_null() && matches!(unsafe { tag_of(val) }, ValueTag::Long | ValueTag::BigInt))
 }
 
 /// Check if value is a character.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_char(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_char(val: *mut Value) -> bool {
     !val.is_null() && unsafe { header_of(val).tag() == ValueTag::Char }
 }
 
 /// Check if value is a vector
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_vector(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_vector(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1826,8 +1924,13 @@ pub extern "C" fn clorus_is_vector(val: *mut Value) -> bool {
 }
 
 /// Check if value is a list
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_list(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_list(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1837,8 +1940,13 @@ pub extern "C" fn clorus_is_list(val: *mut Value) -> bool {
 }
 
 /// Check if value is a map
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_map(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_map(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1853,8 +1961,13 @@ pub extern "C" fn clorus_is_map(val: *mut Value) -> bool {
 }
 
 /// Check if value is a set
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_set(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_set(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1864,8 +1977,13 @@ pub extern "C" fn clorus_is_set(val: *mut Value) -> bool {
 }
 
 /// Check if value is a symbol
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_symbol(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_symbol(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1875,8 +1993,13 @@ pub extern "C" fn clorus_is_symbol(val: *mut Value) -> bool {
 }
 
 /// Check if value is nil
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_nil(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_nil(val: *mut Value) -> bool {
     if val.is_null() {
         return true;
     }
@@ -1886,8 +2009,13 @@ pub extern "C" fn clorus_is_nil(val: *mut Value) -> bool {
 }
 
 /// Check if value is a boolean
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_bool(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_bool(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1898,8 +2026,13 @@ pub extern "C" fn clorus_is_bool(val: *mut Value) -> bool {
 
 /// Check if a value is a sequence (a list, lazy sequence, or sequence step).
 /// In Clojure, `seq?` remains false for vectors and other collections.
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_seq(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_seq(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1909,58 +2042,23 @@ pub extern "C" fn clorus_is_seq(val: *mut Value) -> bool {
 
 /// `(coll? x)`: is `x` a persistent collection (Clojure's
 /// `IPersistentCollection`): a list, vector, map, set or seq.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_coll(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_coll(val: *mut Value) -> bool {
     unsafe { crate::interfaces::type_of(val).collection().is_some() }
 }
 
-/// Check if value is an atom
-#[no_mangle]
-pub extern "C" fn clorus_is_atom(val: *mut Value) -> bool {
-    if val.is_null() {
-        return false;
-    }
-    unsafe {
-        header_of(val).tag() == ValueTag::Atom
-    }
-}
-
-/// Check if value is a ref
-#[no_mangle]
-pub extern "C" fn clorus_is_ref(val: *mut Value) -> bool {
-    if val.is_null() {
-        return false;
-    }
-    unsafe {
-        header_of(val).tag() == ValueTag::Ref
-    }
-}
-
-/// Check if value is an agent
-#[no_mangle]
-pub extern "C" fn clorus_is_agent(val: *mut Value) -> bool {
-    if val.is_null() {
-        return false;
-    }
-    unsafe {
-        header_of(val).tag() == ValueTag::Agent
-    }
-}
-
-/// Check if value is a channel
-#[no_mangle]
-pub extern "C" fn clorus_is_channel(val: *mut Value) -> bool {
-    if val.is_null() {
-        return false;
-    }
-    unsafe {
-        header_of(val).tag() == ValueTag::Channel
-    }
-}
-
 /// Check if value is a function
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_fn(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_fn(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1971,14 +2069,23 @@ pub extern "C" fn clorus_is_fn(val: *mut Value) -> bool {
 }
 
 /// `(var? x)`. Borrows its argument.
+///
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_var_q(val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_var_q(val: *mut Value) -> *mut Value {
     Value::boolean(clorus_is_var(val))
 }
 
 /// Check if value is a Var
+///
+/// # Safety
+///
+/// `val` is a live value (`val` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_var(val: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_is_var(val: *mut Value) -> bool {
     if val.is_null() {
         return false;
     }
@@ -1992,32 +2099,71 @@ fn bool_to_i32(b: bool) -> i32 {
     if b { 1 } else { 0 }
 }
 
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_number_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_number(val)) }
+pub unsafe extern "C" fn clorus_is_number_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_number(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_char_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_char(val)) }
+pub unsafe extern "C" fn clorus_is_char_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_char(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_vector_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_vector(val)) }
+pub unsafe extern "C" fn clorus_is_vector_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_vector(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_list_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_list(val)) }
+pub unsafe extern "C" fn clorus_is_list_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_list(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_map_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_map(val)) }
+pub unsafe extern "C" fn clorus_is_map_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_map(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_set_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_set(val)) }
+pub unsafe extern "C" fn clorus_is_set_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_set(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_symbol_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_symbol(val)) }
+pub unsafe extern "C" fn clorus_is_symbol_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_symbol(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_nil_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_nil(val)) }
+pub unsafe extern "C" fn clorus_is_nil_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_nil(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_bool_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_bool(val)) }
+pub unsafe extern "C" fn clorus_is_bool_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_bool(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_seq_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_seq(val)) }
+pub unsafe extern "C" fn clorus_is_seq_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_seq(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_coll_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_coll(val)) }
+pub unsafe extern "C" fn clorus_is_coll_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_coll(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_fn_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_fn(val)) }
+pub unsafe extern "C" fn clorus_is_fn_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_fn(val)) }
+/// # Safety
+///
+/// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_is_var_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_var(val)) }
+pub unsafe extern "C" fn clorus_is_var_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_var(val)) }
 
 /// Compare two values for equality
 /// Returns 1 (true) if equal, 0 (false) if not equal
@@ -2033,13 +2179,22 @@ pub extern "C" fn clorus_is_var_i32(val: *mut Value) -> i32 { bool_to_i32(clorus
 /// which all return a boxed Value rather than a raw bool). Used wherever `=`
 /// needs to be treated uniformly with the other comparison operators, e.g.
 /// wrapping it as a first-class function value.
+///
+/// # Safety
+///
+/// `left` and `right` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_eq(left: *mut Value, right: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_eq(left: *mut Value, right: *mut Value) -> *mut Value {
     Value::boolean(clorus_equals(left, right))
 }
 
+/// # Safety
+///
+/// `left` and `right` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
+pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> bool {
     // Handle null pointers
     if left.is_null() && right.is_null() {
         return true; // Both nil
@@ -2243,8 +2398,12 @@ unsafe fn sequential_equals(left: *mut Value, right: *mut Value) -> bool {
 
 /// Create a symbol value from a C string pointer
 /// Used for map destructuring with :syms
+///
+/// # Safety
+///
+/// `name_ptr` is null or a NUL-terminated string.
 #[no_mangle]
-pub extern "C" fn clorus_symbol(name_ptr: *const std::os::raw::c_char) -> *mut Value {
+pub unsafe extern "C" fn clorus_symbol(name_ptr: *const std::os::raw::c_char) -> *mut Value {
     if name_ptr.is_null() {
         return Value::nil();
     }
@@ -2254,8 +2413,12 @@ pub extern "C" fn clorus_symbol(name_ptr: *const std::os::raw::c_char) -> *mut V
 
 /// `(gensym prefix)`: a new symbol, `prefix` followed by a number no
 /// other gensym has, as Clojure's; `prefix_ptr` null is `G__`.
+///
+/// # Safety
+///
+/// `prefix_ptr` is null or a NUL-terminated string.
 #[no_mangle]
-pub extern "C" fn clorus_gensym(prefix_ptr: *const std::os::raw::c_char) -> *mut Value {
+pub unsafe extern "C" fn clorus_gensym(prefix_ptr: *const std::os::raw::c_char) -> *mut Value {
     let prefix = if prefix_ptr.is_null() {
         "G__".to_string()
     } else {
@@ -2302,6 +2465,11 @@ pub fn last_reference(refcount: &AtomicU64) -> bool {
 }
 
 /// `(identical? a b)`. Borrows both arguments.
+///
+/// # Safety
+///
+/// `a` and `b` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_identical(a: *mut Value, b: *mut Value) -> *mut Value {
     Value::boolean(identical(a, b))
@@ -2321,7 +2489,7 @@ mod tests {
             assert_eq!(long_of(held), 1 << 40);
             assert_eq!(header_of(held).refcount(), shared::UNCOUNTED);
         }
-        clorus_release(held);
+        unsafe { clorus_release(held) };
         // One that needs all 64 bits is boxed, and counted as any value.
         for n in [i64::MAX, i64::MIN, IMMEDIATE_MAX + 1, IMMEDIATE_MIN - 1] {
             let boxed = Value::long(n);
@@ -2331,7 +2499,7 @@ mod tests {
                 assert_eq!(long_of(boxed), n);
                 assert_eq!(header_of(boxed).refcount(), 1);
             }
-            clorus_release(boxed);
+            unsafe { clorus_release(boxed) };
         }
         // The edges of what a pointer holds read back exactly.
         for n in [IMMEDIATE_MAX, IMMEDIATE_MIN, -1, 0, 1] {
@@ -2350,9 +2518,9 @@ mod tests {
                 assert_eq!(header_of(a).tag(), header_of(b).tag());
                 assert_eq!(a == b, !cfg!(feature = "debug-rc"));
             }
-            clorus_retain(a);
+            unsafe { clorus_retain(a) };
             for value in [a, a, b] {
-                clorus_release(value);
+                unsafe { clorus_release(value) };
             }
         }
         unsafe { assert_eq!(long_of(Value::long(-128)), -128) };
@@ -2367,7 +2535,7 @@ mod tests {
             assert_eq!((*val).as_double(), 2.5);
             assert_eq!(header_of(val).refcount(), 1);
         }
-        clorus_release(val);
+        unsafe { clorus_release(val) };
     }
 
     #[test]
@@ -2378,7 +2546,7 @@ mod tests {
             assert_eq!((*val).as_char(), 'λ');
             assert!(clorus_is_char(val));
         }
-        clorus_release(val);
+        unsafe { clorus_release(val) };
     }
 
     #[test]
@@ -2390,7 +2558,7 @@ mod tests {
             assert_eq!((*val).as_double(), 42.0);
             assert_eq!(header_of(val).refcount(), 1);
         }
-        clorus_release(val);
+        unsafe { clorus_release(val) };
     }
 
     #[test]
@@ -2401,21 +2569,21 @@ mod tests {
         assert_eq!(unsafe { header_of(val).refcount() }, 1);
 
         // Retain
-        clorus_retain(val);
+        unsafe { clorus_retain(val) };
         assert_eq!(unsafe { header_of(val).refcount() }, 2);
 
-        clorus_retain(val);
+        unsafe { clorus_retain(val) };
         assert_eq!(unsafe { header_of(val).refcount() }, 3);
 
         // Release
-        clorus_release(val);
+        unsafe { clorus_release(val) };
         assert_eq!(unsafe { header_of(val).refcount() }, 2);
 
-        clorus_release(val);
+        unsafe { clorus_release(val) };
         assert_eq!(unsafe { header_of(val).refcount() }, 1);
 
         // Final release (will deallocate)
-        clorus_release(val);
+        unsafe { clorus_release(val) };
         // Value is now freed - can't check refcount
     }
 
@@ -2432,8 +2600,8 @@ mod tests {
             assert!(!(*val_false).as_bool());
 
         }
-        clorus_release(val_true);
-        clorus_release(val_false);
+        unsafe { clorus_release(val_true) };
+        unsafe { clorus_release(val_false) };
     }
 
     #[test]
@@ -2445,7 +2613,7 @@ mod tests {
             assert_eq!(header_of(val).refcount(), 1);
         }
         // Clean up - will call deallocate_value which handles String
-        clorus_release(val);
+        unsafe { clorus_release(val) };
     }
 
     #[test]
@@ -2453,7 +2621,7 @@ mod tests {
         use std::ffi::CString;
 
         let c_str = CString::new("Test string").unwrap();
-        let val = clorus_value_string(c_str.as_ptr());
+        let val = unsafe { clorus_value_string(c_str.as_ptr()) };
 
         unsafe {
             assert_eq!(header_of(val).tag(), ValueTag::String);
@@ -2461,7 +2629,7 @@ mod tests {
         }
 
         // Extract as C string
-        let extracted = clorus_value_as_cstring(val);
+        let extracted = unsafe { clorus_value_as_cstring(val) };
         assert!(!extracted.is_null());
 
         unsafe {
@@ -2470,8 +2638,8 @@ mod tests {
         }
 
         // Clean up
-        clorus_free_cstring(extracted);
-        clorus_release(val);
+        unsafe { clorus_free_cstring(extracted) };
+        unsafe { clorus_release(val) };
     }
 
     #[test]
@@ -2482,15 +2650,15 @@ mod tests {
         assert_eq!(unsafe { header_of(val).refcount() }, 1);
 
         // Retain
-        clorus_retain(val);
+        unsafe { clorus_retain(val) };
         assert_eq!(unsafe { header_of(val).refcount() }, 2);
 
         // Release
-        clorus_release(val);
+        unsafe { clorus_release(val) };
         assert_eq!(unsafe { header_of(val).refcount() }, 1);
 
         // Final release (will deallocate)
-        clorus_release(val);
+        unsafe { clorus_release(val) };
     }
 
     #[test]
@@ -2501,24 +2669,24 @@ mod tests {
         let v1 = Value::long(1);
         let v2 = Value::long(2);
 
-        let vec1 = crate::vector::clorus_vector_conj(vec1, v1);
-        let vec1 = crate::vector::clorus_vector_conj(vec1, v2);
+        let vec1 = unsafe { crate::vector::clorus_vector_conj(vec1, v1) };
+        let vec1 = unsafe { crate::vector::clorus_vector_conj(vec1, v2) };
 
         let v1b = Value::long(1);
         let v2b = Value::long(2);
 
-        let vec2 = crate::vector::clorus_vector_conj(vec2, v1b);
-        let vec2 = crate::vector::clorus_vector_conj(vec2, v2b);
+        let vec2 = unsafe { crate::vector::clorus_vector_conj(vec2, v1b) };
+        let vec2 = unsafe { crate::vector::clorus_vector_conj(vec2, v2b) };
 
-        assert!(clorus_equals(vec1, vec2));
-        assert_eq!(crate::hash::clorus_hash(vec1), crate::hash::clorus_hash(vec2));
+        assert!(unsafe { clorus_equals(vec1, vec2) });
+        assert_eq!(unsafe { crate::hash::clorus_hash(vec1) }, unsafe { crate::hash::clorus_hash(vec2) });
 
-        clorus_release(vec1);
-        clorus_release(vec2);
-        clorus_release(v1);
-        clorus_release(v2);
-        clorus_release(v1b);
-        clorus_release(v2b);
+        unsafe { clorus_release(vec1) };
+        unsafe { clorus_release(vec2) };
+        unsafe { clorus_release(v1) };
+        unsafe { clorus_release(v2) };
+        unsafe { clorus_release(v1b) };
+        unsafe { clorus_release(v2b) };
     }
 
     #[test]
@@ -2526,18 +2694,18 @@ mod tests {
         let vector = crate::vector::clorus_vector_empty();
         let one = Value::long(1);
         let two = Value::long(2);
-        let vector = crate::vector::clorus_vector_conj(vector, one);
-        let vector = crate::vector::clorus_vector_conj(vector, two);
-        let list = crate::list::clorus_vector_to_list(vector);
+        let vector = unsafe { crate::vector::clorus_vector_conj(vector, one) };
+        let vector = unsafe { crate::vector::clorus_vector_conj(vector, two) };
+        let list = unsafe { crate::list::clorus_vector_to_list(vector) };
 
-        assert!(clorus_equals(vector, list));
-        assert!(clorus_equals(list, vector));
-        assert_eq!(crate::hash::clorus_hash(vector), crate::hash::clorus_hash(list));
+        assert!(unsafe { clorus_equals(vector, list) });
+        assert!(unsafe { clorus_equals(list, vector) });
+        assert_eq!(unsafe { crate::hash::clorus_hash(vector) }, unsafe { crate::hash::clorus_hash(list) });
 
-        clorus_release(vector);
-        clorus_release(list);
-        clorus_release(one);
-        clorus_release(two);
+        unsafe { clorus_release(vector) };
+        unsafe { clorus_release(list) };
+        unsafe { clorus_release(one) };
+        unsafe { clorus_release(two) };
     }
 
     #[test]
@@ -2545,23 +2713,23 @@ mod tests {
         let vector = crate::vector::clorus_vector_empty();
         let one = Value::long(1);
         let two = Value::long(2);
-        let vector = crate::vector::clorus_vector_conj(vector, one);
-        let vector = crate::vector::clorus_vector_conj(vector, two);
+        let vector = unsafe { crate::vector::clorus_vector_conj(vector, one) };
+        let vector = unsafe { crate::vector::clorus_vector_conj(vector, two) };
 
         let empty = Value::nil();
-        let second = crate::seq_node::clorus_seq_cons(two, empty);
-        clorus_release(empty);
-        let sequence = crate::seq_node::clorus_seq_cons(one, second);
-        clorus_release(second);
+        let second = unsafe { crate::seq_node::clorus_seq_cons(two, empty) };
+        unsafe { clorus_release(empty) };
+        let sequence = unsafe { crate::seq_node::clorus_seq_cons(one, second) };
+        unsafe { clorus_release(second) };
 
-        assert!(clorus_equals(vector, sequence));
-        assert!(clorus_equals(sequence, vector));
-        assert_eq!(crate::hash::clorus_hash(vector), crate::hash::clorus_hash(sequence));
+        assert!(unsafe { clorus_equals(vector, sequence) });
+        assert!(unsafe { clorus_equals(sequence, vector) });
+        assert_eq!(unsafe { crate::hash::clorus_hash(vector) }, unsafe { crate::hash::clorus_hash(sequence) });
 
-        clorus_release(vector);
-        clorus_release(sequence);
-        clorus_release(one);
-        clorus_release(two);
+        unsafe { clorus_release(vector) };
+        unsafe { clorus_release(sequence) };
+        unsafe { clorus_release(one) };
+        unsafe { clorus_release(two) };
     }
 
     #[test]
@@ -2574,29 +2742,29 @@ mod tests {
         let k2 = Value::string("b");
         let v2 = Value::long(2);
 
-        let map1 = crate::map::clorus_map_assoc(map1, k1, v1);
-        let map1 = crate::map::clorus_map_assoc(map1, k2, v2);
+        let map1 = unsafe { crate::map::clorus_map_assoc(map1, k1, v1) };
+        let map1 = unsafe { crate::map::clorus_map_assoc(map1, k2, v2) };
 
         let k1b = Value::string("a");
         let v1b = Value::long(1);
         let k2b = Value::string("b");
         let v2b = Value::long(2);
 
-        let map2 = crate::map::clorus_map_assoc(map2, k1b, v1b);
-        let map2 = crate::map::clorus_map_assoc(map2, k2b, v2b);
+        let map2 = unsafe { crate::map::clorus_map_assoc(map2, k1b, v1b) };
+        let map2 = unsafe { crate::map::clorus_map_assoc(map2, k2b, v2b) };
 
-        assert!(clorus_equals(map1, map2));
-        assert_eq!(crate::hash::clorus_hash(map1), crate::hash::clorus_hash(map2));
+        assert!(unsafe { clorus_equals(map1, map2) });
+        assert_eq!(unsafe { crate::hash::clorus_hash(map1) }, unsafe { crate::hash::clorus_hash(map2) });
 
-        clorus_release(map1);
-        clorus_release(map2);
-        clorus_release(k1);
-        clorus_release(v1);
-        clorus_release(k2);
-        clorus_release(v2);
-        clorus_release(k1b);
-        clorus_release(v1b);
-        clorus_release(k2b);
-        clorus_release(v2b);
+        unsafe { clorus_release(map1) };
+        unsafe { clorus_release(map2) };
+        unsafe { clorus_release(k1) };
+        unsafe { clorus_release(v1) };
+        unsafe { clorus_release(k2) };
+        unsafe { clorus_release(v2) };
+        unsafe { clorus_release(k1b) };
+        unsafe { clorus_release(v1b) };
+        unsafe { clorus_release(k2b) };
+        unsafe { clorus_release(v2b) };
     }
 }

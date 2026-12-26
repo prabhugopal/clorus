@@ -29,7 +29,7 @@ impl Order {
     pub(crate) fn new(by: *mut Value) -> Arc<Order> {
         let natural = by.is_null() || unsafe { crate::value::tag_of(by) } == crate::value::ValueTag::Nil;
         if !natural {
-            crate::value::clorus_retain(by);
+            unsafe { crate::value::clorus_retain(by) };
         }
         Arc::new(Order { by: if natural { std::ptr::null_mut() } else { by } })
     }
@@ -46,7 +46,7 @@ impl Order {
 impl Drop for Order {
     fn drop(&mut self) {
         if !self.by.is_null() {
-            crate::value::clorus_release(self.by);
+            unsafe { crate::value::clorus_release(self.by) };
         }
     }
 }
@@ -66,8 +66,8 @@ unsafe impl Sync for Node {}
 
 impl Drop for Node {
     fn drop(&mut self) {
-        crate::value::clorus_release(self.key);
-        crate::value::clorus_release(self.val);
+        unsafe { crate::value::clorus_release(self.key) };
+        unsafe { crate::value::clorus_release(self.val) };
     }
 }
 
@@ -78,8 +78,8 @@ fn height(link: &Link) -> u32 {
 /// A node holding `key` and `val` (borrowed: the node takes its own
 /// references) over `left` and `right`.
 fn node(key: *mut Value, val: *mut Value, left: Link, right: Link) -> Arc<Node> {
-    crate::value::clorus_retain(key);
-    crate::value::clorus_retain(val);
+    unsafe { crate::value::clorus_retain(key) };
+    unsafe { crate::value::clorus_retain(val) };
     Arc::new(Node { key, val, height: 1 + height(&left).max(height(&right)), left, right })
 }
 
@@ -268,7 +268,7 @@ mod tests {
             let k = Value::long((i * 7919) % n);
             let (next, added) = unsafe { insert(&tree, &order, k, k) }.unwrap();
             assert!(added);
-            crate::value::clorus_release(k);
+            unsafe { crate::value::clorus_release(k) };
             tree = next;
         }
         check_balanced(&tree);
@@ -280,7 +280,7 @@ mod tests {
             let k = Value::long(i);
             let (next, removed) = unsafe { remove(&tree, &order, k) }.unwrap();
             assert!(removed);
-            crate::value::clorus_release(k);
+            unsafe { crate::value::clorus_release(k) };
             tree = next;
         }
         check_balanced(&tree);
@@ -294,6 +294,6 @@ mod tests {
         out.clear();
         unsafe { entries_from(&tree, &order, from, false, &mut out) }.unwrap();
         assert_eq!(unsafe { crate::value::long_of(out[0].0) }, 99);
-        crate::value::clorus_release(from);
+        unsafe { crate::value::clorus_release(from) };
     }
 }

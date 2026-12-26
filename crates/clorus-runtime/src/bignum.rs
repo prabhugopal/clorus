@@ -14,12 +14,6 @@
 //! Arithmetic itself is in crate::arithmetic, which ranks numbers as
 //! Clojure's `Numbers.ops` does: long < BigInt < ratio < double.
 
-// The C ABI that compiled code calls: some exports take raw value pointers
-// but are not yet marked `unsafe`, and some unsafe functions do not yet
-// document their `# Safety` contract. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
-
 use crate::error::{cast, raise, Kind};
 use crate::value::{Value, ValueTag};
 use num_bigint::{BigInt, Sign};
@@ -49,17 +43,17 @@ pub fn reduced(n: BigInt) -> *mut Value {
 }
 
 /// The integer of a BigInt value (caller ensures the tag).
-pub unsafe fn as_bigint<'a>(val: *mut Value) -> &'a BigInt {
+pub(crate) unsafe fn as_bigint<'a>(val: *mut Value) -> &'a BigInt {
     &*((*val).as_ptr() as *const BigInt)
 }
 
 /// The fraction of a Ratio value (caller ensures the tag).
-pub unsafe fn as_ratio<'a>(val: *mut Value) -> &'a BigRational {
+pub(crate) unsafe fn as_ratio<'a>(val: *mut Value) -> &'a BigRational {
     &*((*val).as_ptr() as *const BigRational)
 }
 
 /// Free a BigInt or Ratio's number; the caller frees the value.
-pub unsafe fn release(val: *mut Value) {
+pub(crate) unsafe fn release(val: *mut Value) {
     match crate::value::tag_of(val) {
         ValueTag::BigInt => drop(Box::from_raw((*val).as_ptr() as *mut BigInt)),
         ValueTag::Ratio => drop(Box::from_raw((*val).as_ptr() as *mut BigRational)),
@@ -68,7 +62,7 @@ pub unsafe fn release(val: *mut Value) {
 }
 
 /// How `pr` and `print` show a BigInt or Ratio: `12N`, `1/2`.
-pub unsafe fn printed(val: *mut Value) -> String {
+pub(crate) unsafe fn printed(val: *mut Value) -> String {
     match crate::value::tag_of(val) {
         ValueTag::BigInt => format!("{}N", as_bigint(val)),
         _ => text(val),
@@ -76,7 +70,7 @@ pub unsafe fn printed(val: *mut Value) -> String {
 }
 
 /// How `str` shows a BigInt or Ratio: `12`, `1/2`.
-pub unsafe fn text(val: *mut Value) -> String {
+pub(crate) unsafe fn text(val: *mut Value) -> String {
     match crate::value::tag_of(val) {
         ValueTag::BigInt => as_bigint(val).to_string(),
         _ => {
@@ -102,8 +96,12 @@ pub fn literal(text: &str) -> Option<*mut Value> {
 
 /// A BigInt or ratio literal in compiled code: its canonical text, a C
 /// string. Owned.
+///
+/// # Safety
+///
+/// `text` is a NUL-terminated string.
 #[no_mangle]
-pub extern "C" fn clorus_number_literal(text: *const std::os::raw::c_char) -> *mut Value {
+pub unsafe extern "C" fn clorus_number_literal(text: *const std::os::raw::c_char) -> *mut Value {
     let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy();
     literal(&text).unwrap_or_else(|| raise(Kind::IllegalArgument, &format!("Invalid number: {text}")))
 }
@@ -127,7 +125,7 @@ pub(crate) fn java_biginteger_hash(n: &BigInt) -> i32 {
 /// `(hash x)` of a BigInt or Ratio: a BigInt within a long's range as that
 /// long (BigInt.hasheq), a larger one as Java's BigInteger; a Ratio as
 /// Java's `Ratio.hashCode`, its parts' hashes combined.
-pub unsafe fn hasheq(val: *mut Value) -> i32 {
+pub(crate) unsafe fn hasheq(val: *mut Value) -> i32 {
     match crate::value::tag_of(val) {
         ValueTag::BigInt => {
             let n = as_bigint(val);
@@ -138,7 +136,7 @@ pub unsafe fn hasheq(val: *mut Value) -> i32 {
 }
 
 /// Java's `hashCode` of a BigInt or Ratio (`.hashCode`).
-pub unsafe fn java_hash(val: *mut Value) -> i32 {
+pub(crate) unsafe fn java_hash(val: *mut Value) -> i32 {
     match crate::value::tag_of(val) {
         ValueTag::BigInt => {
             let n = as_bigint(val);
@@ -154,7 +152,7 @@ fn ratio_hash(r: &BigRational) -> i32 {
 
 /// `=` between integers, a long and a BigInt or two BigInts: by value, as
 /// Clojure's `=` treats them as one category.
-pub unsafe fn integers_equal(a: *mut Value, b: *mut Value) -> bool {
+pub(crate) unsafe fn integers_equal(a: *mut Value, b: *mut Value) -> bool {
     let of = |v: *mut Value| match crate::value::tag_of(v) {
         ValueTag::Long => Some(std::borrow::Cow::Owned(BigInt::from(crate::value::long_of(v)))),
         ValueTag::BigInt => Some(std::borrow::Cow::Borrowed(as_bigint(v))),
@@ -194,8 +192,12 @@ fn ten_to(power: i64) -> BigInt {
 /// `(bigint x)`: x as a BigInt. A double is truncated (as its decimal,
 /// Java's BigDecimal); a ratio is truncated; a string is read as a decimal
 /// integer. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_bigint(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_bigint(x: *mut Value) -> *mut Value {
     unsafe {
         let tag = if x.is_null() { ValueTag::Nil } else { crate::value::tag_of(x) };
         match tag {
@@ -230,8 +232,12 @@ pub extern "C" fn clorus_bigint(x: *mut Value) -> *mut Value {
 /// `(rationalize x)`: a double as the exact ratio of its decimal (0.1 is
 /// 1/10, 1.0 is 1N), as Clojure's; an integer or ratio as it is. Borrows
 /// `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_rationalize(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_rationalize(x: *mut Value) -> *mut Value {
     unsafe {
         let tag = if x.is_null() { ValueTag::Nil } else { crate::value::tag_of(x) };
         match tag {
@@ -271,13 +277,19 @@ unsafe fn ratio_part(r: *mut Value, part: fn(&BigRational) -> &BigInt) -> *mut V
     reduced(part(as_ratio(r)).clone())
 }
 
+/// # Safety
+///
+/// `r` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_numerator(r: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_numerator(r: *mut Value) -> *mut Value {
     unsafe { ratio_part(r, |r| r.numer()) }
 }
 
+/// # Safety
+///
+/// `r` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_denominator(r: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_denominator(r: *mut Value) -> *mut Value {
     unsafe { ratio_part(r, |r| r.denom()) }
 }
 

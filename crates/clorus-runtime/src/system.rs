@@ -2,19 +2,19 @@
 //! `java.lang.System` Clojure programs call (`System/getenv`,
 //! `System/getProperty`, `System/exit`).
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::host::string_arg;
 use crate::value::{clorus_release, Value};
 
 /// `(System/getenv)`: the environment as a map of strings to strings;
 /// `(System/getenv name)`: that variable's value, or nil. `name` nil for
 /// the first. Borrows its argument.
+///
+/// # Safety
+///
+/// `name` is a live value (`name` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_getenv(name: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_getenv(name: *mut Value) -> *mut Value {
     unsafe {
         if name.is_null() || crate::value::tag_of(name) == crate::value::ValueTag::Nil {
             let mut map = crate::map::clorus_map_empty();
@@ -39,8 +39,12 @@ pub extern "C" fn clorus_getenv(name: *mut Value) -> *mut Value {
 /// `(System/getProperty key)`: the system property `key` among those a
 /// Clorus program has (the platform's, the user's and the working
 /// directory's), or nil. Borrows its argument.
+///
+/// # Safety
+///
+/// `key` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_system_property(key: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_system_property(key: *mut Value) -> *mut Value {
     unsafe {
         let Some(key) = string_arg(key) else {
             return crate::error::cast(key, "java.lang.String");
@@ -77,8 +81,13 @@ pub extern "C" fn clorus_system_property(key: *mut Value) -> *mut Value {
 }
 
 /// `(System/exit status)`: flush `*out*` and end the program with `status`.
+///
+/// # Safety
+///
+/// `status` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_exit(status: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_exit(status: *mut Value) -> *mut Value {
     unsafe {
         let Some(code) = crate::host::int_arg(status) else {
             return crate::error::cast(status, "java.lang.Number");
@@ -90,8 +99,13 @@ pub extern "C" fn clorus_exit(status: *mut Value) -> *mut Value {
 
 /// `(System/identityHashCode x)`: the hash of `x`'s identity, as Object's
 /// hashCode is (0 for nil). Borrows its argument.
+///
+/// # Safety
+///
+/// `x` is a live value (`x` may be null), borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_identity_hash_code(x: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_identity_hash_code(x: *mut Value) -> *mut Value {
     unsafe {
         if x.is_null() || crate::value::tag_of(x) == crate::value::ValueTag::Nil {
             return Value::long(0);

@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use clorus::load::{printed, Owned};
+use clorus::load::Owned;
 use clorus::program::Program;
 use clorus_syntax::reader::needs_more_input;
 use rustyline::completion::{Completer, Pair};
@@ -66,7 +66,7 @@ fn eval(program: &Program, input: &str, transform: Option<Transform>) {
         Some(transform) => transform(input),
         None => input.to_string(),
     };
-    let result = program.eval(&input, |value: &Owned| println!("{}", printed(value.as_ptr())));
+    let result = program.eval(&input, |value: &Owned| println!("{}", value.printed()));
     if let Err(e) = result {
         eprintln!("{}", clorus::diagnostic::shown(&e.to_string()));
     }

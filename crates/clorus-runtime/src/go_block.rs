@@ -1,8 +1,3 @@
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 /// Go blocks for concurrent execution
 ///
 /// Go blocks execute code asynchronously on the thread pool.
@@ -106,8 +101,13 @@ pub(crate) fn schedule_parked_resume(task: crate::parking::ParkedTask, value: *m
 
 /// Schedule the first state with the same owned snapshot ABI as a resume.
 /// Even the code before the first parking operation runs asynchronously.
+///
+/// # Safety
+///
+/// `continuation` and `captures` are live values (`continuation` may be null), borrowed:
+/// see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_go_start(continuation: *mut Value, captures: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_go_start(continuation: *mut Value, captures: *mut Value) -> *mut Value {
     if continuation.is_null() {
         return Value::nil();
     }
@@ -154,8 +154,13 @@ pub(crate) fn complete_go(result: *mut Value, value: *mut Value) {
 ///
 /// # Returns
 /// Channel that will contain the result when execution completes
+///
+/// # Safety
+///
+/// `func_ptr` and `captures` are live values (`func_ptr` may be null), borrowed: see the
+/// [calling convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_go(func_ptr: *mut Value, captures: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_go(func_ptr: *mut Value, captures: *mut Value) -> *mut Value {
     if func_ptr.is_null() {
         return Value::nil();
     }
@@ -347,7 +352,7 @@ mod tests {
         }
 
         // Execute in go block
-        let result_chan = clorus_go(test_func as *mut Value, std::ptr::null_mut());
+        let result_chan = unsafe { clorus_go(test_func as *mut Value, std::ptr::null_mut()) };
 
         // Should return a channel immediately
         unsafe {
@@ -358,14 +363,14 @@ mod tests {
         }
 
         // Take from channel to get result
-        let result = crate::channel::clorus_chan_take(result_chan);
+        let result = unsafe { crate::channel::clorus_chan_take(result_chan) };
 
-        let num = crate::value::clorus_value_as_double(result);
+        let num = unsafe { crate::value::clorus_value_as_double(result) };
         assert_eq!(num, 42.0);
 
         // Clean up
-        crate::value::clorus_release(result);
-        crate::value::clorus_release(result_chan);
+        unsafe { crate::value::clorus_release(result) };
+        unsafe { crate::value::clorus_release(result_chan) };
     }
 
     #[test]
@@ -377,15 +382,15 @@ mod tests {
 
         let mut channels = Vec::new();
         for _ in 0..10 {
-            let result_chan = clorus_go(test_func as *mut Value, std::ptr::null_mut());
+            let result_chan = unsafe { clorus_go(test_func as *mut Value, std::ptr::null_mut()) };
             channels.push(result_chan);
         }
 
         // Collect all results
         for chan in channels {
-            let result = crate::channel::clorus_chan_take(chan);
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(chan);
+            let result = unsafe { crate::channel::clorus_chan_take(chan) };
+            unsafe { crate::value::clorus_release(result) };
+            unsafe { crate::value::clorus_release(chan) };
         }
     }
 }

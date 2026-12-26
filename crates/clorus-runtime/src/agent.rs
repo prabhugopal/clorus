@@ -15,11 +15,6 @@
 //! finishes, and dropped if it fails, as are actions sent in a transaction
 //! until it commits.
 
-// The C ABI that compiled code calls: these exports take raw value pointers
-// but are not yet marked `unsafe`. Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
-
 use crate::reference::Owned;
 use crate::thread_pool::ThreadPool;
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
@@ -173,7 +168,7 @@ fn agent_var() -> Option<*mut crate::var::Var> {
         return Some(*var as *mut crate::var::Var);
     }
     let value = crate::namespace::find_var("clojure.core/*agent*")?;
-    let var = crate::var::clorus_value_as_var(value);
+    let var = unsafe { crate::var::clorus_value_as_var(value) };
     (!var.is_null()).then(|| *VAR.get_or_init(|| var as usize) as *mut crate::var::Var)
 }
 
@@ -243,15 +238,25 @@ fn failed_error() -> *mut Value {
 // ============================================================================
 
 /// `(agent x)`: an agent of x. Borrows it.
+///
+/// # Safety
+///
+/// `initial` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_agent(initial: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_agent(initial: *mut Value) -> *mut Value {
     let agent = Box::new(ClorusAgent::new(initial));
     Value::from_ptr(ValueTag::Agent, Box::into_raw(agent) as *mut u8)
 }
 
 /// `@agent`: its state.
+///
+/// # Safety
+///
+/// `agent_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_agent_deref(agent_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_agent_deref(agent_val: *mut Value) -> *mut Value {
     unsafe {
         match agent_of(agent_val) {
             Ok(a) => a.deref(),
@@ -263,8 +268,13 @@ pub extern "C" fn clorus_agent_deref(agent_val: *mut Value) -> *mut Value {
 /// `(send agent f & args)`, `(send-off ...)` when `solo` is true: queues
 /// `(f state args...)`; returns the agent. A failed agent's send raises
 /// "Agent is failed, needs restart". Borrows its arguments.
+///
+/// # Safety
+///
+/// `agent_val`, `f`, `args` and `solo` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_send(agent_val: *mut Value, f: *mut Value, args: *mut Value, solo: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_send(agent_val: *mut Value, f: *mut Value, args: *mut Value, solo: *mut Value) -> *mut Value {
     unsafe {
         let a = match agent_of(agent_val) {
             Ok(a) => a,
@@ -319,8 +329,13 @@ pub(crate) unsafe fn is_failed(val: *mut Value) -> bool {
 }
 
 /// How many actions are queued on the agent, not yet run.
+///
+/// # Safety
+///
+/// `agent_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_agent_queue_count(agent_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_agent_queue_count(agent_val: *mut Value) -> *mut Value {
     unsafe {
         match agent_of(agent_val) {
             Ok(a) => Value::long(locked(&a.queue).actions.len() as i64),
@@ -330,8 +345,13 @@ pub extern "C" fn clorus_agent_queue_count(agent_val: *mut Value) -> *mut Value 
 }
 
 /// `(agent-error agent)`: the error it failed with, or nil.
+///
+/// # Safety
+///
+/// `agent_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_agent_error(agent_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_agent_error(agent_val: *mut Value) -> *mut Value {
     unsafe {
         match agent_of(agent_val) {
             Ok(a) => locked(&a.error).clone().map_or_else(Value::nil, Owned::into_raw),
@@ -344,8 +364,13 @@ pub extern "C" fn clorus_agent_error(agent_val: *mut Value) -> *mut Value {
 /// state becomes `state` (the validator permitting), its error cleared,
 /// and its queued actions run (or, with `clear`, dropped). Returns state.
 /// Borrows its arguments.
+///
+/// # Safety
+///
+/// `agent_val`, `state` and `clear` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_restart_agent(agent_val: *mut Value, state: *mut Value, clear: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_restart_agent(agent_val: *mut Value, state: *mut Value, clear: *mut Value) -> *mut Value {
     unsafe {
         let a = match agent_of(agent_val) {
             Ok(a) => a,
@@ -376,8 +401,13 @@ pub extern "C" fn clorus_restart_agent(agent_val: *mut Value, state: *mut Value,
 }
 
 /// `(set-error-handler! agent f)`: nil for none. Returns nil.
+///
+/// # Safety
+///
+/// `agent_val` and `f` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_error_handler(agent_val: *mut Value, f: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_error_handler(agent_val: *mut Value, f: *mut Value) -> *mut Value {
     unsafe {
         match agent_of(agent_val) {
             Ok(a) => {
@@ -391,8 +421,13 @@ pub extern "C" fn clorus_set_error_handler(agent_val: *mut Value, f: *mut Value)
 }
 
 /// `(error-handler agent)`: its handler, or nil.
+///
+/// # Safety
+///
+/// `agent_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_error_handler(agent_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_error_handler(agent_val: *mut Value) -> *mut Value {
     unsafe {
         match agent_of(agent_val) {
             Ok(a) => locked(&a.error_handler).clone().map_or_else(Value::nil, Owned::into_raw),
@@ -402,8 +437,13 @@ pub extern "C" fn clorus_error_handler(agent_val: *mut Value) -> *mut Value {
 }
 
 /// `(set-error-mode! agent mode)`: `:continue` or `:fail`. Returns nil.
+///
+/// # Safety
+///
+/// `agent_val` and `mode` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_set_error_mode(agent_val: *mut Value, mode: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_set_error_mode(agent_val: *mut Value, mode: *mut Value) -> *mut Value {
     unsafe {
         let a = match agent_of(agent_val) {
             Ok(a) => a,
@@ -425,8 +465,13 @@ pub extern "C" fn clorus_set_error_mode(agent_val: *mut Value, mode: *mut Value)
 }
 
 /// `(error-mode agent)`: `:continue` or `:fail`.
+///
+/// # Safety
+///
+/// `agent_val` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
-pub extern "C" fn clorus_error_mode(agent_val: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_error_mode(agent_val: *mut Value) -> *mut Value {
     unsafe {
         match agent_of(agent_val) {
             Ok(a) => Value::keyword(if a.continue_on_error.load(Ordering::Acquire) { "continue" } else { "fail" }),

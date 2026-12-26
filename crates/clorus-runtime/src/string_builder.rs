@@ -4,11 +4,6 @@
 //! as Clorus's strings do.
 
 
-// Some unsafe functions here do not yet document their `# Safety` contract.
-// Temporary, until the audit in
-// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
-#![allow(clippy::missing_safety_doc)]
-
 use std::sync::Mutex;
 
 use crate::error::{self, Kind};
@@ -25,6 +20,11 @@ impl StringBuilder {
 
 /// `(StringBuilder.)`, `(StringBuilder. capacity)` or `(StringBuilder.
 /// text)`: a builder holding nothing, or `text`.
+///
+/// # Safety
+///
+/// `init` is a live value, borrowed: see the [calling
+/// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_string_builder(init: *mut Value) -> *mut Value {
     let text = if init.is_null() || crate::value::tag_of(init) == ValueTag::Nil || crate::value::tag_of(init) == ValueTag::Long {
