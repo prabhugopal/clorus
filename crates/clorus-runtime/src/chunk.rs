@@ -104,7 +104,7 @@ unsafe impl Sync for ChunkBuffer {}
 impl Drop for ChunkBuffer {
     fn drop(&mut self) {
         if let Some(items) = self.0.get_mut().items.take() {
-            items.into_iter().for_each(|item| clorus_release(item));
+            crate::value::release_all(items);
         }
     }
 }

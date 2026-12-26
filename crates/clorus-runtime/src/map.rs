@@ -1144,7 +1144,7 @@ impl Seqable for MapType {
         let entries = map_of(this).entries_iter();
         let items: Vec<*mut Value> = entries.iter().map(|&(k, v)| crate::collections::map_entry(k, v)).collect();
         let seq = crate::interfaces::list_seq(&items);
-        items.into_iter().for_each(|item| crate::value::clorus_release(item));
+        crate::value::release_all(items);
         Ok(seq)
     }
 }

@@ -208,7 +208,7 @@ unsafe extern "C" fn list(items: *const RawValue, len: usize) -> RawValue {
         clorus_release(list);
         list = next;
     }
-    items.into_iter().for_each(|item| clorus_release(item));
+    crate::value::release_all(items);
     raw(list)
 }
 
@@ -252,7 +252,7 @@ unsafe extern "C" fn each_item(coll: RawValue, context: *mut c_void, f: ItemFn) 
             going = f(context, raw(*item));
         }
     }
-    items.into_iter().for_each(|item| clorus_release(item));
+    crate::value::release_all(items);
     RawValue(std::ptr::null_mut())
 }
 

@@ -234,7 +234,7 @@ pub extern "C" fn clorus_sort(comp: *mut Value, coll: *mut Value) -> *mut Value 
             list
         }
     };
-    items.into_iter().for_each(|item| crate::value::clorus_release(item));
+    crate::value::release_all(items);
     result
 }
 

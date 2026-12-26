@@ -147,7 +147,7 @@ fn current(
         if unsafe { crate::protocols::type_info(value) }.is_some() {
             let args: Vec<*mut Value> = text.map(Value::string).into_iter().collect();
             let result = unsafe { crate::method::call(value, method, &args) };
-            args.into_iter().for_each(|arg| crate::value::clorus_release(arg));
+            crate::value::release_all(args);
             crate::value::clorus_release(value);
             if crate::value::clorus_is_exception(result) {
                 return result;

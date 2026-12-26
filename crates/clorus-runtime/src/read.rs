@@ -110,7 +110,7 @@ fn read_first(options: &ReadOptions, opts: *mut Value, text: &str, with_text: bo
             let default = option(opts, "default");
             let value = Values { positions: false, tagged: &mut |tag, value| tagged(tag, value, readers, default) }
                 .of(&form);
-            [readers, default].into_iter().flatten().for_each(|v| clorus_release(v));
+            crate::value::release_all([readers, default].into_iter().flatten());
             let value = if with_text { pair(value, Value::string(text[..end].trim())) } else { value };
             Read::Form(value, end)
         }
@@ -134,7 +134,7 @@ fn at_end(nil_at_end: bool, opts: *mut Value, with_text: bool) -> *mut Value {
     let value = match option(opts, "eof") {
         Some(eof) if !is_keyword(eof, "eofthrow") => eof,
         other => {
-            other.into_iter().for_each(|v| clorus_release(v));
+            crate::value::release_all(other);
             if !nil_at_end {
                 return read_error(clorus_syntax::reader::EOF_WHILE_READING);
             }
@@ -153,7 +153,7 @@ fn pair(a: *mut Value, b: *mut Value) -> *mut Value {
     let empty = crate::vector::clorus_vector_empty();
     let one = crate::vector::clorus_vector_conj(empty, a);
     let two = crate::vector::clorus_vector_conj(one, b);
-    [empty, one, a, b].into_iter().for_each(|v| clorus_release(v));
+    crate::value::release_all([empty, one, a, b]);
     two
 }
 
@@ -183,7 +183,7 @@ fn reader_options(mode: Mode, opts: *mut Value) -> Result<ReadOptions, *mut Valu
             ));
         }
         other => {
-            other.into_iter().for_each(|v| clorus_release(v));
+            crate::value::release_all(other);
             ReadCond::Disallow
         }
     };

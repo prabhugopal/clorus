@@ -23,7 +23,7 @@ pub extern "C" fn clorus_method_call(target: *mut Value, name: *mut Value, args:
         let args: Vec<*mut Value> =
             (0..crate::collections::clorus_count(args)).map(|i| crate::collections::clorus_nth(args, i)).collect();
         let result = call(target, &name, &args);
-        args.into_iter().for_each(|arg| clorus_release(arg));
+        crate::value::release_all(args);
         result
     }
 }

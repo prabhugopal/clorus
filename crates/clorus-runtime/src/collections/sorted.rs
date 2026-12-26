@@ -82,7 +82,7 @@ pub extern "C" fn clorus_sorted_seq(coll: *mut Value, ascending: *mut Value, fro
                     .map(|&(k, v)| if as_map { crate::collections::map_entry(k, v) } else { crate::interfaces::retained(k) })
                     .collect();
                 let seq = crate::interfaces::list_seq(&items);
-                items.into_iter().for_each(|item| crate::value::clorus_release(item));
+                crate::value::release_all(items);
                 seq
             }
         }

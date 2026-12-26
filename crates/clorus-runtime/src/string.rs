@@ -654,7 +654,7 @@ impl Seqable for StringType {
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
         let chars: Vec<*mut Value> = (*this).as_string().chars().map(Value::char).collect();
         let seq = crate::interfaces::list_seq(&chars);
-        chars.into_iter().for_each(|c| crate::value::clorus_release(c));
+        crate::value::release_all(chars);
         Ok(seq)
     }
 }

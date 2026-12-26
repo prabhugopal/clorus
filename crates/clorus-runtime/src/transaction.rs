@@ -346,7 +346,7 @@ mod tests {
             assert!(crate::error::is_exception(outside));
             clorus_release(outside);
             assert_eq!(long_of(TEST_REF), 2);
-            [body, TEST_INC, TEST_REF].into_iter().for_each(|v| clorus_release(v));
+            crate::value::release_all([body, TEST_INC, TEST_REF]);
         }
     }
 
@@ -367,7 +367,7 @@ mod tests {
             let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
             assert!(matches!(tx.commit(), Commit::Done(..)));
             assert_eq!(long_of(ref_val), 6);
-            [f, ref_val].into_iter().for_each(|v| clorus_release(v));
+            crate::value::release_all([f, ref_val]);
         }
     }
 

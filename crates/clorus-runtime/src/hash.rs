@@ -323,7 +323,7 @@ pub extern "C" fn clorus_hash_unordered_coll(coll: *mut Value) -> *mut Value {
     long_or_raised(unsafe {
         crate::interfaces::items(coll).map(|items| {
             let hash = unordered(items.iter().map(|&item| hasheq(item)));
-            items.into_iter().for_each(|item| crate::value::clorus_release(item));
+            crate::value::release_all(items);
             hash
         })
     })

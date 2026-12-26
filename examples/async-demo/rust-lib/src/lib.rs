@@ -81,23 +81,6 @@ impl Tally {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hello() {
-        assert_eq!(smol::block_on(async_hello()), "Hello from async world!");
-    }
-
-    #[test]
-    fn tasks_run_at_once() {
-        let start = std::time::Instant::now();
-        assert_eq!(smol::block_on(sleep_all(vec![200, 100, 150])), vec![200, 100, 150]);
-        assert!(start.elapsed() < Duration::from_millis(400));
-    }
-}
-
 /// How many `guarded_sleep` futures were dropped, done or not.
 static DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -122,4 +105,21 @@ pub fn guarded_sleep(ms: u64) -> impl std::future::Future<Output = u64> {
 
 pub fn dropped() -> u64 {
     DROPPED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello() {
+        assert_eq!(smol::block_on(async_hello()), "Hello from async world!");
+    }
+
+    #[test]
+    fn tasks_run_at_once() {
+        let start = std::time::Instant::now();
+        assert_eq!(smol::block_on(sleep_all(vec![200, 100, 150])), vec![200, 100, 150]);
+        assert!(start.elapsed() < Duration::from_millis(400));
+    }
 }

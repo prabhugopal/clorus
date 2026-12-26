@@ -471,7 +471,7 @@ mod tests {
             for agent in &agents {
                 assert!(wait_for(*agent, 10));
             }
-            agents.into_iter().for_each(|a| clorus_release(a));
+            crate::value::release_all(agents);
             clorus_release(f);
         }
     }

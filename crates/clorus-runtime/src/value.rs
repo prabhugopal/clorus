@@ -987,6 +987,13 @@ pub extern "C" fn clorus_release(val: *mut Value) {
     });
 }
 
+/// Release each of `values`, as [`clorus_release`] does one.
+pub(crate) fn release_all(values: impl IntoIterator<Item = *mut Value>) {
+    for value in values {
+        clorus_release(value);
+    }
+}
+
 
 /// Get reference count (for debugging)
 #[no_mangle]

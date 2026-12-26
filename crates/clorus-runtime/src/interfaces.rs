@@ -461,7 +461,7 @@ pub(crate) unsafe fn destructuring_map(x: *mut Value) -> Raises<*mut Value> {
 /// later keys winning, with an odd last item (a trailing map) conj'ed on.
 pub(crate) unsafe fn seq_to_map(s: *mut Value) -> Raises<*mut Value> {
     let items = items(s)?;
-    let release_all = |items: &[*mut Value]| items.iter().for_each(|&i| clorus_release(i));
+    let release_all = |items: &[*mut Value]| crate::value::release_all(items.iter().copied());
     match items.len() {
         0 => return Ok(crate::map::clorus_map_empty()),
         1 => return Ok(items[0]),
@@ -574,7 +574,7 @@ pub(crate) unsafe fn items_up_to(x: *mut Value, limit: usize) -> Raises<(Vec<*mu
         match next {
             Ok(next) => s = next,
             Err(e) => {
-                items.into_iter().for_each(|item| clorus_release(item));
+                crate::value::release_all(items);
                 return Err(e);
             }
         }
@@ -583,7 +583,7 @@ pub(crate) unsafe fn items_up_to(x: *mut Value, limit: usize) -> Raises<(Vec<*mu
 }
 
 pub(crate) unsafe fn items(x: *mut Value) -> Raises<Vec<*mut Value>> {
-    let release_all = |items: Vec<*mut Value>| items.into_iter().for_each(|item| clorus_release(item));
+    use crate::value::release_all;
     let mut items = Vec::new();
     if let (Some(c), Some(i)) = (type_of(x).counted(), type_of(x).indexed()) {
         let n = c.count(x)?;

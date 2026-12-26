@@ -303,7 +303,7 @@ unsafe fn number(spec: &Spec, val: *mut Value) -> Result<String, String> {
             let body = if spec.zero { signed(spec, false, body) } else { pad(spec, body) };
             Ok(upper_if(spec, body))
         }
-        ('e' | 'f' | 'g', ValueTag::Double | ValueTag::Decimal) => {
+        ('e'..='g', ValueTag::Double | ValueTag::Decimal) => {
             let (negative, magnitude) = if tag == ValueTag::Decimal {
                 let d = crate::decimal::as_decimal(val);
                 (d.signum() < 0, decimal_digits(d))

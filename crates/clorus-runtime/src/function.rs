@@ -559,7 +559,7 @@ unsafe fn apply_compiled(f: *mut Value, args: *mut Value, arities: Arities) -> *
         wrong_arg_count(limit as i32 + 1)
     };
     crate::value::clorus_release(rest);
-    items.into_iter().for_each(|item| crate::value::clorus_release(item));
+    crate::value::release_all(items);
     result
 }
 
@@ -604,7 +604,7 @@ pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
     match realize_items(args) {
         Ok(items) => {
             let result = clorus_function_call(f, items.as_ptr(), items.len() as i32);
-            items.into_iter().for_each(|item| crate::value::clorus_release(item));
+            crate::value::release_all(items);
             result
         }
         Err(e) => e,

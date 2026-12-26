@@ -1203,7 +1203,9 @@ impl Macros for MacroHost<'_, '_> {
         let result = self
             .program
             .running(|| clorus_runtime::function::clorus_function_call(function, values.as_ptr(), values.len() as i32));
-        values.into_iter().for_each(|v| clorus_release(v));
+        for value in values {
+            clorus_release(value);
+        }
 
         let expansion = if clorus_runtime::value::clorus_is_exception(result) {
             // What the macro said, at its call, as Clojure reports a
