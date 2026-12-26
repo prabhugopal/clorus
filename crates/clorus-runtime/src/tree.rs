@@ -36,9 +36,9 @@ impl Order {
 
     pub(crate) unsafe fn compare(&self, a: *mut Value, b: *mut Value) -> Result<i64, *mut Value> {
         if self.by.is_null() {
-            crate::order::compare(a, b)
+            unsafe { crate::order::compare(a, b) }
         } else {
-            crate::order::compare_with(self.by, a, b)
+            unsafe { crate::order::compare_with(self.by, a, b) }
         }
     }
 }
@@ -123,7 +123,7 @@ fn balanced(key: *mut Value, val: *mut Value, left: Link, right: Link) -> Arc<No
 /// The node holding `key`, if any.
 pub(crate) unsafe fn get<'a>(mut link: &'a Link, order: &Order, key: *mut Value) -> Result<Option<&'a Node>, *mut Value> {
     while let Some(n) = link {
-        let c = order.compare(key, n.key)?;
+        let c = unsafe { order.compare(key, n.key) }?;
         if c == 0 {
             return Ok(Some(n));
         }
@@ -140,7 +140,7 @@ pub(crate) unsafe fn insert(link: &Link, order: &Order, key: *mut Value, val: *m
     let Some(n) = link else {
         return Ok((Some(node(key, val, None, None)), true));
     };
-    let c = order.compare(key, n.key)?;
+    let c = unsafe { order.compare(key, n.key) }?;
     if c == 0 {
         if n.val == val {
             return Ok((link.clone(), false));
@@ -148,10 +148,10 @@ pub(crate) unsafe fn insert(link: &Link, order: &Order, key: *mut Value, val: *m
         return Ok((Some(node(n.key, val, n.left.clone(), n.right.clone())), false));
     }
     if c < 0 {
-        let (left, added) = insert(&n.left, order, key, val)?;
+        let (left, added) = unsafe { insert(&n.left, order, key, val) }?;
         Ok((Some(balanced(n.key, n.val, left, n.right.clone())), added))
     } else {
-        let (right, added) = insert(&n.right, order, key, val)?;
+        let (right, added) = unsafe { insert(&n.right, order, key, val) }?;
         Ok((Some(balanced(n.key, n.val, n.left.clone(), right)), added))
     }
 }
@@ -172,7 +172,7 @@ pub(crate) unsafe fn remove(link: &Link, order: &Order, key: *mut Value) -> Resu
     let Some(n) = link else {
         return Ok((None, false));
     };
-    let c = order.compare(key, n.key)?;
+    let c = unsafe { order.compare(key, n.key) }?;
     if c == 0 {
         let joined = match (&n.left, &n.right) {
             (None, right) => right.clone(),
@@ -185,7 +185,7 @@ pub(crate) unsafe fn remove(link: &Link, order: &Order, key: *mut Value) -> Resu
         };
         return Ok((joined, true));
     }
-    let (child, removed) = remove(if c < 0 { &n.left } else { &n.right }, order, key)?;
+    let (child, removed) = unsafe { remove(if c < 0 { &n.left } else { &n.right }, order, key) }?;
     if !removed {
         return Ok((link.clone(), false));
     }
@@ -222,16 +222,16 @@ pub(crate) unsafe fn entries_from(
     let Some(n) = link else {
         return Ok(());
     };
-    let c = order.compare(key, n.key)?;
+    let c = unsafe { order.compare(key, n.key) }?;
     // Whether this node is in the range.
     let included = if ascending { c <= 0 } else { c >= 0 };
     if included {
         let (toward_key, away) = if ascending { (&n.left, &n.right) } else { (&n.right, &n.left) };
-        entries_from(toward_key, order, key, ascending, out)?;
+        (unsafe { entries_from(toward_key, order, key, ascending, out) })?;
         out.push((n.key, n.val));
         entries(away, ascending, out);
     } else {
-        entries_from(if ascending { &n.right } else { &n.left }, order, key, ascending, out)?;
+        (unsafe { entries_from(if ascending { &n.right } else { &n.left }, order, key, ascending, out) })?;
     }
     Ok(())
 }

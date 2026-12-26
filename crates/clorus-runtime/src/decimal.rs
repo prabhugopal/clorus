@@ -475,22 +475,22 @@ pub fn decimal(d: Decimal) -> *mut Value {
 
 /// The decimal of a BigDecimal value (caller ensures the tag).
 pub(crate) unsafe fn as_decimal<'a>(val: *mut Value) -> &'a Decimal {
-    &*((*val).as_ptr() as *const Decimal)
+    unsafe { &*((*val).as_ptr() as *const Decimal) }
 }
 
 /// Free a decimal's number; the caller frees the value.
 pub(crate) unsafe fn release(val: *mut Value) {
-    drop(Box::from_raw((*val).as_ptr() as *mut Decimal));
+    drop(unsafe { Box::from_raw((*val).as_ptr() as *mut Decimal) });
 }
 
 /// How `pr` shows a decimal: `1.5M`.
 pub(crate) unsafe fn printed(val: *mut Value) -> String {
-    format!("{}M", as_decimal(val).to_java_string())
+    unsafe { format!("{}M", as_decimal(val).to_java_string()) }
 }
 
 /// How `str` shows a decimal: `1.5`.
 pub(crate) unsafe fn text(val: *mut Value) -> String {
-    as_decimal(val).to_java_string()
+    (unsafe { as_decimal(val) }).to_java_string()
 }
 
 /// The decimal of a literal's text (`1.5M`), None when it is not one.
@@ -592,7 +592,7 @@ fn rounding_mode(rounding: Rounding) -> *mut Value {
 }
 
 unsafe fn rounding_of(val: *mut Value) -> Option<Rounding> {
-    crate::host::downcast::<RoundingModeObject>(val).map(|r| r.0)
+    (unsafe { crate::host::downcast::<RoundingModeObject>(val) }).map(|r| r.0)
 }
 
 /// `RoundingMode/HALF_UP` and the others: the mode named `name` (a
@@ -623,23 +623,21 @@ pub unsafe extern "C" fn clorus_rounding_mode(name: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_math_context(precision: *mut Value, mode: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(precision) = crate::host::int_arg(precision) else {
-            return crate::error::expected_but(precision, "a precision (a long)");
-        };
-        if precision < 0 || precision > u32::MAX as i64 {
-            return raise(Kind::IllegalArgument, "Digits < 0");
-        }
-        let rounding = if mode.is_null() || crate::value::tag_of(mode) == ValueTag::Nil {
-            Rounding::HalfUp
-        } else {
-            match rounding_of(mode) {
-                Some(rounding) => rounding,
-                None => return crate::error::expected_but(mode, "a RoundingMode"),
-            }
-        };
-        crate::host::host_value(MathContextObject(MathContext { precision: precision as u32, rounding }))
+    let Some(precision) = (unsafe { crate::host::int_arg(precision) }) else {
+        return crate::error::expected_but(precision, "a precision (a long)");
+    };
+    if precision < 0 || precision > u32::MAX as i64 {
+        return raise(Kind::IllegalArgument, "Digits < 0");
     }
+    let rounding = if mode.is_null() || unsafe { crate::value::tag_of(mode) } == ValueTag::Nil {
+        Rounding::HalfUp
+    } else {
+        match unsafe { rounding_of(mode) } {
+            Some(rounding) => rounding,
+            None => return crate::error::expected_but(mode, "a RoundingMode"),
+        }
+    };
+    crate::host::host_value(MathContextObject(MathContext { precision: precision as u32, rounding }))
 }
 
 // ============================================================================
@@ -656,16 +654,14 @@ pub unsafe extern "C" fn clorus_math_context(precision: *mut Value, mode: *mut V
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_decimal_of(unscaled: *mut Value, scale: *mut Value) -> *mut Value {
-    unsafe {
-        let unscaled = match if unscaled.is_null() { ValueTag::Nil } else { crate::value::tag_of(unscaled) } {
-            ValueTag::Long => BigInt::from(crate::value::long_of(unscaled)),
-            ValueTag::BigInt => crate::bignum::as_bigint(unscaled).clone(),
-            _ => return crate::error::expected_but(unscaled, "an integer"),
-        };
-        match crate::host::int_arg(scale).and_then(|s| i32::try_from(s).ok()) {
-            Some(scale) => decimal(Decimal::new(unscaled, scale)),
-            None => crate::error::expected_but(scale, "a scale (an int)"),
-        }
+    let unscaled = match if unscaled.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(unscaled) } } {
+        ValueTag::Long => BigInt::from(unsafe { crate::value::long_of(unscaled) }),
+        ValueTag::BigInt => (unsafe { crate::bignum::as_bigint(unscaled) }).clone(),
+        _ => return crate::error::expected_but(unscaled, "an integer"),
+    };
+    match unsafe { crate::host::int_arg(scale) }.and_then(|s| i32::try_from(s).ok()) {
+        Some(scale) => decimal(Decimal::new(unscaled, scale)),
+        None => crate::error::expected_but(scale, "a scale (an int)"),
     }
 }
 
@@ -679,21 +675,19 @@ pub unsafe extern "C" fn clorus_decimal_of(unscaled: *mut Value, scale: *mut Val
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_decimal_exact(d: *mut Value) -> *mut Value {
-    unsafe {
-        if d.is_null() || crate::value::tag_of(d) != ValueTag::Double {
-            return crate::error::expected_but(d, "a double");
-        }
-        let value = (*d).as_double();
-        let Some(q) = BigRational::from_float(value) else {
-            return number_format("Infinite or NaN");
-        };
-        if q.is_zero() {
-            return decimal(Decimal::new(BigInt::zero(), 0));
-        }
-        match exact(&q, 0) {
-            Ok(d) => decimal(d),
-            Err(e) => arithmetic(e),
-        }
+    if d.is_null() || unsafe { crate::value::tag_of(d) } != ValueTag::Double {
+        return crate::error::expected_but(d, "a double");
+    }
+    let value = unsafe { (*d).as_double() };
+    let Some(q) = BigRational::from_float(value) else {
+        return number_format("Infinite or NaN");
+    };
+    if q.is_zero() {
+        return decimal(Decimal::new(BigInt::zero(), 0));
+    }
+    match exact(&q, 0) {
+        Ok(d) => decimal(d),
+        Err(e) => arithmetic(e),
     }
 }
 
@@ -708,31 +702,29 @@ pub unsafe extern "C" fn clorus_decimal_exact(d: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_bigdec(x: *mut Value) -> *mut Value {
-    unsafe {
-        if x.is_null() || crate::value::tag_of(x) == ValueTag::Nil {
-            return raise(Kind::Nil, "Cannot make a decimal of nil");
+    if x.is_null() || unsafe { crate::value::tag_of(x) } == ValueTag::Nil {
+        return raise(Kind::Nil, "Cannot make a decimal of nil");
+    }
+    let result = match unsafe { crate::value::tag_of(x) } {
+        ValueTag::Decimal => {
+            unsafe { crate::value::clorus_retain(x) };
+            return x;
         }
-        let result = match crate::value::tag_of(x) {
-            ValueTag::Decimal => {
-                crate::value::clorus_retain(x);
-                return x;
-            }
-            ValueTag::Long => Ok(Decimal::of_integer(BigInt::from(crate::value::long_of(x)))),
-            ValueTag::BigInt => Ok(Decimal::of_integer(crate::bignum::as_bigint(x).clone())),
-            ValueTag::Double => Decimal::of_double((*x).as_double()).map_err(|e| number_format(&e)),
-            ValueTag::Ratio => {
-                let r = crate::bignum::as_ratio(x);
-                Decimal::of_integer(r.numer().clone())
-                    .divide(&Decimal::of_integer(r.denom().clone()), context())
-                    .map_err(arithmetic)
-            }
-            ValueTag::String => Decimal::parse((*x).as_string()).map_err(|e| number_format(&e)),
-            _ => return crate::protocols::cast_error(x, "java.lang.Number"),
-        };
-        match result {
-            Ok(d) => decimal(d),
-            Err(e) => e,
+        ValueTag::Long => Ok(Decimal::of_integer(BigInt::from(unsafe { crate::value::long_of(x) }))),
+        ValueTag::BigInt => Ok(Decimal::of_integer(unsafe { crate::bignum::as_bigint(x) }.clone())),
+        ValueTag::Double => Decimal::of_double(unsafe { (*x).as_double() }).map_err(|e| number_format(&e)),
+        ValueTag::Ratio => {
+            let r = unsafe { crate::bignum::as_ratio(x) };
+            Decimal::of_integer(r.numer().clone())
+                .divide(&Decimal::of_integer(r.denom().clone()), context())
+                .map_err(arithmetic)
         }
+        ValueTag::String => Decimal::parse(unsafe { (*x).as_string() }).map_err(|e| number_format(&e)),
+        _ => return crate::protocols::cast_error(x, "java.lang.Number"),
+    };
+    match result {
+        Ok(d) => decimal(d),
+        Err(e) => e,
     }
 }
 
@@ -744,7 +736,7 @@ fn number_format(message: &str) -> *mut Value {
 /// precision, unscaledValue, stripTrailingZeros, toPlainString, setScale,
 /// ulp, signum, negate, abs, toBigInteger and the conversions.
 pub(crate) unsafe fn method(this: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
-    let d = as_decimal(this);
+    let d = unsafe { as_decimal(this) };
     let ok = |r: Result<Decimal>| match r {
         Ok(d) => decimal(d),
         Err(e) => arithmetic(e),
@@ -766,20 +758,20 @@ pub(crate) unsafe fn method(this: *mut Value, name: &str, args: &[*mut Value]) -
         ("doubleValue" | "floatValue", []) => Value::double(d.to_f64()),
         ("hashCode", []) => Value::long(d.java_hash() as i64),
         ("setScale", [scale]) | ("setScale", [scale, _]) => {
-            let Some(scale) = crate::host::int_arg(*scale).and_then(|s| i32::try_from(s).ok()) else {
+            let Some(scale) = unsafe { crate::host::int_arg(*scale) }.and_then(|s| i32::try_from(s).ok()) else {
                 return Some(crate::error::expected_but(*scale, "a scale (an int)"));
             };
             let mode = match args.get(1) {
                 None => Rounding::Unnecessary,
-                Some(mode) => match rounding_of(*mode) {
+                Some(mode) => match unsafe { rounding_of(*mode) } {
                     Some(mode) => mode,
                     None => return Some(crate::error::expected_but(*mode, "a RoundingMode")),
                 },
             };
             ok(d.with_scale(scale, mode))
         }
-        ("compareTo", [other]) if !other.is_null() && crate::value::tag_of(*other) == ValueTag::Decimal => {
-            Value::long(d.compare(as_decimal(*other)) as i64)
+        ("compareTo", [other]) if !other.is_null() && unsafe { crate::value::tag_of(*other) } == ValueTag::Decimal => {
+            Value::long(d.compare(unsafe { as_decimal(*other) }) as i64)
         }
         _ => return None,
     })

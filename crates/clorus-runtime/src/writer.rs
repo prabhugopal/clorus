@@ -101,12 +101,12 @@ fn writer_value(writer: Writer) -> *mut Value {
 
 /// Free a Writer value's reference to its writer.
 pub(crate) unsafe fn release_writer_value(val: *mut Value) {
-    drop(Arc::from_raw((*val).as_ptr() as *const Writer));
+    drop(unsafe { Arc::from_raw((*val).as_ptr() as *const Writer) });
 }
 
 /// The writer a Writer value is, borrowed.
 pub(crate) unsafe fn writer_of<'a>(val: *mut Value) -> Option<&'a Writer> {
-    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Writer).then(|| &*((*val).as_ptr() as *const Writer))
+    (!val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::Writer).then(|| unsafe { &*((*val).as_ptr() as *const Writer) })
 }
 
 /// The var `clojure.core/name` once core has defined it.
@@ -198,16 +198,14 @@ pub extern "C" fn clorus_stderr_writer() -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_file_writer(path: *mut Value, append: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(path) = crate::host::string_arg(path) else {
-            return crate::error::expected_but(path, "a file path");
-        };
-        let append = crate::value::clorus_is_truthy(append) != 0;
-        let opened = std::fs::OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(path);
-        match opened {
-            Ok(file) => writer_value(Writer::File(Mutex::new(Some(std::io::BufWriter::new(file))))),
-            Err(e) => crate::file::not_found(path, &e),
-        }
+    let Some(path) = (unsafe { crate::host::string_arg(path) }) else {
+        return crate::error::expected_but(path, "a file path");
+    };
+    let append = unsafe { crate::value::clorus_is_truthy(append) } != 0;
+    let opened = std::fs::OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(path);
+    match opened {
+        Ok(file) => writer_value(Writer::File(Mutex::new(Some(std::io::BufWriter::new(file))))),
+        Err(e) => crate::file::not_found(path, &e),
     }
 }
 

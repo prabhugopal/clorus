@@ -124,7 +124,7 @@ mod tests {
     }
 
     unsafe fn drop_bound(object: *mut c_void) {
-        drop(Box::from_raw(object as *mut Bound));
+        drop(unsafe { Box::from_raw(object as *mut Bound) });
     }
 
     /// Made on a thread that then waits for `go` before draining, its

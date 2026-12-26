@@ -281,7 +281,7 @@ pub unsafe fn tag_of(val: *const Value) -> ValueTag {
     if is_immediate(val) {
         ValueTag::Long
     } else {
-        (*val).header.tag
+        unsafe { (*val).header.tag }
     }
 }
 
@@ -295,7 +295,7 @@ pub unsafe fn long_of(val: *const Value) -> i64 {
     if is_immediate(val) {
         (val as isize >> 1) as i64
     } else {
-        (*val).data.long
+        unsafe { (*val).data.long }
     }
 }
 
@@ -319,7 +319,7 @@ pub(crate) unsafe fn header_of<'a>(val: *const Value) -> &'a Header {
     if is_immediate(val) {
         &IMMEDIATE_HEADER
     } else {
-        &(*val).header
+        unsafe { &(*val).header }
     }
 }
 
@@ -441,9 +441,9 @@ pub(crate) unsafe fn make_permanent(val: *mut Value) {
     if is_immediate(val) {
         return;
     }
-    header_of(val).set_flag(HEADER_LITERAL);
+    (unsafe { header_of(val) }).set_flag(HEADER_LITERAL);
     if !cfg!(feature = "debug-rc") {
-        header_of(val).refcount.store(shared::UNCOUNTED, Ordering::Relaxed);
+        (unsafe { header_of(val) }).refcount.store(shared::UNCOUNTED, Ordering::Relaxed);
     }
 }
 
@@ -739,7 +739,7 @@ impl Value {
 
     /// The milliseconds of an instant (caller ensures the tag is Inst).
     pub(crate) unsafe fn as_inst(&self) -> i64 {
-        self.data.long
+        unsafe { self.data.long }
     }
 
     /// A UUID of `bits`.
@@ -749,7 +749,7 @@ impl Value {
 
     /// The bits of a UUID (caller ensures the tag is Uuid).
     pub(crate) unsafe fn as_uuid(&self) -> u128 {
-        *(self.data.ptr as *const u128)
+        unsafe { *(self.data.ptr as *const u128) }
     }
 
     pub fn from_ptr(tag: ValueTag, ptr: *mut u8) -> *mut Self {
@@ -765,7 +765,7 @@ impl Value {
     /// Get the Long value (unsafe - caller must ensure tag is Long)
     pub(crate) unsafe fn as_long(&self) -> i64 {
         check_boxed(self);
-        self.data.long
+        unsafe { self.data.long }
     }
 
     /// The double a Double holds.
@@ -776,17 +776,17 @@ impl Value {
     /// Double.
     pub unsafe fn as_double(&self) -> f64 {
         check_boxed(self);
-        self.data.double
+        unsafe { self.data.double }
     }
 
     /// Get the boolean value (unsafe - caller must ensure tag is Bool)
     pub(crate) unsafe fn as_bool(&self) -> bool {
-        self.data.boolean != 0.0
+        (unsafe { self.data.boolean }) != 0.0
     }
 
     /// Get the character value (unsafe - caller must ensure tag is Char).
     pub(crate) unsafe fn as_char(&self) -> char {
-        char::from_u32(self.data.character).expect("Char Value contains a valid Unicode scalar")
+        char::from_u32(unsafe { self.data.character }).expect("Char Value contains a valid Unicode scalar")
     }
 
     /// The text a String holds, for as long as the value lives.
@@ -796,26 +796,26 @@ impl Value {
     /// The value is boxed (not a long held in its pointer) and its tag is
     /// String; the text must not be used after the value's last release.
     pub unsafe fn as_string(&self) -> &str {
-        let ptr = self.data.ptr as *const String;
-        &*ptr
+        let ptr = unsafe { self.data.ptr } as *const String;
+        unsafe { &*ptr }
     }
 
     /// Get the keyword value (unsafe - caller must ensure tag is Keyword)
     pub(crate) unsafe fn as_keyword(&self) -> &str {
-        let ptr = self.data.ptr as *const String;
-        &*ptr
+        let ptr = unsafe { self.data.ptr } as *const String;
+        unsafe { &*ptr }
     }
 
     /// Get the symbol value (unsafe - caller must ensure tag is Symbol)
     pub(crate) unsafe fn as_symbol(&self) -> &str {
-        let ptr = self.data.ptr as *const String;
-        &*ptr
+        let ptr = unsafe { self.data.ptr } as *const String;
+        unsafe { &*ptr }
     }
 
     /// Get the pointer value (unsafe - caller must ensure tag is not Number/Bool/Nil)
     pub(crate) unsafe fn as_ptr(&self) -> *mut u8 {
         check_boxed(self);
-        self.data.ptr
+        unsafe { self.data.ptr }
     }
 
     /// Create an exception value wrapping a payload.
@@ -830,7 +830,7 @@ impl Value {
 
     /// Get the exception payload (unsafe - caller must ensure tag is Exception).
     pub(crate) unsafe fn as_exception_payload(&self) -> *mut Value {
-        self.data.ptr as *mut Value
+        (unsafe { self.data.ptr }) as *mut Value
     }
 
     /// Create a function value from FunctionData pointer
@@ -840,7 +840,7 @@ impl Value {
 
     /// Get the function data (unsafe - caller must ensure tag is Function)
     pub(crate) unsafe fn as_function(&self) -> *mut crate::function::FunctionData {
-        self.data.ptr as *mut crate::function::FunctionData
+        (unsafe { self.data.ptr }) as *mut crate::function::FunctionData
     }
 
     /// Create a multi-arity function value from MultiArityFunctionData pointer
@@ -850,7 +850,7 @@ impl Value {
 
     /// Get the multi-arity function data (unsafe - caller must ensure tag is MultiArityFunction)
     pub(crate) unsafe fn as_multi_arity_function(&self) -> *mut crate::function::MultiArityFunctionData {
-        self.data.ptr as *mut crate::function::MultiArityFunctionData
+        (unsafe { self.data.ptr }) as *mut crate::function::MultiArityFunctionData
     }
 
     pub(crate) fn from_lazy_seq(cell: *mut crate::lazy_seq::LazySeqCell) -> *mut Self {
@@ -858,7 +858,7 @@ impl Value {
     }
 
     pub(crate) unsafe fn as_lazy_seq(&self) -> *mut crate::lazy_seq::LazySeqCell {
-        self.data.ptr as *mut crate::lazy_seq::LazySeqCell
+        (unsafe { self.data.ptr }) as *mut crate::lazy_seq::LazySeqCell
     }
 
     pub(crate) fn from_seq_node(node: *mut crate::seq_node::SeqNode) -> *mut Self {
@@ -866,16 +866,16 @@ impl Value {
     }
 
     pub(crate) unsafe fn as_seq_node(&self) -> *mut crate::seq_node::SeqNode {
-        self.data.ptr as *mut crate::seq_node::SeqNode
+        (unsafe { self.data.ptr }) as *mut crate::seq_node::SeqNode
     }
 
     pub(crate) unsafe fn from_vector_seq(vector: *mut Self, offset: u64) -> *mut Self {
-        let sequence = small(crate::vector_seq::VectorSeq::new(vector, offset));
+        let sequence = small(unsafe { crate::vector_seq::VectorSeq::new(vector, offset) });
         Self::from_ptr(ValueTag::VectorSeq, sequence as *mut u8)
     }
 
     pub(crate) unsafe fn as_vector_seq(&self) -> *mut crate::vector_seq::VectorSeq {
-        self.data.ptr as *mut crate::vector_seq::VectorSeq
+        (unsafe { self.data.ptr }) as *mut crate::vector_seq::VectorSeq
     }
 
     /// Create a var value from Var pointer
@@ -889,7 +889,7 @@ impl Value {
 
     /// Get the var pointer (unsafe - caller must ensure tag is Var)
     pub(crate) unsafe fn as_var(&self) -> *mut crate::var::Var {
-        self.data.ptr as *mut crate::var::Var
+        (unsafe { self.data.ptr }) as *mut crate::var::Var
     }
 
     /// Get tag
@@ -909,23 +909,21 @@ impl Value {
 
 impl fmt::Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unsafe {
-            match self.header.tag() {
-                ValueTag::Long => write!(f, "Long({})", self.as_long()),
-                ValueTag::Double => write!(f, "Double({})", self.as_double()),
-                ValueTag::Bool => write!(f, "Bool({})", self.as_bool()),
-                ValueTag::Nil => write!(f, "Nil"),
-                ValueTag::String => write!(f, "String(\"{}\")", self.as_string()),
-                ValueTag::Char => write!(f, "Char({:?})", self.as_char()),
-                ValueTag::Keyword => write!(f, "Keyword(:{})", self.as_keyword()),
-                ValueTag::Exception => write!(f, "Exception({:p})", self.as_exception_payload()),
-                _ => write!(
-                    f,
-                    "{:?}({:p})",
-                    self.header.tag(),
-                    self.as_ptr()
-                ),
-            }
+        match self.header.tag() {
+            ValueTag::Long => unsafe { write!(f, "Long({})", self.as_long()) },
+            ValueTag::Double => unsafe { write!(f, "Double({})", self.as_double()) },
+            ValueTag::Bool => unsafe { write!(f, "Bool({})", self.as_bool()) },
+            ValueTag::Nil => write!(f, "Nil"),
+            ValueTag::String => unsafe { write!(f, "String(\"{}\")", self.as_string()) },
+            ValueTag::Char => unsafe { write!(f, "Char({:?})", self.as_char()) },
+            ValueTag::Keyword => unsafe { write!(f, "Keyword(:{})", self.as_keyword()) },
+            ValueTag::Exception => unsafe { write!(f, "Exception({:p})", self.as_exception_payload()) },
+            _ => unsafe { write!(
+                f,
+                "{:?}({:p})",
+                self.header.tag(),
+                self.as_ptr()
+            ) },
         }
     }
 }
@@ -975,22 +973,22 @@ pub unsafe extern "C" fn clorus_release(val: *mut Value) {
     if val.is_null() || is_immediate(val) || !crate::rc_debug::before_release(val) {
         return;
     }
-    unsafe {
-        if header_of(val).tag() == ValueTag::Keyword {
+    {
+        if unsafe { header_of(val) }.tag() == ValueTag::Keyword {
             // Keywords are interned and live for the whole program.
             return;
         }
-        if !header_of(val).release() {
+        if !unsafe { header_of(val) }.release() {
             return;
         }
         // A number, character or boolean holds no other value: with no
         // metadata or trace to drop, its box goes straight back, without
         // the queue that frees chains of values without recursing.
-        if matches!(header_of(val).tag(), ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Char)
-            && header_of(val).has_only_number_flags()
+        if unsafe { matches!(header_of(val).tag(), ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Char) }
+            && unsafe { header_of(val) }.has_only_number_flags()
         {
             crate::rc_debug::on_deallocate(val);
-            free_box(val);
+            unsafe { free_box(val) };
             return;
         }
     }
@@ -1093,7 +1091,7 @@ pub unsafe extern "C" fn clorus_is_exception(val: *mut Value) -> bool {
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_is_exception_i32(val: *mut Value) -> i32 {
-    if clorus_is_exception(val) { 1 } else { 0 }
+    if unsafe { clorus_is_exception(val) } { 1 } else { 0 }
 }
 
 /// Called from AOT-generated `main` when the program's final result is an
@@ -1108,10 +1106,10 @@ pub unsafe extern "C" fn clorus_is_exception_i32(val: *mut Value) -> i32 {
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_report_uncaught_exception(val: *mut Value) -> i32 {
-    if !clorus_is_exception(val) {
+    if !unsafe { clorus_is_exception(val) } {
         return 0;
     }
-    eprintln!("{}", crate::trace::report(val));
+    unsafe { eprintln!("{}", crate::trace::report(val)); }
     1
 }
 
@@ -1215,14 +1213,14 @@ pub unsafe extern "C" fn clorus_value_as_number(val: *mut Value) -> f64 {
     if val.is_null() {
         return 0.0;
     }
-    unsafe {
-        match header_of(val).tag() {
-            ValueTag::Long => long_of(val) as f64,
-            ValueTag::Double => (*val).as_double(),
+    {
+        match unsafe { header_of(val) }.tag() {
+            ValueTag::Long => (unsafe { long_of(val) }) as f64,
+            ValueTag::Double => unsafe { (*val).as_double() },
             ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => {
-                let d = crate::arithmetic::clorus_to_double(val);
-                let out = (*d).as_double();
-                clorus_release(d);
+                let d = unsafe { crate::arithmetic::clorus_to_double(val) };
+                let out = unsafe { (*d).as_double() };
+                unsafe { clorus_release(d) };
                 out
             }
             _ => 0.0,
@@ -1283,7 +1281,7 @@ pub unsafe extern "C" fn clorus_string_literal(slot: *const std::sync::atomic::A
         slot.store(literal, Ordering::Release);
     }
     if counted {
-        clorus_retain(literal);
+        unsafe { clorus_retain(literal) };
     }
     literal
 }
@@ -1318,9 +1316,9 @@ pub unsafe extern "C" fn clorus_value_as_cstring(val: *mut Value) -> *mut c_char
     if val.is_null() {
         return std::ptr::null_mut();
     }
-    unsafe {
-        if header_of(val).tag() == ValueTag::String {
-            let s = (*val).as_string();
+    {
+        if unsafe { header_of(val) }.tag() == ValueTag::String {
+            let s = unsafe { (*val).as_string() };
             match CString::new(s) {
                 Ok(c_str) => c_str.into_raw(),
                 Err(_) => std::ptr::null_mut(),
@@ -1362,21 +1360,19 @@ pub unsafe extern "C" fn clorus_value_meta(val: *mut Value) -> *mut Value {
 /// (a seq's conj is a list) keeps none. Takes `result`; returns it, or the
 /// value that replaces it.
 pub(crate) fn keeping_meta(from: *mut Value, result: *mut Value) -> *mut Value {
-    unsafe {
-        let carries = !from.is_null()
-            && !result.is_null()
-            && result != from
-            && header_of(from).has_metadata()
-            && tag_of(result) == tag_of(from);
-        if !carries {
-            return result;
-        }
-        let meta = clorus_value_meta(from);
-        let with = clorus_value_with_meta(result, meta);
-        clorus_release(meta);
-        clorus_release(result);
-        with
+    let carries = !from.is_null()
+        && !result.is_null()
+        && result != from
+        && unsafe { header_of(from) }.has_metadata()
+        && unsafe { tag_of(result) } == unsafe { tag_of(from) };
+    if !carries {
+        return result;
     }
+    let meta = unsafe { clorus_value_meta(from) };
+    let with = unsafe { clorus_value_with_meta(result, meta) };
+    unsafe { clorus_release(meta) };
+    unsafe { clorus_release(result) };
+    with
 }
 
 /// `(with-meta val meta)`: a new value equal to `val` whose metadata is `meta`.
@@ -1392,9 +1388,9 @@ pub unsafe extern "C" fn clorus_value_with_meta(val: *mut Value, meta: *mut Valu
     }
 
     // As Clojure's: a new value carries the metadata; `val` keeps its own.
-    unsafe {
-        let shared = match crate::interfaces::type_of(val).iobj() {
-            Some(iobj) => iobj.share(val),
+    {
+        let shared = match unsafe { crate::interfaces::type_of(val) }.iobj() {
+            Some(iobj) => unsafe { iobj.share(val) },
             None => Err(crate::protocols::cast_error(val, "clojure.lang.IObj")),
         };
         match shared {
@@ -1486,11 +1482,11 @@ mod boxes {
         unsafe fn take(&self) -> *mut Value {
             let head = self.free.get();
             if !head.is_null() {
-                self.free.set(*link(head));
+                self.free.set(unsafe { *link(head) });
                 self.len.set(self.len.get() - 1);
                 return head;
             }
-            self.refill()
+            unsafe { self.refill() }
         }
 
         #[cold]
@@ -1499,35 +1495,35 @@ mod boxes {
             if !spare.is_null() {
                 self.free.set(spare);
                 self.len.set(BATCH);
-                return self.take();
+                return unsafe { self.take() };
             }
             if let Some(chain) = DEPOT.lock().unwrap_or_else(|e| e.into_inner()).pop() {
                 self.free.set(chain.head);
                 self.len.set(chain.len);
-                return self.take();
+                return unsafe { self.take() };
             }
             if self.next.get() == self.end.get() {
                 let layout = std::alloc::Layout::array::<Value>(SLAB_BOXES).expect("a slab's size fits");
-                let slab = std::alloc::alloc(layout) as *mut Value;
+                let slab = unsafe { std::alloc::alloc(layout) } as *mut Value;
                 if slab.is_null() {
                     std::alloc::handle_alloc_error(layout);
                 }
                 self.next.set(slab);
-                self.end.set(slab.add(SLAB_BOXES));
+                self.end.set(unsafe { slab.add(SLAB_BOXES) });
             }
             let box_ = self.next.get();
-            self.next.set(box_.add(1));
+            self.next.set(unsafe { box_.add(1) });
             box_
         }
 
         #[inline]
         unsafe fn give(&self, box_: *mut Value) {
-            *link(box_) = self.free.get();
+            unsafe { *link(box_) = self.free.get() };
             self.free.set(box_);
             let len = self.len.get() + 1;
             self.len.set(len);
             if len == BATCH {
-                self.retire_list();
+                unsafe { self.retire_list() };
             }
         }
 
@@ -1565,13 +1561,13 @@ mod boxes {
     #[inline]
     pub(super) unsafe fn free(val: *mut Value) {
         if cfg!(feature = "debug-rc") {
-            std::alloc::dealloc(val as *mut u8, std::alloc::Layout::new::<Value>());
+            unsafe { std::alloc::dealloc(val as *mut u8, std::alloc::Layout::new::<Value>()) };
             return;
         }
         // During thread teardown the box joins the depot alone: it may be
         // part of a slab, so it never goes to the system allocator.
-        if HEAP.try_with(|heap| heap.give(val)).is_err() {
-            *link(val) = null_mut();
+        if HEAP.try_with(|heap| unsafe { heap.give(val) }).is_err() {
+            unsafe { *link(val) = null_mut() };
             DEPOT.lock().unwrap_or_else(|e| e.into_inner()).push(Chain { head: val, len: 1 });
         }
     }
@@ -1605,14 +1601,14 @@ pub(crate) fn small<T>(value: T) -> *mut T {
 /// Drop and free what `small` made.
 #[inline]
 pub(crate) unsafe fn free_small<T>(ptr: *mut T) {
-    std::ptr::drop_in_place(ptr);
-    boxes::free(ptr as *mut Value);
+    unsafe { std::ptr::drop_in_place(ptr) };
+    unsafe { boxes::free(ptr as *mut Value) };
 }
 
 /// Free the box of `val`, whose contents are already freed.
 #[inline]
 unsafe fn free_box(val: *mut Value) {
-    boxes::free(val);
+    unsafe { boxes::free(val) };
 }
 
 /// Deallocate a value and its contents
@@ -1620,84 +1616,84 @@ unsafe fn deallocate_value(val: *mut Value) {
     value_meta_clear(val);
     crate::trace::forget(val);
 
-    match header_of(val).tag() {
+    match unsafe { header_of(val) }.tag() {
         ValueTag::Long | ValueTag::Double | ValueTag::Bool | ValueTag::Nil | ValueTag::Char | ValueTag::Inst => {
             // Just free the Value itself
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::List => {
             // Release persistent list wrapper and free Value.
             // NOTE: ValueTag::List stores `*mut PersistentList`, not `*mut ListNode`.
             // Dropping PersistentList will release the head node chain via Drop.
-            let ptr = (*val).as_ptr() as *mut crate::list::PersistentList;
+            let ptr = unsafe { (*val).as_ptr() } as *mut crate::list::PersistentList;
             if !ptr.is_null() {
-                drop(Box::from_raw(ptr));
+                drop(unsafe { Box::from_raw(ptr) });
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Vector => {
             // Release vector and free Value
-            let ptr = (*val).as_ptr() as *mut crate::vector::PersistentVector;
+            let ptr = unsafe { (*val).as_ptr() } as *mut crate::vector::PersistentVector;
             if !ptr.is_null() {
-                crate::vector::release_vector(ptr);
+                unsafe { crate::vector::release_vector(ptr) };
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::String => {
             // Free the String and the Value
-            let ptr = (*val).as_ptr() as *mut String;
+            let ptr = unsafe { (*val).as_ptr() } as *mut String;
             if !ptr.is_null() {
-                drop(Box::from_raw(ptr));
+                drop(unsafe { Box::from_raw(ptr) });
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::HashMap => {
             // Release hash map and free Value
-            let ptr = (*val).as_ptr() as *mut crate::map::ClorusHashMap;
+            let ptr = unsafe { (*val).as_ptr() } as *mut crate::map::ClorusHashMap;
             if !ptr.is_null() {
-                crate::map::release_map(ptr);
+                unsafe { crate::map::release_map(ptr) };
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::HashSet => {
             // Release hash set and free Value
-            let ptr = (*val).as_ptr() as *mut crate::set::ClorusHashSet;
+            let ptr = unsafe { (*val).as_ptr() } as *mut crate::set::ClorusHashSet;
             if !ptr.is_null() {
-                crate::set::release_set(ptr);
+                unsafe { crate::set::release_set(ptr) };
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Atom => {
             // Release atom and free Value
-            let ptr = (*val).as_ptr() as *mut crate::atom::ClorusAtom;
+            let ptr = unsafe { (*val).as_ptr() } as *mut crate::atom::ClorusAtom;
             if !ptr.is_null() {
-                crate::atom::release_atom(ptr);
+                unsafe { crate::atom::release_atom(ptr) };
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Ref => {
             // Release ref and free Value
-            let ptr = (*val).as_ptr() as *mut crate::ref_type::ClorusRef;
+            let ptr = unsafe { (*val).as_ptr() } as *mut crate::ref_type::ClorusRef;
             if !ptr.is_null() {
-                drop(Box::from_raw(ptr));
+                drop(unsafe { Box::from_raw(ptr) });
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Agent => {
             // Release agent and free Value
-            let ptr = (*val).as_ptr() as *mut crate::agent::ClorusAgent;
+            let ptr = unsafe { (*val).as_ptr() } as *mut crate::agent::ClorusAgent;
             if !ptr.is_null() {
-                drop(Box::from_raw(ptr));
+                drop(unsafe { Box::from_raw(ptr) });
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Channel => {
             // Release channel and free Value
-            let ptr = (*val).as_ptr() as *mut crate::channel::ClorusChannel;
+            let ptr = unsafe { (*val).as_ptr() } as *mut crate::channel::ClorusChannel;
             if !ptr.is_null() {
-                drop(Box::from_raw(ptr));
+                drop(unsafe { Box::from_raw(ptr) });
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Keyword => {
             // Interned value: intentionally leaked for process lifetime.
@@ -1706,24 +1702,24 @@ unsafe fn deallocate_value(val: *mut Value) {
         ValueTag::Symbol => {
             // An interned symbol is never freed: the intern table holds a
             // reference of its own. Any other (one with metadata, say) is.
-            let name = (*val).as_ptr() as *mut String;
+            let name = unsafe { (*val).as_ptr() } as *mut String;
             if !name.is_null() {
-                drop(Box::from_raw(name));
+                drop(unsafe { Box::from_raw(name) });
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Function => {
             // Release function data
-            let func_data = (*val).as_function();
+            let func_data = unsafe { (*val).as_function() };
             if !func_data.is_null() {
                 // Release captured environment values
-                let env_size = (*func_data).env_size();
+                let env_size = unsafe { (*func_data).env_size() };
                 if env_size > 0 {
-                    let env_ptr = func_data.offset(1) as *const *mut Value;
+                    let env_ptr = unsafe { func_data.offset(1) } as *const *mut Value;
                     for i in 0..env_size {
-                        let env_val = *env_ptr.offset(i as isize);
+                        let env_val = unsafe { *env_ptr.offset(i as isize) };
                         if !env_val.is_null() {
-                            clorus_release(env_val);
+                            unsafe { clorus_release(env_val) };
                         }
                     }
                 }
@@ -1731,26 +1727,26 @@ unsafe fn deallocate_value(val: *mut Value) {
                 let func_data_size = std::mem::size_of::<crate::function::FunctionData>();
                 let env_data_size = (env_size as usize) * std::mem::size_of::<*mut Value>();
                 let total_size = func_data_size + env_data_size;
-                let layout = std::alloc::Layout::from_size_align_unchecked(total_size, 8);
-                std::alloc::dealloc(func_data as *mut u8, layout);
+                let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(total_size, 8) };
+                unsafe { std::alloc::dealloc(func_data as *mut u8, layout) };
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::MultiArityFunction => {
             // Release multi-arity function data
-            let multi_func_data = (*val).as_multi_arity_function();
+            let multi_func_data = unsafe { (*val).as_multi_arity_function() };
             if !multi_func_data.is_null() {
-                let arity_count = (*multi_func_data).arity_count;
-                let env_size = (*multi_func_data).env_size;
+                let arity_count = unsafe { (*multi_func_data).arity_count };
+                let env_size = unsafe { (*multi_func_data).env_size };
 
                 // Release captured environment values (after arity variants)
                 if env_size > 0 {
-                    let variants_ptr = multi_func_data.offset(1) as *const crate::function::ArityVariant;
-                    let env_ptr = variants_ptr.offset(arity_count as isize) as *const *mut Value;
+                    let variants_ptr = unsafe { multi_func_data.offset(1) } as *const crate::function::ArityVariant;
+                    let env_ptr = unsafe { variants_ptr.offset(arity_count as isize) } as *const *mut Value;
                     for i in 0..env_size {
-                        let env_val = *env_ptr.offset(i as isize);
+                        let env_val = unsafe { *env_ptr.offset(i as isize) };
                         if !env_val.is_null() {
-                            clorus_release(env_val);
+                            unsafe { clorus_release(env_val) };
                         }
                     }
                 }
@@ -1760,96 +1756,96 @@ unsafe fn deallocate_value(val: *mut Value) {
                 let variants_size = (arity_count as usize) * std::mem::size_of::<crate::function::ArityVariant>();
                 let env_data_size = (env_size as usize) * std::mem::size_of::<*mut Value>();
                 let total_size = header_size + variants_size + env_data_size;
-                let layout = std::alloc::Layout::from_size_align_unchecked(total_size, 8);
-                std::alloc::dealloc(multi_func_data as *mut u8, layout);
+                let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(total_size, 8) };
+                unsafe { std::alloc::dealloc(multi_func_data as *mut u8, layout) };
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Var => {
             // Release var and free Value
-            let var_ptr = (*val).as_var();
+            let var_ptr = unsafe { (*val).as_var() };
             if !var_ptr.is_null() {
-                crate::var::free_var(var_ptr);
+                unsafe { crate::var::free_var(var_ptr) };
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::Namespace => {
-            crate::namespace::release_namespace_value(val);
-            free_box(val);
+            unsafe { crate::namespace::release_namespace_value(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Writer => {
-            crate::writer::release_writer_value(val);
-            free_box(val);
+            unsafe { crate::writer::release_writer_value(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Transient => {
-            crate::transient::release_transient_value(val);
-            free_box(val);
+            unsafe { crate::transient::release_transient_value(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Array => {
-            crate::array::release_array_value(val);
-            free_box(val);
+            unsafe { crate::array::release_array_value(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Regex => {
-            crate::regex::release_pattern((*val).as_ptr() as *mut crate::regex::Pattern);
-            free_box(val);
+            unsafe { crate::regex::release_pattern((*val).as_ptr() as *mut crate::regex::Pattern) };
+            unsafe { free_box(val) };
         }
         ValueTag::Uuid => {
-            drop(Box::from_raw((*val).as_ptr() as *mut u128));
-            free_box(val);
+            drop(unsafe { Box::from_raw((*val).as_ptr() as *mut u128) });
+            unsafe { free_box(val) };
         }
         ValueTag::BigInt | ValueTag::Ratio => {
-            crate::bignum::release(val);
-            free_box(val);
+            unsafe { crate::bignum::release(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Decimal => {
-            crate::decimal::release(val);
-            free_box(val);
+            unsafe { crate::decimal::release(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Reader => {
-            crate::input::release_reader_value(val);
-            free_box(val);
+            unsafe { crate::input::release_reader_value(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Host => {
-            crate::host::release(val);
-            free_box(val);
+            unsafe { crate::host::release(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Deferred => {
-            crate::deferred::release_deferred((*val).as_ptr() as *mut crate::deferred::Deferred);
-            free_box(val);
+            unsafe { crate::deferred::release_deferred((*val).as_ptr() as *mut crate::deferred::Deferred) };
+            unsafe { free_box(val) };
         }
         ValueTag::Exception => {
-            let payload = (*val).as_exception_payload();
+            let payload = unsafe { (*val).as_exception_payload() };
             if !payload.is_null() {
-                clorus_release(payload);
+                unsafe { clorus_release(payload) };
             }
-            free_box(val);
+            unsafe { free_box(val) };
         }
         ValueTag::LazySeq => {
-            let cell = (*val).as_lazy_seq();
-            if !cell.is_null() { drop(Box::from_raw(cell)); }
-            free_box(val);
+            let cell = unsafe { (*val).as_lazy_seq() };
+            if !cell.is_null() { drop(unsafe { Box::from_raw(cell) }); }
+            unsafe { free_box(val) };
         }
         ValueTag::SeqNode => {
-            let node = (*val).as_seq_node();
-            if !node.is_null() { free_small(node); }
-            free_box(val);
+            let node = unsafe { (*val).as_seq_node() };
+            if !node.is_null() { unsafe { free_small(node) }; }
+            unsafe { free_box(val) };
         }
         ValueTag::Range => {
-            crate::range::release(val);
-            free_box(val);
+            unsafe { crate::range::release(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::NativeSeq => {
-            crate::native_seq::release(val);
-            free_box(val);
+            unsafe { crate::native_seq::release(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::Chunk | ValueTag::ChunkBuffer | ValueTag::ChunkedCons => {
-            crate::chunk::release(val);
-            free_box(val);
+            unsafe { crate::chunk::release(val) };
+            unsafe { free_box(val) };
         }
         ValueTag::VectorSeq => {
-            let sequence = (*val).as_vector_seq();
-            if !sequence.is_null() { free_small(sequence); }
-            free_box(val);
+            let sequence = unsafe { (*val).as_vector_seq() };
+            if !sequence.is_null() { unsafe { free_small(sequence) }; }
+            unsafe { free_box(val) };
         }
     }
 }
@@ -2075,7 +2071,7 @@ pub unsafe extern "C" fn clorus_is_fn(val: *mut Value) -> bool {
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_var_q(val: *mut Value) -> *mut Value {
-    Value::boolean(clorus_is_var(val))
+    Value::boolean(unsafe { clorus_is_var(val) })
 }
 
 /// Check if value is a Var
@@ -2103,67 +2099,67 @@ fn bool_to_i32(b: bool) -> i32 {
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_number_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_number(val)) }
+pub unsafe extern "C" fn clorus_is_number_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_number(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_char_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_char(val)) }
+pub unsafe extern "C" fn clorus_is_char_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_char(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_vector_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_vector(val)) }
+pub unsafe extern "C" fn clorus_is_vector_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_vector(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_list_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_list(val)) }
+pub unsafe extern "C" fn clorus_is_list_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_list(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_map_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_map(val)) }
+pub unsafe extern "C" fn clorus_is_map_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_map(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_set_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_set(val)) }
+pub unsafe extern "C" fn clorus_is_set_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_set(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_symbol_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_symbol(val)) }
+pub unsafe extern "C" fn clorus_is_symbol_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_symbol(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_nil_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_nil(val)) }
+pub unsafe extern "C" fn clorus_is_nil_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_nil(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_bool_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_bool(val)) }
+pub unsafe extern "C" fn clorus_is_bool_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_bool(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_seq_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_seq(val)) }
+pub unsafe extern "C" fn clorus_is_seq_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_seq(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_coll_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_coll(val)) }
+pub unsafe extern "C" fn clorus_is_coll_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_coll(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_fn_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_fn(val)) }
+pub unsafe extern "C" fn clorus_is_fn_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_fn(val) }) }
 /// # Safety
 ///
 /// `val` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_is_var_i32(val: *mut Value) -> i32 { bool_to_i32(clorus_is_var(val)) }
+pub unsafe extern "C" fn clorus_is_var_i32(val: *mut Value) -> i32 { bool_to_i32(unsafe { clorus_is_var(val) }) }
 
 /// Compare two values for equality
 /// Returns 1 (true) if equal, 0 (false) if not equal
@@ -2186,7 +2182,7 @@ pub unsafe extern "C" fn clorus_is_var_i32(val: *mut Value) -> i32 { bool_to_i32
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_eq(left: *mut Value, right: *mut Value) -> *mut Value {
-    Value::boolean(clorus_equals(left, right))
+    Value::boolean(unsafe { clorus_equals(left, right) })
 }
 
 /// # Safety
@@ -2208,9 +2204,9 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
         return true;
     }
 
-    unsafe {
-        let left_tag = header_of(left).tag();
-        let right_tag = header_of(right).tag();
+    {
+        let left_tag = unsafe { header_of(left) }.tag();
+        let right_tag = unsafe { header_of(right) }.tag();
 
         // Different kinds are not equal. As Clojure, that includes a long
         // and a double ((= 1 1.0) is false; `==` compares numerically).
@@ -2221,11 +2217,11 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
                 // the same relation as vectors and persistent lists so they
                 // remain valid map/set keys when finite.
                 _ if is_sequential_tag(left_tag) && is_sequential_tag(right_tag) => {
-                    return sequential_equals(left, right);
+                    return unsafe { sequential_equals(left, right) };
                 }
                 // As Clojure, a long and a BigInt are one kind of number.
                 (ValueTag::Long, ValueTag::BigInt) | (ValueTag::BigInt, ValueTag::Long) => {
-                    return crate::bignum::integers_equal(left, right);
+                    return unsafe { crate::bignum::integers_equal(left, right) };
                 }
                 _ => return false,
             }
@@ -2235,13 +2231,13 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
         match left_tag {
             ValueTag::Nil => true, // Both are nil
 
-            ValueTag::Bool => (*left).as_bool() == (*right).as_bool(),
+            ValueTag::Bool => (unsafe { (*left).as_bool() }) == unsafe { (*right).as_bool() },
 
-            ValueTag::Long => long_of(left) == long_of(right),
+            ValueTag::Long => (unsafe { long_of(left) }) == unsafe { long_of(right) },
 
             // As Clojure: numerically, so NaN equals nothing (a NaN is equal
             // to itself only as the same value, above) and 0.0 equals -0.0.
-            ValueTag::Double => (*left).as_double() == (*right).as_double(),
+            ValueTag::Double => (unsafe { (*left).as_double() }) == unsafe { (*right).as_double() },
 
             // Every keyword is interned (`intern_keyword` alone makes them),
             // so two keyword values are equal only when they are the same
@@ -2249,23 +2245,23 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
             ValueTag::Keyword => false,
 
             ValueTag::String => {
-                let left_str = (*left).as_string();
-                let right_str = (*right).as_string();
+                let left_str = unsafe { (*left).as_string() };
+                let right_str = unsafe { (*right).as_string() };
                 left_str == right_str
             }
 
-            ValueTag::Char => (*left).as_char() == (*right).as_char(),
+            ValueTag::Char => (unsafe { (*left).as_char() }) == unsafe { (*right).as_char() },
 
-            ValueTag::BigInt => crate::bignum::as_bigint(left) == crate::bignum::as_bigint(right),
-            ValueTag::Ratio => crate::bignum::as_ratio(left) == crate::bignum::as_ratio(right),
+            ValueTag::BigInt => (unsafe { crate::bignum::as_bigint(left) }) == unsafe { crate::bignum::as_bigint(right) },
+            ValueTag::Ratio => (unsafe { crate::bignum::as_ratio(left) }) == unsafe { crate::bignum::as_ratio(right) },
             // By value, whatever the scales ((= 1.0M 1.00M)), as Clojure's.
             ValueTag::Decimal => {
-                crate::decimal::as_decimal(left).compare(crate::decimal::as_decimal(right)) == std::cmp::Ordering::Equal
+                (unsafe { crate::decimal::as_decimal(left) }).compare(unsafe { crate::decimal::as_decimal(right) }) == std::cmp::Ordering::Equal
             }
 
             ValueTag::Symbol => {
-                let left_sym = (*left).as_symbol();
-                let right_sym = (*right).as_symbol();
+                let left_sym = unsafe { (*left).as_symbol() };
+                let right_sym = unsafe { (*right).as_symbol() };
                 left_sym == right_sym
             }
 
@@ -2276,25 +2272,25 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
             | ValueTag::VectorSeq
             | ValueTag::Range
             | ValueTag::ChunkedCons
-            | ValueTag::NativeSeq => sequential_equals(left, right),
+            | ValueTag::NativeSeq => unsafe { sequential_equals(left, right) },
             ValueTag::HashMap => {
-                let left_ptr = (*left).as_ptr() as *mut crate::map::ClorusHashMap;
-                let right_ptr = (*right).as_ptr() as *mut crate::map::ClorusHashMap;
+                let left_ptr = unsafe { (*left).as_ptr() } as *mut crate::map::ClorusHashMap;
+                let right_ptr = unsafe { (*right).as_ptr() } as *mut crate::map::ClorusHashMap;
                 // Records equal only records of the same type; deftype and
                 // reify instances only themselves (checked above).
-                match ((*left_ptr).type_info(), (*right_ptr).type_info()) {
+                match (unsafe { (*left_ptr).type_info() }, unsafe { (*right_ptr).type_info() }) {
                     (None, None) => {}
                     (Some(l), Some(r))
                         if l.kind == crate::map::TypeKind::Record && r.kind == l.kind && l.name == r.name => {}
                     _ => return false,
                 }
-                if (*left_ptr).count() != (*right_ptr).count() {
+                if unsafe { (*left_ptr).count() } != unsafe { (*right_ptr).count() } {
                     return false;
                 }
-                for (key, value) in (*left_ptr).entries_iter() {
-                    match (*right_ptr).get_entry(key) {
+                for (key, value) in unsafe { (*left_ptr).entries_iter() } {
+                    match unsafe { (*right_ptr).get_entry(key) } {
                         Some(other_val) => {
-                            if !clorus_equals(value, other_val) {
+                            if !unsafe { clorus_equals(value, other_val) } {
                                 return false;
                             }
                         }
@@ -2304,13 +2300,13 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
                 true
             }
             ValueTag::HashSet => {
-                let left_ptr = (*left).as_ptr() as *mut crate::set::ClorusHashSet;
-                let right_ptr = (*right).as_ptr() as *mut crate::set::ClorusHashSet;
-                if (*left_ptr).count() != (*right_ptr).count() {
+                let left_ptr = unsafe { (*left).as_ptr() } as *mut crate::set::ClorusHashSet;
+                let right_ptr = unsafe { (*right).as_ptr() } as *mut crate::set::ClorusHashSet;
+                if unsafe { (*left_ptr).count() } != unsafe { (*right_ptr).count() } {
                     return false;
                 }
-                for value in (*left_ptr).values().iter() {
-                    if !(*right_ptr).contains(*value) {
+                for value in unsafe { (*left_ptr).values() }.iter() {
+                    if !unsafe { (*right_ptr).contains(*value) } {
                         return false;
                     }
                 }
@@ -2322,7 +2318,7 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
             ValueTag::Exception | ValueTag::Regex
             | ValueTag::Namespace | ValueTag::Writer | ValueTag::Transient
             | ValueTag::Array | ValueTag::Reader | ValueTag::Chunk | ValueTag::ChunkBuffer => {
-                (*left).as_ptr() == (*right).as_ptr()
+                (unsafe { (*left).as_ptr() }) == unsafe { (*right).as_ptr() }
             }
 
             // The value itself: a promise's copy carrying metadata shares
@@ -2330,11 +2326,11 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
             ValueTag::Deferred => left == right,
 
             // As the object's class's equals.
-            ValueTag::Host => crate::host::equal(left, right),
+            ValueTag::Host => unsafe { crate::host::equal(left, right) },
 
             // As Java's UUID and Date: by value.
-            ValueTag::Uuid => (*left).as_uuid() == (*right).as_uuid(),
-            ValueTag::Inst => (*left).as_inst() == (*right).as_inst(),
+            ValueTag::Uuid => (unsafe { (*left).as_uuid() }) == unsafe { (*right).as_uuid() },
+            ValueTag::Inst => (unsafe { (*left).as_inst() }) == unsafe { (*right).as_inst() },
         }
     }
 }
@@ -2350,49 +2346,49 @@ fn is_sequential_tag(tag: ValueTag) -> bool {
 /// distinct unbounded equal sequences therefore has Clojure's natural
 /// non-termination behavior, but iteration remains stack-safe.
 unsafe fn sequential_equals(left: *mut Value, right: *mut Value) -> bool {
-    let mut left_current = crate::collections::clorus_seq(left);
-    let mut right_current = crate::collections::clorus_seq(right);
+    let mut left_current = unsafe { crate::collections::clorus_seq(left) };
+    let mut right_current = unsafe { crate::collections::clorus_seq(right) };
 
     loop {
-        if crate::value::clorus_is_exception(left_current)
-            || crate::value::clorus_is_exception(right_current)
+        if unsafe { crate::value::clorus_is_exception(left_current) }
+            || unsafe { crate::value::clorus_is_exception(right_current) }
         {
-            clorus_release(left_current);
-            clorus_release(right_current);
+            unsafe { clorus_release(left_current) };
+            unsafe { clorus_release(right_current) };
             return false;
         }
 
-        let left_empty = left_current.is_null() || tag_of(left_current) == ValueTag::Nil;
-        let right_empty = right_current.is_null() || tag_of(right_current) == ValueTag::Nil;
+        let left_empty = left_current.is_null() || unsafe { tag_of(left_current) } == ValueTag::Nil;
+        let right_empty = right_current.is_null() || unsafe { tag_of(right_current) } == ValueTag::Nil;
         if left_empty || right_empty {
             if !left_current.is_null() {
-                clorus_release(left_current);
+                unsafe { clorus_release(left_current) };
             }
             if !right_current.is_null() {
-                clorus_release(right_current);
+                unsafe { clorus_release(right_current) };
             }
             return left_empty == right_empty;
         }
 
-        let left_elem = crate::collections::clorus_first(left_current);
-        let right_elem = crate::collections::clorus_first(right_current);
-        let equal = clorus_equals(left_elem, right_elem);
-        clorus_release(left_elem);
-        clorus_release(right_elem);
+        let left_elem = unsafe { crate::collections::clorus_first(left_current) };
+        let right_elem = unsafe { crate::collections::clorus_first(right_current) };
+        let equal = unsafe { clorus_equals(left_elem, right_elem) };
+        unsafe { clorus_release(left_elem) };
+        unsafe { clorus_release(right_elem) };
         if !equal {
-            clorus_release(left_current);
-            clorus_release(right_current);
+            unsafe { clorus_release(left_current) };
+            unsafe { clorus_release(right_current) };
             return false;
         }
 
-        let left_rest = crate::collections::clorus_rest(left_current);
-        let right_rest = crate::collections::clorus_rest(right_current);
-        clorus_release(left_current);
-        clorus_release(right_current);
-        left_current = crate::collections::clorus_seq(left_rest);
-        right_current = crate::collections::clorus_seq(right_rest);
-        clorus_release(left_rest);
-        clorus_release(right_rest);
+        let left_rest = unsafe { crate::collections::clorus_rest(left_current) };
+        let right_rest = unsafe { crate::collections::clorus_rest(right_current) };
+        unsafe { clorus_release(left_current) };
+        unsafe { clorus_release(right_current) };
+        left_current = unsafe { crate::collections::clorus_seq(left_rest) };
+        right_current = unsafe { crate::collections::clorus_seq(right_rest) };
+        unsafe { clorus_release(left_rest) };
+        unsafe { clorus_release(right_rest) };
     }
 }
 
@@ -2427,7 +2423,7 @@ pub unsafe extern "C" fn clorus_gensym(prefix_ptr: *const std::os::raw::c_char) 
     let n = GENSYM_SEQ.fetch_add(1, Ordering::Relaxed);
     let sym = format!("{prefix}{n}");
     let c = CString::new(sym).expect("gensym should never contain NUL");
-    clorus_symbol(c.as_ptr())
+    unsafe { clorus_symbol(c.as_ptr()) }
 }
 
 /// Clojure's `identical?`: the same object. Values that Clojure keeps as
@@ -2442,9 +2438,9 @@ pub(crate) unsafe fn identical(a: *mut Value, b: *mut Value) -> bool {
         return false;
     }
     let scalar = |v: *mut Value| {
-        matches!(tag_of(v), ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword)
+        unsafe { matches!(tag_of(v), ValueTag::Nil | ValueTag::Bool | ValueTag::Long | ValueTag::Char | ValueTag::Keyword) }
     };
-    scalar(a) && scalar(b) && clorus_equals(a, b)
+    scalar(a) && scalar(b) && unsafe { clorus_equals(a, b) }
 }
 
 /// Drop one reference from `refcount`; true when it was the last, and the
@@ -2472,7 +2468,7 @@ pub fn last_reference(refcount: &AtomicU64) -> bool {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_identical(a: *mut Value, b: *mut Value) -> *mut Value {
-    Value::boolean(identical(a, b))
+    Value::boolean(unsafe { identical(a, b) })
 }
 
 #[cfg(test)]

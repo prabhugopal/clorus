@@ -55,7 +55,7 @@ impl OnceCell {
     /// A cell for `thunk`, a zero-argument function; the cell retains it.
     pub(crate) unsafe fn new(thunk: *mut Value) -> Self {
         if !thunk.is_null() {
-            clorus_retain(thunk);
+            unsafe { clorus_retain(thunk) };
         }
         Self { state: SpinLock::new(State::Unforced(thunk)) }
     }
@@ -79,7 +79,7 @@ impl OnceCell {
                 State::Realized(value) => {
                     let value = *value;
                     if !value.is_null() {
-                        clorus_retain(value);
+                        unsafe { clorus_retain(value) };
                     }
                     return Ok(value);
                 }
@@ -103,12 +103,12 @@ impl OnceCell {
             }
         };
 
-        let result = clorus_function_call(thunk, std::ptr::null(), 0);
+        let result = unsafe { clorus_function_call(thunk, std::ptr::null(), 0) };
         let (outcome, cached) = match complete(result) {
             Completion::Retry(value) => (value, State::Unforced(thunk)),
             Completion::Cache(value) => {
                 if !value.is_null() {
-                    clorus_retain(value);
+                    unsafe { clorus_retain(value) };
                 }
                 (value, State::Realized(value))
             }
@@ -116,7 +116,7 @@ impl OnceCell {
         let realized = matches!(cached, State::Realized(_));
         let previous = std::mem::replace(&mut *self.state.lock(), cached);
         if realized && !thunk.is_null() {
-            clorus_release(thunk);
+            unsafe { clorus_release(thunk) };
         }
         if matches!(previous, State::Forcing { waiting: true, .. }) {
             wake_waiters();

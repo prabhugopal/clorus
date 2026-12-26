@@ -53,14 +53,14 @@ unsafe fn retain_child(child: Child) {
     match child {
         Child::Empty => {}
         Child::Entry(k, v) => {
-            crate::value::clorus_retain(k);
-            crate::value::clorus_retain(v);
+            unsafe { crate::value::clorus_retain(k) };
+            unsafe { crate::value::clorus_retain(v) };
         }
         Child::Node(n) => {
-            (*n).refcount.fetch_add(1, Ordering::Relaxed);
+            unsafe { (*n).refcount.fetch_add(1, Ordering::Relaxed) };
         }
         Child::Collision(c) => {
-            (*c).refcount.fetch_add(1, Ordering::Relaxed);
+            unsafe { (*c).refcount.fetch_add(1, Ordering::Relaxed) };
         }
     }
 }
@@ -70,11 +70,11 @@ unsafe fn release_child(child: Child) {
     match child {
         Child::Empty => {}
         Child::Entry(k, v) => {
-            crate::value::clorus_release(k);
-            crate::value::clorus_release(v);
+            unsafe { crate::value::clorus_release(k) };
+            unsafe { crate::value::clorus_release(v) };
         }
-        Child::Node(n) => release_node(n),
-        Child::Collision(c) => release_collision(c),
+        Child::Node(n) => unsafe { release_node(n) },
+        Child::Collision(c) => unsafe { release_collision(c) },
     }
 }
 
@@ -82,8 +82,8 @@ unsafe fn collect_child(child: Child, out: &mut Vec<(*mut Value, *mut Value)>) {
     match child {
         Child::Empty => {}
         Child::Entry(k, v) => out.push((k, v)),
-        Child::Node(n) => collect_node(n, out),
-        Child::Collision(c) => out.extend((*c).entries.iter().copied()),
+        Child::Node(n) => unsafe { collect_node(n, out) },
+        Child::Collision(c) => out.extend(unsafe { (*c).entries.iter() }.copied()),
     }
 }
 
@@ -91,17 +91,17 @@ unsafe fn lookup_child(child: Child, hash: u64, key: *mut Value, level: u32) -> 
     match child {
         Child::Empty => None,
         Child::Entry(k, v) => {
-            if crate::value::clorus_equals(k, key) {
+            if unsafe { crate::value::clorus_equals(k, key) } {
                 Some(v)
             } else {
                 None
             }
         }
-        Child::Node(n) => lookup(n, level + 1, hash, key),
-        Child::Collision(c) => (*c)
+        Child::Node(n) => unsafe { lookup(n, level + 1, hash, key) },
+        Child::Collision(c) => (unsafe { (*c)
             .entries
-            .iter()
-            .find(|(k, _)| crate::value::clorus_equals(*k, key))
+            .iter() })
+            .find(|(k, _)| unsafe { crate::value::clorus_equals(*k, key) })
             .map(|(_, v)| *v),
     }
 }
@@ -124,7 +124,7 @@ impl MapNode {
     unsafe fn clone_node(node: *const Self) -> *mut Self {
         let new_node = Self::new();
         for i in 0..BRANCHING {
-            (*new_node).children[i] = (*node).children[i];
+            unsafe { (*new_node).children[i] = (*node).children[i] };
         }
         new_node
     }
@@ -152,11 +152,11 @@ unsafe fn release_node(node: *mut MapNode) {
     if node.is_null() {
         return;
     }
-    if crate::value::last_reference(&(*node).refcount) {
+    if crate::value::last_reference(unsafe { &(*node).refcount }) {
         for i in 0..BRANCHING {
-            release_child((*node).children[i]);
+            unsafe { release_child((*node).children[i]) };
         }
-        drop(Box::from_raw(node));
+        drop(unsafe { Box::from_raw(node) });
     }
 }
 
@@ -164,12 +164,12 @@ unsafe fn release_collision(node: *mut CollisionNode) {
     if node.is_null() {
         return;
     }
-    if crate::value::last_reference(&(*node).refcount) {
-        for (k, v) in (*node).entries.iter() {
-            crate::value::clorus_release(*k);
-            crate::value::clorus_release(*v);
+    if crate::value::last_reference(unsafe { &(*node).refcount }) {
+        for (k, v) in unsafe { (*node).entries.iter() } {
+            unsafe { crate::value::clorus_release(*k) };
+            unsafe { crate::value::clorus_release(*v) };
         }
-        drop(Box::from_raw(node));
+        drop(unsafe { Box::from_raw(node) });
     }
 }
 
@@ -178,7 +178,7 @@ unsafe fn collect_node(node: *mut MapNode, out: &mut Vec<(*mut Value, *mut Value
         return;
     }
     for i in 0..BRANCHING {
-        collect_child((*node).children[i], out);
+        unsafe { collect_child((*node).children[i], out) };
     }
 }
 
@@ -187,7 +187,7 @@ unsafe fn lookup(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
         return None;
     }
     let idx = level_index(hash, level);
-    lookup_child((*node).children[idx], hash, key, level)
+    unsafe { lookup_child((*node).children[idx], hash, key, level) }
 }
 
 /// Build the subtree distinguishing two different keys that collided at
@@ -203,8 +203,8 @@ unsafe fn build_branch_for_two(
     level: u32,
 ) -> Child {
     if level >= MAX_LEVELS {
-        crate::value::clorus_retain(k2);
-        crate::value::clorus_retain(v2);
+        unsafe { crate::value::clorus_retain(k2) };
+        unsafe { crate::value::clorus_retain(v2) };
         let bucket = CollisionNode::new(hash1, vec![(k1, v1), (k2, v2)]);
         return Child::Collision(bucket);
     }
@@ -214,13 +214,13 @@ unsafe fn build_branch_for_two(
     let node = MapNode::new();
 
     if idx1 == idx2 {
-        let child = build_branch_for_two(k1, v1, hash1, k2, v2, hash2, level + 1);
-        (*node).children[idx1] = child;
+        let child = unsafe { build_branch_for_two(k1, v1, hash1, k2, v2, hash2, level + 1) };
+        unsafe { (*node).children[idx1] = child };
     } else {
-        crate::value::clorus_retain(k2);
-        crate::value::clorus_retain(v2);
-        (*node).children[idx1] = Child::Entry(k1, v1);
-        (*node).children[idx2] = Child::Entry(k2, v2);
+        unsafe { crate::value::clorus_retain(k2) };
+        unsafe { crate::value::clorus_retain(v2) };
+        unsafe { (*node).children[idx1] = Child::Entry(k1, v1) };
+        unsafe { (*node).children[idx2] = Child::Entry(k2, v2) };
     }
 
     Child::Node(node)
@@ -241,72 +241,72 @@ unsafe fn insert(
     let new_node = if node.is_null() {
         MapNode::new()
     } else {
-        MapNode::clone_node(node)
+        unsafe { MapNode::clone_node(node) }
     };
     let existing = if node.is_null() {
         Child::Empty
     } else {
-        (*node).children[idx]
+        unsafe { (*node).children[idx] }
     };
 
     match existing {
         Child::Empty => {
-            crate::value::clorus_retain(key);
-            crate::value::clorus_retain(val);
-            (*new_node).children[idx] = Child::Entry(key, val);
+            unsafe { crate::value::clorus_retain(key) };
+            unsafe { crate::value::clorus_retain(val) };
+            unsafe { (*new_node).children[idx] = Child::Entry(key, val) };
             *is_new_key = true;
         }
         Child::Entry(k, v) => {
-            if crate::value::clorus_equals(k, key) {
+            if unsafe { crate::value::clorus_equals(k, key) } {
                 // The key already there stays, as in Clojure; only the
                 // value is replaced. new_node's slot is its own, so it
                 // takes its own references; `node`, untouched, keeps and
                 // will release its (k, v).
-                crate::value::clorus_retain(k);
-                crate::value::clorus_retain(val);
-                (*new_node).children[idx] = Child::Entry(k, val);
+                unsafe { crate::value::clorus_retain(k) };
+                unsafe { crate::value::clorus_retain(val) };
+                unsafe { (*new_node).children[idx] = Child::Entry(k, val) };
                 *is_new_key = false;
             } else {
                 // k, v are being duplicated from node's slot into a second,
                 // independent branch reachable from new_node -- node still
                 // owns its own reference, so this duplication needs its own
                 // retain (build_branch_for_two already retains key/val).
-                crate::value::clorus_retain(k);
-                crate::value::clorus_retain(v);
-                let existing_hash = crate::hash::clorus_hash(k);
-                (*new_node).children[idx] =
-                    build_branch_for_two(k, v, existing_hash, key, val, hash, level + 1);
+                unsafe { crate::value::clorus_retain(k) };
+                unsafe { crate::value::clorus_retain(v) };
+                let existing_hash = unsafe { crate::hash::clorus_hash(k) };
+                unsafe { (*new_node).children[idx] =
+                    build_branch_for_two(k, v, existing_hash, key, val, hash, level + 1) };
                 *is_new_key = true;
             }
         }
         Child::Node(child) => {
-            let new_child = insert(child, level + 1, hash, key, val, is_new_key);
-            (*new_node).children[idx] = Child::Node(new_child);
+            let new_child = unsafe { insert(child, level + 1, hash, key, val, is_new_key) };
+            unsafe { (*new_node).children[idx] = Child::Node(new_child) };
         }
         Child::Collision(bucket) => {
-            let bucket_ref = &*bucket;
+            let bucket_ref = unsafe { &*bucket };
             let mut found = false;
             let mut new_entries = Vec::with_capacity(bucket_ref.entries.len() + 1);
             for &(k, v) in bucket_ref.entries.iter() {
-                if crate::value::clorus_equals(k, key) {
+                if unsafe { crate::value::clorus_equals(k, key) } {
                     // As in the Entry case: the key stays, the value is
                     // replaced; `bucket`, untouched, keeps its (k, v).
-                    crate::value::clorus_retain(k);
-                    crate::value::clorus_retain(val);
+                    unsafe { crate::value::clorus_retain(k) };
+                    unsafe { crate::value::clorus_retain(val) };
                     new_entries.push((k, val));
                     found = true;
                 } else {
-                    crate::value::clorus_retain(k);
-                    crate::value::clorus_retain(v);
+                    unsafe { crate::value::clorus_retain(k) };
+                    unsafe { crate::value::clorus_retain(v) };
                     new_entries.push((k, v));
                 }
             }
             if !found {
-                crate::value::clorus_retain(key);
-                crate::value::clorus_retain(val);
+                unsafe { crate::value::clorus_retain(key) };
+                unsafe { crate::value::clorus_retain(val) };
                 new_entries.push((key, val));
             }
-            (*new_node).children[idx] = Child::Collision(CollisionNode::new(bucket_ref.hash, new_entries));
+            unsafe { (*new_node).children[idx] = Child::Collision(CollisionNode::new(bucket_ref.hash, new_entries)) };
             *is_new_key = !found;
         }
     }
@@ -316,7 +316,7 @@ unsafe fn insert(
             if i == idx {
                 continue;
             }
-            retain_child((*new_node).children[i]);
+            unsafe { retain_child((*new_node).children[i]) };
         }
     }
 
@@ -330,14 +330,14 @@ unsafe fn unshared_node(node: *mut MapNode) -> *mut MapNode {
     if node.is_null() {
         return MapNode::new();
     }
-    if (*node).refcount.load(Ordering::Acquire) == 1 {
+    if unsafe { (*node).refcount.load(Ordering::Acquire) } == 1 {
         return node;
     }
-    let copy = MapNode::clone_node(node);
+    let copy = unsafe { MapNode::clone_node(node) };
     for i in 0..BRANCHING {
-        retain_child((*copy).children[i]);
+        unsafe { retain_child((*copy).children[i]) };
     }
-    release_node(node);
+    unsafe { release_node(node) };
     copy
 }
 
@@ -355,49 +355,49 @@ unsafe fn insert_mut(
     val: *mut Value,
     is_new_key: &mut bool,
 ) -> *mut MapNode {
-    let node = unshared_node(node);
+    let node = unsafe { unshared_node(node) };
     let idx = level_index(hash, level);
-    let slot = &mut (*node).children[idx];
+    let slot = unsafe { &mut (*node).children[idx] };
     match *slot {
         Child::Empty => {
-            crate::value::clorus_retain(key);
-            crate::value::clorus_retain(val);
+            unsafe { crate::value::clorus_retain(key) };
+            unsafe { crate::value::clorus_retain(val) };
             *slot = Child::Entry(key, val);
             *is_new_key = true;
         }
         Child::Entry(k, v) => {
-            if crate::value::clorus_equals(k, key) {
-                crate::value::clorus_retain(val);
-                crate::value::clorus_release(v);
+            if unsafe { crate::value::clorus_equals(k, key) } {
+                unsafe { crate::value::clorus_retain(val) };
+                unsafe { crate::value::clorus_release(v) };
                 *slot = Child::Entry(k, val);
                 *is_new_key = false;
             } else {
                 // The entry moves, with its references, into the branch.
-                *slot = build_branch_for_two(k, v, crate::hash::clorus_hash(k), key, val, hash, level + 1);
+                *slot = unsafe { build_branch_for_two(k, v, crate::hash::clorus_hash(k), key, val, hash, level + 1) };
                 *is_new_key = true;
             }
         }
         Child::Node(child) => {
-            *slot = Child::Node(insert_mut(child, level + 1, hash, key, val, is_new_key));
+            *slot = Child::Node(unsafe { insert_mut(child, level + 1, hash, key, val, is_new_key) });
         }
         Child::Collision(bucket) => {
-            let bucket = if (*bucket).refcount.load(Ordering::Acquire) == 1 {
+            let bucket = if unsafe { (*bucket).refcount.load(Ordering::Acquire) } == 1 {
                 bucket
             } else {
-                let copy = CollisionNode::new((*bucket).hash, retained((*bucket).entries.iter().copied()));
-                release_collision(bucket);
+                let copy = CollisionNode::new(unsafe { (*bucket).hash }, unsafe { retained((*bucket).entries.iter().copied()) });
+                unsafe { release_collision(bucket) };
                 copy
             };
-            let entries = &mut (*bucket).entries;
-            crate::value::clorus_retain(val);
-            match entries.iter_mut().find(|(k, _)| crate::value::clorus_equals(*k, key)) {
+            let entries = unsafe { &mut (*bucket).entries };
+            unsafe { crate::value::clorus_retain(val) };
+            match entries.iter_mut().find(|(k, _)| unsafe { crate::value::clorus_equals(*k, key) }) {
                 Some(entry) => {
-                    crate::value::clorus_release(entry.1);
+                    unsafe { crate::value::clorus_release(entry.1) };
                     entry.1 = val;
                     *is_new_key = false;
                 }
                 None => {
-                    crate::value::clorus_retain(key);
+                    unsafe { crate::value::clorus_retain(key) };
                     entries.push((key, val));
                     *is_new_key = true;
                 }
@@ -418,25 +418,25 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
         return None;
     }
     let idx = level_index(hash, level);
-    let replacement = match (*node).children[idx] {
+    let replacement = match unsafe { (*node).children[idx] } {
         Child::Empty => return None,
         Child::Entry(k, _) => {
-            if !crate::value::clorus_equals(k, key) {
+            if !unsafe { crate::value::clorus_equals(k, key) } {
                 return None;
             }
             Child::Empty
         }
-        Child::Node(child) => remove(child, level + 1, hash, key)?,
+        Child::Node(child) => (unsafe { remove(child, level + 1, hash, key) })?,
         Child::Collision(bucket) => {
-            let entries = &(*bucket).entries;
-            let at = entries.iter().position(|(k, _)| crate::value::clorus_equals(*k, key))?;
+            let entries = unsafe { &(*bucket).entries };
+            let at = entries.iter().position(|(k, _)| unsafe { crate::value::clorus_equals(*k, key) })?;
             let rest: Vec<_> = entries
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| *i != at)
                 .map(|(_, &(k, v))| {
-                    crate::value::clorus_retain(k);
-                    crate::value::clorus_retain(v);
+                    unsafe { crate::value::clorus_retain(k) };
+                    unsafe { crate::value::clorus_retain(v) };
                     (k, v)
                 })
                 .collect();
@@ -447,7 +447,7 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
                     std::mem::forget(rest);
                     child
                 }
-                _ => Child::Collision(CollisionNode::new((*bucket).hash, rest)),
+                _ => Child::Collision(CollisionNode::new(unsafe { (*bucket).hash }, rest)),
             }
         }
     };
@@ -456,7 +456,7 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
     // sit at any level: lookups compare keys). A subtree never moves up, as
     // its slots are indexed by its own level's hash bits.
     let remaining = (0..BRANCHING)
-        .map(|i| if i == idx { replacement } else { (*node).children[i] })
+        .map(|i| if i == idx { replacement } else { unsafe { (*node).children[i] } })
         .filter(|c| !matches!(c, Child::Empty))
         .count();
     if remaining == 0 {
@@ -464,12 +464,12 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
     }
     if remaining == 1 {
         let only = (0..BRANCHING)
-            .map(|i| if i == idx { replacement } else { (*node).children[i] })
+            .map(|i| if i == idx { replacement } else { unsafe { (*node).children[i] } })
             .find(|c| !matches!(c, Child::Empty))
             .unwrap_or(Child::Empty);
         if let Child::Entry(..) = only {
             if !matches!(replacement, Child::Entry(..)) {
-                retain_child(only);
+                unsafe { retain_child(only) };
             }
             return Some(only);
         }
@@ -477,10 +477,10 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
     let new_node = MapNode::new();
     for i in 0..BRANCHING {
         if i == idx {
-            (*new_node).children[i] = replacement;
+            unsafe { (*new_node).children[i] = replacement };
         } else {
-            (*new_node).children[i] = (*node).children[i];
-            retain_child((*node).children[i]);
+            unsafe { (*new_node).children[i] = (*node).children[i] };
+            unsafe { retain_child((*node).children[i]) };
         }
     }
     Some(Child::Node(new_node))
@@ -491,8 +491,8 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
 unsafe fn retained(entries: impl Iterator<Item = (*mut Value, *mut Value)>) -> Vec<(*mut Value, *mut Value)> {
     entries
         .map(|(k, v)| {
-            crate::value::clorus_retain(k);
-            crate::value::clorus_retain(v);
+            unsafe { crate::value::clorus_retain(k) };
+            unsafe { crate::value::clorus_retain(v) };
             (k, v)
         })
         .collect()
@@ -554,19 +554,19 @@ impl TypeInfo {
     /// `val` as the field `key` holds it: converted, owned, when `key` is a
     /// primitive field; None when it is stored as it is.
     pub(crate) unsafe fn convert_field(&self, key: *mut Value, val: *mut Value) -> Result<Option<*mut Value>, *mut Value> {
-        if key.is_null() || crate::value::tag_of(key) != crate::value::ValueTag::Keyword {
+        if key.is_null() || unsafe { crate::value::tag_of(key) } != crate::value::ValueTag::Keyword {
             return Ok(None);
         }
-        let name = (*key).as_keyword();
+        let name = unsafe { (*key).as_keyword() };
         let Some(at) = self.fields.iter().position(|field| field == name) else {
             return Ok(None);
         };
         let converted = match self.field_types.get(at) {
-            Some(FieldType::Long) => crate::arithmetic::clorus_to_long(val),
-            Some(FieldType::Double) => crate::arithmetic::clorus_to_double(val),
+            Some(FieldType::Long) => unsafe { crate::arithmetic::clorus_to_long(val) },
+            Some(FieldType::Double) => unsafe { crate::arithmetic::clorus_to_double(val) },
             _ => return Ok(None),
         };
-        if crate::value::tag_of(converted) == crate::value::ValueTag::Exception {
+        if unsafe { crate::value::tag_of(converted) } == crate::value::ValueTag::Exception {
             return Err(converted);
         }
         Ok(Some(converted))
@@ -751,35 +751,35 @@ impl ClorusHashMap {
     /// `map` -- any other reference to it keeps seeing the old value. A
     /// sorted map raises when `key` does not order with its keys.
     pub(crate) unsafe fn assoc(map: *const Self, key: *mut Value, val: *mut Value) -> Result<*mut Self, *mut Value> {
-        let map_ref = &*map;
+        let map_ref = unsafe { &*map };
         let type_info = map_ref.type_info.clone();
         if let Some(sorted) = &map_ref.sorted {
-            let (root, added) = crate::tree::insert(&sorted.root, &sorted.order, key, val)?;
+            let (root, added) = unsafe { crate::tree::insert(&sorted.root, &sorted.order, key, val) }?;
             return Ok(Self::sorted_map(root, sorted.order.clone(), map_ref.count + u64::from(added)));
         }
-        if let Some(converted) = type_info.as_ref().map(|info| info.convert_field(key, val)).transpose()?.flatten() {
-            let assoced = Self::assoc_hashed(map_ref, key, converted, type_info);
-            crate::value::clorus_release(converted);
+        if let Some(converted) = type_info.as_ref().map(|info| unsafe { info.convert_field(key, val) }).transpose()?.flatten() {
+            let assoced = unsafe { Self::assoc_hashed(map_ref, key, converted, type_info) };
+            unsafe { crate::value::clorus_release(converted) };
             return Ok(assoced);
         }
-        Ok(Self::assoc_hashed(map_ref, key, val, type_info))
+        Ok(unsafe { Self::assoc_hashed(map_ref, key, val, type_info) })
     }
 
     /// `key` -> `val` put into `map` in place: a transient's `assoc!`.
     /// `map` must be the caller's alone (see `owned_only`).
     pub(crate) unsafe fn assoc_mut(map: *mut Self, key: *mut Value, val: *mut Value) {
-        let map = &mut *map;
+        let map = unsafe { &mut *map };
         if map.is_array_map() {
             match map.array_position(key) {
                 Some(i) => {
-                    crate::value::clorus_retain(val);
-                    crate::value::clorus_release(map.array[i].1);
+                    unsafe { crate::value::clorus_retain(val) };
+                    unsafe { crate::value::clorus_release(map.array[i].1) };
                     map.array[i].1 = val;
                     return;
                 }
                 None if map.array.len() < ARRAY_MAP_LIMIT => {
-                    crate::value::clorus_retain(key);
-                    crate::value::clorus_retain(val);
+                    unsafe { crate::value::clorus_retain(key) };
+                    unsafe { crate::value::clorus_retain(val) };
                     map.array.push((key, val));
                     map.count += 1;
                     return;
@@ -790,16 +790,16 @@ impl ClorusHashMap {
                     let mut root = null_mut();
                     for (k, v) in std::mem::take(&mut map.array) {
                         let mut is_new = false;
-                        root = insert_mut(root, 0, crate::hash::clorus_hash(k), k, v, &mut is_new);
-                        crate::value::clorus_release(k);
-                        crate::value::clorus_release(v);
+                        root = unsafe { insert_mut(root, 0, crate::hash::clorus_hash(k), k, v, &mut is_new) };
+                        unsafe { crate::value::clorus_release(k) };
+                        unsafe { crate::value::clorus_release(v) };
                     }
                     map.root = root;
                 }
             }
         }
         let mut is_new_key = false;
-        map.root = insert_mut(map.root, 0, crate::hash::clorus_hash(key), key, val, &mut is_new_key);
+        map.root = unsafe { insert_mut(map.root, 0, crate::hash::clorus_hash(key), key, val, &mut is_new_key) };
         map.count += u64::from(is_new_key);
     }
 
@@ -807,17 +807,17 @@ impl ClorusHashMap {
         if map_ref.is_array_map() {
             let at = map_ref.array_position(key);
             if at.is_some() || map_ref.array.len() < ARRAY_MAP_LIMIT {
-                let mut array = retained(map_ref.array.iter().copied());
-                crate::value::clorus_retain(val);
+                let mut array = unsafe { retained(map_ref.array.iter().copied()) };
+                unsafe { crate::value::clorus_retain(val) };
                 match at {
                     // The key keeps its place, and stays the key, as in
                     // Clojure; its old value is released.
                     Some(i) => {
-                        crate::value::clorus_release(array[i].1);
+                        unsafe { crate::value::clorus_release(array[i].1) };
                         array[i].1 = val;
                     }
                     None => {
-                        crate::value::clorus_retain(key);
+                        unsafe { crate::value::clorus_retain(key) };
                         array.push((key, val));
                     }
                 }
@@ -827,15 +827,15 @@ impl ClorusHashMap {
             let mut root = null_mut();
             for (k, v) in map_ref.array.iter().copied().chain(std::iter::once((key, val))) {
                 let mut is_new = false;
-                let next = insert(root, 0, crate::hash::clorus_hash(k), k, v, &mut is_new);
-                release_node(root);
+                let next = unsafe { insert(root, 0, crate::hash::clorus_hash(k), k, v, &mut is_new) };
+                unsafe { release_node(root) };
                 root = next;
             }
             return Self::trie_map(root, map_ref.count + 1, type_info, false);
         }
-        let hash = crate::hash::clorus_hash(key);
+        let hash = unsafe { crate::hash::clorus_hash(key) };
         let mut is_new_key = false;
-        let new_root = insert(map_ref.root, 0, hash, key, val, &mut is_new_key);
+        let new_root = unsafe { insert(map_ref.root, 0, hash, key, val, &mut is_new_key) };
         let new_count = if is_new_key {
             map_ref.count + 1
         } else {
@@ -848,25 +848,25 @@ impl ClorusHashMap {
     /// `map`. An array map stays one, keeping its order; a trie map copies
     /// only the path to the key.
     pub(crate) unsafe fn dissoc(map: *const Self, key: *mut Value, type_info: Option<Arc<TypeInfo>>) -> Result<*mut Self, *mut Value> {
-        let map_ref = &*map;
+        let map_ref = unsafe { &*map };
         if let Some(sorted) = &map_ref.sorted {
-            let (root, removed) = crate::tree::remove(&sorted.root, &sorted.order, key)?;
+            let (root, removed) = unsafe { crate::tree::remove(&sorted.root, &sorted.order, key) }?;
             return Ok(Self::sorted_map(root, sorted.order.clone(), map_ref.count - u64::from(removed)));
         }
-        Ok(Self::dissoc_hashed(map_ref, key, type_info))
+        Ok(unsafe { Self::dissoc_hashed(map_ref, key, type_info) })
     }
 
     unsafe fn dissoc_hashed(map_ref: &Self, key: *mut Value, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
         if map_ref.is_array_map() {
             let at = map_ref.array_position(key);
             let kept = map_ref.array.iter().enumerate().filter(|(i, _)| Some(*i) != at);
-            return Self::array_map(retained(kept.map(|(_, e)| *e)), type_info);
+            return Self::array_map(unsafe { retained(kept.map(|(_, e)| *e)) }, type_info);
         }
         let hashed = map_ref.hashed;
-        match remove(map_ref.root, 0, crate::hash::clorus_hash(key), key) {
+        match unsafe { remove(map_ref.root, 0, crate::hash::clorus_hash(key), key) } {
             None => {
                 if !map_ref.root.is_null() {
-                    (*map_ref.root).refcount.fetch_add(1, Ordering::Relaxed);
+                    unsafe { (*map_ref.root).refcount.fetch_add(1, Ordering::Relaxed) };
                 }
                 Self::trie_map(map_ref.root, map_ref.count, type_info, hashed)
             }
@@ -877,14 +877,14 @@ impl ClorusHashMap {
             // a root node, at its slot.
             Some(Child::Entry(k, v)) if hashed => {
                 let root = MapNode::new();
-                (*root).children[level_index(crate::hash::clorus_hash(k), 0)] = Child::Entry(k, v);
+                unsafe { (*root).children[level_index(crate::hash::clorus_hash(k), 0)] = Child::Entry(k, v) };
                 Self::trie_map(root, 1, type_info, true)
             }
             Some(Child::Entry(k, v)) => Self::array_map(vec![(k, v)], type_info),
             Some(Child::Collision(bucket)) => {
                 // A bucket never reaches the root: it lives at the last
                 // level, under nodes that keep it there.
-                release_collision(bucket);
+                unsafe { release_collision(bucket) };
                 unreachable!("a collision bucket collapsed to the root")
             }
         }
@@ -969,13 +969,13 @@ pub(crate) unsafe fn release_map(map: *mut ClorusHashMap) {
     if map.is_null() {
         return;
     }
-    if crate::value::last_reference(&(*map).refcount) {
-        release_node((*map).root);
-        for &(k, v) in (*map).array.iter() {
-            crate::value::clorus_release(k);
-            crate::value::clorus_release(v);
+    if crate::value::last_reference(unsafe { &(*map).refcount }) {
+        unsafe { release_node((*map).root) };
+        for &(k, v) in unsafe { (*map).array.iter() } {
+            unsafe { crate::value::clorus_release(k) };
+            unsafe { crate::value::clorus_release(v) };
         }
-        drop(Box::from_raw(map));
+        drop(unsafe { Box::from_raw(map) });
     }
 }
 
@@ -997,31 +997,29 @@ pub unsafe extern "C" fn clorus_map_assoc(
     key: *mut Value,
     val: *mut Value,
 ) -> *mut Value {
-    unsafe {
-        let target_map = if map_val.is_null()
-            || crate::value::header_of(map_val).tag() != crate::value::ValueTag::HashMap
-            || (*map_val).as_ptr().is_null()
-        {
-            clorus_map_empty()
-        } else {
-            crate::value::clorus_retain(map_val);
-            map_val
-        };
-        let map_ptr = (*target_map).as_ptr() as *mut ClorusHashMap;
-        if map_ptr.is_null() {
-            return target_map;
-        }
-        if key.is_null() {
-            return target_map;
-        }
-        let value_to_store = if val.is_null() { Value::nil() } else { val };
+    let target_map = if map_val.is_null()
+        || unsafe { crate::value::header_of(map_val) }.tag() != crate::value::ValueTag::HashMap
+        || unsafe { (*map_val).as_ptr() }.is_null()
+    {
+        clorus_map_empty()
+    } else {
+        unsafe { crate::value::clorus_retain(map_val) };
+        map_val
+    };
+    let map_ptr = unsafe { (*target_map).as_ptr() } as *mut ClorusHashMap;
+    if map_ptr.is_null() {
+        return target_map;
+    }
+    if key.is_null() {
+        return target_map;
+    }
+    let value_to_store = if val.is_null() { Value::nil() } else { val };
 
-        let new_map = ClorusHashMap::assoc(map_ptr, key, value_to_store);
-        crate::value::clorus_release(target_map);
-        match new_map {
-            Ok(map) => Value::from_ptr(crate::value::ValueTag::HashMap, map as *mut u8),
-            Err(e) => e,
-        }
+    let new_map = unsafe { ClorusHashMap::assoc(map_ptr, key, value_to_store) };
+    unsafe { crate::value::clorus_release(target_map) };
+    match new_map {
+        Ok(map) => Value::from_ptr(crate::value::ValueTag::HashMap, map as *mut u8),
+        Err(e) => e,
     }
 }
 
@@ -1080,7 +1078,7 @@ use crate::interfaces::{
 /// Whether the map value `val` is a deftype or reify object: fields kept as
 /// a map, but not a map.
 pub(crate) unsafe fn is_object(val: *mut Value) -> bool {
-    (*((*val).as_ptr() as *const ClorusHashMap)).type_info().is_some_and(|t| t.kind != TypeKind::Record)
+    (unsafe { (*((*val).as_ptr() as *const ClorusHashMap)).type_info() }).is_some_and(|t| t.kind != TypeKind::Record)
 }
 
 /// A map: hash, array, sorted, or a record (a map with a type).
@@ -1089,14 +1087,14 @@ pub(crate) static MAP: MapType = MapType;
 
 impl crate::interfaces::IObj for MapType {
     unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        let map = (*this).as_ptr() as *mut ClorusHashMap;
-        (*map).retain();
+        let map = unsafe { (*this).as_ptr() } as *mut ClorusHashMap;
+        unsafe { (*map).retain() };
         Ok(Value::from_ptr(crate::value::ValueTag::HashMap, map as *mut u8))
     }
 }
 
 unsafe fn map_of<'a>(this: *mut Value) -> &'a ClorusHashMap {
-    &*((*this).as_ptr() as *const ClorusHashMap)
+    unsafe { &*((*this).as_ptr() as *const ClorusHashMap) }
 }
 
 /// The hash map or hash set `v` holds, when nothing else holds `v` or it:
@@ -1104,19 +1102,19 @@ unsafe fn map_of<'a>(this: *mut Value) -> &'a ClorusHashMap {
 /// or type's fields, which transients do not edit in place.
 pub(crate) unsafe fn owned_only(v: *mut Value) -> Option<*mut ClorusHashMap> {
     if v.is_null()
-        || !matches!(crate::value::tag_of(v), crate::value::ValueTag::HashMap | crate::value::ValueTag::HashSet)
-        || !crate::value::header_of(v).is_unique()
+        || !unsafe { matches!(crate::value::tag_of(v), crate::value::ValueTag::HashMap | crate::value::ValueTag::HashSet) }
+        || !unsafe { crate::value::header_of(v) }.is_unique()
     {
         return None;
     }
-    let map = (*v).as_ptr() as *mut ClorusHashMap;
-    let editable = (*map).refcount.load(Ordering::Acquire) == 1 && (*map).sorted.is_none() && (*map).type_info.is_none();
+    let map = unsafe { (*v).as_ptr() } as *mut ClorusHashMap;
+    let editable = unsafe { (*map).refcount.load(Ordering::Acquire) } == 1 && unsafe { (*map).sorted.is_none() } && unsafe { (*map).type_info.is_none() };
     editable.then_some(map)
 }
 
 /// `map` (a map value) with `key` mapped to `val`, owned.
 unsafe fn assoc_value(map: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
-    let assoced = ClorusHashMap::assoc(map_of(map), key, if val.is_null() { Value::nil() } else { val })?;
+    let assoced = unsafe { ClorusHashMap::assoc(map_of(map), key, if val.is_null() { Value::nil() } else { val }) }?;
     Ok(Value::from_ptr(crate::value::ValueTag::HashMap, assoced as *mut u8))
 }
 
@@ -1147,9 +1145,9 @@ impl ValueType for MapType {
 impl Seqable for MapType {
     /// A seq of its entries, each a map entry `[k v]`.
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        let entries = map_of(this).entries_iter();
-        let items: Vec<*mut Value> = entries.iter().map(|&(k, v)| crate::collections::map_entry(k, v)).collect();
-        let seq = crate::interfaces::list_seq(&items);
+        let entries = unsafe { map_of(this) }.entries_iter();
+        let items: Vec<*mut Value> = entries.iter().map(|&(k, v)| unsafe { crate::collections::map_entry(k, v) }).collect();
+        let seq = unsafe { crate::interfaces::list_seq(&items) };
         crate::value::release_all(items);
         Ok(seq)
     }
@@ -1157,26 +1155,26 @@ impl Seqable for MapType {
 
 impl Counted for MapType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        Ok(map_of(this).count() as i64)
+        Ok(unsafe { map_of(this) }.count() as i64)
     }
 }
 
 impl ILookup for MapType {
     /// A sorted map raises for a key that does not order with its keys.
     unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
-        Ok(map_of(this).lookup(key)?.map(|v| crate::interfaces::retained(v)))
+        Ok(unsafe { map_of(this) }.lookup(key)?.map(|v| unsafe { crate::interfaces::retained(v) }))
     }
 }
 
 impl ContainsKey for MapType {
     unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
-        Ok(map_of(this).lookup(key)?.is_some())
+        Ok(unsafe { map_of(this) }.lookup(key)?.is_some())
     }
 }
 
 impl Associative for MapType {
     unsafe fn assoc(&self, this: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
-        assoc_value(this, key, val)
+        unsafe { assoc_value(this, key, val) }
     }
 }
 
@@ -1185,59 +1183,59 @@ impl IPersistentCollection for MapType {
     /// nothing; anything else is a collection of map entries (a map, say),
     /// each added.
     unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        if crate::interfaces::is_nil(item) {
-            return Ok(crate::interfaces::retained(this));
+        if unsafe { crate::interfaces::is_nil(item) } {
+            return Ok(unsafe { crate::interfaces::retained(this) });
         }
-        if crate::value::tag_of(item) == crate::value::ValueTag::Vector {
-            if crate::vector::clorus_vector_count(item) != 2 {
+        if unsafe { crate::value::tag_of(item) } == crate::value::ValueTag::Vector {
+            if unsafe { crate::vector::clorus_vector_count(item) } != 2 {
                 return Err(crate::error::raise(crate::error::Kind::IllegalArgument, "Vector arg to map conj must be a pair"));
             }
-            let k = crate::vector::clorus_vector_nth(item, 0);
-            let v = crate::vector::clorus_vector_nth(item, 1);
-            let result = assoc_value(this, k, v);
-            crate::value::clorus_release(k);
-            crate::value::clorus_release(v);
+            let k = unsafe { crate::vector::clorus_vector_nth(item, 0) };
+            let v = unsafe { crate::vector::clorus_vector_nth(item, 1) };
+            let result = unsafe { assoc_value(this, k, v) };
+            unsafe { crate::value::clorus_release(k) };
+            unsafe { crate::value::clorus_release(v) };
             return result;
         }
-        let mut result = crate::interfaces::retained(this);
-        let mut s = crate::interfaces::seq(item).inspect_err(|_| crate::value::clorus_release(result))?;
-        while !crate::interfaces::is_nil(s) {
-            let entry = crate::interfaces::first(s);
+        let mut result = unsafe { crate::interfaces::retained(this) };
+        let mut s = unsafe { crate::interfaces::seq(item) }.inspect_err(|_| unsafe { crate::value::clorus_release(result) })?;
+        while !unsafe { crate::interfaces::is_nil(s) } {
+            let entry = unsafe { crate::interfaces::first(s) };
             let step = entry.and_then(|entry| {
-                let added = if !entry.is_null() && crate::value::header_of(entry).is_map_entry() {
-                    let k = crate::vector::clorus_vector_nth(entry, 0);
-                    let v = crate::vector::clorus_vector_nth(entry, 1);
-                    let added = assoc_value(result, k, v);
-                    crate::value::clorus_release(k);
-                    crate::value::clorus_release(v);
+                let added = if !entry.is_null() && unsafe { crate::value::header_of(entry) }.is_map_entry() {
+                    let k = unsafe { crate::vector::clorus_vector_nth(entry, 0) };
+                    let v = unsafe { crate::vector::clorus_vector_nth(entry, 1) };
+                    let added = unsafe { assoc_value(result, k, v) };
+                    unsafe { crate::value::clorus_release(k) };
+                    unsafe { crate::value::clorus_release(v) };
                     added
                 } else {
                     Err(crate::protocols::cast_error(entry, "java.util.Map$Entry"))
                 };
-                crate::value::clorus_release(entry);
+                unsafe { crate::value::clorus_release(entry) };
                 added
             });
             let next = step.and_then(|added| {
-                crate::value::clorus_release(result);
+                unsafe { crate::value::clorus_release(result) };
                 result = added;
-                crate::interfaces::next(s)
+                unsafe { crate::interfaces::next(s) }
             });
-            crate::value::clorus_release(s);
+            unsafe { crate::value::clorus_release(s) };
             match next {
                 Ok(n) => s = n,
                 Err(e) => {
-                    crate::value::clorus_release(result);
+                    unsafe { crate::value::clorus_release(result) };
                     return Err(e);
                 }
             }
         }
-        crate::value::clorus_release(s);
+        unsafe { crate::value::clorus_release(s) };
         Ok(result)
     }
     /// Sorted the same way, as Clojure's `empty` keeps a comparator. A
     /// record has no empty one, as in Clojure.
     unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
-        let map = map_of(this);
+        let map = unsafe { map_of(this) };
         if let Some(info) = map.type_info() {
             return Err(crate::error::raise(crate::error::Kind::Unsupported, &format!("Can't create empty: {}", info.name)));
         }
@@ -1289,23 +1287,23 @@ mod tests {
         let map1 = unsafe { clorus_map_assoc(map1, key, val_a) };
         let map2 = unsafe { clorus_map_assoc(map1, key, val_b) };
 
-        unsafe {
-            let from_map1 = clorus_map_get(map1, key);
-            assert_eq!((*from_map1).as_string(), "a");
+        {
+            let from_map1 = unsafe { clorus_map_get(map1, key) };
+            unsafe { assert_eq!((*from_map1).as_string(), "a"); }
 
-            let from_map2 = clorus_map_get(map2, key);
-            assert_eq!((*from_map2).as_string(), "b");
+            let from_map2 = unsafe { clorus_map_get(map2, key) };
+            unsafe { assert_eq!((*from_map2).as_string(), "b"); }
 
-            assert_eq!(clorus_map_count(map1), 1);
-            assert_eq!(clorus_map_count(map2), 1);
+            unsafe { assert_eq!(clorus_map_count(map1), 1); }
+            unsafe { assert_eq!(clorus_map_count(map2), 1); }
 
-            crate::value::clorus_release(from_map1);
-            crate::value::clorus_release(from_map2);
-            crate::value::clorus_release(map1);
-            crate::value::clorus_release(map2);
-            crate::value::clorus_release(key);
-            crate::value::clorus_release(val_a);
-            crate::value::clorus_release(val_b);
+            unsafe { crate::value::clorus_release(from_map1) };
+            unsafe { crate::value::clorus_release(from_map2) };
+            unsafe { crate::value::clorus_release(map1) };
+            unsafe { crate::value::clorus_release(map2) };
+            unsafe { crate::value::clorus_release(key) };
+            unsafe { crate::value::clorus_release(val_a) };
+            unsafe { crate::value::clorus_release(val_b) };
         }
     }
 
@@ -1325,20 +1323,20 @@ mod tests {
             vals.push(v);
         }
 
-        unsafe {
-            assert_eq!(clorus_map_count(map), 200);
+        {
+            unsafe { assert_eq!(clorus_map_count(map), 200); }
             for i in 0..200i64 {
-                let result = clorus_map_get(map, keys[i as usize]);
-                assert_eq!(crate::value::long_of(result), i * 10);
-                crate::value::clorus_release(result);
+                let result = unsafe { clorus_map_get(map, keys[i as usize]) };
+                unsafe { assert_eq!(crate::value::long_of(result), i * 10); }
+                unsafe { crate::value::clorus_release(result) };
             }
 
-            crate::value::clorus_release(map);
+            unsafe { crate::value::clorus_release(map) };
             for k in keys {
-                crate::value::clorus_release(k);
+                unsafe { crate::value::clorus_release(k) };
             }
             for v in vals {
-                crate::value::clorus_release(v);
+                unsafe { crate::value::clorus_release(v) };
             }
         }
     }
@@ -1353,18 +1351,18 @@ mod tests {
         let map1 = unsafe { clorus_map_assoc(map, key, val1) };
         let map2 = unsafe { clorus_map_assoc(map1, key, val2) };
 
-        unsafe {
-            assert_eq!(clorus_map_count(map2), 1);
-            let result = clorus_map_get(map2, key);
-            assert_eq!(crate::value::long_of(result), 2);
-            crate::value::clorus_release(result);
+        {
+            unsafe { assert_eq!(clorus_map_count(map2), 1); }
+            let result = unsafe { clorus_map_get(map2, key) };
+            unsafe { assert_eq!(crate::value::long_of(result), 2); }
+            unsafe { crate::value::clorus_release(result) };
 
-            crate::value::clorus_release(map);
-            crate::value::clorus_release(map1);
-            crate::value::clorus_release(map2);
-            crate::value::clorus_release(key);
-            crate::value::clorus_release(val1);
-            crate::value::clorus_release(val2);
+            unsafe { crate::value::clorus_release(map) };
+            unsafe { crate::value::clorus_release(map1) };
+            unsafe { crate::value::clorus_release(map2) };
+            unsafe { crate::value::clorus_release(key) };
+            unsafe { crate::value::clorus_release(val1) };
+            unsafe { crate::value::clorus_release(val2) };
         }
     }
 
@@ -1382,29 +1380,29 @@ mod tests {
     }
 
     unsafe fn keys_of(map: *mut Value) -> Vec<i64> {
-        let ptr = (*map).as_ptr() as *mut ClorusHashMap;
-        (*ptr).entries_iter().iter().map(|(k, _)| crate::value::long_of(*k)).collect()
+        let ptr = unsafe { (*map).as_ptr() } as *mut ClorusHashMap;
+        (unsafe { (*ptr).entries_iter() }).iter().map(|(k, _)| unsafe { crate::value::long_of(*k) }).collect()
     }
 
     unsafe fn dissoc(map: *mut Value, key: i64) -> *mut Value {
         let key = Value::long(key);
-        let next = crate::collections::map_ops::clorus_map_dissoc(map, key);
-        crate::value::clorus_release(key);
+        let next = unsafe { crate::collections::map_ops::clorus_map_dissoc(map, key) };
+        unsafe { crate::value::clorus_release(key) };
         next
     }
 
     #[test]
     fn small_maps_keep_insertion_order() {
         let map = build(&[5, 3, 9, 1, 7, 2, 8, 4]);
-        unsafe {
-            assert_eq!(keys_of(map), vec![5, 3, 9, 1, 7, 2, 8, 4]);
+        {
+            unsafe { assert_eq!(keys_of(map), vec![5, 3, 9, 1, 7, 2, 8, 4]); }
             // Replacing a value keeps the key's place.
             let (key, val) = (Value::long(9), Value::long(0));
-            let replaced = clorus_map_assoc(map, key, val);
-            assert_eq!(keys_of(replaced), vec![5, 3, 9, 1, 7, 2, 8, 4]);
-            assert_eq!(clorus_map_count(replaced), 8);
+            let replaced = unsafe { clorus_map_assoc(map, key, val) };
+            unsafe { assert_eq!(keys_of(replaced), vec![5, 3, 9, 1, 7, 2, 8, 4]); }
+            unsafe { assert_eq!(clorus_map_count(replaced), 8); }
             for v in [map, replaced, key, val] {
-                crate::value::clorus_release(v);
+                unsafe { crate::value::clorus_release(v) };
             }
         }
     }
@@ -1412,83 +1410,79 @@ mod tests {
     #[test]
     fn a_ninth_key_moves_the_map_into_the_trie() {
         let map = build(&(0..9).collect::<Vec<_>>());
-        unsafe {
-            let ptr = (*map).as_ptr() as *mut ClorusHashMap;
-            assert!(!(*ptr).is_array_map());
-            assert_eq!(clorus_map_count(map), 9);
+        {
+            let ptr = unsafe { (*map).as_ptr() } as *mut ClorusHashMap;
+            unsafe { assert!(!(*ptr).is_array_map()); }
+            unsafe { assert_eq!(clorus_map_count(map), 9); }
             for k in 0..9 {
                 let key = Value::long(k);
-                let got = clorus_map_get(map, key);
-                assert_eq!(crate::value::long_of(got), k * 10);
-                crate::value::clorus_release(got);
-                crate::value::clorus_release(key);
+                let got = unsafe { clorus_map_get(map, key) };
+                unsafe { assert_eq!(crate::value::long_of(got), k * 10); }
+                unsafe { crate::value::clorus_release(got) };
+                unsafe { crate::value::clorus_release(key) };
             }
-            crate::value::clorus_release(map);
+            unsafe { crate::value::clorus_release(map) };
         }
     }
 
     #[test]
     fn dissoc_is_persistent_in_both_modes() {
-        unsafe {
-            // Array map: order kept, the original unchanged.
-            let small = build(&[4, 2, 6]);
-            let without = dissoc(small, 2);
-            assert_eq!(keys_of(without), vec![4, 6]);
-            assert_eq!(keys_of(small), vec![4, 2, 6]);
-            let absent = dissoc(small, 99);
-            assert_eq!(keys_of(absent), vec![4, 2, 6]);
-            for v in [small, without, absent] {
-                crate::value::clorus_release(v);
-            }
+        // Array map: order kept, the original unchanged.
+        let small = build(&[4, 2, 6]);
+        let without = unsafe { dissoc(small, 2) };
+        unsafe { assert_eq!(keys_of(without), vec![4, 6]); }
+        unsafe { assert_eq!(keys_of(small), vec![4, 2, 6]); }
+        let absent = unsafe { dissoc(small, 99) };
+        unsafe { assert_eq!(keys_of(absent), vec![4, 2, 6]); }
+        for v in [small, without, absent] {
+            unsafe { crate::value::clorus_release(v) };
+        }
 
-            // Trie map: every key removed one by one, each version intact.
-            let n = 300;
-            let mut versions = vec![build(&(0..n).collect::<Vec<_>>())];
-            for k in 0..n {
-                let next = dissoc(*versions.last().unwrap(), k);
-                assert_eq!(clorus_map_count(next), (n - k - 1) as u64);
-                versions.push(next);
-            }
-            for (removed, map) in versions.iter().enumerate() {
-                let mut keys = keys_of(*map);
-                keys.sort();
-                assert_eq!(keys, (removed as i64..n).collect::<Vec<_>>());
-            }
-            let absent = dissoc(versions[0], -1);
-            assert_eq!(clorus_map_count(absent), n as u64);
-            crate::value::clorus_release(absent);
-            for map in versions {
-                crate::value::clorus_release(map);
-            }
+        // Trie map: every key removed one by one, each version intact.
+        let n = 300;
+        let mut versions = vec![build(&(0..n).collect::<Vec<_>>())];
+        for k in 0..n {
+            let next = unsafe { dissoc(*versions.last().unwrap(), k) };
+            unsafe { assert_eq!(clorus_map_count(next), (n - k - 1) as u64); }
+            versions.push(next);
+        }
+        for (removed, map) in versions.iter().enumerate() {
+            let mut keys = unsafe { keys_of(*map) };
+            keys.sort();
+            assert_eq!(keys, (removed as i64..n).collect::<Vec<_>>());
+        }
+        let absent = unsafe { dissoc(versions[0], -1) };
+        unsafe { assert_eq!(clorus_map_count(absent), n as u64); }
+        unsafe { crate::value::clorus_release(absent) };
+        for map in versions {
+            unsafe { crate::value::clorus_release(map) };
         }
     }
 
     #[test]
     fn dissoc_from_a_collision_bucket() {
-        unsafe {
-            // Keys that collide at every trie level: drive `remove` through a
-            // bucket directly.
-            let (k1, v1, k2, v2) = (Value::long(1), Value::long(10), Value::long(2), Value::long(20));
-            let bucket = CollisionNode::new(7, retained([(k1, v1), (k2, v2)].into_iter()));
-            let mut node = MapNode::new();
-            (*node).children[0] = Child::Collision(bucket);
-            for _ in 0..MAX_LEVELS {
-                let parent = MapNode::new();
-                (*parent).children[0] = Child::Node(node);
-                node = parent;
-            }
-            // The one entry left in the bucket moves up to the root's parent:
-            // every node on the way held nothing else.
-            let Some(Child::Entry(k, v)) = remove(node, 0, 0, k1) else { panic!("removal") };
-            assert_eq!((crate::value::long_of(k), crate::value::long_of(v)), (2, 20));
-            release_child(Child::Entry(k, v));
-            let absent = Value::long(3);
-            assert!(remove(node, 0, 0, absent).is_none());
-            crate::value::clorus_release(absent);
-            release_node(node);
-            for v in [k1, v1, k2, v2] {
-                crate::value::clorus_release(v);
-            }
+        // Keys that collide at every trie level: drive `remove` through a
+        // bucket directly.
+        let (k1, v1, k2, v2) = (Value::long(1), Value::long(10), Value::long(2), Value::long(20));
+        let bucket = CollisionNode::new(7, unsafe { retained([(k1, v1), (k2, v2)].into_iter()) });
+        let mut node = MapNode::new();
+        unsafe { (*node).children[0] = Child::Collision(bucket) };
+        for _ in 0..MAX_LEVELS {
+            let parent = MapNode::new();
+            unsafe { (*parent).children[0] = Child::Node(node) };
+            node = parent;
+        }
+        // The one entry left in the bucket moves up to the root's parent:
+        // every node on the way held nothing else.
+        let Some(Child::Entry(k, v)) = (unsafe { remove(node, 0, 0, k1) }) else { panic!("removal") };
+        unsafe { assert_eq!((crate::value::long_of(k), crate::value::long_of(v)), (2, 20)); }
+        unsafe { release_child(Child::Entry(k, v)) };
+        let absent = Value::long(3);
+        unsafe { assert!(remove(node, 0, 0, absent).is_none()); }
+        unsafe { crate::value::clorus_release(absent) };
+        unsafe { release_node(node) };
+        for v in [k1, v1, k2, v2] {
+            unsafe { crate::value::clorus_release(v) };
         }
     }
 }

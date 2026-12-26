@@ -219,12 +219,12 @@ fn reader_value(reader: Reader) -> *mut Value {
 
 /// Free a Reader value's reference to its reader.
 pub(crate) unsafe fn release_reader_value(val: *mut Value) {
-    drop(Arc::from_raw((*val).as_ptr() as *const Reader));
+    drop(unsafe { Arc::from_raw((*val).as_ptr() as *const Reader) });
 }
 
 /// The reader a Reader value is, borrowed.
 pub(crate) unsafe fn reader_of<'a>(val: *mut Value) -> Option<&'a Reader> {
-    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Reader).then(|| &*((*val).as_ptr() as *const Reader))
+    (!val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::Reader).then(|| unsafe { &*((*val).as_ptr() as *const Reader) })
 }
 
 /// A reader of stdin, as `*in*` is.

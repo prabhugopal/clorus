@@ -86,10 +86,10 @@ pub(crate) unsafe fn permanent_text(val: *mut Value) -> Option<&'static str> {
     if val.is_null() {
         return None;
     }
-    match crate::value::tag_of(val) {
-        ValueTag::String if crate::value::header_of(val).is_literal() => Some(&*((*val).as_string() as *const str)),
-        ValueTag::Symbol if crate::value::header_of(val).is_literal() => Some(&*((*val).as_symbol() as *const str)),
-        ValueTag::Keyword => Some(&*((*val).as_keyword() as *const str)),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::String if unsafe { crate::value::header_of(val) }.is_literal() => Some(unsafe { &*((*val).as_string() as *const str) }),
+        ValueTag::Symbol if unsafe { crate::value::header_of(val) }.is_literal() => Some(unsafe { &*((*val).as_symbol() as *const str) }),
+        ValueTag::Keyword => Some(unsafe { &*((*val).as_keyword() as *const str) }),
         _ => None,
     }
 }
@@ -98,10 +98,10 @@ pub(crate) unsafe fn permanent_text(val: *mut Value) -> Option<&'static str> {
 /// its class. Two values of the same type have the same identity; a freed
 /// type's may be reused, which `invalidate` covers.
 pub(crate) unsafe fn type_id(val: *mut Value) -> usize {
-    if let Some(info) = crate::protocols::type_info(val) {
+    if let Some(info) = unsafe { crate::protocols::type_info(val) } {
         return info as *const _ as usize;
     }
-    match crate::protocols::class_head(val) {
+    match unsafe { crate::protocols::class_head(val) } {
         crate::protocols::Head::Name(class) => class.as_ptr() as usize,
         crate::protocols::Head::Fixed(chain) => chain[0].as_ptr() as usize,
         crate::protocols::Head::Chain(chain) => chain[0].as_ptr() as usize,

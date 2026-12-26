@@ -201,12 +201,12 @@ fn namespace_value(namespace: Arc<Namespace>) -> *mut Value {
 
 /// Free a Namespace value's reference to its namespace.
 pub(crate) unsafe fn release_namespace_value(val: *mut Value) {
-    drop(Arc::from_raw((*val).as_ptr() as *const Namespace));
+    drop(unsafe { Arc::from_raw((*val).as_ptr() as *const Namespace) });
 }
 
 /// The namespace a Namespace value is, borrowed.
 pub(crate) unsafe fn namespace_of<'a>(val: *mut Value) -> Option<&'a Namespace> {
-    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Namespace).then(|| &*((*val).as_ptr() as *const Namespace))
+    (!val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::Namespace).then(|| unsafe { &*((*val).as_ptr() as *const Namespace) })
 }
 
 /// The text of a symbol or string value.
@@ -214,9 +214,9 @@ unsafe fn name_of<'a>(val: *mut Value) -> Option<&'a str> {
     if val.is_null() {
         return None;
     }
-    match crate::value::tag_of(val) {
-        ValueTag::Symbol => Some((*val).as_symbol()),
-        ValueTag::String => Some((*val).as_string()),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::Symbol => Some(unsafe { (*val).as_symbol() }),
+        ValueTag::String => Some(unsafe { (*val).as_string() }),
         _ => None,
     }
 }
@@ -237,9 +237,9 @@ unsafe fn symbol_map(entries: impl Iterator<Item = (String, *mut Value)>) -> *mu
     let mut map = crate::map::clorus_map_empty();
     for (name, val) in entries {
         let key = Value::symbol(&name);
-        let next = crate::map::clorus_map_assoc(map, key, val);
+        let next = unsafe { crate::map::clorus_map_assoc(map, key, val) };
         for owned in [map, key] {
-            crate::value::clorus_release(owned);
+            unsafe { crate::value::clorus_release(owned) };
         }
         map = next;
     }
@@ -320,50 +320,48 @@ enum Listing {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_ns_map(ns: *mut Value, which: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(namespace) = namespace_of(ns) else {
-            return Value::nil();
-        };
-        let which = if !which.is_null() && crate::value::tag_of(which) == ValueTag::Long { crate::value::long_of(which) } else { -1 };
-        let mappings = namespace.mappings();
-        let entries: Vec<(String, *mut Value)> = if which == Listing::Interns as i64 || which == Listing::Publics as i64 {
-            mappings
+    let Some(namespace) = (unsafe { namespace_of(ns) }) else {
+        return Value::nil();
+    };
+    let which = if !which.is_null() && unsafe { crate::value::tag_of(which) } == ValueTag::Long { unsafe { crate::value::long_of(which) } } else { -1 };
+    let mappings = namespace.mappings();
+    let entries: Vec<(String, *mut Value)> = if which == Listing::Interns as i64 || which == Listing::Publics as i64 {
+        mappings
+            .interns
+            .iter()
+            .filter(|(_, var)| which == Listing::Interns as i64 || !unsafe { is_private(**var) })
+            .map(|(name, var)| (name.clone(), *var))
+            .collect()
+    } else if which == Listing::Refers as i64 {
+        // Every namespace but core refers core's public vars, as
+        // Clojure's `ns` does; its own refers come after, replacing them.
+        let refers = mappings.refers.clone();
+        let core_names = |name: &String| mappings.refers_core(name);
+        let core: Vec<(String, *mut Value)> = match find(CORE).filter(|_| namespace.name != CORE) {
+            Some(core) => core
+                .mappings()
                 .interns
                 .iter()
-                .filter(|(_, var)| which == Listing::Interns as i64 || !is_private(**var))
-                .map(|(name, var)| (name.clone(), *var))
-                .collect()
-        } else if which == Listing::Refers as i64 {
-            // Every namespace but core refers core's public vars, as
-            // Clojure's `ns` does; its own refers come after, replacing them.
-            let refers = mappings.refers.clone();
-            let core_names = |name: &String| mappings.refers_core(name);
-            let core: Vec<(String, *mut Value)> = match find(CORE).filter(|_| namespace.name != CORE) {
-                Some(core) => core
-                    .mappings()
-                    .interns
-                    .iter()
-                    .filter(|(name, var)| core_names(name) && !is_private(**var))
-                    .map(|(n, v)| (n.clone(), *v))
-                    .collect(),
-                None => Vec::new(),
-            };
-            drop(mappings);
-            let own = refers.into_iter().filter_map(|(name, qualified)| Some((name, find_var(&qualified)?)));
-            core.into_iter().chain(own).collect()
-        } else if which == Listing::Aliases as i64 {
-            let aliases = mappings.aliases.clone();
-            drop(mappings);
-            let map = symbol_map(aliases.into_iter().filter_map(|(alias, target)| {
-                let ns = namespace_value(find(&target)?);
-                Some((alias, ns))
-            }));
-            return map;
-        } else {
-            Vec::new()
+                .filter(|(name, var)| core_names(name) && !unsafe { is_private(**var) })
+                .map(|(n, v)| (n.clone(), *v))
+                .collect(),
+            None => Vec::new(),
         };
-        symbol_map(entries.into_iter())
-    }
+        drop(mappings);
+        let own = refers.into_iter().filter_map(|(name, qualified)| Some((name, find_var(&qualified)?)));
+        core.into_iter().chain(own).collect()
+    } else if which == Listing::Aliases as i64 {
+        let aliases = mappings.aliases.clone();
+        drop(mappings);
+        let map = unsafe { symbol_map(aliases.into_iter().filter_map(|(alias, target)| {
+            let ns = namespace_value(find(&target)?);
+            Some((alias, ns))
+        })) };
+        return map;
+    } else {
+        Vec::new()
+    };
+    unsafe { symbol_map(entries.into_iter()) }
 }
 
 /// The class value a class name gives: a host class by its simple name
@@ -385,26 +383,24 @@ fn class_value(qualified: &str) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_import(names: *mut Value) -> *mut Value {
-    unsafe {
-        let namespace = current();
-        let names = crate::protocols::items_of(names);
-        let imported = (|| {
-            let mut last = None;
-            for &name in &names {
-                let qualified = crate::host::string_arg(name).ok_or_else(|| crate::protocols::cast_error(name, "String"))?;
-                clorus_syntax::classes::import(&namespace.name, qualified)
-                    .map_err(|message| crate::error::raise(crate::error::Kind::IllegalArgument, &message))?;
-                last = Some(qualified.to_string());
-            }
-            Ok(last)
-        })();
-        for name in names {
-            crate::value::clorus_release(name);
+    let namespace = current();
+    let names = unsafe { crate::protocols::items_of(names) };
+    let imported = (|| {
+        let mut last = None;
+        for &name in &names {
+            let qualified = unsafe { crate::host::string_arg(name) }.ok_or_else(|| crate::protocols::cast_error(name, "String"))?;
+            clorus_syntax::classes::import(&namespace.name, qualified)
+                .map_err(|message| crate::error::raise(crate::error::Kind::IllegalArgument, &message))?;
+            last = Some(qualified.to_string());
         }
-        match imported {
-            Ok(last) => last.map_or_else(Value::nil, |qualified| class_value(&qualified)),
-            Err(error) => error,
-        }
+        Ok(last)
+    })();
+    for name in names {
+        unsafe { crate::value::clorus_release(name) };
+    }
+    match imported {
+        Ok(last) => last.map_or_else(Value::nil, |qualified| class_value(&qualified)),
+        Err(error) => error,
     }
 }
 
@@ -417,31 +413,29 @@ pub unsafe extern "C" fn clorus_import(names: *mut Value) -> *mut Value {
 /// `ns` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_ns_imports(ns: *mut Value) -> *mut Value {
-    unsafe {
-        let namespace = match namespace_arg(ns) {
-            Ok(namespace) => namespace,
-            Err(error) => return error,
-        };
-        let lang = clorus_syntax::classes::CLASSES
-            .iter()
-            .filter(|class| class.package == "java.lang")
-            .map(|class| (class.name.to_string(), Value::symbol(class.name)));
-        let own = clorus_syntax::classes::imports(&namespace.name)
-            .into_iter()
-            .map(|(simple, qualified)| (simple, class_value(&qualified)));
-        let entries: Vec<(String, *mut Value)> = lang.chain(own).collect();
-        let map = symbol_map(entries.iter().cloned());
-        for (_, value) in entries {
-            crate::value::clorus_release(value);
-        }
-        map
+    let namespace = match unsafe { namespace_arg(ns) } {
+        Ok(namespace) => namespace,
+        Err(error) => return error,
+    };
+    let lang = clorus_syntax::classes::CLASSES
+        .iter()
+        .filter(|class| class.package == "java.lang")
+        .map(|class| (class.name.to_string(), Value::symbol(class.name)));
+    let own = clorus_syntax::classes::imports(&namespace.name)
+        .into_iter()
+        .map(|(simple, qualified)| (simple, class_value(&qualified)));
+    let entries: Vec<(String, *mut Value)> = lang.chain(own).collect();
+    let map = unsafe { symbol_map(entries.iter().cloned()) };
+    for (_, value) in entries {
+        unsafe { crate::value::clorus_release(value) };
     }
+    map
 }
 
 /// Whether a Var value's metadata marks it private.
 unsafe fn is_private(var: *mut Value) -> bool {
-    let var = &*(*var).as_var();
-    var.get_meta("private").is_some_and(|v| crate::value::clorus_is_truthy(v) != 0)
+    let var = unsafe { &*(*var).as_var() };
+    var.get_meta("private").is_some_and(|v| unsafe { crate::value::clorus_is_truthy(v) } != 0)
 }
 
 /// `(ns-resolve ns sym)`: the var `sym` names in `ns`, or nil.
@@ -551,40 +545,38 @@ pub unsafe extern "C" fn clorus_ns_add_refer(ns: *mut Value, name: *mut Value, q
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_ns_refer_all(ns: *mut Value, from: *mut Value) -> *mut Value {
-    unsafe {
-        let (Some(ns), Some(from)) = (name_of(ns), name_of(from)) else {
-            return Value::nil();
-        };
-        let Some(source) = find(from) else {
-            return Value::nil();
-        };
-        let names: Vec<String> = source
-            .mappings()
-            .interns
-            .iter()
-            .filter(|(_, var)| !is_private(**var))
-            .map(|(name, _)| name.clone())
-            .collect();
-        let target = find_or_create(ns);
-        let mut mappings = target.mappings();
-        for name in names {
-            mappings.refers.insert(name.clone(), format!("{from}/{name}"));
-        }
-        Value::nil()
+    let (Some(ns), Some(from)) = (unsafe { name_of(ns) }, unsafe { name_of(from) }) else {
+        return Value::nil();
+    };
+    let Some(source) = find(from) else {
+        return Value::nil();
+    };
+    let names: Vec<String> = source
+        .mappings()
+        .interns
+        .iter()
+        .filter(|(_, var)| !unsafe { is_private(**var) })
+        .map(|(name, _)| name.clone())
+        .collect();
+    let target = find_or_create(ns);
+    let mut mappings = target.mappings();
+    for name in names {
+        mappings.refers.insert(name.clone(), format!("{from}/{name}"));
     }
+    Value::nil()
 }
 
 /// The symbol `sym` (borrowed) names, or the cast error to raise.
 unsafe fn symbol_arg<'a>(sym: *mut Value) -> Result<&'a str, *mut Value> {
-    if sym.is_null() || crate::value::tag_of(sym) != ValueTag::Symbol {
+    if sym.is_null() || unsafe { crate::value::tag_of(sym) } != ValueTag::Symbol {
         return Err(crate::protocols::cast_error(sym, "clojure.lang.Symbol"));
     }
-    Ok((*sym).as_symbol())
+    Ok(unsafe { (*sym).as_symbol() })
 }
 
 /// The namespace `ns` (a namespace value, borrowed) is, or the cast error.
 unsafe fn namespace_arg<'a>(ns: *mut Value) -> Result<&'a Namespace, *mut Value> {
-    namespace_of(ns).ok_or_else(|| crate::protocols::cast_error(ns, "clojure.lang.Namespace"))
+    (unsafe { namespace_of(ns) }).ok_or_else(|| crate::protocols::cast_error(ns, "clojure.lang.Namespace"))
 }
 
 /// `(ns-unmap ns sym)`: `ns` no longer maps `sym`: not to a var interned
@@ -596,26 +588,24 @@ unsafe fn namespace_arg<'a>(ns: *mut Value) -> Result<&'a Namespace, *mut Value>
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_ns_unmap(ns: *mut Value, sym: *mut Value) -> *mut Value {
-    unsafe {
-        let namespace = match namespace_arg(ns) {
-            Ok(namespace) => namespace,
-            Err(error) => return error,
-        };
-        let name = match symbol_arg(sym) {
-            Ok(name) => name,
-            Err(error) => return error,
-        };
-        let removed = {
-            let mut mappings = namespace.mappings();
-            mappings.refers.remove(name);
-            mappings.unmapped.insert(name.to_string());
-            mappings.interns.remove(name)
-        };
-        if let Some(var) = removed {
-            crate::value::clorus_release(var);
-        }
-        Value::nil()
+    let namespace = match unsafe { namespace_arg(ns) } {
+        Ok(namespace) => namespace,
+        Err(error) => return error,
+    };
+    let name = match unsafe { symbol_arg(sym) } {
+        Ok(name) => name,
+        Err(error) => return error,
+    };
+    let removed = {
+        let mut mappings = namespace.mappings();
+        mappings.refers.remove(name);
+        mappings.unmapped.insert(name.to_string());
+        mappings.interns.remove(name)
+    };
+    if let Some(var) = removed {
+        unsafe { crate::value::clorus_release(var) };
     }
+    Value::nil()
 }
 
 /// `(ns-unalias ns sym)`: `ns` no longer has the alias `sym`. Returns nil.
@@ -626,18 +616,16 @@ pub unsafe extern "C" fn clorus_ns_unmap(ns: *mut Value, sym: *mut Value) -> *mu
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_ns_unalias(ns: *mut Value, sym: *mut Value) -> *mut Value {
-    unsafe {
-        let namespace = match namespace_arg(ns) {
-            Ok(namespace) => namespace,
-            Err(error) => return error,
-        };
-        match symbol_arg(sym) {
-            Ok(alias) => {
-                namespace.mappings().aliases.remove(alias);
-                Value::nil()
-            }
-            Err(error) => error,
+    let namespace = match unsafe { namespace_arg(ns) } {
+        Ok(namespace) => namespace,
+        Err(error) => return error,
+    };
+    match unsafe { symbol_arg(sym) } {
+        Ok(alias) => {
+            namespace.mappings().aliases.remove(alias);
+            Value::nil()
         }
+        Err(error) => error,
     }
 }
 
@@ -651,29 +639,27 @@ pub unsafe extern "C" fn clorus_ns_unalias(ns: *mut Value, sym: *mut Value) -> *
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_alias(ns: *mut Value, alias: *mut Value, target: *mut Value) -> *mut Value {
-    unsafe {
-        let (namespace, target) = match (namespace_arg(ns), namespace_arg(target)) {
-            (Ok(namespace), Ok(target)) => (namespace, target),
-            (Err(error), _) | (_, Err(error)) => return error,
-        };
-        let alias = match symbol_arg(alias) {
-            Ok(alias) => alias,
-            Err(error) => return error,
-        };
-        let mut mappings = namespace.mappings();
-        match mappings.aliases.get(alias) {
-            Some(existing) if *existing != target.name => {
-                let message = format!(
-                    "Alias {alias} already exists in namespace {}, aliasing {existing}",
-                    namespace.name
-                );
-                drop(mappings);
-                crate::error::raise(crate::error::Kind::IllegalState, &message)
-            }
-            _ => {
-                mappings.aliases.insert(alias.to_string(), target.name.clone());
-                Value::nil()
-            }
+    let (namespace, target) = match (unsafe { namespace_arg(ns) }, unsafe { namespace_arg(target) }) {
+        (Ok(namespace), Ok(target)) => (namespace, target),
+        (Err(error), _) | (_, Err(error)) => return error,
+    };
+    let alias = match unsafe { symbol_arg(alias) } {
+        Ok(alias) => alias,
+        Err(error) => return error,
+    };
+    let mut mappings = namespace.mappings();
+    match mappings.aliases.get(alias) {
+        Some(existing) if *existing != target.name => {
+            let message = format!(
+                "Alias {alias} already exists in namespace {}, aliasing {existing}",
+                namespace.name
+            );
+            drop(mappings);
+            crate::error::raise(crate::error::Kind::IllegalState, &message)
+        }
+        _ => {
+            mappings.aliases.insert(alias.to_string(), target.name.clone());
+            Value::nil()
         }
     }
 }
@@ -705,17 +691,15 @@ pub unsafe extern "C" fn clorus_ns_choose_core(ns: *mut Value) -> *mut Value {
 /// `sym` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_remove_ns(sym: *mut Value) -> *mut Value {
-    unsafe {
-        let name = match symbol_arg(sym) {
-            Ok(name) => name,
-            Err(error) => return error,
-        };
-        if name == CORE {
-            return crate::error::raise(crate::error::Kind::IllegalArgument, "Cannot remove clojure namespace");
-        }
-        let removed = registry().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
-        removed.map_or_else(Value::nil, namespace_value)
+    let name = match unsafe { symbol_arg(sym) } {
+        Ok(name) => name,
+        Err(error) => return error,
+    };
+    if name == CORE {
+        return crate::error::raise(crate::error::Kind::IllegalArgument, "Cannot remove clojure namespace");
     }
+    let removed = registry().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+    removed.map_or_else(Value::nil, namespace_value)
 }
 
 /// The libs loaded so far, by name, as Clojure's `*loaded-libs*`.
@@ -767,31 +751,29 @@ mod tests {
             std::ptr::null_mut(),
         ))));
         let v = Value::long(value);
-        (*(*var).as_var()).set_root(v);
-        crate::value::clorus_release(v);
+        unsafe { (*(*var).as_var()).set_root(v) };
+        unsafe { crate::value::clorus_release(v) };
         intern(qualified, var);
         var
     }
 
     #[test]
     fn resolves_interned_aliased_referred_and_core_vars() {
-        unsafe {
-            let own = define("nstest.a/x", 1);
-            let other = define("nstest.b/y", 2);
-            let core = define("clojure.core/nstest-core-fn", 3);
-            let a = find_or_create("nstest.a");
-            a.mappings().aliases.insert("b".into(), "nstest.b".into());
-            a.mappings().refers.insert("why".into(), "nstest.b/y".into());
-            assert_eq!(a.resolve("x"), Some(own));
-            assert_eq!(a.resolve("b/y"), Some(other));
-            assert_eq!(a.resolve("nstest.b/y"), Some(other));
-            assert_eq!(a.resolve("why"), Some(other));
-            assert_eq!(a.resolve("nstest-core-fn"), Some(core));
-            assert_eq!(a.resolve("missing"), None);
-            assert_eq!(a.resolve("b/missing"), None);
-            for var in [own, other, core] {
-                crate::value::clorus_release(var);
-            }
+        let own = unsafe { define("nstest.a/x", 1) };
+        let other = unsafe { define("nstest.b/y", 2) };
+        let core = unsafe { define("clojure.core/nstest-core-fn", 3) };
+        let a = find_or_create("nstest.a");
+        a.mappings().aliases.insert("b".into(), "nstest.b".into());
+        a.mappings().refers.insert("why".into(), "nstest.b/y".into());
+        assert_eq!(a.resolve("x"), Some(own));
+        assert_eq!(a.resolve("b/y"), Some(other));
+        assert_eq!(a.resolve("nstest.b/y"), Some(other));
+        assert_eq!(a.resolve("why"), Some(other));
+        assert_eq!(a.resolve("nstest-core-fn"), Some(core));
+        assert_eq!(a.resolve("missing"), None);
+        assert_eq!(a.resolve("b/missing"), None);
+        for var in [own, other, core] {
+            unsafe { crate::value::clorus_release(var) };
         }
     }
 

@@ -189,13 +189,13 @@ impl HostObject for File {
                 }
             }
             ("renameTo", [to]) => {
-                let Some(to) = crate::host::downcast::<File>(*to) else {
+                let Some(to) = (unsafe { crate::host::downcast::<File>(*to) }) else {
                     return Some(error::expected_but(*to, "a file"));
                 };
                 boolean(std::fs::rename(&self.path, &to.path).is_ok())
             }
             ("setLastModified", [ms]) => {
-                let ms = int_arg(*ms)?;
+                let ms = unsafe { int_arg(*ms) }?;
                 let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64);
                 boolean(std::fs::File::options().write(true).open(&self.path).and_then(|f| f.set_modified(time)).is_ok())
             }
@@ -233,7 +233,7 @@ fn not_a_file(x: *mut Value) -> *mut Value {
 
 /// The path a file or a string names, borrowed.
 unsafe fn path_of<'a>(val: *mut Value) -> Option<&'a str> {
-    crate::host::downcast::<File>(val).map(|f| f.path.as_str()).or_else(|| string_arg(val))
+    (unsafe { crate::host::downcast::<File>(val) }).map(|f| f.path.as_str()).or_else(|| unsafe { string_arg(val) })
 }
 
 /// `(clojure.java.io/as-file x)`'s work: the file a string names; a file

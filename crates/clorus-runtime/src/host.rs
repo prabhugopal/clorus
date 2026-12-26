@@ -66,17 +66,17 @@ pub fn host_value(object: impl HostObject) -> *mut Value {
 
 /// The host object `val` holds, borrowed.
 pub(crate) unsafe fn host_of<'a>(val: *mut Value) -> Option<&'a dyn HostObject> {
-    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Host).then(|| &**((*val).as_ptr() as *const Box<dyn HostObject>))
+    (!val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::Host).then(|| unsafe { &**((*val).as_ptr() as *const Box<dyn HostObject>) })
 }
 
 /// The host object `val` holds, when it is a `T`.
 pub(crate) unsafe fn downcast<'a, T: HostObject>(val: *mut Value) -> Option<&'a T> {
-    host_of(val).and_then(|object| object.as_any().downcast_ref::<T>())
+    (unsafe { host_of(val) }).and_then(|object| object.as_any().downcast_ref::<T>())
 }
 
 /// Free the object a host value holds, when the value is released.
 pub(crate) unsafe fn release(val: *mut Value) {
-    drop(Box::from_raw((*val).as_ptr() as *mut Box<dyn HostObject>));
+    drop(unsafe { Box::from_raw((*val).as_ptr() as *mut Box<dyn HostObject>) });
 }
 
 /// Whether two host objects are of one Rust type: what `equals` and
@@ -87,10 +87,10 @@ fn same_type(a: &dyn HostObject, b: &dyn HostObject) -> bool {
 
 /// Java's `equals` of two host values.
 pub(crate) unsafe fn equal(a: *mut Value, b: *mut Value) -> bool {
-    if (*a).as_ptr() == (*b).as_ptr() {
+    if unsafe { (*a).as_ptr() } == unsafe { (*b).as_ptr() } {
         return true;
     }
-    match (host_of(a), host_of(b)) {
+    match (unsafe { host_of(a) }, unsafe { host_of(b) }) {
         (Some(x), Some(y)) => same_type(x, y) && x.equals(y),
         _ => false,
     }
@@ -98,7 +98,7 @@ pub(crate) unsafe fn equal(a: *mut Value, b: *mut Value) -> bool {
 
 /// `compare` of two host values: None when they cannot be compared.
 pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Option<Ordering> {
-    match (host_of(a), host_of(b)) {
+    match (unsafe { host_of(a) }, unsafe { host_of(b) }) {
         (Some(x), Some(y)) if same_type(x, y) => x.compare(y),
         _ => None,
     }
@@ -106,10 +106,10 @@ pub(crate) unsafe fn compare(a: *mut Value, b: *mut Value) -> Option<Ordering> {
 
 /// The string `val` is, borrowed: a method's string argument.
 pub(crate) unsafe fn string_arg<'a>(val: *mut Value) -> Option<&'a str> {
-    (!val.is_null() && crate::value::tag_of(val) == ValueTag::String).then(|| (*val).as_string())
+    (!val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::String).then(|| unsafe { (*val).as_string() })
 }
 
 /// The integer `val` is: a method's int argument.
 pub(crate) unsafe fn int_arg(val: *mut Value) -> Option<i64> {
-    (!val.is_null() && crate::value::tag_of(val) == ValueTag::Long).then(|| crate::value::long_of(val))
+    (!val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::Long).then(|| unsafe { crate::value::long_of(val) })
 }

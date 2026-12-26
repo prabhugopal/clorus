@@ -20,7 +20,7 @@ impl Owned {
     /// Retains `val` (borrowed).
     pub(crate) unsafe fn new(val: *mut Value) -> Owned {
         if !val.is_null() {
-            clorus_retain(val);
+            unsafe { clorus_retain(val) };
         }
         Owned(val)
     }
@@ -82,7 +82,7 @@ impl Reference {
     pub(crate) unsafe fn validate(&self, new: *mut Value) -> Result<(), *mut Value> {
         match self.validator() {
             None => Ok(()),
-            Some(validator) => check(validator.0, new),
+            Some(validator) => unsafe { check(validator.0, new) },
         }
     }
 
@@ -98,14 +98,14 @@ impl Reference {
         let or_nil = |v: *mut Value| if v.is_null() { nil } else { v };
         for (key, f) in &watches {
             let args = [key.0, this, or_nil(old), or_nil(new)];
-            let result = crate::function::clorus_function_call(f.0, args.as_ptr(), args.len() as i32);
+            let result = unsafe { crate::function::clorus_function_call(f.0, args.as_ptr(), args.len() as i32) };
             if crate::error::is_exception(result) {
-                clorus_release(nil);
+                unsafe { clorus_release(nil) };
                 return Err(result);
             }
-            clorus_release(result);
+            unsafe { clorus_release(result) };
         }
-        clorus_release(nil);
+        unsafe { clorus_release(nil) };
         Ok(())
     }
 
@@ -117,9 +117,9 @@ impl Reference {
 
     unsafe fn add_watch(&self, key: *mut Value, f: *mut Value) {
         let mut watches = self.watches.lock().unwrap_or_else(|e| e.into_inner());
-        match watches.iter_mut().find(|(k, _)| crate::value::clorus_equals(k.0, key)) {
-            Some(watch) => watch.1 = Owned::new(f),
-            None => watches.push((Owned::new(key), Owned::new(f))),
+        match watches.iter_mut().find(|(k, _)| unsafe { crate::value::clorus_equals(k.0, key) }) {
+            Some(watch) => watch.1 = unsafe { Owned::new(f) },
+            None => watches.push((unsafe { Owned::new(key) }, unsafe { Owned::new(f) })),
         }
         self.used.store(true, Ordering::Release);
     }
@@ -128,11 +128,11 @@ impl Reference {
         self.watches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|(k, _)| !crate::value::clorus_equals(k.0, key));
+            .retain(|(k, _)| !unsafe { crate::value::clorus_equals(k.0, key) });
     }
 
     unsafe fn set_validator(&self, f: *mut Value) {
-        let f = (!f.is_null() && crate::value::tag_of(f) != ValueTag::Nil).then(|| Owned::new(f));
+        let f = (!f.is_null() && unsafe { crate::value::tag_of(f) } != ValueTag::Nil).then(|| unsafe { Owned::new(f) });
         *self.validator.lock().unwrap_or_else(|e| e.into_inner()) = f;
         self.used.store(true, Ordering::Release);
     }
@@ -143,13 +143,13 @@ impl Reference {
 unsafe fn check(validator: *mut Value, new: *mut Value) -> Result<(), *mut Value> {
     let nil = Value::nil();
     let args = [if new.is_null() { nil } else { new }];
-    let result = crate::function::clorus_function_call(validator, args.as_ptr(), 1);
-    clorus_release(nil);
+    let result = unsafe { crate::function::clorus_function_call(validator, args.as_ptr(), 1) };
+    unsafe { clorus_release(nil) };
     if crate::error::is_exception(result) {
         return Err(result);
     }
-    let valid = crate::value::clorus_is_truthy(result) != 0;
-    clorus_release(result);
+    let valid = unsafe { crate::value::clorus_is_truthy(result) } != 0;
+    unsafe { clorus_release(result) };
     if valid {
         Ok(())
     } else {
@@ -167,11 +167,11 @@ pub(crate) unsafe fn reference_of<'a>(val: *mut Value) -> Option<&'a Reference> 
     if val.is_null() {
         return None;
     }
-    match crate::value::tag_of(val) {
-        ValueTag::Atom => Some(&(*((*val).as_ptr() as *const crate::atom::ClorusAtom)).reference),
-        ValueTag::Ref => Some(&(*((*val).as_ptr() as *const crate::ref_type::ClorusRef)).reference),
-        ValueTag::Agent => Some(&(*((*val).as_ptr() as *const crate::agent::ClorusAgent)).reference),
-        ValueTag::Var => Some(&(*(*val).as_var()).reference),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::Atom => Some(unsafe { &(*((*val).as_ptr() as *const crate::atom::ClorusAtom)).reference }),
+        ValueTag::Ref => Some(unsafe { &(*((*val).as_ptr() as *const crate::ref_type::ClorusRef)).reference }),
+        ValueTag::Agent => Some(unsafe { &(*((*val).as_ptr() as *const crate::agent::ClorusAgent)).reference }),
+        ValueTag::Var => Some(unsafe { &(*(*val).as_var()).reference }),
         _ => None,
     }
 }
@@ -179,12 +179,12 @@ pub(crate) unsafe fn reference_of<'a>(val: *mut Value) -> Option<&'a Reference> 
 /// The current value of a reference (owned): what a validator set on it
 /// first checks.
 unsafe fn current_value(val: *mut Value) -> *mut Value {
-    match crate::value::tag_of(val) {
-        ValueTag::Atom => (*((*val).as_ptr() as *const crate::atom::ClorusAtom)).deref(),
-        ValueTag::Ref => (*((*val).as_ptr() as *const crate::ref_type::ClorusRef)).deref(),
-        ValueTag::Agent => (*((*val).as_ptr() as *const crate::agent::ClorusAgent)).deref(),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::Atom => unsafe { (*((*val).as_ptr() as *const crate::atom::ClorusAtom)).deref() },
+        ValueTag::Ref => unsafe { (*((*val).as_ptr() as *const crate::ref_type::ClorusRef)).deref() },
+        ValueTag::Agent => unsafe { (*((*val).as_ptr() as *const crate::agent::ClorusAgent)).deref() },
         _ => {
-            let root = (*(*val).as_var()).root_owned();
+            let root = unsafe { (*(*val).as_var()).root_owned() };
             if root.is_null() {
                 Value::nil()
             } else {
@@ -244,21 +244,19 @@ pub unsafe extern "C" fn clorus_remove_watch(reference: *mut Value, key: *mut Va
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_set_validator(reference: *mut Value, f: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(r) = reference_of(reference) else {
-            return not_a_reference(reference);
-        };
-        if !f.is_null() && crate::value::tag_of(f) != ValueTag::Nil {
-            let current = current_value(reference);
-            let checked = check(f, current);
-            clorus_release(current);
-            if let Err(exception) = checked {
-                return exception;
-            }
+    let Some(r) = (unsafe { reference_of(reference) }) else {
+        return not_a_reference(reference);
+    };
+    if !f.is_null() && unsafe { crate::value::tag_of(f) } != ValueTag::Nil {
+        let current = unsafe { current_value(reference) };
+        let checked = unsafe { check(f, current) };
+        unsafe { clorus_release(current) };
+        if let Err(exception) = checked {
+            return exception;
         }
-        r.set_validator(f);
-        Value::nil()
     }
+    unsafe { r.set_validator(f) };
+    Value::nil()
 }
 
 /// `(get-validator reference)`: its validator, or nil. Borrows it.
@@ -269,16 +267,14 @@ pub unsafe extern "C" fn clorus_set_validator(reference: *mut Value, f: *mut Val
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_get_validator(reference: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(r) = reference_of(reference) else {
-            return not_a_reference(reference);
-        };
-        match r.validator() {
-            Some(f) => {
-                clorus_retain(f.0);
-                f.0
-            }
-            None => Value::nil(),
+    let Some(r) = (unsafe { reference_of(reference) }) else {
+        return not_a_reference(reference);
+    };
+    match r.validator() {
+        Some(f) => {
+            unsafe { clorus_retain(f.0) };
+            f.0
         }
+        None => Value::nil(),
     }
 }

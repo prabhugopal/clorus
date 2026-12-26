@@ -28,14 +28,14 @@ fn val(raw: RawValue) -> *mut Value {
 }
 
 unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
-    std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len))
+    unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len)) }
 }
 
 unsafe fn taken(items: *const RawValue, len: usize) -> Vec<*mut Value> {
     if len == 0 {
         return Vec::new();
     }
-    std::slice::from_raw_parts(items, len).iter().map(|r| val(*r)).collect()
+    (unsafe { std::slice::from_raw_parts(items, len) }).iter().map(|r| val(*r)).collect()
 }
 
 unsafe extern "C" fn nil() -> RawValue {
@@ -43,11 +43,11 @@ unsafe extern "C" fn nil() -> RawValue {
 }
 
 unsafe extern "C" fn retain(v: RawValue) {
-    clorus_retain(val(v))
+    unsafe { clorus_retain(val(v)) }
 }
 
 unsafe extern "C" fn release(v: RawValue) {
-    clorus_release(val(v))
+    unsafe { clorus_release(val(v)) }
 }
 
 unsafe extern "C" fn kind(v: RawValue) -> u32 {
@@ -55,7 +55,7 @@ unsafe extern "C" fn kind(v: RawValue) -> u32 {
     if v.is_null() {
         return Kind::Nil as u32;
     }
-    let kind = match tag_of(v) {
+    let kind = match unsafe { tag_of(v) } {
         ValueTag::Nil => Kind::Nil,
         ValueTag::Bool => Kind::Bool,
         ValueTag::Long => Kind::Long,
@@ -69,7 +69,7 @@ unsafe extern "C" fn kind(v: RawValue) -> u32 {
         ValueTag::HashSet => Kind::Set,
         ValueTag::Exception => Kind::Exception,
         ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => Kind::OtherNumber,
-        ValueTag::Host if foreign_of(v).is_some() => Kind::Handle,
+        ValueTag::Host if unsafe { foreign_of(v) }.is_some() => Kind::Handle,
         tag if tag.is_seq() => Kind::Seq,
         _ => Kind::Other,
     };
@@ -77,7 +77,7 @@ unsafe extern "C" fn kind(v: RawValue) -> u32 {
 }
 
 unsafe extern "C" fn truthy(v: RawValue) -> bool {
-    crate::value::clorus_is_truthy(val(v)) != 0
+    (unsafe { crate::value::clorus_is_truthy(val(v)) }) != 0
 }
 
 unsafe extern "C" fn boolean(b: bool) -> RawValue {
@@ -90,15 +90,15 @@ unsafe extern "C" fn long(n: i64) -> RawValue {
 
 unsafe extern "C" fn long_of(v: RawValue, out: *mut i64) -> bool {
     let v = val(v);
-    if v.is_null() || tag_of(v) != ValueTag::Long {
+    if v.is_null() || unsafe { tag_of(v) } != ValueTag::Long {
         return false;
     }
-    *out = crate::value::long_of(v);
+    unsafe { *out = crate::value::long_of(v) };
     true
 }
 
 unsafe extern "C" fn integer(digits: *const u8, len: usize) -> RawValue {
-    let digits = text(digits, len);
+    let digits = unsafe { text(digits, len) };
     match digits.parse::<num_bigint::BigInt>() {
         Ok(n) => raw(crate::bignum::reduced(n)),
         Err(_) => raw(crate::error::raise(crate::error::Kind::IllegalArgument, &format!("not an integer: {digits}"))),
@@ -110,9 +110,9 @@ unsafe extern "C" fn integer_text_of(v: RawValue) -> RawValue {
     if v.is_null() {
         return raw(Value::nil());
     }
-    match tag_of(v) {
-        ValueTag::Long => raw(Value::string(&crate::value::long_of(v).to_string())),
-        ValueTag::BigInt => raw(Value::string(&crate::bignum::as_bigint(v).to_string())),
+    match unsafe { tag_of(v) } {
+        ValueTag::Long => raw(Value::string(&unsafe { crate::value::long_of(v) }.to_string())),
+        ValueTag::BigInt => raw(Value::string(&unsafe { crate::bignum::as_bigint(v) }.to_string())),
         _ => raw(Value::nil()),
     }
 }
@@ -127,15 +127,15 @@ unsafe extern "C" fn double_of(v: RawValue, out: *mut f64) -> bool {
     if v.is_null() {
         return false;
     }
-    let d = match tag_of(v) {
-        ValueTag::Long => crate::value::long_of(v) as f64,
-        ValueTag::Double => (*v).as_double(),
-        ValueTag::BigInt => crate::bignum::as_bigint(v).to_f64().unwrap_or(f64::NAN),
-        ValueTag::Ratio => crate::bignum::as_ratio(v).to_f64().unwrap_or(f64::NAN),
-        ValueTag::Decimal => crate::decimal::as_decimal(v).to_f64(),
+    let d = match unsafe { tag_of(v) } {
+        ValueTag::Long => (unsafe { crate::value::long_of(v) }) as f64,
+        ValueTag::Double => unsafe { (*v).as_double() },
+        ValueTag::BigInt => (unsafe { crate::bignum::as_bigint(v) }).to_f64().unwrap_or(f64::NAN),
+        ValueTag::Ratio => (unsafe { crate::bignum::as_ratio(v) }).to_f64().unwrap_or(f64::NAN),
+        ValueTag::Decimal => (unsafe { crate::decimal::as_decimal(v) }).to_f64(),
         _ => return false,
     };
-    *out = d;
+    unsafe { *out = d };
     true
 }
 
@@ -145,62 +145,62 @@ unsafe extern "C" fn character(c: u32) -> RawValue {
 
 unsafe extern "C" fn char_of(v: RawValue, out: *mut u32) -> bool {
     let v = val(v);
-    if v.is_null() || tag_of(v) != ValueTag::Char {
+    if v.is_null() || unsafe { tag_of(v) } != ValueTag::Char {
         return false;
     }
-    *out = (*v).as_char() as u32;
+    unsafe { *out = (*v).as_char() as u32 };
     true
 }
 
 unsafe extern "C" fn string(ptr: *const u8, len: usize) -> RawValue {
-    raw(Value::string(text(ptr, len)))
+    raw(Value::string(unsafe { text(ptr, len) }))
 }
 
 unsafe extern "C" fn string_of(v: RawValue, len: *mut usize) -> *const u8 {
     let v = val(v);
-    if v.is_null() || tag_of(v) != ValueTag::String {
+    if v.is_null() || unsafe { tag_of(v) } != ValueTag::String {
         return std::ptr::null();
     }
-    let s = (*v).as_string();
-    *len = s.len();
+    let s = unsafe { (*v).as_string() };
+    unsafe { *len = s.len() };
     s.as_ptr()
 }
 
 unsafe extern "C" fn keyword(ptr: *const u8, len: usize) -> RawValue {
-    raw(Value::keyword(text(ptr, len)))
+    raw(Value::keyword(unsafe { text(ptr, len) }))
 }
 
 unsafe extern "C" fn symbol(ptr: *const u8, len: usize) -> RawValue {
-    raw(Value::symbol(text(ptr, len)))
+    raw(Value::symbol(unsafe { text(ptr, len) }))
 }
 
 unsafe extern "C" fn name_of(v: RawValue, len: *mut usize) -> *const u8 {
     let v = val(v);
-    if v.is_null() || !matches!(tag_of(v), ValueTag::Keyword | ValueTag::Symbol) {
+    if v.is_null() || !unsafe { matches!(tag_of(v), ValueTag::Keyword | ValueTag::Symbol) } {
         return std::ptr::null();
     }
-    let s = (*v).as_string();
-    *len = s.len();
+    let s = unsafe { (*v).as_string() };
+    unsafe { *len = s.len() };
     s.as_ptr()
 }
 
 unsafe extern "C" fn vector(items: *const RawValue, len: usize) -> RawValue {
     let mut vector = crate::vector::clorus_vector_empty();
-    for item in taken(items, len) {
-        let next = crate::vector::clorus_vector_conj(vector, item);
-        clorus_release(vector);
-        clorus_release(item);
+    for item in unsafe { taken(items, len) } {
+        let next = unsafe { crate::vector::clorus_vector_conj(vector, item) };
+        unsafe { clorus_release(vector) };
+        unsafe { clorus_release(item) };
         vector = next;
     }
     raw(vector)
 }
 
 unsafe extern "C" fn list(items: *const RawValue, len: usize) -> RawValue {
-    let items = taken(items, len);
+    let items = unsafe { taken(items, len) };
     let mut list = crate::list::clorus_list_empty();
     for &item in items.iter().rev() {
-        let next = crate::list::clorus_list_cons(list, item);
-        clorus_release(list);
+        let next = unsafe { crate::list::clorus_list_cons(list, item) };
+        unsafe { clorus_release(list) };
         list = next;
     }
     crate::value::release_all(items);
@@ -209,11 +209,11 @@ unsafe extern "C" fn list(items: *const RawValue, len: usize) -> RawValue {
 
 unsafe extern "C" fn set(items: *const RawValue, len: usize) -> RawValue {
     let mut set = crate::set::clorus_set_empty();
-    for item in taken(items, len) {
-        let next = crate::set::clorus_set_conj(set, item);
-        clorus_release(set);
-        clorus_release(item);
-        if crate::value::tag_of(next) == ValueTag::Exception {
+    for item in unsafe { taken(items, len) } {
+        let next = unsafe { crate::set::clorus_set_conj(set, item) };
+        unsafe { clorus_release(set) };
+        unsafe { clorus_release(item) };
+        if unsafe { crate::value::tag_of(next) } == ValueTag::Exception {
             return raw(next);
         }
         set = next;
@@ -223,12 +223,12 @@ unsafe extern "C" fn set(items: *const RawValue, len: usize) -> RawValue {
 
 unsafe extern "C" fn map(keys: *const RawValue, vals: *const RawValue, len: usize) -> RawValue {
     let mut map = crate::map::clorus_map_empty();
-    for (key, value) in taken(keys, len).into_iter().zip(taken(vals, len)) {
-        let next = crate::map::clorus_map_assoc(map, key, value);
-        clorus_release(map);
-        clorus_release(key);
-        clorus_release(value);
-        if crate::value::tag_of(next) == ValueTag::Exception {
+    for (key, value) in unsafe { taken(keys, len) }.into_iter().zip(unsafe { taken(vals, len) }) {
+        let next = unsafe { crate::map::clorus_map_assoc(map, key, value) };
+        unsafe { clorus_release(map) };
+        unsafe { clorus_release(key) };
+        unsafe { clorus_release(value) };
+        if unsafe { crate::value::tag_of(next) } == ValueTag::Exception {
             return raw(next);
         }
         map = next;
@@ -237,14 +237,14 @@ unsafe extern "C" fn map(keys: *const RawValue, vals: *const RawValue, len: usiz
 }
 
 unsafe extern "C" fn each_item(coll: RawValue, context: *mut c_void, f: ItemFn) -> RawValue {
-    let items = match crate::interfaces::items(val(coll)) {
+    let items = match unsafe { crate::interfaces::items(val(coll)) } {
         Ok(items) => items,
         Err(e) => return raw(e),
     };
     let mut going = true;
     for item in &items {
         if going {
-            going = f(context, raw(*item));
+            going = unsafe { f(context, raw(*item)) };
         }
     }
     crate::value::release_all(items);
@@ -253,12 +253,12 @@ unsafe extern "C" fn each_item(coll: RawValue, context: *mut c_void, f: ItemFn) 
 
 unsafe extern "C" fn each_entry(m: RawValue, context: *mut c_void, f: EntryFn) -> RawValue {
     let m = val(m);
-    if m.is_null() || tag_of(m) != ValueTag::HashMap {
+    if m.is_null() || unsafe { tag_of(m) } != ValueTag::HashMap {
         return raw(crate::error::raise(crate::error::Kind::Cast, &format!("expected a map, got {}", crate::error::described(m))));
     }
-    let map = &*((*m).as_ptr() as *const crate::map::ClorusHashMap);
+    let map = unsafe { &*((*m).as_ptr() as *const crate::map::ClorusHashMap) };
     for (key, value) in map.entries_iter() {
-        if !f(context, raw(key), raw(value)) {
+        if !unsafe { f(context, raw(key), raw(value)) } {
             break;
         }
     }
@@ -275,11 +275,11 @@ unsafe extern "C" fn exception(kind: u32, message: *const u8, len: usize, data: 
         k if k == ErrorKind::IllegalState as u32 => E::IllegalState,
         _ => E::Runtime,
     };
-    raw(crate::error::raise_with(kind, text(message, len), val(data)))
+    raw(crate::error::raise_with(kind, unsafe { text(message, len) }, val(data)))
 }
 
 unsafe extern "C" fn report(v: RawValue) -> RawValue {
-    raw(Value::string(&crate::trace::report(val(v))))
+    raw(Value::string(&unsafe { crate::trace::report(val(v)) }))
 }
 
 unsafe extern "C" fn describe(v: RawValue) -> RawValue {
@@ -287,10 +287,10 @@ unsafe extern "C" fn describe(v: RawValue) -> RawValue {
 }
 
 unsafe extern "C" fn handle(object: *mut c_void, class: *const HandleClass) -> RawValue {
-    if class.is_null() || (*class).abi_version != ABI_VERSION {
+    if class.is_null() || unsafe { (*class).abi_version } != ABI_VERSION {
         return raw(crate::error::raise(crate::error::Kind::IllegalState, "a Rust handle of another bridge version"));
     }
-    let class = &*class;
+    let class = unsafe { &*class };
     raw(crate::host::host_value(Foreign {
         object,
         class,
@@ -334,7 +334,7 @@ fn end_value() -> *mut Value {
 }
 
 unsafe extern "C" fn handle_of(v: RawValue, type_key: u64) -> *mut c_void {
-    match foreign_of(val(v)) {
+    match unsafe { foreign_of(val(v)) } {
         Some(foreign) if foreign.class.type_key == type_key => foreign.object,
         _ => std::ptr::null_mut(),
     }
@@ -430,7 +430,7 @@ pub extern "C" fn clorus_bridge_linked() {
 }
 
 unsafe extern "C" fn newest(symbol: *const u8, len: usize) -> *const std::ffi::c_void {
-    let symbol = std::str::from_utf8_unchecked(std::slice::from_raw_parts(symbol, len));
+    let symbol = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(symbol, len)) };
     match newest_lookup().read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(lookup) => lookup(symbol),
         None => std::ptr::null(),
@@ -442,30 +442,30 @@ unsafe extern "C" fn callable(f: RawValue) -> bool {
 }
 
 unsafe extern "C" fn call(f: RawValue, args: *const RawValue, n: usize) -> RawValue {
-    raw(crate::function::clorus_function_call(val(f), args as *const *mut Value, n as i32))
+    raw(unsafe { crate::function::clorus_function_call(val(f), args as *const *mut Value, n as i32) })
 }
 
 unsafe extern "C" fn own_methods(value: RawValue, protocol: *const u8, len: usize) -> RawValue {
-    let protocol = std::str::from_utf8_unchecked(std::slice::from_raw_parts(protocol, len));
-    match crate::protocols::own_method_names(val(value), protocol) {
+    let protocol = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(protocol, len)) };
+    match unsafe { crate::protocols::own_method_names(val(value), protocol) } {
         Some(names) => {
             let items: Vec<RawValue> = names.iter().map(|name| raw(Value::string(name))).collect();
-            vector(items.as_ptr(), items.len())
+            unsafe { vector(items.as_ptr(), items.len()) }
         }
         None => raw(Value::nil()),
     }
 }
 
 unsafe extern "C" fn function_new(frame: clorus_interop::FrameFn, arity: i32) -> RawValue {
-    raw(crate::function::clorus_function_new_call_frame(frame as *const u8, arity, std::ptr::null(), 0))
+    raw(unsafe { crate::function::clorus_function_new_call_frame(frame as *const u8, arity, std::ptr::null(), 0) })
 }
 
 unsafe extern "C" fn ready(value: RawValue) -> RawValue {
-    raw(crate::deferred::ready(val(value)))
+    raw(unsafe { crate::deferred::ready(val(value)) })
 }
 
 unsafe extern "C" fn datafy(value: RawValue) -> RawValue {
-    raw(clorus_rust_datafy(val(value)))
+    raw(unsafe { clorus_rust_datafy(val(value)) })
 }
 
 /// `(__clorus_rust_datafy x)`: a Rust value as Clorus data, by its type's
@@ -490,7 +490,7 @@ pub unsafe extern "C" fn clorus_rust_datafy(x: *mut Value) -> *mut Value {
 }
 
 unsafe extern "C" fn future_on_cancel(future: RawValue, hook: clorus_interop::CancelHook) {
-    crate::deferred::on_cancel(val(future), hook);
+    unsafe { crate::deferred::on_cancel(val(future), hook) };
 }
 
 unsafe extern "C" fn future_pending() -> RawValue {
@@ -498,13 +498,13 @@ unsafe extern "C" fn future_pending() -> RawValue {
 }
 
 unsafe extern "C" fn future_complete(future: RawValue, value: RawValue) {
-    crate::deferred::complete_future(val(future), val(value));
+    unsafe { crate::deferred::complete_future(val(future), val(value)) };
 }
 
 unsafe extern "C" fn invoke(key: *const u8, len: usize, args: *const RawValue, n: usize) -> RawValue {
-    let key = std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len));
-    let args: &[*mut Value] = if n == 0 { &[] } else { std::slice::from_raw_parts(args as *const *mut Value, n) };
-    raw(crate::protocols::invoke_keyed(key, args))
+    let key = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(key, len)) };
+    let args: &[*mut Value] = if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(args as *const *mut Value, n) } };
+    raw(unsafe { crate::protocols::invoke_keyed(key, args) })
 }
 
 /// The methods bridge libraries registered: by the type's key, the name the
@@ -517,7 +517,7 @@ fn methods() -> &'static std::sync::RwLock<HashMap<MethodKey, MethodFn>> {
 }
 
 unsafe extern "C" fn add_method(type_key: u64, name: *const u8, len: usize, arity: usize, f: MethodFn) {
-    let name = text(name, len);
+    let name = unsafe { text(name, len) };
     methods().write().unwrap_or_else(|e| e.into_inner()).insert((type_key, name, arity), f);
 }
 
@@ -564,8 +564,8 @@ impl Drop for Foreign {
 }
 
 unsafe extern "C" fn collect_text(context: *mut c_void, text: *const u8, len: usize) {
-    let out = &mut *(context as *mut String);
-    out.push_str(std::str::from_utf8_unchecked(std::slice::from_raw_parts(text, len)));
+    let out = unsafe { &mut *(context as *mut String) };
+    out.push_str(unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(text, len)) });
 }
 
 impl Foreign {
@@ -579,7 +579,7 @@ impl Foreign {
     /// owned, or what it raised.
     unsafe fn call(f: MethodFn, this: *mut Value, args: &[*mut Value]) -> Raises<*mut Value> {
         let args: Vec<RawValue> = args.iter().map(|a| raw(*a)).collect();
-        let result = val(f(raw(this), args.as_ptr()));
+        let result = val(unsafe { f(raw(this), args.as_ptr()) });
         if crate::error::is_exception(result) {
             Err(result)
         } else {
@@ -611,7 +611,7 @@ impl HostObject for Foreign {
     unsafe fn method(&self, this: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
         let f = *methods().read().unwrap_or_else(|e| e.into_inner()).get(&(self.class.type_key, name, args.len()))?;
         let args: Vec<RawValue> = args.iter().map(|a| raw(*a)).collect();
-        Some(val(f(raw(this), args.as_ptr())))
+        Some(val(unsafe { f(raw(this), args.as_ptr()) }))
     }
 
     fn equals(&self, other: &dyn HostObject) -> bool {
@@ -650,7 +650,7 @@ impl HostObject for Foreign {
 }
 
 unsafe fn foreign_of<'a>(v: *mut Value) -> Option<&'a Foreign> {
-    crate::host::host_of(v).and_then(|object| object.as_any().downcast_ref::<Foreign>())
+    (unsafe { crate::host::host_of(v) }).and_then(|object| object.as_any().downcast_ref::<Foreign>())
 }
 
 // --- Clojure's functions on Rust values ---------------------------------------
@@ -673,7 +673,7 @@ static FOREIGN_TYPES: [&dyn ValueType; 8] = [
 
 /// The interfaces of `val`, when it is a Rust value.
 pub(crate) unsafe fn value_type(val: *mut Value) -> Option<&'static dyn ValueType> {
-    foreign_of(val).map(|foreign| FOREIGN_TYPES[foreign.interfaces() as usize])
+    (unsafe { foreign_of(val) }).map(|foreign| FOREIGN_TYPES[foreign.interfaces() as usize])
 }
 
 impl Foreign {
@@ -702,7 +702,7 @@ impl<const INTERFACES: u8> ValueType for ForeignType<INTERFACES> {
 }
 
 unsafe fn foreign<'a>(this: *mut Value) -> &'a Foreign {
-    foreign_of(this).expect("a Rust value")
+    (unsafe { foreign_of(this) }).expect("a Rust value")
 }
 
 impl<const INTERFACES: u8> Seqable for ForeignType<INTERFACES> {
@@ -711,40 +711,40 @@ impl<const INTERFACES: u8> Seqable for ForeignType<INTERFACES> {
     /// moved into the seq the first time: every `seq` of a value is the
     /// same items, as Clojure's are.
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        let foreign = foreign(this);
+        let foreign = unsafe { foreign(this) };
         let copy = foreign.function(clojure::ITEMS, 0);
         let Some(step) = foreign.function(clojure::NEXT, 0) else {
-            let iterator = Foreign::call(copy.expect("a seqable Rust value"), this, &[])?;
-            let seq = crate::interfaces::seq(iterator);
-            clorus_release(iterator);
+            let iterator = unsafe { Foreign::call(copy.expect("a seqable Rust value"), this, &[]) }?;
+            let seq = unsafe { crate::interfaces::seq(iterator) };
+            unsafe { clorus_release(iterator) };
             return seq;
         };
         if let Some(copy) = copy {
-            let iterator = Foreign::call(copy, this, &[])?;
-            let seq = items(iterator, step);
-            clorus_release(iterator);
+            let iterator = unsafe { Foreign::call(copy, this, &[]) }?;
+            let seq = unsafe { items(iterator, step) };
+            unsafe { clorus_release(iterator) };
             return seq;
         }
         let mut kept = foreign.items.lock().unwrap_or_else(|e| e.into_inner());
         if kept.is_null() {
             let Some(take) = foreign.function(clojure::MOVE_ITEMS, 0) else {
-                return items(this, step);
+                return unsafe { items(this, step) };
             };
-            let iterator = Foreign::call(take, this, &[])?;
-            let seq = items(iterator, step);
-            clorus_release(iterator);
+            let iterator = unsafe { Foreign::call(take, this, &[]) }?;
+            let seq = unsafe { items(iterator, step) };
+            unsafe { clorus_release(iterator) };
             let seq = seq?;
-            *kept = if crate::interfaces::is_nil(seq) { end_value() } else { seq };
+            *kept = if unsafe { crate::interfaces::is_nil(seq) } { end_value() } else { seq };
         }
-        Ok(if *kept == end_value() { Value::nil() } else { crate::interfaces::retained(*kept) })
+        Ok(if *kept == end_value() { Value::nil() } else { unsafe { crate::interfaces::retained(*kept) } })
     }
 }
 
 impl<const INTERFACES: u8> Counted for ForeignType<INTERFACES> {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        let n = Foreign::call(foreign(this).function(clojure::COUNT, 0).expect("a counted Rust value"), this, &[])?;
-        let count = if tag_of(n) == ValueTag::Long { Ok(crate::value::long_of(n)) } else { Err(()) };
-        clorus_release(n);
+        let n = unsafe { Foreign::call(foreign(this).function(clojure::COUNT, 0).expect("a counted Rust value"), this, &[]) }?;
+        let count = if unsafe { tag_of(n) } == ValueTag::Long { Ok(unsafe { crate::value::long_of(n) }) } else { Err(()) };
+        unsafe { clorus_release(n) };
         count.map_err(|_| crate::error::raise(crate::error::Kind::IllegalState, "a Rust len that is no integer"))
     }
 }
@@ -755,16 +755,16 @@ impl<const INTERFACES: u8> ILookup for ForeignType<INTERFACES> {
     /// `get` finds nothing at a key no collection could hold.
     unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
         use crate::error::Kind as E;
-        let f = foreign(this).function(clojure::GET, 1).expect("a Rust value with get");
-        let value = match Foreign::call(f, this, &[key]) {
-            Err(e) if matches!(crate::error::kind_of(e), Some(E::Cast | E::IllegalArgument | E::Nil)) => {
-                clorus_release(e);
+        let f = unsafe { foreign(this) }.function(clojure::GET, 1).expect("a Rust value with get");
+        let value = match unsafe { Foreign::call(f, this, &[key]) } {
+            Err(e) if unsafe { matches!(crate::error::kind_of(e), Some(E::Cast | E::IllegalArgument | E::Nil)) } => {
+                unsafe { clorus_release(e) };
                 return Ok(None);
             }
             other => other?,
         };
-        if crate::interfaces::is_nil(value) {
-            clorus_release(value);
+        if unsafe { crate::interfaces::is_nil(value) } {
+            unsafe { clorus_release(value) };
             return Ok(None);
         }
         Ok(Some(value))
@@ -775,28 +775,28 @@ impl<const INTERFACES: u8> ILookup for ForeignType<INTERFACES> {
 /// next item `step` takes: nil when it has none. Each item is taken once,
 /// when first reached, and kept, as Clojure's `iterator-seq` keeps them.
 unsafe fn items(handle: *mut Value, step: MethodFn) -> Raises<*mut Value> {
-    let item = Foreign::call(step, handle, &[])?;
+    let item = unsafe { Foreign::call(step, handle, &[]) }?;
     if item == end_value() {
         return Ok(Value::nil());
     }
-    Ok(crate::native_seq::rust_items(handle, step, item))
+    Ok(unsafe { crate::native_seq::rust_items(handle, step, item) })
 }
 
 /// The seq after an item of the iterator `handle`: its next item onward,
 /// or the empty list.
 pub(crate) unsafe fn items_after(handle: *mut Value, step: MethodFn) -> Raises<*mut Value> {
-    let rest = items(handle, step)?;
-    Ok(if crate::interfaces::is_nil(rest) { crate::list::clorus_list_empty() } else { rest })
+    let rest = unsafe { items(handle, step) }?;
+    Ok(if unsafe { crate::interfaces::is_nil(rest) } { crate::list::clorus_list_empty() } else { rest })
 }
 
 /// `(op a b)` (or `(op a)` when `b` is None) when `a` is a Rust value whose
 /// type has the operator: its result owned, or what it raised. None when
 /// it has not, for the operator to say so of a value that is no number.
 pub(crate) unsafe fn operate(name: &str, a: *mut Value, b: Option<*mut Value>) -> Option<Raises<*mut Value>> {
-    let foreign = foreign_of(a)?;
+    let foreign = unsafe { foreign_of(a) }?;
     let args: Vec<*mut Value> = b.into_iter().collect();
     let f = foreign.function(name, args.len())?;
-    Some(Foreign::call(f, a, &args))
+    Some(unsafe { Foreign::call(f, a, &args) })
 }
 
 #[cfg(test)]
@@ -942,27 +942,25 @@ mod tests {
     /// `@f`: its value, or the exception it rethrows; and whether it was
     /// done before.
     fn deref_future(f: RawValue) -> (bool, Result<i64, String>) {
-        unsafe {
-            let d = crate::deferred::deferred_of(val(f)).expect("an async value is a future");
-            let done = d.is_realized();
-            let result = match crate::deferred::deref(d, Some(std::time::Duration::from_secs(10))) {
-                Ok(Some(v)) => {
-                    let n = crate::value::long_of(v);
-                    clorus_release(v);
-                    Ok(n)
-                }
-                Ok(None) => Err("timed out".to_string()),
-                // Rethrown as Clojure's future rethrows: an execution error,
-                // caused by the Rust one.
-                Err(e) => {
-                    let printed = crate::printer::print_plain(e, crate::printer::PrintMode::Readable);
-                    clorus_release(e);
-                    Err(printed)
-                }
-            };
-            clorus_release(val(f));
-            (done, result)
-        }
+        let d = unsafe { crate::deferred::deferred_of(val(f)) }.expect("an async value is a future");
+        let done = d.is_realized();
+        let result = match unsafe { crate::deferred::deref(d, Some(std::time::Duration::from_secs(10))) } {
+            Ok(Some(v)) => {
+                let n = unsafe { crate::value::long_of(v) };
+                unsafe { clorus_release(v) };
+                Ok(n)
+            }
+            Ok(None) => Err("timed out".to_string()),
+            // Rethrown as Clojure's future rethrows: an execution error,
+            // caused by the Rust one.
+            Err(e) => {
+                let printed = unsafe { crate::printer::print_plain(e, crate::printer::PrintMode::Readable) };
+                unsafe { clorus_release(e) };
+                Err(printed)
+            }
+        };
+        unsafe { clorus_release(val(f)) };
+        (done, result)
     }
 
     #[test]
@@ -1070,7 +1068,7 @@ mod tests {
 
     unsafe extern "C" fn counted_drop(object: *mut c_void) {
         DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        clorus_interop::drop_slot::<Point>(object);
+        unsafe { clorus_interop::drop_slot::<Point>(object) };
     }
 
     static POINT: HandleClass = HandleClass {

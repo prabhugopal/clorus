@@ -115,5 +115,5 @@ pub unsafe extern "C" fn clorus_map_get_in_or(
     keys: *mut Value,
     not_found: *mut Value,
 ) -> *mut Value {
-    collections::map_ops::clorus_map_get_in_or(map_val, keys, not_found)
+    unsafe { collections::map_ops::clorus_map_get_in_or(map_val, keys, not_found) }
 }

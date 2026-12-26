@@ -251,7 +251,7 @@ pub fn cloned_like<T: Clone + 'static>(arg: &Arg, _ty: impl FnOnce() -> T) -> Re
 /// # Safety
 /// `raw` is a live value for the call.
 pub unsafe fn holds_like<T: 'static>(raw: RawValue, _ty: impl FnOnce() -> T) -> bool {
-    slot_of::<T>(Value::from_raw(raw)).is_some()
+    slot_of::<T>(unsafe { Value::from_raw(raw) }).is_some()
 }
 
 /// Whether `raw` is a collection (a vector, seq, set or nil) whose items
@@ -261,7 +261,7 @@ pub unsafe fn holds_like<T: 'static>(raw: RawValue, _ty: impl FnOnce() -> T) -> 
 /// # Safety
 /// `raw` is a live value for the call.
 pub unsafe fn items_are(raw: RawValue, kind: Kind) -> bool {
-    let value = Value::from_raw(raw);
+    let value = unsafe { Value::from_raw(raw) };
     if !matches!(value.kind(), Kind::Vector | Kind::Seq | Kind::Set | Kind::Nil) {
         return false;
     }
@@ -285,5 +285,5 @@ pub fn never_like<T>(_ty: impl FnOnce() -> T) -> T {
 /// # Safety
 /// `raw` is a live value for the call.
 pub unsafe fn arg<'a, T: FromClorus<'a>>(raw: RawValue) -> Result<T, Error> {
-    T::from_clorus(Value::from_raw(raw))
+    T::from_clorus(unsafe { Value::from_raw(raw) })
 }

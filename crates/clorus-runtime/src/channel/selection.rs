@@ -118,15 +118,15 @@ impl Claimed {
         if let Some((selection, index)) = self.selected {
             selection.remove_registrations();
             let empty = crate::vector::clorus_vector_empty();
-            let with_value = crate::vector::clorus_vector_conj(empty, value);
+            let with_value = unsafe { crate::vector::clorus_vector_conj(empty, value) };
             let pair =
-                crate::vector::clorus_vector_conj(with_value, selection.operations[index].channel);
-            clorus_release(empty);
-            clorus_release(with_value);
-            clorus_release(value);
-            self.task.resume(pair);
+                unsafe { crate::vector::clorus_vector_conj(with_value, selection.operations[index].channel) };
+            unsafe { clorus_release(empty) };
+            unsafe { clorus_release(with_value) };
+            unsafe { clorus_release(value) };
+            unsafe { self.task.resume(pair) };
         } else {
-            self.task.resume(value);
+            unsafe { self.task.resume(value) };
         }
     }
 }
@@ -200,51 +200,51 @@ fn invalid_select(task: ParkedTask, message: &str) {
 /// Validate all choices before registering any of them. Vector indexing
 /// returns owned references; Operations keep them alive until cleanup finishes.
 pub(super) unsafe fn register(ports: *mut Value, task: ParkedTask) {
-    if ports.is_null() || crate::value::tag_of(ports) != ValueTag::Vector {
+    if ports.is_null() || unsafe { crate::value::tag_of(ports) } != ValueTag::Vector {
         invalid_select(
             task,
             "alts! requires a vector of channels or [channel value] puts",
         );
         return;
     }
-    let count = crate::vector::clorus_vector_count(ports);
+    let count = unsafe { crate::vector::clorus_vector_count(ports) };
     if count == 0 {
         invalid_select(task, "alts! requires at least one operation");
         return;
     }
     let mut operations = Vec::new();
     for i in 0..count {
-        let item = crate::vector::clorus_vector_nth(ports, i);
+        let item = unsafe { crate::vector::clorus_vector_nth(ports, i) };
         if item.is_null() {
             invalid_select(task, "alts! choice must be a channel or [channel value]");
             return;
         }
-        let operation = if crate::value::tag_of(item) == ValueTag::Channel {
+        let operation = if unsafe { crate::value::tag_of(item) } == ValueTag::Channel {
             Operation {
                 channel: item,
                 put_value: None,
             }
-        } else if crate::value::tag_of(item) == ValueTag::Vector && crate::vector::clorus_vector_count(item) == 2
+        } else if unsafe { crate::value::tag_of(item) } == ValueTag::Vector && unsafe { crate::vector::clorus_vector_count(item) } == 2
         {
-            let channel = crate::vector::clorus_vector_nth(item, 0);
-            let value = crate::vector::clorus_vector_nth(item, 1);
-            clorus_release(item);
+            let channel = unsafe { crate::vector::clorus_vector_nth(item, 0) };
+            let value = unsafe { crate::vector::clorus_vector_nth(item, 1) };
+            unsafe { clorus_release(item) };
             Operation {
                 channel,
                 put_value: Some(value),
             }
         } else {
-            clorus_release(item);
+            unsafe { clorus_release(item) };
             invalid_select(task, "alts! choice must be a channel or [channel value]");
             return;
         };
-        if operation.channel.is_null() || crate::value::tag_of(operation.channel) != ValueTag::Channel {
+        if operation.channel.is_null() || unsafe { crate::value::tag_of(operation.channel) } != ValueTag::Channel {
             invalid_select(task, "alts! choice requires a channel");
             return;
         }
         if operation
             .put_value
-            .is_some_and(|v| v.is_null() || crate::value::tag_of(v) == ValueTag::Nil)
+            .is_some_and(|v| v.is_null() || unsafe { crate::value::tag_of(v) } == ValueTag::Nil)
         {
             invalid_select(task, "alts! cannot put nil on a channel");
             return;
@@ -266,7 +266,7 @@ pub(super) unsafe fn register(ports: *mut Value, task: ParkedTask) {
     for offset in 0..count {
         let index = (id as usize % count + offset) % count;
         let operation = &selection.operations[index];
-        let channel = &*((*operation.channel).as_ptr() as *mut ClorusChannel);
+        let channel = unsafe { &*((*operation.channel).as_ptr() as *mut ClorusChannel) };
         let waiter = Waiter::Selected {
             selection: selection.clone(),
             index,
@@ -347,7 +347,7 @@ mod tests {
         value: *mut Value,
         result: *mut Value,
     ) -> *mut Value {
-        let channel = &*((*result).as_ptr() as *mut ClorusChannel);
+        let channel = unsafe { &*((*result).as_ptr() as *mut ClorusChannel) };
         // Unbounded test result channels let duplicate delivery fail an
         // assertion, instead of blocking a shared scheduler worker forever.
         channel.put(value);
@@ -615,20 +615,20 @@ mod tests {
                     (b.0 as usize, a.0 as usize, second.0 as usize, 52),
                 ] {
                     let barrier = &barrier;
-                    scope.spawn(move || unsafe {
-                        crate::value::clorus_retain(take as *mut Value);
-                        crate::value::clorus_retain(put as *mut Value);
+                    scope.spawn(move || {
+                        unsafe { crate::value::clorus_retain(take as *mut Value) };
+                        unsafe { crate::value::clorus_retain(put as *mut Value) };
                         let take = Owned(take as *mut Value);
                         let put = Owned(put as *mut Value);
                         let ports =
                             Owned::vector(&[&take, &Owned::vector(&[&put, &Owned::long(value)])]);
-                        let task = ParkedTask::new(
+                        let task = unsafe { ParkedTask::new(
                             forward_result,
                             std::ptr::null_mut(),
                             result as *mut Value,
-                        );
+                        ) };
                         barrier.wait();
-                        register(ports.0, task);
+                        unsafe { register(ports.0, task) };
                     });
                 }
             });

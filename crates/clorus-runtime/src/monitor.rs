@@ -22,11 +22,11 @@ enum Key {
 }
 
 unsafe fn key_of(val: *mut Value) -> Key {
-    match crate::value::tag_of(val) {
-        ValueTag::Keyword => Key::Keyword((*val).as_keyword().to_string()),
-        ValueTag::Long => Key::Long(crate::value::long_of(val)),
-        ValueTag::Char => Key::Char((*val).as_char()),
-        ValueTag::Bool => Key::Bool((*val).as_bool()),
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::Keyword => Key::Keyword(unsafe { (*val).as_keyword() }.to_string()),
+        ValueTag::Long => Key::Long(unsafe { crate::value::long_of(val) }),
+        ValueTag::Char => Key::Char(unsafe { (*val).as_char() }),
+        ValueTag::Bool => Key::Bool(unsafe { (*val).as_bool() }),
         _ => Key::Address(val as usize),
     }
 }
@@ -54,54 +54,52 @@ fn monitors() -> &'static Monitors {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_locking(x: *mut Value, f: *mut Value) -> *mut Value {
-    unsafe {
-        if x.is_null() || crate::value::tag_of(x) == ValueTag::Nil {
-            return crate::error::raise(crate::error::Kind::Nil, "locking: can't lock nil");
-        }
-        let key = key_of(x);
-        let monitor = {
-            let mut all = monitors().lock().unwrap_or_else(|e| e.into_inner());
-            let entry = all.entry(key.clone()).or_insert_with(|| (Arc::default(), 0));
-            entry.1 += 1;
-            entry.0.clone()
-        };
-        let me = std::thread::current().id();
-        {
-            let mut held = monitor.held.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                match *held {
-                    None => {
-                        *held = Some((me, 1));
-                        break;
-                    }
-                    Some((owner, ref mut depth)) if owner == me => {
-                        *depth += 1;
-                        break;
-                    }
-                    Some(_) => held = monitor.free.wait(held).unwrap_or_else(|e| e.into_inner()),
-                }
-            }
-        }
-        let result = crate::function::clorus_function_call(f, std::ptr::null(), 0);
-        {
-            let mut held = monitor.held.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, depth)) = held.as_mut() {
-                *depth -= 1;
-                if *depth == 0 {
-                    *held = None;
-                    monitor.free.notify_one();
-                }
-            }
-        }
-        let mut all = monitors().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = all.get_mut(&key) {
-            entry.1 -= 1;
-            if entry.1 == 0 {
-                all.remove(&key);
-            }
-        }
-        result
+    if x.is_null() || unsafe { crate::value::tag_of(x) } == ValueTag::Nil {
+        return crate::error::raise(crate::error::Kind::Nil, "locking: can't lock nil");
     }
+    let key = unsafe { key_of(x) };
+    let monitor = {
+        let mut all = monitors().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = all.entry(key.clone()).or_insert_with(|| (Arc::default(), 0));
+        entry.1 += 1;
+        entry.0.clone()
+    };
+    let me = std::thread::current().id();
+    {
+        let mut held = monitor.held.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match *held {
+                None => {
+                    *held = Some((me, 1));
+                    break;
+                }
+                Some((owner, ref mut depth)) if owner == me => {
+                    *depth += 1;
+                    break;
+                }
+                Some(_) => held = monitor.free.wait(held).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+    }
+    let result = unsafe { crate::function::clorus_function_call(f, std::ptr::null(), 0) };
+    {
+        let mut held = monitor.held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, depth)) = held.as_mut() {
+            *depth -= 1;
+            if *depth == 0 {
+                *held = None;
+                monitor.free.notify_one();
+            }
+        }
+    }
+    let mut all = monitors().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = all.get_mut(&key) {
+        entry.1 -= 1;
+        if entry.1 == 0 {
+            all.remove(&key);
+        }
+    }
+    result
 }
 
 /// How many processors there are, as Java's `availableProcessors`.

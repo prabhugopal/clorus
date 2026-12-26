@@ -67,10 +67,10 @@ pub(crate) fn is_defined_interface(name: &str) -> bool {
 /// The direct parents and ancestors of the class the symbol `c` names,
 /// or None when it names none.
 unsafe fn class_named(c: *mut Value) -> Option<(Vec<&'static str>, Vec<&'static str>)> {
-    if c.is_null() || crate::value::tag_of(c) != ValueTag::Symbol {
+    if c.is_null() || unsafe { crate::value::tag_of(c) } != ValueTag::Symbol {
         return None;
     }
-    let name = (*c).as_string();
+    let name = unsafe { (*c).as_string() };
     if let Some(class) = classes::find(name) {
         return Some((class.bases(), class.ancestors()));
     }
@@ -83,13 +83,13 @@ unsafe fn class_named(c: *mut Value) -> Option<(Vec<&'static str>, Vec<&'static 
 /// whether it is an array or interface class, and whether a value is an
 /// instance of it. None when `c` names no class, or for other methods.
 pub(crate) unsafe fn method(c: *mut Value, name: &str, args: &[*mut Value]) -> Option<*mut Value> {
-    if c.is_null() || crate::value::tag_of(c) != ValueTag::Symbol {
+    if c.is_null() || unsafe { crate::value::tag_of(c) } != ValueTag::Symbol {
         return None;
     }
-    let class = (*c).as_string();
+    let class = unsafe { (*c).as_string() };
     let is_array = class.rsplit_once('/').is_some_and(|(_, dims)| !dims.is_empty() && dims.bytes().all(|b| b.is_ascii_digit()));
     if !is_array {
-        class_named(c)?;
+        (unsafe { class_named(c) })?;
     }
     // Java's simple name: after the package, and a nested class's without
     // its outer class's (`PersistentList$EmptyList` is `EmptyList`).
@@ -102,8 +102,8 @@ pub(crate) unsafe fn method(c: *mut Value, name: &str, args: &[*mut Value]) -> O
         ("isInterface", []) => Value::boolean(is_interface(class)),
         ("isInstance", [x]) => {
             let name = Value::string(class);
-            let result = crate::protocols::clorus_instance_of(name, *x);
-            clorus_release(name);
+            let result = unsafe { crate::protocols::clorus_instance_of(name, *x) };
+            unsafe { clorus_release(name) };
             result
         }
         _ => return None,
@@ -160,8 +160,8 @@ pub unsafe extern "C" fn clorus_class_bases(c: *mut Value) -> *mut Value {
     match unsafe { class_named(c) } {
         Some((bases, _)) if !bases.is_empty() => {
             let vector = conj_symbols(crate::vector::clorus_vector_empty(), &bases, crate::vector::clorus_vector_conj);
-            let seq = crate::collections::clorus_seq(vector);
-            clorus_release(vector);
+            let seq = unsafe { crate::collections::clorus_seq(vector) };
+            unsafe { clorus_release(vector) };
             seq
         }
         Some(_) => Value::nil(),

@@ -288,7 +288,7 @@ pub unsafe fn field(payload: *mut Value, key: &str) -> *mut Value {
 pub unsafe fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
     let cause = unsafe { crate::value::clorus_exception_payload(exception) };
     let message = payload_class(cause)
-        .map(|_| field(cause, "message"))
+        .map(|_| unsafe { field(cause, "message") })
         .filter(|m| !is_nil(*m))
         .map(|m| {
             let text = unsafe {
@@ -318,20 +318,18 @@ pub unsafe fn wrapping(kind: Kind, exception: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_error(kind: *mut Value, message: *mut Value) -> *mut Value {
-    unsafe {
-        let named = (!kind.is_null() && crate::value::tag_of(kind) == ValueTag::Keyword)
-            .then(|| crate::string::value_to_print_string(kind))
-            .and_then(|name| Kind::named(name.trim_start_matches(':')));
-        let Some(kind) = named else {
-            return raise(Kind::IllegalArgument, "__clorus_error: unknown error kind");
-        };
-        let text = if !message.is_null() && crate::value::tag_of(message) == ValueTag::String {
-            (*message).as_string().to_string()
-        } else {
-            crate::string::value_to_print_string(message)
-        };
-        raise(kind, &text)
-    }
+    let named = (!kind.is_null() && unsafe { crate::value::tag_of(kind) } == ValueTag::Keyword)
+        .then(|| unsafe { crate::string::value_to_print_string(kind) })
+        .and_then(|name| Kind::named(name.trim_start_matches(':')));
+    let Some(kind) = named else {
+        return raise(Kind::IllegalArgument, "__clorus_error: unknown error kind");
+    };
+    let text = if !message.is_null() && unsafe { crate::value::tag_of(message) } == ValueTag::String {
+        (unsafe { (*message).as_string() }).to_string()
+    } else {
+        unsafe { crate::string::value_to_print_string(message) }
+    };
+    raise(kind, &text)
 }
 
 /// The error for `val` used as `expected`, a type Clojure names by its
@@ -463,11 +461,11 @@ pub(crate) fn value_noun(val: *mut Value) -> String {
     if is_nil(val) {
         return "nil".to_string();
     }
-    unsafe {
-        if let Some(info) = crate::protocols::type_info(val) {
+    {
+        if let Some(info) = unsafe { crate::protocols::type_info(val) } {
             return info.name.rsplit(['.', '/']).next().unwrap_or(&info.name).to_string();
         }
-        match crate::value::tag_of(val) {
+        match unsafe { crate::value::tag_of(val) } {
             ValueTag::Char => "character".to_string(),
             ValueTag::Function | ValueTag::MultiArityFunction => "function".to_string(),
             ValueTag::List
@@ -478,12 +476,12 @@ pub(crate) fn value_noun(val: *mut Value) -> String {
             | ValueTag::NativeSeq => "seq".to_string(),
             ValueTag::LazySeq => "lazy seq".to_string(),
             ValueTag::Array => {
-                let class = crate::array::array_of(val).map(|a| a.class_name()).unwrap_or_default();
+                let class = unsafe { crate::array::array_of(val) }.map(|a| a.class_name()).unwrap_or_default();
                 array_noun(&class).map_or("array".to_string(), |n| n.split_once(' ').map_or(n.clone(), |(_, rest)| rest.to_string()))
             }
-            ValueTag::Deferred => crate::protocols::simple_class_name(val).to_lowercase(),
+            ValueTag::Deferred => (unsafe { crate::protocols::simple_class_name(val) }).to_lowercase(),
             // A host object by its class: a Rust value by its type's path.
-            ValueTag::Host => match crate::host::host_of(val) {
+            ValueTag::Host => match unsafe { crate::host::host_of(val) } {
                 Some(object) => object.class().to_string(),
                 None => crate::value::tag_name(ValueTag::Host).to_string(),
             },
@@ -577,10 +575,10 @@ pub unsafe extern "C" fn clorus_ex_info(message: *mut Value, data: *mut Value, c
     if is_nil(data) {
         let empty = crate::map::clorus_map_empty();
         let exception = construct(info, message, empty, cause);
-        clorus_release(empty);
+        unsafe { clorus_release(empty) };
         return exception;
     }
-    if !crate::value::clorus_is_map(data) {
+    if !unsafe { crate::value::clorus_is_map(data) } {
         return cast(data, "clojure.lang.IPersistentMap");
     }
     construct(info, message, data, cause)
@@ -635,32 +633,30 @@ mod tests {
 
     #[test]
     fn a_compile_error_says_where_it_is_in_its_data() {
-        unsafe {
-            let error = raise_compile("boom", "compile-syntax-check", "src/a.clrs", 3, 8, "error: boom\n --> src/a.clrs:3:8");
-            let payload = crate::value::clorus_exception_payload(error);
-            // The payload and its data are maps: read their entries.
-            let entry = |map: *mut Value, key: &str| {
-                let key = Value::keyword(key);
-                let found = (*((*map).as_ptr() as *const ClorusHashMap)).get_entry(key);
-                clorus_release(key);
-                found.unwrap_or_else(|| panic!("{key:?} is there"))
-            };
-            let field = |key: &str| entry(payload, key);
-            let data = field("data");
-            let read = |key: &str| {
-                let found = entry(data, key);
-                crate::printer::print_plain(found, crate::string::PrintMode::Readable)
-            };
-            assert_eq!(read("clojure.error/phase"), ":compile-syntax-check");
-            assert_eq!(read("clojure.error/source"), "\"src/a.clrs\"");
-            assert_eq!(read("clojure.error/line"), "3");
-            assert_eq!(read("clojure.error/column"), "8");
-            assert_eq!(crate::printer::print_plain(field("message"), crate::string::PrintMode::Readable), "\"boom\"");
-            assert_eq!(crate::printer::print_plain(field("report"), crate::string::PrintMode::Readable), "\"error: boom\\n --> src/a.clrs:3:8\"");
-            let compile = catch_class("clojure.lang.Compiler$CompilerException").unwrap();
-            assert_eq!(clorus_catches(payload, compile), 1);
-            clorus_release(error);
-        }
+        let error = raise_compile("boom", "compile-syntax-check", "src/a.clrs", 3, 8, "error: boom\n --> src/a.clrs:3:8");
+        let payload = unsafe { crate::value::clorus_exception_payload(error) };
+        // The payload and its data are maps: read their entries.
+        let entry = |map: *mut Value, key: &str| {
+            let key = Value::keyword(key);
+            let found = unsafe { (*((*map).as_ptr() as *const ClorusHashMap)).get_entry(key) };
+            unsafe { clorus_release(key) };
+            found.unwrap_or_else(|| panic!("{key:?} is there"))
+        };
+        let field = |key: &str| entry(payload, key);
+        let data = field("data");
+        let read = |key: &str| {
+            let found = entry(data, key);
+            unsafe { crate::printer::print_plain(found, crate::string::PrintMode::Readable) }
+        };
+        assert_eq!(read("clojure.error/phase"), ":compile-syntax-check");
+        assert_eq!(read("clojure.error/source"), "\"src/a.clrs\"");
+        assert_eq!(read("clojure.error/line"), "3");
+        assert_eq!(read("clojure.error/column"), "8");
+        unsafe { assert_eq!(crate::printer::print_plain(field("message"), crate::string::PrintMode::Readable), "\"boom\""); }
+        unsafe { assert_eq!(crate::printer::print_plain(field("report"), crate::string::PrintMode::Readable), "\"error: boom\\n --> src/a.clrs:3:8\""); }
+        let compile = catch_class("clojure.lang.Compiler$CompilerException").unwrap();
+        unsafe { assert_eq!(clorus_catches(payload, compile), 1); }
+        unsafe { clorus_release(error) };
     }
 
     #[test]

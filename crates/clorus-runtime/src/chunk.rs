@@ -75,12 +75,12 @@ pub(crate) fn of_items(items: Vec<*mut Value>) -> *mut Value {
 /// A chunk reading `items` in place from `holder` (borrowed; the chunk
 /// retains it), which keeps them alive and unchanged.
 pub(crate) unsafe fn of_run(holder: *mut Value, items: &[*mut Value]) -> *mut Value {
-    clorus_retain(holder);
+    unsafe { clorus_retain(holder) };
     Chunk { items: Arc::new(Items::Of { holder, start: items.as_ptr(), len: items.len() }), off: 0 }.value()
 }
 
 unsafe fn chunk_of<'a>(val: *mut Value) -> &'a Chunk {
-    &*((*val).as_ptr() as *const Chunk)
+    unsafe { &*((*val).as_ptr() as *const Chunk) }
 }
 
 /// Items being collected for a chunk: gone once `chunk` has made them
@@ -105,7 +105,7 @@ impl Drop for ChunkBuffer {
 }
 
 unsafe fn buffer_of<'a>(val: *mut Value) -> Option<&'a ChunkBuffer> {
-    (!val.is_null() && crate::value::tag_of(val) == ValueTag::ChunkBuffer).then(|| &*((*val).as_ptr() as *const ChunkBuffer))
+    (!val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::ChunkBuffer).then(|| unsafe { &*((*val).as_ptr() as *const ChunkBuffer) })
 }
 
 /// A chunk followed by the rest of a seq.
@@ -139,21 +139,21 @@ impl ChunkedCons {
 
     /// Its items: the chunk's from `off`.
     unsafe fn items<'a>(&self) -> &'a [*mut Value] {
-        &chunk_of(self.chunk).items()[self.off..]
+        &unsafe { chunk_of(self.chunk) }.items()[self.off..]
     }
 }
 
 unsafe fn cons_of<'a>(val: *mut Value) -> &'a ChunkedCons {
-    &*((*val).as_ptr() as *const ChunkedCons)
+    unsafe { &*((*val).as_ptr() as *const ChunkedCons) }
 }
 
 /// Free what a chunk, chunk buffer or chunked cons value holds.
 pub(crate) unsafe fn release(val: *mut Value) {
-    let ptr = (*val).as_ptr();
-    match crate::value::tag_of(val) {
-        ValueTag::Chunk => crate::value::free_small(ptr as *mut Chunk),
-        ValueTag::ChunkBuffer => drop(Box::from_raw(ptr as *mut ChunkBuffer)),
-        ValueTag::ChunkedCons => crate::value::free_small(ptr as *mut ChunkedCons),
+    let ptr = unsafe { (*val).as_ptr() };
+    match unsafe { crate::value::tag_of(val) } {
+        ValueTag::Chunk => unsafe { crate::value::free_small(ptr as *mut Chunk) },
+        ValueTag::ChunkBuffer => drop(unsafe { Box::from_raw(ptr as *mut ChunkBuffer) }),
+        ValueTag::ChunkedCons => unsafe { crate::value::free_small(ptr as *mut ChunkedCons) },
         tag => unreachable!("not a chunk value: {tag:?}"),
     }
 }
@@ -162,8 +162,8 @@ pub(crate) unsafe fn release(val: *mut Value) {
 /// takes them: stops at a reduced value.
 unsafe fn fold(items: &[*mut Value], f: *mut Value, mut acc: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
     for &item in items {
-        let next = crate::function::call(f, &[acc, item]);
-        clorus_release(acc);
+        let next = unsafe { crate::function::call(f, &[acc, item]) };
+        unsafe { clorus_release(acc) };
         acc = next?;
         if reduced(acc) {
             break;
@@ -193,20 +193,20 @@ impl ValueType for ChunkType {
 
 impl Counted for ChunkType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        Ok(chunk_of(this).items().len() as i64)
+        Ok(unsafe { chunk_of(this) }.items().len() as i64)
     }
 }
 
 impl Indexed for ChunkType {
     unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
-        let items = chunk_of(this).items();
-        Ok(usize::try_from(index).ok().and_then(|i| items.get(i)).map(|&item| crate::interfaces::retained(item)))
+        let items = unsafe { chunk_of(this) }.items();
+        Ok(usize::try_from(index).ok().and_then(|i| items.get(i)).map(|&item| unsafe { crate::interfaces::retained(item) }))
     }
 }
 
 impl crate::interfaces::IReduceInit for ChunkType {
     unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-        fold(chunk_of(this).items(), f, crate::interfaces::retained(init), reduced)
+        unsafe { fold(chunk_of(this).items(), f, crate::interfaces::retained(init), reduced) }
     }
 }
 
@@ -221,7 +221,7 @@ impl ValueType for ChunkBufferType {
 
 impl Counted for ChunkBufferType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        let buffer = buffer_of(this).expect("a chunk buffer");
+        let buffer = unsafe { buffer_of(this) }.expect("a chunk buffer");
         Ok(buffer.0.lock().count as i64)
     }
 }
@@ -253,7 +253,7 @@ impl ValueType for ChunkedConsType {
 impl crate::interfaces::IPersistentCollection for ChunkedConsType {
     /// Onto a seq, conj adds at the front.
     unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        crate::seq_node::cons_result(item, this)
+        unsafe { crate::seq_node::cons_result(item, this) }
     }
     unsafe fn empty(&self, _this: *mut Value) -> Raises<*mut Value> {
         Ok(crate::list::clorus_list_empty())
@@ -262,9 +262,9 @@ impl crate::interfaces::IPersistentCollection for ChunkedConsType {
 
 impl crate::interfaces::IObj for ChunkedConsType {
     unsafe fn share(&self, this: *mut Value) -> Raises<*mut Value> {
-        let cons = cons_of(this);
-        clorus_retain(cons.chunk);
-        clorus_retain(cons.more);
+        let cons = unsafe { cons_of(this) };
+        unsafe { clorus_retain(cons.chunk) };
+        unsafe { clorus_retain(cons.more) };
         Ok(ChunkedCons::value(cons.chunk, cons.off, cons.more))
     }
 }
@@ -272,24 +272,24 @@ impl crate::interfaces::IObj for ChunkedConsType {
 impl Seqable for ChunkedConsType {
     /// A chunked cons is never empty: its own seq.
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(crate::interfaces::retained(this))
+        Ok(unsafe { crate::interfaces::retained(this) })
     }
 }
 
 impl ISeq for ChunkedConsType {
     unsafe fn first(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(crate::interfaces::retained(cons_of(this).items()[0]))
+        Ok(unsafe { crate::interfaces::retained(cons_of(this).items()[0]) })
     }
     /// The chunk's other items, sharing it, then the rest of the seq.
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let cons = cons_of(this);
-        clorus_retain(cons.more);
-        if cons.items().len() > 1 {
-            clorus_retain(cons.chunk);
+        let cons = unsafe { cons_of(this) };
+        unsafe { clorus_retain(cons.more) };
+        if unsafe { cons.items() }.len() > 1 {
+            unsafe { clorus_retain(cons.chunk) };
             return Ok(ChunkedCons::value(cons.chunk, cons.off + 1, cons.more));
         }
-        if crate::interfaces::is_nil(cons.more) {
-            clorus_release(cons.more);
+        if unsafe { crate::interfaces::is_nil(cons.more) } {
+            unsafe { clorus_release(cons.more) };
             return Ok(crate::list::clorus_list_empty());
         }
         Ok(cons.more)
@@ -299,16 +299,16 @@ impl ISeq for ChunkedConsType {
 impl crate::interfaces::IChunkedSeq for ChunkedConsType {
     /// The chunk from where this seq starts in it, sharing its items.
     unsafe fn chunked_first(&self, this: *mut Value) -> Raises<*mut Value> {
-        let cons = cons_of(this);
+        let cons = unsafe { cons_of(this) };
         if cons.off == 0 {
-            return Ok(crate::interfaces::retained(cons.chunk));
+            return Ok(unsafe { crate::interfaces::retained(cons.chunk) });
         }
-        let chunk = chunk_of(cons.chunk);
+        let chunk = unsafe { chunk_of(cons.chunk) };
         Ok(Chunk { items: chunk.items.clone(), off: chunk.off + cons.off }.value())
     }
     unsafe fn chunked_more(&self, this: *mut Value) -> Raises<*mut Value> {
-        let more = cons_of(this).more;
-        Ok(if crate::interfaces::is_nil(more) { crate::list::clorus_list_empty() } else { crate::interfaces::retained(more) })
+        let more = unsafe { cons_of(this) }.more;
+        Ok(if unsafe { crate::interfaces::is_nil(more) } { crate::list::clorus_list_empty() } else { unsafe { crate::interfaces::retained(more) } })
     }
 }
 
@@ -317,7 +317,7 @@ impl crate::interfaces::IChunkedSeq for ChunkedConsType {
 // ---------------------------------------------------------------------------
 
 unsafe fn chunked_seq<'a>(s: *mut Value) -> Raises<&'a dyn crate::interfaces::IChunkedSeq> {
-    crate::interfaces::type_of(s).chunked().ok_or_else(|| crate::protocols::cast_error(s, "clojure.lang.IChunkedSeq"))
+    (unsafe { crate::interfaces::type_of(s) }).chunked().ok_or_else(|| crate::protocols::cast_error(s, "clojure.lang.IChunkedSeq"))
 }
 
 fn raised(result: Raises<*mut Value>) -> *mut Value {
@@ -355,17 +355,15 @@ pub unsafe extern "C" fn clorus_is_idrop(coll: *mut Value) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_idrop(coll: *mut Value, n: *mut Value) -> *mut Value {
-    unsafe {
-        let n = match crate::arithmetic::num(n) {
-            Ok(crate::arithmetic::Num::Long(n)) => n.max(0) as u64,
-            Ok(other) => other.as_f64().ceil().max(0.0) as u64,
-            Err(e) => return e,
-        };
-        raised(match crate::interfaces::type_of(coll).idrop() {
-            Some(d) => d.drop(coll, n),
-            None => Err(crate::error::raise(crate::error::Kind::IllegalArgument, "collection does not drop its items at once")),
-        })
-    }
+    let n = match unsafe { crate::arithmetic::num(n) } {
+        Ok(crate::arithmetic::Num::Long(n)) => n.max(0) as u64,
+        Ok(other) => other.as_f64().ceil().max(0.0) as u64,
+        Err(e) => return e,
+    };
+    raised(match unsafe { crate::interfaces::type_of(coll) }.idrop() {
+        Some(d) => unsafe { d.drop(coll, n) },
+        None => Err(crate::error::raise(crate::error::Kind::IllegalArgument, "collection does not drop its items at once")),
+    })
 }
 
 /// `(chunk-first s)`: the first chunk of the chunked seq `s`.
@@ -421,18 +419,16 @@ pub unsafe extern "C" fn clorus_chunk_buffer(capacity: *mut Value) -> *mut Value
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_chunk_append(b: *mut Value, x: *mut Value) -> *mut Value {
-    unsafe {
-        let Some(buffer) = buffer_of(b) else {
-            return crate::protocols::cast_error(b, "clojure.lang.ChunkBuffer");
-        };
-        let mut collected = buffer.0.lock();
-        match collected.items.as_mut() {
-            Some(items) => items.push(crate::interfaces::retained(x)),
-            None => return crate::error::raise(crate::error::Kind::Nil, "chunk-append to a chunk buffer after chunk"),
-        }
-        collected.count += 1;
-        Value::nil()
+    let Some(buffer) = (unsafe { buffer_of(b) }) else {
+        return crate::protocols::cast_error(b, "clojure.lang.ChunkBuffer");
+    };
+    let mut collected = buffer.0.lock();
+    match collected.items.as_mut() {
+        Some(items) => items.push(unsafe { crate::interfaces::retained(x) }),
+        None => return crate::error::raise(crate::error::Kind::Nil, "chunk-append to a chunk buffer after chunk"),
     }
+    collected.count += 1;
+    Value::nil()
 }
 
 /// `(chunk b)`: the chunk of the buffer `b`'s items; `b` takes no more.

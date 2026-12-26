@@ -112,18 +112,18 @@ pub unsafe extern "C" fn clorus_go_start(continuation: *mut Value, captures: *mu
         return Value::nil();
     }
     let result = crate::channel::clorus_chan(1);
-    unsafe {
+    {
         let mut task =
-            crate::parking::ParkedTask::new(
+            unsafe { crate::parking::ParkedTask::new(
                 std::mem::transmute::<
                     *mut Value,
                     unsafe extern "C" fn(*mut Value, *mut Value, *mut Value) -> *mut Value,
                 >(continuation),
                 captures,
                 result,
-            );
+            ) };
         task.retain_compiled_code();
-        task.resume(Value::nil());
+        unsafe { task.resume(Value::nil()) };
     }
     result
 }
@@ -192,7 +192,7 @@ pub unsafe extern "C" fn clorus_go(func_ptr: *mut Value, captures: *mut Value) -
 
     // Execute in pool
     pool.execute(move || {
-        unsafe {
+        {
             // Convert back to pointers
             let func_ptr = func_addr as *mut Value;
             let captures_ptr = if captures_addr == 0 {
@@ -204,19 +204,19 @@ pub unsafe extern "C" fn clorus_go(func_ptr: *mut Value, captures: *mut Value) -
 
             // Transmute to function that takes captures and returns *mut Value
             type GoFunc = unsafe extern "C" fn(*mut Value) -> *mut Value;
-            let func: GoFunc = std::mem::transmute(func_ptr);
+            let func: GoFunc = unsafe { std::mem::transmute(func_ptr) };
 
             // Execute the function with captures
-            let result = func(captures_ptr);
+            let result = unsafe { func(captures_ptr) };
 
             // Host-facing nonparking callbacks share the completion contract.
             complete_go(result_chan_ptr, result);
 
             // Release captures and channel
             if !captures_ptr.is_null() {
-                crate::value::clorus_release(captures_ptr);
+                unsafe { crate::value::clorus_release(captures_ptr) };
             }
-            crate::value::clorus_release(result_chan_ptr);
+            unsafe { crate::value::clorus_release(result_chan_ptr) };
         }
     });
 
@@ -230,7 +230,7 @@ mod tests {
     use crate::value::{clorus_release, clorus_retain, ValueTag};
 
     unsafe fn result_channel(value: *mut Value) -> &'static crate::channel::ClorusChannel {
-        &*((*value).as_ptr() as *mut crate::channel::ClorusChannel)
+        unsafe { &*((*value).as_ptr() as *mut crate::channel::ClorusChannel) }
     }
 
     #[test]
@@ -240,21 +240,21 @@ mod tests {
             _value: *mut Value,
             _result: *mut Value,
         ) -> *mut Value {
-            clorus_retain(captures);
+            unsafe { clorus_retain(captures) };
             captures
         }
-        unsafe {
+        {
             let capture = Value::long(73);
-            let result = clorus_go_start(complete as *mut Value, capture);
-            clorus_release(capture);
-            let value = result_channel(result).take_timeout(5_000);
-            assert_eq!(crate::value::long_of(value), 73);
-            clorus_release(value);
-            let after = result_channel(result).take_timeout(5_000);
-            assert_eq!(crate::value::tag_of(after), ValueTag::Nil);
-            assert!(result_channel(result).is_closed());
-            clorus_release(after);
-            clorus_release(result);
+            let result = unsafe { clorus_go_start(complete as *mut Value, capture) };
+            unsafe { clorus_release(capture) };
+            let value = unsafe { result_channel(result) }.take_timeout(5_000);
+            unsafe { assert_eq!(crate::value::long_of(value), 73); }
+            unsafe { clorus_release(value) };
+            let after = unsafe { result_channel(result) }.take_timeout(5_000);
+            unsafe { assert_eq!(crate::value::tag_of(after), ValueTag::Nil); }
+            unsafe { assert!(result_channel(result).is_closed()); }
+            unsafe { clorus_release(after) };
+            unsafe { clorus_release(result) };
         }
     }
 
@@ -286,16 +286,16 @@ mod tests {
         ) -> *mut Value {
             crate::error::raise(crate::error::Kind::IllegalState, "go failed")
         }
-        unsafe {
-            let result = clorus_go_start(fail as *mut Value, std::ptr::null_mut());
-            let error = result_channel(result).take_timeout(5_000);
-            assert_eq!(crate::value::tag_of(error), ValueTag::Exception);
-            clorus_release(error);
-            let after = result_channel(result).take_timeout(5_000);
-            assert_eq!(crate::value::tag_of(after), ValueTag::Nil);
-            assert!(result_channel(result).is_closed());
-            clorus_release(after);
-            clorus_release(result);
+        {
+            let result = unsafe { clorus_go_start(fail as *mut Value, std::ptr::null_mut()) };
+            let error = unsafe { result_channel(result) }.take_timeout(5_000);
+            unsafe { assert_eq!(crate::value::tag_of(error), ValueTag::Exception); }
+            unsafe { clorus_release(error) };
+            let after = unsafe { result_channel(result) }.take_timeout(5_000);
+            unsafe { assert_eq!(crate::value::tag_of(after), ValueTag::Nil); }
+            unsafe { assert!(result_channel(result).is_closed()); }
+            unsafe { clorus_release(after) };
+            unsafe { clorus_release(result) };
         }
     }
 
@@ -306,21 +306,21 @@ mod tests {
             value: *mut Value,
             _result: *mut Value,
         ) -> *mut Value {
-            clorus_retain(value);
+            unsafe { clorus_retain(value) };
             value
         }
-        unsafe {
+        {
             let result = crate::channel::clorus_chan(1);
-            let task = crate::parking::ParkedTask::new(complete, std::ptr::null_mut(), result);
-            task.resume(Value::long(91));
-            let value = result_channel(result).take_timeout(5_000);
-            assert_eq!(crate::value::long_of(value), 91);
-            clorus_release(value);
-            let after = result_channel(result).take_timeout(5_000);
-            assert_eq!(crate::value::tag_of(after), ValueTag::Nil);
-            assert!(result_channel(result).is_closed());
-            clorus_release(after);
-            clorus_release(result);
+            let task = unsafe { crate::parking::ParkedTask::new(complete, std::ptr::null_mut(), result) };
+            unsafe { task.resume(Value::long(91)) };
+            let value = unsafe { result_channel(result) }.take_timeout(5_000);
+            unsafe { assert_eq!(crate::value::long_of(value), 91); }
+            unsafe { clorus_release(value) };
+            let after = unsafe { result_channel(result) }.take_timeout(5_000);
+            unsafe { assert_eq!(crate::value::tag_of(after), ValueTag::Nil); }
+            unsafe { assert!(result_channel(result).is_closed()); }
+            unsafe { clorus_release(after) };
+            unsafe { clorus_release(result) };
         }
     }
 

@@ -28,8 +28,8 @@ fn found(result: Raises<Option<*mut Value>>) -> *mut Value {
 /// The map entry `[k v]`, Clojure's MapEntry: a vector of the two, which
 /// `key` and `val` take. Borrows `k` and `v`.
 pub(crate) unsafe fn map_entry(k: *mut Value, v: *mut Value) -> *mut Value {
-    let entry = clorus_vector_of([k, v].as_ptr(), 2);
-    crate::value::header_of(entry).flags.fetch_or(crate::value::HEADER_MAP_ENTRY, std::sync::atomic::Ordering::Release);
+    let entry = unsafe { clorus_vector_of([k, v].as_ptr(), 2) };
+    (unsafe { crate::value::header_of(entry) }).flags.fetch_or(crate::value::HEADER_MAP_ENTRY, std::sync::atomic::Ordering::Release);
     entry
 }
 
@@ -136,9 +136,9 @@ pub unsafe extern "C" fn clorus_contains(coll: *mut Value, key: *mut Value) -> *
 
 /// An index for `nth`: a number's integer part, as Clojure's `intCast`.
 unsafe fn nth_index(index: *mut Value) -> Raises<i64> {
-    match if index.is_null() { ValueTag::Nil } else { crate::value::tag_of(index) } {
-        ValueTag::Long => Ok(crate::value::long_of(index)),
-        ValueTag::Double => Ok((*index).as_double() as i64),
+    match if index.is_null() { ValueTag::Nil } else { unsafe { crate::value::tag_of(index) } } {
+        ValueTag::Long => Ok(unsafe { crate::value::long_of(index) }),
+        ValueTag::Double => Ok(unsafe { (*index).as_double() } as i64),
         _ => Err(crate::protocols::cast_error(index, "java.lang.Number")),
     }
 }
@@ -151,20 +151,18 @@ unsafe fn nth_index(index: *mut Value) -> Raises<i64> {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_nth_value(coll: *mut Value, index: *mut Value) -> *mut Value {
-    unsafe {
-        let index = match nth_index(index) {
-            Ok(index) => index,
-            Err(exception) => return exception,
-        };
-        match interfaces::nth(coll, index) {
-            Ok(Some(item)) => item,
-            Ok(None) if interfaces::is_nil(coll) => Value::nil(),
-            Ok(None) => match interfaces::count(coll) {
-                Ok(count) => crate::error::index(index as i64, count),
-                Err(exception) => exception,
-            },
+    let index = match unsafe { nth_index(index) } {
+        Ok(index) => index,
+        Err(exception) => return exception,
+    };
+    match unsafe { interfaces::nth(coll, index) } {
+        Ok(Some(item)) => item,
+        Ok(None) if unsafe { interfaces::is_nil(coll) } => Value::nil(),
+        Ok(None) => match unsafe { interfaces::count(coll) } {
+            Ok(count) => crate::error::index(index as i64, count),
             Err(exception) => exception,
-        }
+        },
+        Err(exception) => exception,
     }
 }
 
@@ -296,7 +294,7 @@ unsafe fn items<'a>(items: *const *mut Value, count: u32) -> &'a [*mut Value] {
     if items.is_null() || count == 0 {
         &[]
     } else {
-        std::slice::from_raw_parts(items, count as usize)
+        unsafe { std::slice::from_raw_parts(items, count as usize) }
     }
 }
 
@@ -310,7 +308,7 @@ unsafe fn build_from(
 ) -> *mut Value {
     values.chunks_exact(width).fold(empty, |collection, group| {
         let next = add(collection, group);
-        crate::value::clorus_release(collection);
+        unsafe { crate::value::clorus_release(collection) };
         next
     })
 }
@@ -381,64 +379,58 @@ mod tests {
 
     #[test]
     fn test_nth_vector() {
-        unsafe {
-            let vec = crate::vector::clorus_vector_empty();
-            let val1 = Value::double(1.0);
-            let val2 = Value::double(2.0);
-            let val3 = Value::double(3.0);
+        let vec = crate::vector::clorus_vector_empty();
+        let val1 = Value::double(1.0);
+        let val2 = Value::double(2.0);
+        let val3 = Value::double(3.0);
 
-            let vec1 = crate::vector::clorus_vector_conj(vec, val1);
-            let vec2 = crate::vector::clorus_vector_conj(vec1, val2);
-            let vec3 = crate::vector::clorus_vector_conj(vec2, val3);
+        let vec1 = unsafe { crate::vector::clorus_vector_conj(vec, val1) };
+        let vec2 = unsafe { crate::vector::clorus_vector_conj(vec1, val2) };
+        let vec3 = unsafe { crate::vector::clorus_vector_conj(vec2, val3) };
 
-            let result = clorus_nth(vec3, 1);
-            assert_eq!((*result).as_double(), 2.0);
+        let result = clorus_nth(vec3, 1);
+        unsafe { assert_eq!((*result).as_double(), 2.0); }
 
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(vec);
-            crate::value::clorus_release(vec1);
-            crate::value::clorus_release(vec2);
-            crate::value::clorus_release(vec3);
-        }
+        unsafe { crate::value::clorus_release(result) };
+        unsafe { crate::value::clorus_release(vec) };
+        unsafe { crate::value::clorus_release(vec1) };
+        unsafe { crate::value::clorus_release(vec2) };
+        unsafe { crate::value::clorus_release(vec3) };
     }
 
     #[test]
     fn test_first_vector() {
-        unsafe {
-            let vec = crate::vector::clorus_vector_empty();
-            let val1 = Value::double(42.0);
-            let vec1 = crate::vector::clorus_vector_conj(vec, val1);
+        let vec = crate::vector::clorus_vector_empty();
+        let val1 = Value::double(42.0);
+        let vec1 = unsafe { crate::vector::clorus_vector_conj(vec, val1) };
 
-            let result = clorus_first(vec1);
-            assert_eq!((*result).as_double(), 42.0);
+        let result = unsafe { clorus_first(vec1) };
+        unsafe { assert_eq!((*result).as_double(), 42.0); }
 
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(vec);
-            crate::value::clorus_release(vec1);
-        }
+        unsafe { crate::value::clorus_release(result) };
+        unsafe { crate::value::clorus_release(vec) };
+        unsafe { crate::value::clorus_release(vec1) };
     }
 
     #[test]
     fn test_last_vector() {
-        unsafe {
-            let vec = crate::vector::clorus_vector_empty();
-            let val1 = Value::double(1.0);
-            let val2 = Value::double(2.0);
-            let val3 = Value::double(99.0);
+        let vec = crate::vector::clorus_vector_empty();
+        let val1 = Value::double(1.0);
+        let val2 = Value::double(2.0);
+        let val3 = Value::double(99.0);
 
-            let vec1 = crate::vector::clorus_vector_conj(vec, val1);
-            let vec2 = crate::vector::clorus_vector_conj(vec1, val2);
-            let vec3 = crate::vector::clorus_vector_conj(vec2, val3);
+        let vec1 = unsafe { crate::vector::clorus_vector_conj(vec, val1) };
+        let vec2 = unsafe { crate::vector::clorus_vector_conj(vec1, val2) };
+        let vec3 = unsafe { crate::vector::clorus_vector_conj(vec2, val3) };
 
-            let result = clorus_last(vec3);
-            assert_eq!((*result).as_double(), 99.0);
+        let result = unsafe { clorus_last(vec3) };
+        unsafe { assert_eq!((*result).as_double(), 99.0); }
 
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(vec);
-            crate::value::clorus_release(vec1);
-            crate::value::clorus_release(vec2);
-            crate::value::clorus_release(vec3);
-        }
+        unsafe { crate::value::clorus_release(result) };
+        unsafe { crate::value::clorus_release(vec) };
+        unsafe { crate::value::clorus_release(vec1) };
+        unsafe { crate::value::clorus_release(vec2) };
+        unsafe { crate::value::clorus_release(vec3) };
     }
 
     #[test]
@@ -462,157 +454,145 @@ mod tests {
 
     #[test]
     fn test_vector_rest_uses_a_non_copying_sequence_cursor() {
-        unsafe {
-            let vector = crate::vector::clorus_vector_empty();
-            let one = Value::double(1.0);
-            let vector1 = crate::vector::clorus_vector_conj(vector, one);
-            let two = Value::double(2.0);
-            let vector2 = crate::vector::clorus_vector_conj(vector1, two);
-            let three = Value::double(3.0);
-            let vector3 = crate::vector::clorus_vector_conj(vector2, three);
-            crate::value::clorus_release(one);
-            crate::value::clorus_release(two);
-            crate::value::clorus_release(three);
+        let vector = crate::vector::clorus_vector_empty();
+        let one = Value::double(1.0);
+        let vector1 = unsafe { crate::vector::clorus_vector_conj(vector, one) };
+        let two = Value::double(2.0);
+        let vector2 = unsafe { crate::vector::clorus_vector_conj(vector1, two) };
+        let three = Value::double(3.0);
+        let vector3 = unsafe { crate::vector::clorus_vector_conj(vector2, three) };
+        unsafe { crate::value::clorus_release(one) };
+        unsafe { crate::value::clorus_release(two) };
+        unsafe { crate::value::clorus_release(three) };
 
-            let rest1 = clorus_rest(vector3);
-            assert_eq!(crate::value::tag_of(rest1), ValueTag::VectorSeq);
-            assert_eq!(clorus_count(rest1), 2);
-            let first = clorus_first(rest1);
-            assert_eq!((*first).as_double(), 2.0);
-            crate::value::clorus_release(first);
+        let rest1 = unsafe { clorus_rest(vector3) };
+        unsafe { assert_eq!(crate::value::tag_of(rest1), ValueTag::VectorSeq); }
+        unsafe { assert_eq!(clorus_count(rest1), 2); }
+        let first = unsafe { clorus_first(rest1) };
+        unsafe { assert_eq!((*first).as_double(), 2.0); }
+        unsafe { crate::value::clorus_release(first) };
 
-            let rest2 = clorus_rest(rest1);
-            assert_eq!(crate::value::tag_of(rest2), ValueTag::VectorSeq);
-            let last_item = clorus_nth(rest2, 0);
-            assert_eq!((*last_item).as_double(), 3.0);
-            crate::value::clorus_release(last_item);
-            let last = clorus_last(rest2);
-            assert_eq!((*last).as_double(), 3.0);
-            crate::value::clorus_release(last);
+        let rest2 = unsafe { clorus_rest(rest1) };
+        unsafe { assert_eq!(crate::value::tag_of(rest2), ValueTag::VectorSeq); }
+        let last_item = clorus_nth(rest2, 0);
+        unsafe { assert_eq!((*last_item).as_double(), 3.0); }
+        unsafe { crate::value::clorus_release(last_item) };
+        let last = unsafe { clorus_last(rest2) };
+        unsafe { assert_eq!((*last).as_double(), 3.0); }
+        unsafe { crate::value::clorus_release(last) };
 
-            crate::value::clorus_release(rest2);
-            crate::value::clorus_release(rest1);
-            crate::value::clorus_release(vector);
-            crate::value::clorus_release(vector1);
-            crate::value::clorus_release(vector2);
-            crate::value::clorus_release(vector3);
-        }
+        unsafe { crate::value::clorus_release(rest2) };
+        unsafe { crate::value::clorus_release(rest1) };
+        unsafe { crate::value::clorus_release(vector) };
+        unsafe { crate::value::clorus_release(vector1) };
+        unsafe { crate::value::clorus_release(vector2) };
+        unsafe { crate::value::clorus_release(vector3) };
     }
 
     #[test]
     fn test_seq_of_non_empty_vector_is_a_cursor() {
-        unsafe {
-            let vec = crate::vector::clorus_vector_empty();
-            let vec1 = crate::vector::clorus_vector_conj(vec, Value::double(1.0));
-            let vec2 = crate::vector::clorus_vector_conj(vec1, Value::double(2.0));
+        let vec = crate::vector::clorus_vector_empty();
+        let vec1 = unsafe { crate::vector::clorus_vector_conj(vec, Value::double(1.0)) };
+        let vec2 = unsafe { crate::vector::clorus_vector_conj(vec1, Value::double(2.0)) };
 
-            // A cursor into the vector, not a copy of it.
-            let seq = clorus_seq(vec2);
-            assert_eq!(crate::value::header_of(seq).tag(), ValueTag::VectorSeq);
-            assert_eq!(clorus_count(seq), 2);
+        // A cursor into the vector, not a copy of it.
+        let seq = unsafe { clorus_seq(vec2) };
+        unsafe { assert_eq!(crate::value::header_of(seq).tag(), ValueTag::VectorSeq); }
+        unsafe { assert_eq!(clorus_count(seq), 2); }
 
-            let first = clorus_first(seq);
-            assert_eq!((*first).as_double(), 1.0);
-            crate::value::clorus_release(first);
-            crate::value::clorus_release(seq);
+        let first = unsafe { clorus_first(seq) };
+        unsafe { assert_eq!((*first).as_double(), 1.0); }
+        unsafe { crate::value::clorus_release(first) };
+        unsafe { crate::value::clorus_release(seq) };
 
-            let empty_seq = clorus_seq(vec);
-            assert_eq!(crate::value::header_of(empty_seq).tag(), ValueTag::Nil);
-            crate::value::clorus_release(empty_seq);
-            crate::value::clorus_release(vec);
-            crate::value::clorus_release(vec1);
-            crate::value::clorus_release(vec2);
-        }
+        let empty_seq = unsafe { clorus_seq(vec) };
+        unsafe { assert_eq!(crate::value::header_of(empty_seq).tag(), ValueTag::Nil); }
+        unsafe { crate::value::clorus_release(empty_seq) };
+        unsafe { crate::value::clorus_release(vec) };
+        unsafe { crate::value::clorus_release(vec1) };
+        unsafe { crate::value::clorus_release(vec2) };
     }
 
     #[test]
     fn test_string_sequence_uses_unicode_scalar_characters() {
-        unsafe {
-            let string = Value::string("aλ");
-            assert_eq!(clorus_count(string), 2);
+        let string = Value::string("aλ");
+        unsafe { assert_eq!(clorus_count(string), 2); }
 
-            let first = clorus_first(string);
-            assert_eq!(crate::value::tag_of(first), ValueTag::Char);
-            assert_eq!((*first).as_char(), 'a');
-            crate::value::clorus_release(first);
+        let first = unsafe { clorus_first(string) };
+        unsafe { assert_eq!(crate::value::tag_of(first), ValueTag::Char); }
+        unsafe { assert_eq!((*first).as_char(), 'a'); }
+        unsafe { crate::value::clorus_release(first) };
 
-            let second = clorus_nth(string, 1);
-            assert_eq!((*second).as_char(), 'λ');
-            crate::value::clorus_release(second);
+        let second = clorus_nth(string, 1);
+        unsafe { assert_eq!((*second).as_char(), 'λ'); }
+        unsafe { crate::value::clorus_release(second) };
 
-            let seq = clorus_seq(string);
-            assert_eq!(crate::value::tag_of(seq), ValueTag::List);
-            let seq_second = clorus_nth(seq, 1);
-            assert_eq!((*seq_second).as_char(), 'λ');
-            crate::value::clorus_release(seq_second);
-            crate::value::clorus_release(seq);
-            crate::value::clorus_release(string);
-        }
+        let seq = unsafe { clorus_seq(string) };
+        unsafe { assert_eq!(crate::value::tag_of(seq), ValueTag::List); }
+        let seq_second = clorus_nth(seq, 1);
+        unsafe { assert_eq!((*seq_second).as_char(), 'λ'); }
+        unsafe { crate::value::clorus_release(seq_second) };
+        unsafe { crate::value::clorus_release(seq) };
+        unsafe { crate::value::clorus_release(string) };
     }
 
     #[test]
     fn test_empty_preserves_persistent_collection_kind() {
-        unsafe {
-            let string = Value::string("clorus");
-            let empty_string = clorus_empty(string);
-            assert_eq!(crate::value::header_of(empty_string).tag(), ValueTag::Nil);
+        let string = Value::string("clorus");
+        let empty_string = unsafe { clorus_empty(string) };
+        unsafe { assert_eq!(crate::value::header_of(empty_string).tag(), ValueTag::Nil); }
 
-            let vector = crate::vector::clorus_vector_empty();
-            let empty_vector = clorus_empty(vector);
-            assert_eq!(crate::value::header_of(empty_vector).tag(), ValueTag::Vector);
-            assert_eq!(clorus_count(empty_vector), 0);
+        let vector = crate::vector::clorus_vector_empty();
+        let empty_vector = unsafe { clorus_empty(vector) };
+        unsafe { assert_eq!(crate::value::header_of(empty_vector).tag(), ValueTag::Vector); }
+        unsafe { assert_eq!(clorus_count(empty_vector), 0); }
 
-            crate::value::clorus_release(string);
-            crate::value::clorus_release(empty_string);
-            crate::value::clorus_release(vector);
-            crate::value::clorus_release(empty_vector);
-        }
+        unsafe { crate::value::clorus_release(string) };
+        unsafe { crate::value::clorus_release(empty_string) };
+        unsafe { crate::value::clorus_release(vector) };
+        unsafe { crate::value::clorus_release(empty_vector) };
     }
 
     #[test]
     fn test_get_map() {
-        unsafe {
-            let map = crate::map::clorus_map_empty();
-            let key = crate::keyword::clorus_keyword(c"name".as_ptr());
-            let val = Value::string("Alice");
+        let map = crate::map::clorus_map_empty();
+        let key = unsafe { crate::keyword::clorus_keyword(c"name".as_ptr()) };
+        let val = Value::string("Alice");
 
-            let map1 = crate::map::clorus_map_assoc(map, key, val);
+        let map1 = unsafe { crate::map::clorus_map_assoc(map, key, val) };
 
-            let result = clorus_get(map1, key);
-            assert!(!result.is_null());
-            assert_eq!(crate::value::header_of(result).tag(), ValueTag::String);
+        let result = unsafe { clorus_get(map1, key) };
+        assert!(!result.is_null());
+        unsafe { assert_eq!(crate::value::header_of(result).tag(), ValueTag::String); }
 
-            crate::value::clorus_release(result);
-            crate::value::clorus_release(key);
-            crate::value::clorus_release(map);
-            crate::value::clorus_release(map1);
-        }
+        unsafe { crate::value::clorus_release(result) };
+        unsafe { crate::value::clorus_release(key) };
+        unsafe { crate::value::clorus_release(map) };
+        unsafe { crate::value::clorus_release(map1) };
     }
 
     #[test]
     fn test_get_or_distinguishes_missing_from_present_nil_map_entry() {
-        unsafe {
-            let map = crate::map::clorus_map_empty();
-            let present_key = Value::long(1);
-            let absent_key = Value::long(2);
-            let nil_value = Value::nil();
-            let fallback = Value::long(99);
-            let populated = crate::map::clorus_map_assoc(map, present_key, nil_value);
+        let map = crate::map::clorus_map_empty();
+        let present_key = Value::long(1);
+        let absent_key = Value::long(2);
+        let nil_value = Value::nil();
+        let fallback = Value::long(99);
+        let populated = unsafe { crate::map::clorus_map_assoc(map, present_key, nil_value) };
 
-            let present = clorus_get_or(populated, present_key, fallback);
-            assert_eq!(crate::value::header_of(present).tag(), ValueTag::Nil);
+        let present = unsafe { clorus_get_or(populated, present_key, fallback) };
+        unsafe { assert_eq!(crate::value::header_of(present).tag(), ValueTag::Nil); }
 
-            let missing = clorus_get_or(populated, absent_key, fallback);
-            assert_eq!(crate::value::long_of(missing), 99);
+        let missing = unsafe { clorus_get_or(populated, absent_key, fallback) };
+        unsafe { assert_eq!(crate::value::long_of(missing), 99); }
 
-            crate::value::clorus_release(present);
-            crate::value::clorus_release(missing);
-            crate::value::clorus_release(populated);
-            crate::value::clorus_release(map);
-            crate::value::clorus_release(present_key);
-            crate::value::clorus_release(absent_key);
-            crate::value::clorus_release(nil_value);
-            crate::value::clorus_release(fallback);
-        }
+        unsafe { crate::value::clorus_release(present) };
+        unsafe { crate::value::clorus_release(missing) };
+        unsafe { crate::value::clorus_release(populated) };
+        unsafe { crate::value::clorus_release(map) };
+        unsafe { crate::value::clorus_release(present_key) };
+        unsafe { crate::value::clorus_release(absent_key) };
+        unsafe { crate::value::clorus_release(nil_value) };
+        unsafe { crate::value::clorus_release(fallback) };
     }
 }

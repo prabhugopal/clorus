@@ -196,7 +196,7 @@ impl<T> Slot<T> {
     pub(crate) unsafe fn get(&self) -> *mut T {
         match &self.loan {
             Some(loan) => loan.value,
-            None => (*self.value.get()).as_mut().expect("a borrow is only of a value there"),
+            None => (unsafe { (*self.value.get()).as_mut() }).expect("a borrow is only of a value there"),
         }
     }
 
@@ -366,7 +366,7 @@ impl<T> Drop for SlotMut<'_, T> {
 pub unsafe fn handle<T>(slot: Slot<T>, class: &'static HandleClass) -> Owned {
     crate::owner_drops::drain();
     let object = Box::into_raw(Box::new(slot)) as *mut c_void;
-    Owned::from_raw((api().handle)(object, class))
+    unsafe { Owned::from_raw((api().handle)(object, class)) }
 }
 
 /// The slot of a `T` a handle holds, when it holds one: never one Rust
@@ -407,21 +407,21 @@ pub unsafe extern "C" fn drop_slot<T>(object: *mut c_void) {
     let slot = object as *mut Slot<T>;
     // A value that is not Send, still there, off its thread: dropped there.
     // (A slot whose value is taken, or a loan, holds no `T`: freed here.)
-    if let Some(owner) = (*slot).owner.filter(|owner| *owner != std::thread::current().id()) {
-        if (*(*slot).value.get()).is_some() {
+    if let Some(owner) = unsafe { (*slot).owner.filter(|owner| *owner != std::thread::current().id()) } {
+        if unsafe { (*(*slot).value.get()).is_some() } {
             // Not queued when its thread has ended: no thread may drop it,
             // so it leaks.
-            let _queued = crate::owner_drops::send(owner, object, drop_owned::<T>);
+            let _queued = unsafe { crate::owner_drops::send(owner, object, drop_owned::<T>) };
             return;
         }
     }
-    drop(Box::from_raw(slot));
+    drop(unsafe { Box::from_raw(slot) });
     crate::owner_drops::drain();
 }
 
 /// Drop the `Slot<T>` boxed at `object`, on the thread its value belongs to.
 unsafe fn drop_owned<T>(object: *mut c_void) {
-    drop(Box::from_raw(object as *mut Slot<T>));
+    drop(unsafe { Box::from_raw(object as *mut Slot<T>) });
 }
 
 /// Make `(.name handle args…)` on a handle of `T` call `f`, `T` being the
@@ -430,7 +430,7 @@ unsafe fn drop_owned<T>(object: *mut c_void) {
 /// # Safety
 /// `f` treats its receiver as a handle of `T`.
 pub unsafe fn add_method<T: 'static>(_ty: impl FnOnce() -> T, name: &'static str, arity: usize, f: MethodFn) {
-    (api().add_method)(type_key::<T>(), name.as_ptr(), name.len(), arity, f)
+    unsafe { (api().add_method)(type_key::<T>(), name.as_ptr(), name.len(), arity, f) }
 }
 
 /// The slot of the handle a method is called on, `T` being the type `ty`
@@ -439,7 +439,7 @@ pub unsafe fn add_method<T: 'static>(_ty: impl FnOnce() -> T, name: &'static str
 /// # Safety
 /// `receiver` is live for the call.
 pub unsafe fn receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() -> T) -> Result<&'a Slot<T>, Error> {
-    let value = Value::from_raw(receiver);
+    let value = unsafe { Value::from_raw(receiver) };
     slot_of::<T>(value).ok_or_else(|| lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value)))
 }
 
@@ -451,7 +451,7 @@ pub unsafe fn receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() ->
 /// # Safety
 /// `receiver` is a live value for the call; `T` has no lifetimes.
 pub unsafe fn lent_receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() -> T) -> Result<&'a Slot<T>, Error> {
-    let value = Value::from_raw(receiver);
+    let value = unsafe { Value::from_raw(receiver) };
     any_slot_of::<T>(value).ok_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))
 }
 
@@ -467,7 +467,7 @@ pub fn end() -> Owned {
 /// # Safety
 /// `write` and `context` are the runtime's.
 pub unsafe fn write_text(context: *mut c_void, write: WriteFn, text: &str) {
-    write(context, text.as_ptr(), text.len());
+    unsafe { write(context, text.as_ptr(), text.len()) };
 }
 
 /// The value a class function is given, borrowed `&`, or why it cannot be.
@@ -475,7 +475,7 @@ pub unsafe fn write_text(context: *mut c_void, write: WriteFn, text: &str) {
 /// # Safety
 /// `object` is a `Slot<T>` held by a handle.
 pub(crate) unsafe fn read_object<'a, T>(object: *mut c_void) -> Result<SlotRef<'a, T>, Error> {
-    (*(object as *const Slot<T>)).read()
+    unsafe { (*(object as *const Slot<T>)).read() }
 }
 
 pub(crate) fn unreadable(error: Error) -> String {
@@ -490,8 +490,8 @@ pub(crate) fn unreadable(error: Error) -> String {
 /// # Safety
 /// `object` is a `Slot<T>` held by a handle.
 pub unsafe extern "C" fn display_of<T: std::fmt::Display>(object: *mut c_void, context: *mut c_void, write: WriteFn) {
-    let text = read_object::<T>(object).map(|v| v.to_string()).unwrap_or_else(unreadable);
-    write_text(context, write, &text);
+    let text = unsafe { read_object::<T>(object) }.map(|v| v.to_string()).unwrap_or_else(unreadable);
+    unsafe { write_text(context, write, &text) };
 }
 
 /// The `debug` of a [`HandleClass`] for a `T: Debug`.
@@ -499,8 +499,8 @@ pub unsafe extern "C" fn display_of<T: std::fmt::Display>(object: *mut c_void, c
 /// # Safety
 /// `object` is a `Slot<T>` held by a handle.
 pub unsafe extern "C" fn debug_of<T: std::fmt::Debug>(object: *mut c_void, context: *mut c_void, write: WriteFn) {
-    let text = read_object::<T>(object).map(|v| format!("{:?}", *v)).unwrap_or_else(unreadable);
-    write_text(context, write, &text);
+    let text = unsafe { read_object::<T>(object) }.map(|v| format!("{:?}", *v)).unwrap_or_else(unreadable);
+    unsafe { write_text(context, write, &text) };
 }
 
 /// The `eq` of a [`HandleClass`] for a `T: PartialEq`: false when either
@@ -509,7 +509,7 @@ pub unsafe extern "C" fn debug_of<T: std::fmt::Debug>(object: *mut c_void, conte
 /// # Safety
 /// Both are `Slot<T>`s held by handles.
 pub unsafe extern "C" fn eq_of<T: PartialEq>(a: *mut c_void, b: *mut c_void) -> bool {
-    match (read_object::<T>(a), read_object::<T>(b)) {
+    match (unsafe { read_object::<T>(a) }, unsafe { read_object::<T>(b) }) {
         (Ok(a), Ok(b)) => *a == *b,
         _ => false,
     }
@@ -521,7 +521,7 @@ pub unsafe extern "C" fn eq_of<T: PartialEq>(a: *mut c_void, b: *mut c_void) -> 
 /// `object` is a `Slot<T>` held by a handle.
 pub unsafe extern "C" fn hash_of<T: Hash>(object: *mut c_void) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    if let Ok(value) = read_object::<T>(object) {
+    if let Ok(value) = unsafe { read_object::<T>(object) } {
         value.hash(&mut hasher);
     }
     hasher.finish()
@@ -532,7 +532,7 @@ pub unsafe extern "C" fn hash_of<T: Hash>(object: *mut c_void) -> u64 {
 /// # Safety
 /// Both are `Slot<T>`s held by handles.
 pub unsafe extern "C" fn compare_of<T: PartialOrd>(a: *mut c_void, b: *mut c_void) -> i32 {
-    let (Ok(a), Ok(b)) = (read_object::<T>(a), read_object::<T>(b)) else { return 2 };
+    let (Ok(a), Ok(b)) = (unsafe { read_object::<T>(a) }, unsafe { read_object::<T>(b) }) else { return 2 };
     match (*a).partial_cmp(&*b) {
         Some(std::cmp::Ordering::Less) => -1,
         Some(std::cmp::Ordering::Equal) => 0,

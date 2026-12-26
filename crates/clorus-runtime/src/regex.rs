@@ -210,16 +210,16 @@ pub fn match_failed(message: String) -> *mut Value {
 
 /// The pattern `val` holds, if it is one.
 pub(crate) unsafe fn pattern_of(val: *mut Value) -> Option<&'static Pattern> {
-    if val.is_null() || crate::value::tag_of(val) != ValueTag::Regex {
+    if val.is_null() || unsafe { crate::value::tag_of(val) } != ValueTag::Regex {
         return None;
     }
-    Some(&*((*val).as_ptr() as *const Pattern))
+    Some(unsafe { &*((*val).as_ptr() as *const Pattern) })
 }
 
 /// Free a pattern when its value is released.
 pub(crate) unsafe fn release_pattern(ptr: *mut Pattern) {
     if !ptr.is_null() {
-        drop(Box::from_raw(ptr));
+        drop(unsafe { Box::from_raw(ptr) });
     }
 }
 
@@ -228,10 +228,10 @@ fn pattern_value(pattern: Pattern) -> *mut Value {
 }
 
 unsafe fn string_arg(val: *mut Value) -> Option<&'static str> {
-    if val.is_null() || crate::value::tag_of(val) != ValueTag::String {
+    if val.is_null() || unsafe { crate::value::tag_of(val) } != ValueTag::String {
         return None;
     }
-    Some(std::mem::transmute::<&str, &'static str>((*val).as_string()))
+    Some(unsafe { std::mem::transmute::<&str, &'static str>((*val).as_string()) })
 }
 
 unsafe fn type_error(what: &str, val: *mut Value) -> *mut Value {
@@ -249,9 +249,9 @@ pub(crate) unsafe fn match_value(s: &str, groups: &Groups) -> *mut Value {
     let mut out = crate::vector::clorus_vector_empty();
     for group in groups {
         let group = text(group);
-        let next = crate::vector::clorus_vector_conj(out, group);
-        clorus_release(out);
-        clorus_release(group);
+        let next = unsafe { crate::vector::clorus_vector_conj(out, group) };
+        unsafe { clorus_release(out) };
+        unsafe { clorus_release(group) };
         out = next;
     }
     out
@@ -265,18 +265,16 @@ pub(crate) unsafe fn match_value(s: &str, groups: &Groups) -> *mut Value {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_re_pattern(source: *mut Value) -> *mut Value {
-    unsafe {
-        if pattern_of(source).is_some() {
-            crate::value::clorus_retain(source);
-            return source;
-        }
-        let Some(text) = string_arg(source) else {
-            return type_error("re-pattern expects a string", source);
-        };
-        match compile(text) {
-            Ok(pattern) => pattern_value(pattern),
-            Err(message) => crate::error::raise(crate::error::Kind::IllegalArgument, &message),
-        }
+    if unsafe { pattern_of(source) }.is_some() {
+        unsafe { crate::value::clorus_retain(source) };
+        return source;
+    }
+    let Some(text) = (unsafe { string_arg(source) }) else {
+        return unsafe { type_error("re-pattern expects a string", source) };
+    };
+    match compile(text) {
+        Ok(pattern) => pattern_value(pattern),
+        Err(message) => crate::error::raise(crate::error::Kind::IllegalArgument, &message),
     }
 }
 
@@ -286,11 +284,11 @@ unsafe fn pattern_and_input(
     pattern: *mut Value,
     input: *mut Value,
 ) -> Result<(&'static Pattern, &'static str), *mut Value> {
-    let Some(pattern) = pattern_of(pattern) else {
-        return Err(type_error(&format!("{fn_name} expects a regex pattern"), pattern));
+    let Some(pattern) = (unsafe { pattern_of(pattern) }) else {
+        return Err(unsafe { type_error(&format!("{fn_name} expects a regex pattern"), pattern) });
     };
-    let Some(input) = string_arg(input) else {
-        return Err(type_error(&format!("{fn_name} expects a string to match"), input));
+    let Some(input) = (unsafe { string_arg(input) }) else {
+        return Err(unsafe { type_error(&format!("{fn_name} expects a string to match"), input) });
     };
     Ok((pattern, input))
 }
@@ -342,25 +340,23 @@ pub unsafe extern "C" fn clorus_re_matches(pattern: *mut Value, input: *mut Valu
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_re_seq(pattern: *mut Value, input: *mut Value) -> *mut Value {
-    unsafe {
-        match pattern_and_input("re-seq", pattern, input) {
-            Ok((p, s)) => {
-                let all = match p.all(s) {
-                    Ok(all) => all,
-                    Err(e) => return match_failed(e),
-                };
-                let mut matches = crate::vector::clorus_vector_empty();
-                for groups in &all {
-                    let m = match_value(s, groups);
-                    let next = crate::vector::clorus_vector_conj(matches, m);
-                    clorus_release(matches);
-                    clorus_release(m);
-                    matches = next;
-                }
-                crate::vector_seq::clorus_rest_seq(matches)
+    match unsafe { pattern_and_input("re-seq", pattern, input) } {
+        Ok((p, s)) => {
+            let all = match p.all(s) {
+                Ok(all) => all,
+                Err(e) => return match_failed(e),
+            };
+            let mut matches = crate::vector::clorus_vector_empty();
+            for groups in &all {
+                let m = unsafe { match_value(s, groups) };
+                let next = unsafe { crate::vector::clorus_vector_conj(matches, m) };
+                unsafe { clorus_release(matches) };
+                unsafe { clorus_release(m) };
+                matches = next;
             }
-            Err(error) => error,
+            unsafe { crate::vector_seq::clorus_rest_seq(matches) }
         }
+        Err(error) => error,
     }
 }
 
@@ -481,7 +477,7 @@ impl crate::host::HostObject for Matcher {
             ("find", []) => Value::boolean(self.find()),
             // From a position: as `reset`, then a search from there.
             ("find", [start]) => {
-                let start = int_arg(*start)?;
+                let start = unsafe { int_arg(*start) }?;
                 let mut state = self.state();
                 let Some(from) = state.byte_of(start) else {
                     return Some(crate::error::raise(crate::error::Kind::Index, "Illegal start index"));
@@ -510,11 +506,11 @@ impl crate::host::HostObject for Matcher {
                 }
             }
             ("groupCount", []) => Value::long(self.pattern.group_count() as i64),
-            ("group", []) => self.group(0),
-            ("group", [i]) => match (int_arg(*i), string_arg(*i)) {
-                (Some(i), _) => self.group(i),
+            ("group", []) => unsafe { self.group(0) },
+            ("group", [i]) => match (unsafe { int_arg(*i) }, unsafe { string_arg(*i) }) {
+                (Some(i), _) => unsafe { self.group(i) },
                 (None, Some(name)) => match self.pattern.group_named(name) {
-                    Some(i) => self.group(i as i64),
+                    Some(i) => unsafe { self.group(i as i64) },
                     None => crate::error::raise(
                         crate::error::Kind::IllegalArgument,
                         &format!("No group with name <{name}>"),
@@ -523,21 +519,21 @@ impl crate::host::HostObject for Matcher {
                 (None, None) => return None,
             },
             ("start", []) => self.position(0, false),
-            ("start", [i]) => self.position(int_arg(*i)?, false),
+            ("start", [i]) => self.position(unsafe { int_arg(*i) }?, false),
             ("end", []) => self.position(0, true),
-            ("end", [i]) => self.position(int_arg(*i)?, true),
+            ("end", [i]) => self.position(unsafe { int_arg(*i) }?, true),
             ("reset", []) => {
                 let mut state = self.state();
                 state.last = 0;
                 state.groups = None;
-                crate::value::clorus_retain(this);
+                unsafe { crate::value::clorus_retain(this) };
                 this
             }
             ("reset", [input]) => {
-                let input = string_arg(*input)?;
+                let input = unsafe { string_arg(*input) }?;
                 let mut state = self.state();
                 *state = MatchState { input: input.to_string(), last: 0, groups: None };
-                crate::value::clorus_retain(this);
+                unsafe { crate::value::clorus_retain(this) };
                 this
             }
             _ => return None,

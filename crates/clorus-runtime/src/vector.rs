@@ -37,7 +37,7 @@ impl VectorNode {
             return null_mut();
         }
         let new_node = Self::new();
-        (*new_node).children = (*node).children;
+        unsafe { (*new_node).children = (*node).children };
         new_node
     }
 }
@@ -76,7 +76,7 @@ impl Tail {
     }
 
     unsafe fn slots(tail: *mut Self) -> *mut *mut Value {
-        std::ptr::addr_of_mut!((*tail).items) as *mut *mut Value
+        (unsafe { std::ptr::addr_of_mut!((*tail).items) }) as *mut *mut Value
     }
 
     /// A buffer with room for `capacity` items holding `items`, whose
@@ -84,33 +84,33 @@ impl Tail {
     unsafe fn with_capacity(items: &[*mut Value], capacity: usize) -> *mut Self {
         debug_assert!(items.len() <= capacity && capacity <= BRANCHING_FACTOR);
         let layout = Self::layout(capacity);
-        let tail = std::alloc::alloc(layout) as *mut Self;
+        let tail = unsafe { std::alloc::alloc(layout) } as *mut Self;
         if tail.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
-        tail.write(Tail {
+        unsafe { tail.write(Tail {
             refcount: AtomicU64::new(1),
             claimed: AtomicUsize::new(items.len()),
             capacity,
             items: [],
-        });
-        std::ptr::copy_nonoverlapping(items.as_ptr(), Self::slots(tail), items.len());
+        }) };
+        unsafe { std::ptr::copy_nonoverlapping(items.as_ptr(), Self::slots(tail), items.len()) };
         tail
     }
 
     /// A buffer holding exactly `items`, whose references it takes.
     unsafe fn new(items: &[*mut Value]) -> *mut Self {
-        Self::with_capacity(items, items.len().max(1))
+        unsafe { Self::with_capacity(items, items.len().max(1)) }
     }
 
     /// A buffer of its own, with room for `capacity` items, holding the
     /// first `len` items of `tail`.
     unsafe fn copy(tail: *mut Self, len: usize, capacity: usize) -> *mut Self {
-        let items = Self::items(tail, len);
+        let items = unsafe { Self::items(tail, len) };
         for &item in items {
-            crate::value::clorus_retain(item);
+            unsafe { crate::value::clorus_retain(item) };
         }
-        Self::with_capacity(items, capacity)
+        unsafe { Self::with_capacity(items, capacity) }
     }
 
     /// The first `len` items of `tail` (all filled), borrowed.
@@ -118,19 +118,19 @@ impl Tail {
         if tail.is_null() {
             &[]
         } else {
-            std::slice::from_raw_parts(Self::slots(tail), len)
+            unsafe { std::slice::from_raw_parts(Self::slots(tail), len) }
         }
     }
 
     /// Put `value` (its reference taken) in slot `len` of `tail`, if it
     /// has room and no vector has taken that slot. Whether it did.
     unsafe fn try_append(tail: *mut Self, len: usize, value: *mut Value) -> bool {
-        if len >= (*tail).capacity
-            || (*tail).claimed.compare_exchange(len, len + 1, Ordering::AcqRel, Ordering::Relaxed).is_err()
+        if len >= unsafe { (*tail).capacity }
+            || unsafe { (*tail).claimed.compare_exchange(len, len + 1, Ordering::AcqRel, Ordering::Relaxed) }.is_err()
         {
             return false;
         }
-        Self::slots(tail).add(len).write(value);
+        unsafe { Self::slots(tail).add(len).write(value) };
         true
     }
 
@@ -140,48 +140,48 @@ impl Tail {
     /// without the atomic exchange that sharing needs.
     unsafe fn extended_unique(tail: *mut Self, len: usize, value: *mut Value) -> *mut Self {
         if !tail.is_null()
-            && len < (*tail).capacity
-            && (*tail).refcount.load(Ordering::Acquire) == 1
-            && (*tail).claimed.load(Ordering::Relaxed) == len
+            && len < unsafe { (*tail).capacity }
+            && unsafe { (*tail).refcount.load(Ordering::Acquire) } == 1
+            && unsafe { (*tail).claimed.load(Ordering::Relaxed) } == len
         {
-            (*tail).claimed.store(len + 1, Ordering::Relaxed);
-            Self::slots(tail).add(len).write(value);
+            unsafe { (*tail).claimed.store(len + 1, Ordering::Relaxed) };
+            unsafe { Self::slots(tail).add(len).write(value) };
             return tail;
         }
-        Self::extended(tail, len, value)
+        unsafe { Self::extended(tail, len, value) }
     }
 
     /// A leaf holding the 32 items of the full `tail`, whose reference
     /// this takes: they move into it when no other vector shares the
     /// buffer, else they are retained.
     unsafe fn into_node(tail: *mut Self) -> *mut VectorNode {
-        if (*tail).refcount.load(Ordering::Acquire) != 1 {
-            let node = PersistentVector::tail_to_node(tail);
-            Self::release(tail);
+        if unsafe { (*tail).refcount.load(Ordering::Acquire) } != 1 {
+            let node = unsafe { PersistentVector::tail_to_node(tail) };
+            unsafe { Self::release(tail) };
             return node;
         }
         let node = VectorNode::new();
-        for (slot, &item) in Self::items(tail, BRANCHING_FACTOR).iter().enumerate() {
-            (*node).children[slot] = item as *mut u8;
+        for (slot, &item) in unsafe { Self::items(tail, BRANCHING_FACTOR) }.iter().enumerate() {
+            unsafe { (*node).children[slot] = item as *mut u8 };
         }
-        std::alloc::dealloc(tail as *mut u8, Self::layout((*tail).capacity));
+        unsafe { std::alloc::dealloc(tail as *mut u8, Self::layout((*tail).capacity)) };
         node
     }
 
     unsafe fn retain(tail: *mut Self) -> *mut Self {
         if !tail.is_null() {
-            (*tail).refcount.fetch_add(1, Ordering::Relaxed);
+            unsafe { (*tail).refcount.fetch_add(1, Ordering::Relaxed) };
         }
         tail
     }
 
     unsafe fn release(tail: *mut Self) {
-        if !tail.is_null() && crate::value::last_reference(&(*tail).refcount) {
-            let claimed = (*tail).claimed.load(Ordering::Acquire);
-            for &item in Self::items(tail, claimed) {
-                crate::value::clorus_release(item);
+        if !tail.is_null() && crate::value::last_reference(unsafe { &(*tail).refcount }) {
+            let claimed = unsafe { (*tail).claimed.load(Ordering::Acquire) };
+            for &item in unsafe { Self::items(tail, claimed) } {
+                unsafe { crate::value::clorus_release(item) };
             }
-            std::alloc::dealloc(tail as *mut u8, Self::layout((*tail).capacity));
+            unsafe { std::alloc::dealloc(tail as *mut u8, Self::layout((*tail).capacity)) };
         }
     }
 
@@ -191,25 +191,25 @@ impl Tail {
     /// holds it, else a copy.
     unsafe fn extended(tail: *mut Self, len: usize, value: *mut Value) -> *mut Self {
         if tail.is_null() {
-            return Self::with_capacity(&[value], Self::room_for(1));
+            return unsafe { Self::with_capacity(&[value], Self::room_for(1)) };
         }
-        if Self::try_append(tail, len, value) {
+        if unsafe { Self::try_append(tail, len, value) } {
             return tail;
         }
         let capacity = Self::room_for(len + 1);
-        let tail = if (*tail).refcount.load(Ordering::Acquire) == 1 && *(*tail).claimed.get_mut() == len {
-            let grown = std::alloc::realloc(tail as *mut u8, Self::layout((*tail).capacity), Self::layout(capacity).size()) as *mut Self;
+        let tail = if unsafe { (*tail).refcount.load(Ordering::Acquire) } == 1 && *unsafe { (*tail).claimed.get_mut() } == len {
+            let grown = unsafe { std::alloc::realloc(tail as *mut u8, Self::layout((*tail).capacity), Self::layout(capacity).size()) } as *mut Self;
             if grown.is_null() {
                 std::alloc::handle_alloc_error(Self::layout(capacity));
             }
-            (*grown).capacity = capacity;
+            unsafe { (*grown).capacity = capacity };
             grown
         } else {
-            let copy = Self::copy(tail, len, capacity);
-            Self::release(tail);
+            let copy = unsafe { Self::copy(tail, len, capacity) };
+            unsafe { Self::release(tail) };
             copy
         };
-        let appended = Self::try_append(tail, len, value);
+        let appended = unsafe { Self::try_append(tail, len, value) };
         debug_assert!(appended, "a buffer of its own with room has its next slot free");
         tail
     }
@@ -219,25 +219,25 @@ impl Tail {
 /// only its caller refers to: itself when it is, else a copy sharing its
 /// children.
 unsafe fn make_mut(node: *mut VectorNode, level: u8) -> *mut VectorNode {
-    if (*node).refcount.load(Ordering::Acquire) == 1 {
+    if unsafe { (*node).refcount.load(Ordering::Acquire) } == 1 {
         return node;
     }
-    let copy = VectorNode::clone_node(node);
-    for &child in (*copy).children.iter() {
+    let copy = unsafe { VectorNode::clone_node(node) };
+    for &child in unsafe { (*copy).children.iter() } {
         if level == SHIFT_INCREMENT {
-            crate::value::clorus_retain(child as *mut Value);
+            unsafe { crate::value::clorus_retain(child as *mut Value) };
         } else {
-            retain_node(child as *mut VectorNode);
+            unsafe { retain_node(child as *mut VectorNode) };
         }
     }
-    release_node(node, level);
+    unsafe { release_node(node, level) };
     copy
 }
 
 /// Retain the node `node`, if there is one.
 unsafe fn retain_node(node: *mut VectorNode) -> *mut VectorNode {
     if !node.is_null() {
-        (*node).refcount.fetch_add(1, Ordering::Relaxed);
+        unsafe { (*node).refcount.fetch_add(1, Ordering::Relaxed) };
     }
     node
 }
@@ -296,58 +296,58 @@ impl PersistentVector {
     /// one tail exactly; more are added in place.
     pub(crate) unsafe fn from_slice(items: &[*mut Value]) -> *mut Self {
         for &item in items {
-            crate::value::clorus_retain(item);
+            unsafe { crate::value::clorus_retain(item) };
         }
         if items.len() <= BRANCHING_FACTOR {
-            let tail = if items.is_empty() { null_mut() } else { Tail::new(items) };
+            let tail = if items.is_empty() { null_mut() } else { unsafe { Tail::new(items) } };
             return Self::with(items.len() as u64, SHIFT_INCREMENT, null_mut(), tail, items.len() as u8, None);
         }
         let vec = Self::empty();
         for &item in items {
-            Self::conj_mut(vec, item);
-            crate::value::clorus_release(item);
+            unsafe { Self::conj_mut(vec, item) };
+            unsafe { crate::value::clorus_release(item) };
         }
         vec
     }
 
     /// The vector with `value` (borrowed) added at the end.
     pub(crate) unsafe fn conj(vec: *const Self, value: *mut Value) -> *mut Self {
-        let v = &*vec;
-        crate::value::clorus_retain(value);
+        let v = unsafe { &*vec };
+        unsafe { crate::value::clorus_retain(value) };
         if (v.tail_len as usize) < BRANCHING_FACTOR {
-            let tail = Tail::extended(Tail::retain(v.tail), v.tail_len as usize, value);
-            return Self::with(v.count + 1, v.shift, retain_node(v.root), tail, v.tail_len + 1, v.prim);
+            let tail = unsafe { Tail::extended(Tail::retain(v.tail), v.tail_len as usize, value) };
+            return Self::with(v.count + 1, v.shift, unsafe { retain_node(v.root) }, tail, v.tail_len + 1, v.prim);
         }
         // Past its first 32 items a vector's tail fills: it gets all the
         // room at once.
-        let (root, shift) = Self::root_with_tail(v);
-        Self::with(v.count + 1, shift, root, Tail::with_capacity(&[value], BRANCHING_FACTOR), 1, v.prim)
+        let (root, shift) = unsafe { Self::root_with_tail(v) };
+        Self::with(v.count + 1, shift, root, unsafe { Tail::with_capacity(&[value], BRANCHING_FACTOR) }, 1, v.prim)
     }
 
     /// Add `value` (borrowed) at the end of `vec`, which only its caller
     /// can see, in place: a transient's `conj!`. Nodes it shares with
     /// other vectors are copied, as `conj` copies them.
     pub(crate) unsafe fn conj_mut(vec: *mut Self, value: *mut Value) {
-        let v = &mut *vec;
-        crate::value::clorus_retain(value);
+        let v = unsafe { &mut *vec };
+        unsafe { crate::value::clorus_retain(value) };
         if (v.tail_len as usize) < BRANCHING_FACTOR {
-            v.tail = Tail::extended_unique(v.tail, v.tail_len as usize, value);
+            v.tail = unsafe { Tail::extended_unique(v.tail, v.tail_len as usize, value) };
             v.tail_len += 1;
         } else {
             let tree_count = v.count - BRANCHING_FACTOR as u64;
-            let leaf = Tail::into_node(v.tail);
+            let leaf = unsafe { Tail::into_node(v.tail) };
             if tree_count == 0 {
                 v.root = leaf;
             } else if tree_count >= 1u64 << v.shift {
                 let root = VectorNode::new();
-                (*root).children[0] = v.root as *mut u8;
-                (*root).children[1] = Self::push_leaf_mut(null_mut(), v.shift, tree_count, leaf) as *mut u8;
+                unsafe { (*root).children[0] = v.root as *mut u8 };
+                unsafe { (*root).children[1] = Self::push_leaf_mut(null_mut(), v.shift, tree_count, leaf) as *mut u8 };
                 v.root = root;
                 v.shift += SHIFT_INCREMENT;
             } else {
-                v.root = Self::push_leaf_mut(v.root, v.shift, tree_count, leaf);
+                v.root = unsafe { Self::push_leaf_mut(v.root, v.shift, tree_count, leaf) };
             }
-            v.tail = Tail::with_capacity(&[value], BRANCHING_FACTOR);
+            v.tail = unsafe { Tail::with_capacity(&[value], BRANCHING_FACTOR) };
             v.tail_len = 1;
         }
         v.count += 1;
@@ -360,10 +360,10 @@ impl PersistentVector {
         if level == SHIFT_INCREMENT {
             return leaf;
         }
-        let node = if node.is_null() { VectorNode::new() } else { make_mut(node, level) };
+        let node = if node.is_null() { VectorNode::new() } else { unsafe { make_mut(node, level) } };
         let subidx = ((count >> (level - SHIFT_INCREMENT)) & 0x1F) as usize;
-        let child = (*node).children[subidx] as *mut VectorNode;
-        (*node).children[subidx] = Self::push_leaf_mut(child, level - SHIFT_INCREMENT, count, leaf) as *mut u8;
+        let child = unsafe { (*node).children[subidx] } as *mut VectorNode;
+        unsafe { (*node).children[subidx] = Self::push_leaf_mut(child, level - SHIFT_INCREMENT, count, leaf) as *mut u8 };
         node
     }
 
@@ -372,25 +372,25 @@ impl PersistentVector {
     unsafe fn root_with_tail(v: &Self) -> (*mut VectorNode, u8) {
         let tree_count = v.count - v.tail_len as u64;
         if tree_count == 0 {
-            return (Self::tail_to_node(v.tail), SHIFT_INCREMENT);
+            return (unsafe { Self::tail_to_node(v.tail) }, SHIFT_INCREMENT);
         }
         if tree_count >= 1u64 << v.shift {
             // The trie is full: a new root a level higher, whose second
             // child is a path down to the new leaf.
             let root = VectorNode::new();
-            (*root).children[0] = retain_node(v.root) as *mut u8;
-            (*root).children[1] = Self::push_tail(null_mut(), v.shift, tree_count, v.tail) as *mut u8;
+            unsafe { (*root).children[0] = retain_node(v.root) as *mut u8 };
+            unsafe { (*root).children[1] = Self::push_tail(null_mut(), v.shift, tree_count, v.tail) as *mut u8 };
             return (root, v.shift + SHIFT_INCREMENT);
         }
-        (Self::push_tail(v.root, v.shift, tree_count, v.tail), v.shift)
+        (unsafe { Self::push_tail(v.root, v.shift, tree_count, v.tail) }, v.shift)
     }
 
     /// A leaf holding the 32 items of a full `tail`.
     unsafe fn tail_to_node(tail: *mut Tail) -> *mut VectorNode {
         let node = VectorNode::new();
-        for (slot, &item) in Tail::items(tail, BRANCHING_FACTOR).iter().enumerate() {
-            crate::value::clorus_retain(item);
-            (*node).children[slot] = item as *mut u8;
+        for (slot, &item) in unsafe { Tail::items(tail, BRANCHING_FACTOR) }.iter().enumerate() {
+            unsafe { crate::value::clorus_retain(item) };
+            unsafe { (*node).children[slot] = item as *mut u8 };
         }
         node
     }
@@ -399,32 +399,32 @@ impl PersistentVector {
     /// the leaf for element `count` onward.
     unsafe fn push_tail(node: *mut VectorNode, level: u8, count: u64, tail: *mut Tail) -> *mut VectorNode {
         if level == SHIFT_INCREMENT {
-            return Self::tail_to_node(tail);
+            return unsafe { Self::tail_to_node(tail) };
         }
         let subidx = ((count >> (level - SHIFT_INCREMENT)) & 0x1F) as usize;
         let (new_node, child) = if node.is_null() {
             (VectorNode::new(), null_mut())
         } else {
-            let new_node = VectorNode::clone_node(node);
-            for (i, &shared) in (*node).children.iter().enumerate() {
+            let new_node = unsafe { VectorNode::clone_node(node) };
+            for (i, &shared) in unsafe { (*node).children.iter() }.enumerate() {
                 if i != subidx {
-                    retain_node(shared as *mut VectorNode);
+                    unsafe { retain_node(shared as *mut VectorNode) };
                 }
             }
-            (new_node, (*node).children[subidx] as *mut VectorNode)
+            (new_node, unsafe { (*node).children[subidx] } as *mut VectorNode)
         };
-        (*new_node).children[subidx] = Self::push_tail(child, level - SHIFT_INCREMENT, count, tail) as *mut u8;
+        unsafe { (*new_node).children[subidx] = Self::push_tail(child, level - SHIFT_INCREMENT, count, tail) as *mut u8 };
         new_node
     }
 
     /// The element at `index`, retained; nil when there is none.
     pub(crate) unsafe fn nth(vec: *const Self, index: u64) -> *mut Value {
-        let v = &*vec;
+        let v = unsafe { &*vec };
         if index >= v.count {
             return Value::nil();
         }
-        let item = Self::item(v, index);
-        crate::value::clorus_retain(item);
+        let item = unsafe { Self::item(v, index) };
+        unsafe { crate::value::clorus_retain(item) };
         item
     }
 
@@ -432,9 +432,9 @@ impl PersistentVector {
     unsafe fn item(v: &Self, index: u64) -> *mut Value {
         let tail_start = v.count - v.tail_len as u64;
         if index >= tail_start {
-            return Tail::items(v.tail, v.tail_len as usize)[(index - tail_start) as usize];
+            return unsafe { Tail::items(v.tail, v.tail_len as usize) }[(index - tail_start) as usize];
         }
-        Self::leaf_for(v, index)[(index & 0x1F) as usize] as *mut Value
+        (unsafe { Self::leaf_for(v, index) })[(index & 0x1F) as usize] as *mut Value
     }
 
     /// The children of the leaf holding element `index`, in the trie.
@@ -442,41 +442,41 @@ impl PersistentVector {
         let mut node = v.root;
         let mut level = v.shift;
         while level > SHIFT_INCREMENT {
-            node = (*node).children[((index >> (level - SHIFT_INCREMENT)) & 0x1F) as usize] as *mut VectorNode;
+            node = unsafe { (*node).children[((index >> (level - SHIFT_INCREMENT)) & 0x1F) as usize] } as *mut VectorNode;
             level -= SHIFT_INCREMENT;
         }
-        &(*node).children
+        unsafe { &(*node).children }
     }
 
     /// The items from `index` (below the count) to the end of the leaf or
     /// tail holding it, borrowed: the chunk a vector seq at `index` gives.
     /// They stay where they are, unchanged, while the vector lives.
     pub(crate) unsafe fn chunk_at<'a>(vec: *const Self, index: u64) -> &'a [*mut Value] {
-        let v = &*vec;
+        let v = unsafe { &*vec };
         let tail_start = v.count - v.tail_len as u64;
         if index >= tail_start {
-            return &Tail::items(v.tail, v.tail_len as usize)[(index - tail_start) as usize..];
+            return &unsafe { Tail::items(v.tail, v.tail_len as usize) }[(index - tail_start) as usize..];
         }
-        let leaf = Self::leaf_for(v, index);
+        let leaf = unsafe { Self::leaf_for(v, index) };
         let at = (index & 0x1F) as usize;
-        std::slice::from_raw_parts((leaf.as_ptr() as *const *mut Value).add(at), BRANCHING_FACTOR - at)
+        unsafe { std::slice::from_raw_parts((leaf.as_ptr() as *const *mut Value).add(at), BRANCHING_FACTOR - at) }
     }
 
     /// Call `f` on each element from index `from` (at most the count) in
     /// order, borrowed, a leaf at a time, until it returns false.
     unsafe fn for_each(vec: *const Self, from: u64, mut f: impl FnMut(*mut Value) -> bool) {
-        let v = &*vec;
+        let v = unsafe { &*vec };
         let tail_start = v.count - v.tail_len as u64;
         let mut index = from;
         while index < tail_start {
-            for &item in &Self::leaf_for(v, index)[(index & 0x1F) as usize..] {
+            for &item in &unsafe { Self::leaf_for(v, index) }[(index & 0x1F) as usize..] {
                 if !f(item as *mut Value) {
                     return;
                 }
             }
             index = (index | 0x1F) + 1;
         }
-        for &item in &Tail::items(v.tail, v.tail_len as usize)[(index - tail_start) as usize..] {
+        for &item in &unsafe { Tail::items(v.tail, v.tail_len as usize) }[(index - tail_start) as usize..] {
             if !f(item) {
                 return;
             }
@@ -492,11 +492,11 @@ impl PersistentVector {
         init: *mut Value,
         reduced: &dyn Fn(*mut Value) -> bool,
     ) -> crate::interfaces::Raises<*mut Value> {
-        let mut acc = crate::interfaces::retained(init);
+        let mut acc = unsafe { crate::interfaces::retained(init) };
         let mut failed = None;
-        Self::for_each(vec, from, |item| match crate::function::call(f, &[acc, item]) {
+        let step = |item: *mut Value| match unsafe { crate::function::call(f, &[acc, item]) } {
             Ok(next) => {
-                crate::value::clorus_release(acc);
+                unsafe { crate::value::clorus_release(acc) };
                 acc = next;
                 !reduced(acc)
             }
@@ -504,10 +504,11 @@ impl PersistentVector {
                 failed = Some(e);
                 false
             }
-        });
+        };
+        unsafe { Self::for_each(vec, from, step) };
         match failed {
             Some(e) => {
-                crate::value::clorus_release(acc);
+                unsafe { crate::value::clorus_release(acc) };
                 Err(e)
             }
             None => Ok(acc),
@@ -517,27 +518,27 @@ impl PersistentVector {
     /// The vector with the element at `index` (in range, else null)
     /// replaced by `value` (borrowed).
     pub(crate) unsafe fn assoc(vec: *const Self, index: u64, value: *mut Value) -> *mut Self {
-        let v = &*vec;
+        let v = unsafe { &*vec };
         if index >= v.count {
             return null_mut();
         }
-        crate::value::clorus_retain(value);
+        unsafe { crate::value::clorus_retain(value) };
         let tail_start = v.count - v.tail_len as u64;
         if index >= tail_start {
-            let tail = Tail::copy(v.tail, v.tail_len as usize, (*v.tail).capacity);
-            let slot = Tail::slots(tail).add((index - tail_start) as usize);
-            crate::value::clorus_release(*slot);
-            *slot = value;
-            return Self::with(v.count, v.shift, retain_node(v.root), tail, v.tail_len, v.prim);
+            let tail = unsafe { Tail::copy(v.tail, v.tail_len as usize, (*v.tail).capacity) };
+            let slot = unsafe { Tail::slots(tail).add((index - tail_start) as usize) };
+            unsafe { crate::value::clorus_release(*slot) };
+            unsafe { *slot = value };
+            return Self::with(v.count, v.shift, unsafe { retain_node(v.root) }, tail, v.tail_len, v.prim);
         }
-        let root = Self::do_assoc(v.root, v.shift, index, value);
-        Self::with(v.count, v.shift, root, Tail::retain(v.tail), v.tail_len, v.prim)
+        let root = unsafe { Self::do_assoc(v.root, v.shift, index, value) };
+        Self::with(v.count, v.shift, root, unsafe { Tail::retain(v.tail) }, v.tail_len, v.prim)
     }
 
     /// The vector without its last element, as Clojure's pop: O(log n),
     /// sharing everything but the path to the last leaf. None when empty.
     pub(crate) unsafe fn pop(vec: *const Self) -> Option<*mut Self> {
-        let v = &*vec;
+        let v = unsafe { &*vec };
         match v.count {
             0 => return None,
             1 => return Some(Self::empty_of(v.prim)),
@@ -545,25 +546,25 @@ impl PersistentVector {
         }
         if v.tail_len > 1 {
             // The last element is in the tail: share it, one shorter.
-            return Some(Self::with(v.count - 1, v.shift, retain_node(v.root), Tail::retain(v.tail), v.tail_len - 1, v.prim));
+            return Some(Self::with(v.count - 1, v.shift, unsafe { retain_node(v.root) }, unsafe { Tail::retain(v.tail) }, v.tail_len - 1, v.prim));
         }
         // The tail holds only the last element: the trie's last leaf,
         // which is full, becomes the tail, and the trie loses that leaf.
         let last = v.count - 2;
-        let leaf: Vec<*mut Value> = Self::leaf_for(v, last).iter().map(|&item| item as *mut Value).collect();
+        let leaf: Vec<*mut Value> = unsafe { Self::leaf_for(v, last) }.iter().map(|&item| item as *mut Value).collect();
         for &item in &leaf {
-            crate::value::clorus_retain(item);
+            unsafe { crate::value::clorus_retain(item) };
         }
-        let tail = Tail::new(&leaf);
-        let mut root = Self::pop_tail(v.root, v.shift, last);
+        let tail = unsafe { Tail::new(&leaf) };
+        let mut root = unsafe { Self::pop_tail(v.root, v.shift, last) };
         let mut shift = v.shift;
         if root.is_null() {
             shift = SHIFT_INCREMENT;
-        } else if shift > SHIFT_INCREMENT && (*root).children[1].is_null() {
+        } else if shift > SHIFT_INCREMENT && unsafe { (*root).children[1].is_null() } {
             // One child left: it is the root, a level lower. The new root
             // node holds the only reference this vector has to it.
-            let only = (*root).children[0] as *mut VectorNode;
-            drop(Box::from_raw(root));
+            let only = unsafe { (*root).children[0] } as *mut VectorNode;
+            drop(unsafe { Box::from_raw(root) });
             root = only;
             shift -= SHIFT_INCREMENT;
         }
@@ -578,70 +579,70 @@ impl PersistentVector {
             return null_mut();
         }
         let subidx = ((last >> (level - SHIFT_INCREMENT)) & 0x1F) as usize;
-        let child = (*node).children[subidx] as *mut VectorNode;
-        let new_child = Self::pop_tail(child, level - SHIFT_INCREMENT, last);
+        let child = unsafe { (*node).children[subidx] } as *mut VectorNode;
+        let new_child = unsafe { Self::pop_tail(child, level - SHIFT_INCREMENT, last) };
         if new_child.is_null() && subidx == 0 {
             return null_mut();
         }
-        let new_node = VectorNode::clone_node(node);
-        for (i, &shared) in (*node).children.iter().enumerate() {
+        let new_node = unsafe { VectorNode::clone_node(node) };
+        for (i, &shared) in unsafe { (*node).children.iter() }.enumerate() {
             if i != subidx {
-                retain_node(shared as *mut VectorNode);
+                unsafe { retain_node(shared as *mut VectorNode) };
             }
         }
-        (*new_node).children[subidx] = new_child as *mut u8;
+        unsafe { (*new_node).children[subidx] = new_child as *mut u8 };
         new_node
     }
 
     /// A copy of the path to element `index` with it set to `value`
     /// (whose reference it takes), sharing the rest.
     unsafe fn do_assoc(node: *mut VectorNode, level: u8, index: u64, value: *mut Value) -> *mut VectorNode {
-        let new_node = VectorNode::clone_node(node);
+        let new_node = unsafe { VectorNode::clone_node(node) };
         if level == SHIFT_INCREMENT {
             let slot = (index & 0x1F) as usize;
-            for (i, &item) in (*node).children.iter().enumerate() {
+            for (i, &item) in unsafe { (*node).children.iter() }.enumerate() {
                 if i != slot {
-                    crate::value::clorus_retain(item as *mut Value);
+                    unsafe { crate::value::clorus_retain(item as *mut Value) };
                 }
             }
-            (*new_node).children[slot] = value as *mut u8;
+            unsafe { (*new_node).children[slot] = value as *mut u8 };
         } else {
             let slot = ((index >> (level - SHIFT_INCREMENT)) & 0x1F) as usize;
-            for (i, &child) in (*node).children.iter().enumerate() {
+            for (i, &child) in unsafe { (*node).children.iter() }.enumerate() {
                 if i != slot {
-                    retain_node(child as *mut VectorNode);
+                    unsafe { retain_node(child as *mut VectorNode) };
                 }
             }
-            let child = (*node).children[slot] as *mut VectorNode;
-            (*new_node).children[slot] = Self::do_assoc(child, level - SHIFT_INCREMENT, index, value) as *mut u8;
+            let child = unsafe { (*node).children[slot] } as *mut VectorNode;
+            unsafe { (*new_node).children[slot] = Self::do_assoc(child, level - SHIFT_INCREMENT, index, value) as *mut u8 };
         }
         new_node
     }
 }
 
 unsafe fn release_node(node: *mut VectorNode, level: u8) {
-    if node.is_null() || !crate::value::last_reference(&(*node).refcount) {
+    if node.is_null() || !crate::value::last_reference(unsafe { &(*node).refcount }) {
         return;
     }
-    for &child in (*node).children.iter() {
+    for &child in unsafe { (*node).children.iter() } {
         if level == SHIFT_INCREMENT {
             if !child.is_null() {
-                crate::value::clorus_release(child as *mut Value);
+                unsafe { crate::value::clorus_release(child as *mut Value) };
             }
         } else {
-            release_node(child as *mut VectorNode, level - SHIFT_INCREMENT);
+            unsafe { release_node(child as *mut VectorNode, level - SHIFT_INCREMENT) };
         }
     }
-    drop(Box::from_raw(node));
+    drop(unsafe { Box::from_raw(node) });
 }
 
 pub(crate) unsafe fn release_vector(vec: *mut PersistentVector) {
-    if vec.is_null() || !crate::value::last_reference(&(*vec).refcount) {
+    if vec.is_null() || !crate::value::last_reference(unsafe { &(*vec).refcount }) {
         return;
     }
-    release_node((*vec).root, (*vec).shift);
-    Tail::release((*vec).tail);
-    drop(Box::from_raw(vec));
+    unsafe { release_node((*vec).root, (*vec).shift) };
+    unsafe { Tail::release((*vec).tail) };
+    drop(unsafe { Box::from_raw(vec) });
 }
 
 // FFI functions for LLVM
@@ -662,15 +663,15 @@ pub unsafe extern "C" fn clorus_vector_conj(vec_val: *mut Value, elem: *mut Valu
         return clorus_vector_empty();
     }
 
-    unsafe {
-        let vec_ptr = (*vec_val).as_ptr() as *mut PersistentVector;
-        let Some(prim) = (*vec_ptr).prim else {
-            return Value::from_ptr(ValueTag::Vector, PersistentVector::conj(vec_ptr, elem) as *mut u8);
+    {
+        let vec_ptr = unsafe { (*vec_val).as_ptr() } as *mut PersistentVector;
+        let Some(prim) = (unsafe { (*vec_ptr).prim }) else {
+            return Value::from_ptr(ValueTag::Vector, unsafe { PersistentVector::conj(vec_ptr, elem) } as *mut u8);
         };
-        match cast(prim, elem) {
+        match unsafe { cast(prim, elem) } {
             Ok(elem) => {
-                let new_vec = PersistentVector::conj(vec_ptr, elem);
-                crate::value::clorus_release(elem);
+                let new_vec = unsafe { PersistentVector::conj(vec_ptr, elem) };
+                unsafe { crate::value::clorus_release(elem) };
                 Value::from_ptr(ValueTag::Vector, new_vec as *mut u8)
             }
             Err(error) => error,
@@ -692,13 +693,13 @@ unsafe fn cast(prim: crate::array::Kind, x: *mut Value) -> Result<*mut Value, *m
         Kind::Char => a::clorus_to_char,
         Kind::Double => a::clorus_to_double,
         Kind::Float => a::clorus_to_float,
-        Kind::Boolean => return Ok(Value::boolean(crate::value::clorus_is_truthy(x) != 0)),
+        Kind::Boolean => return Ok(Value::boolean(unsafe { crate::value::clorus_is_truthy(x) } != 0)),
         Kind::Object => {
-            crate::value::clorus_retain(x);
+            unsafe { crate::value::clorus_retain(x) };
             return Ok(x);
         }
     };
-    let elem = cast(x);
+    let elem = unsafe { cast(x) };
     if crate::error::is_exception(elem) {
         Err(elem)
     } else {
@@ -715,17 +716,15 @@ unsafe fn cast(prim: crate::array::Kind, x: *mut Value) -> Result<*mut Value, *m
 /// `t` is a live value, borrowed: see the [calling convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_typed_vector(t: *mut Value) -> *mut Value {
-    unsafe {
-        let kind = (!t.is_null() && crate::value::tag_of(t) == ValueTag::Keyword)
-            .then(|| crate::array::Kind::named((*t).as_keyword()))
-            .filter(|k| *k != crate::array::Kind::Object);
-        match kind {
-            Some(kind) => Value::from_ptr(ValueTag::Vector, PersistentVector::empty_of(Some(kind)) as *mut u8),
-            None => crate::error::raise(
-                crate::error::Kind::IllegalArgument,
-                &format!("Unrecognized type {}", crate::printer::print(t, crate::string::PrintMode::Readable).unwrap_or_default()),
-            ),
-        }
+    let kind = (!t.is_null() && unsafe { crate::value::tag_of(t) } == ValueTag::Keyword)
+        .then(|| crate::array::Kind::named(unsafe { (*t).as_keyword() }))
+        .filter(|k| *k != crate::array::Kind::Object);
+    match kind {
+        Some(kind) => Value::from_ptr(ValueTag::Vector, PersistentVector::empty_of(Some(kind)) as *mut u8),
+        None => crate::error::raise(
+            crate::error::Kind::IllegalArgument,
+            &unsafe { format!("Unrecognized type {}", crate::printer::print(t, crate::string::PrintMode::Readable).unwrap_or_default()) },
+        ),
     }
 }
 
@@ -735,15 +734,15 @@ pub unsafe extern "C" fn clorus_typed_vector(t: *mut Value) -> *mut Value {
 /// value shares the vector. Not for a typed vector, whose additions are
 /// cast, nor a map entry.
 pub(crate) unsafe fn owned_only(v: *mut Value) -> Option<*mut PersistentVector> {
-    if v.is_null() || crate::value::tag_of(v) != ValueTag::Vector || !crate::value::header_of(v).is_unique() || crate::value::header_of(v).is_map_entry() {
+    if v.is_null() || unsafe { crate::value::tag_of(v) } != ValueTag::Vector || !unsafe { crate::value::header_of(v) }.is_unique() || unsafe { crate::value::header_of(v) }.is_map_entry() {
         return None;
     }
-    let vec = vector_of(v);
-    ((*vec).refcount.load(Ordering::Acquire) == 1 && (*vec).prim.is_none()).then_some(vec)
+    let vec = unsafe { vector_of(v) };
+    (unsafe { (*vec).refcount.load(Ordering::Acquire) } == 1 && unsafe { (*vec).prim.is_none() }).then_some(vec)
 }
 
 pub(crate) unsafe fn is_typed(v: *mut Value) -> bool {
-    !v.is_null() && crate::value::tag_of(v) == ValueTag::Vector && (*vector_of(v)).prim.is_some()
+    !v.is_null() && unsafe { crate::value::tag_of(v) } == ValueTag::Vector && unsafe { (*vector_of(v)).prim.is_some() }
 }
 
 /// # Safety
@@ -776,20 +775,20 @@ pub unsafe extern "C" fn clorus_vector_assoc(
         return Value::nil();
     }
 
-    unsafe {
-        let vec_ptr = (*vec_val).as_ptr() as *mut PersistentVector;
-        let elem = match (*vec_ptr).prim {
-            Some(prim) => match cast(prim, elem) {
+    {
+        let vec_ptr = unsafe { (*vec_val).as_ptr() } as *mut PersistentVector;
+        let elem = match unsafe { (*vec_ptr).prim } {
+            Some(prim) => match unsafe { cast(prim, elem) } {
                 Ok(elem) => elem,
                 Err(error) => return error,
             },
             None => {
-                crate::value::clorus_retain(elem);
+                unsafe { crate::value::clorus_retain(elem) };
                 elem
             }
         };
-        let new_vec = PersistentVector::assoc(vec_ptr, index, elem);
-        crate::value::clorus_release(elem);
+        let new_vec = unsafe { PersistentVector::assoc(vec_ptr, index, elem) };
+        unsafe { crate::value::clorus_release(elem) };
         if new_vec.is_null() {
             return Value::nil();
         }
@@ -845,20 +844,20 @@ pub(crate) static VECTOR: VectorType = VectorType;
 
 impl crate::interfaces::IObj for VectorType {
     unsafe fn share(&self, this: *mut Value) -> crate::interfaces::Raises<*mut Value> {
-        let vector = (*this).as_ptr() as *mut PersistentVector;
-        (*vector).refcount.fetch_add(1, Ordering::Relaxed);
+        let vector = unsafe { (*this).as_ptr() } as *mut PersistentVector;
+        unsafe { (*vector).refcount.fetch_add(1, Ordering::Relaxed) };
         Ok(Value::from_ptr(ValueTag::Vector, vector as *mut u8))
     }
 }
 
 unsafe fn vector_of(this: *mut Value) -> *mut PersistentVector {
-    (*this).as_ptr() as *mut PersistentVector
+    (unsafe { (*this).as_ptr() }) as *mut PersistentVector
 }
 
 /// The item at `index`, if the vector has one there.
 unsafe fn item_at(this: *mut Value, index: i64) -> Option<*mut Value> {
-    let vec = vector_of(this);
-    (0..(*vec).count() as i64).contains(&index).then(|| PersistentVector::nth(vec, index as u64))
+    let vec = unsafe { vector_of(this) };
+    (0..unsafe { (*vec).count() } as i64).contains(&index).then(|| unsafe { PersistentVector::nth(vec, index as u64) })
 }
 
 impl ValueType for VectorType {
@@ -901,60 +900,60 @@ impl crate::interfaces::IDrop for VectorType {
     /// A seq over the vector from `n` on, sharing it, as Clojure's
     /// `PersistentVector.drop`.
     unsafe fn drop(&self, this: *mut Value, n: u64) -> Raises<*mut Value> {
-        let vector = (*this).as_ptr() as *mut PersistentVector;
-        Ok(if n < (*vector).count() { Value::from_vector_seq(this, n) } else { Value::nil() })
+        let vector = unsafe { (*this).as_ptr() } as *mut PersistentVector;
+        Ok(if n < unsafe { (*vector).count() } { unsafe { Value::from_vector_seq(this, n) } } else { Value::nil() })
     }
 }
 
 impl crate::interfaces::IReduceInit for VectorType {
     unsafe fn reduce(&self, this: *mut Value, f: *mut Value, init: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
-        PersistentVector::reduce_from(vector_of(this), 0, f, init, reduced)
+        unsafe { PersistentVector::reduce_from(vector_of(this), 0, f, init, reduced) }
     }
 }
 
 impl Seqable for VectorType {
     /// A cursor into the vector: no copy.
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(if (*vector_of(this)).is_empty() { Value::nil() } else { Value::from_vector_seq(this, 0) })
+        Ok(if unsafe { (*vector_of(this)).is_empty() } { Value::nil() } else { unsafe { Value::from_vector_seq(this, 0) } })
     }
 }
 
 impl Counted for VectorType {
     unsafe fn count(&self, this: *mut Value) -> Raises<i64> {
-        Ok((*vector_of(this)).count() as i64)
+        Ok(unsafe { (*vector_of(this)).count() } as i64)
     }
 }
 
 impl Indexed for VectorType {
     unsafe fn nth(&self, this: *mut Value, index: i64) -> Raises<Option<*mut Value>> {
-        Ok(item_at(this, index))
+        Ok(unsafe { item_at(this, index) })
     }
 }
 
 impl ILookup for VectorType {
     /// An integer key is an index; any other key is absent.
     unsafe fn val_at(&self, this: *mut Value, key: *mut Value) -> Raises<Option<*mut Value>> {
-        Ok(index_of(key).and_then(|i| item_at(this, i)))
+        Ok(unsafe { index_of(key) }.and_then(|i| unsafe { item_at(this, i) }))
     }
 }
 
 impl ContainsKey for VectorType {
     unsafe fn contains_key(&self, this: *mut Value, key: *mut Value) -> Raises<bool> {
-        Ok(index_of(key).is_some_and(|i| (0..(*vector_of(this)).count() as i64).contains(&i)))
+        Ok(unsafe { index_of(key) }.is_some_and(|i| (0..unsafe { (*vector_of(this)).count() } as i64).contains(&i)))
     }
 }
 
 impl Associative for VectorType {
     /// The item at index `key` replaced, or added when `key` is the count.
     unsafe fn assoc(&self, this: *mut Value, key: *mut Value, val: *mut Value) -> Raises<*mut Value> {
-        let Some(index) = index_of(key) else {
+        let Some(index) = (unsafe { index_of(key) }) else {
             return Err(crate::error::raise(crate::error::Kind::IllegalArgument, "Key must be integer"));
         };
-        let count = (*vector_of(this)).count() as i64;
+        let count = unsafe { (*vector_of(this)).count() } as i64;
         if index == count {
-            Ok(clorus_vector_conj(this, val))
+            Ok(unsafe { clorus_vector_conj(this, val) })
         } else if (0..count).contains(&index) {
-            Ok(clorus_vector_assoc(this, index as u64, val))
+            Ok(unsafe { clorus_vector_assoc(this, index as u64, val) })
         } else {
             Err(crate::error::index(index, count))
         }
@@ -963,11 +962,11 @@ impl Associative for VectorType {
 
 impl IPersistentCollection for VectorType {
     unsafe fn conj(&self, this: *mut Value, item: *mut Value) -> Raises<*mut Value> {
-        Ok(clorus_vector_conj(this, item))
+        Ok(unsafe { clorus_vector_conj(this, item) })
     }
     /// An empty vector of the same element type.
     unsafe fn empty(&self, this: *mut Value) -> Raises<*mut Value> {
-        Ok(Value::from_ptr(ValueTag::Vector, PersistentVector::empty_of((*vector_of(this)).prim) as *mut u8))
+        Ok(Value::from_ptr(ValueTag::Vector, PersistentVector::empty_of(unsafe { (*vector_of(this)).prim }) as *mut u8))
     }
 }
 
@@ -989,21 +988,21 @@ mod tests {
     fn test_conj_small() {
         let vec = PersistentVector::empty();
 
-        unsafe {
+        {
             let val1 = Value::double(1.0);
-            let vec1 = PersistentVector::conj(vec, val1);
-            assert_eq!((*vec1).count(), 1);
+            let vec1 = unsafe { PersistentVector::conj(vec, val1) };
+            unsafe { assert_eq!((*vec1).count(), 1); }
 
             let val2 = Value::double(2.0);
-            let vec2 = PersistentVector::conj(vec1, val2);
-            assert_eq!((*vec2).count(), 2);
+            let vec2 = unsafe { PersistentVector::conj(vec1, val2) };
+            unsafe { assert_eq!((*vec2).count(), 2); }
 
             // Original vector still empty
-            assert_eq!((*vec).count(), 0);
+            unsafe { assert_eq!((*vec).count(), 0); }
 
-            release_vector(vec);
-            release_vector(vec1);
-            release_vector(vec2);
+            unsafe { release_vector(vec) };
+            unsafe { release_vector(vec1) };
+            unsafe { release_vector(vec2) };
         }
     }
 
@@ -1011,21 +1010,21 @@ mod tests {
     fn test_nth() {
         let vec = PersistentVector::empty();
 
-        unsafe {
+        {
             let mut current = vec;
             for i in 0..10 {
                 let val = Value::double(i as f64);
-                current = PersistentVector::conj(current, val);
+                current = unsafe { PersistentVector::conj(current, val) };
             }
 
             // Check all elements
             for i in 0..10 {
-                let val = PersistentVector::nth(current, i);
-                assert_eq!((*val).as_double(), i as f64);
-                crate::value::clorus_release(val);
+                let val = unsafe { PersistentVector::nth(current, i) };
+                unsafe { assert_eq!((*val).as_double(), i as f64); }
+                unsafe { crate::value::clorus_release(val) };
             }
 
-            release_vector(current);
+            unsafe { release_vector(current) };
         }
     }
 
@@ -1034,23 +1033,23 @@ mod tests {
         // Test with more than 32 elements (forces tree creation)
         let vec = PersistentVector::empty();
 
-        unsafe {
+        {
             let mut current = vec;
             for i in 0..100 {
                 let val = Value::double(i as f64);
-                current = PersistentVector::conj(current, val);
+                current = unsafe { PersistentVector::conj(current, val) };
             }
 
-            assert_eq!((*current).count(), 100);
+            unsafe { assert_eq!((*current).count(), 100); }
 
             // Verify all elements
             for i in 0..100 {
-                let val = PersistentVector::nth(current, i);
-                assert_eq!((*val).as_double(), i as f64);
-                crate::value::clorus_release(val);
+                let val = unsafe { PersistentVector::nth(current, i) };
+                unsafe { assert_eq!((*val).as_double(), i as f64); }
+                unsafe { crate::value::clorus_release(val) };
             }
 
-            release_vector(current);
+            unsafe { release_vector(current) };
         }
     }
 
@@ -1058,29 +1057,29 @@ mod tests {
     fn test_assoc() {
         let vec = PersistentVector::empty();
 
-        unsafe {
+        {
             let mut current = vec;
             for i in 0..10 {
                 let val = Value::double(i as f64);
-                current = PersistentVector::conj(current, val);
+                current = unsafe { PersistentVector::conj(current, val) };
             }
 
             // Update element at index 5
             let new_val = Value::double(99.0);
-            let vec2 = PersistentVector::assoc(current, 5, new_val);
+            let vec2 = unsafe { PersistentVector::assoc(current, 5, new_val) };
 
             // Original unchanged
-            let val = PersistentVector::nth(current, 5);
-            assert_eq!((*val).as_double(), 5.0);
-            crate::value::clorus_release(val);
+            let val = unsafe { PersistentVector::nth(current, 5) };
+            unsafe { assert_eq!((*val).as_double(), 5.0); }
+            unsafe { crate::value::clorus_release(val) };
 
             // New vector has updated value
-            let val = PersistentVector::nth(vec2, 5);
-            assert_eq!((*val).as_double(), 99.0);
-            crate::value::clorus_release(val);
+            let val = unsafe { PersistentVector::nth(vec2, 5) };
+            unsafe { assert_eq!((*val).as_double(), 99.0); }
+            unsafe { crate::value::clorus_release(val) };
 
-            release_vector(current);
-            release_vector(vec2);
+            unsafe { release_vector(current) };
+            unsafe { release_vector(vec2) };
         }
     }
 
@@ -1088,55 +1087,53 @@ mod tests {
     fn test_assoc_out_of_bounds_returns_null_ptr() {
         let vec = PersistentVector::empty();
 
-        unsafe {
+        {
             let mut current = vec;
             for i in 0..4 {
                 let val = Value::double(i as f64);
-                current = PersistentVector::conj(current, val);
+                current = unsafe { PersistentVector::conj(current, val) };
             }
 
             let new_val = Value::double(99.0);
-            let vec2 = PersistentVector::assoc(current, 99, new_val);
+            let vec2 = unsafe { PersistentVector::assoc(current, 99, new_val) };
             assert!(vec2.is_null());
 
             // assoc retains only on in-bounds path; release our test value.
-            crate::value::clorus_release(new_val);
-            release_vector(current);
+            unsafe { crate::value::clorus_release(new_val) };
+            unsafe { release_vector(current) };
         }
     }
 
     #[test]
     fn pops_every_size_back_to_empty() {
-        unsafe {
-            for n in [1u64, 2, 31, 32, 33, 64, 65, 1024, 1056, 1057, 33 * 1024 + 40] {
-                let mut vec = PersistentVector::empty();
-                for i in 0..n {
-                    let v = Value::long(i as i64);
-                    let next = PersistentVector::conj(vec, v);
-                    crate::value::clorus_release(v);
-                    release_vector(vec);
-                    vec = next;
-                }
-                for size in (0..n).rev() {
-                    let popped = PersistentVector::pop(vec).expect("non-empty");
-                    assert_eq!((*popped).count(), size);
-                    for i in [0, size / 2, size.saturating_sub(1)] {
-                        if i < size {
-                            let v = PersistentVector::nth(popped, i);
-                            assert_eq!(crate::value::long_of(v), i as i64, "n={n} size={size} i={i}");
-                            crate::value::clorus_release(v);
-                        }
-                    }
-                    // The original is unchanged.
-                    let last = PersistentVector::nth(vec, size);
-                    assert_eq!(crate::value::long_of(last), size as i64);
-                    crate::value::clorus_release(last);
-                    release_vector(vec);
-                    vec = popped;
-                }
-                assert!(PersistentVector::pop(vec).is_none());
-                release_vector(vec);
+        for n in [1u64, 2, 31, 32, 33, 64, 65, 1024, 1056, 1057, 33 * 1024 + 40] {
+            let mut vec = PersistentVector::empty();
+            for i in 0..n {
+                let v = Value::long(i as i64);
+                let next = unsafe { PersistentVector::conj(vec, v) };
+                unsafe { crate::value::clorus_release(v) };
+                unsafe { release_vector(vec) };
+                vec = next;
             }
+            for size in (0..n).rev() {
+                let popped = unsafe { PersistentVector::pop(vec) }.expect("non-empty");
+                unsafe { assert_eq!((*popped).count(), size); }
+                for i in [0, size / 2, size.saturating_sub(1)] {
+                    if i < size {
+                        let v = unsafe { PersistentVector::nth(popped, i) };
+                        unsafe { assert_eq!(crate::value::long_of(v), i as i64, "n={n} size={size} i={i}"); }
+                        unsafe { crate::value::clorus_release(v) };
+                    }
+                }
+                // The original is unchanged.
+                let last = unsafe { PersistentVector::nth(vec, size) };
+                unsafe { assert_eq!(crate::value::long_of(last), size as i64); }
+                unsafe { crate::value::clorus_release(last) };
+                unsafe { release_vector(vec) };
+                vec = popped;
+            }
+            unsafe { assert!(PersistentVector::pop(vec).is_none()); }
+            unsafe { release_vector(vec) };
         }
     }
 
@@ -1144,26 +1141,26 @@ mod tests {
     fn test_structural_sharing() {
         let vec1 = PersistentVector::empty();
 
-        unsafe {
+        {
             let mut current = vec1;
             // Fill exactly 64 elements - this fills tree and tail completely
             for i in 0..64 {
                 let val = Value::double(i as f64);
-                current = PersistentVector::conj(current, val);
+                current = unsafe { PersistentVector::conj(current, val) };
             }
             // At this point: tree=[0..31], tail=[32..63] (full)
 
             // Add 65th element - this pushes tail to tree, creating new root
             let val = Value::double(64.0);
-            let vec2 = PersistentVector::conj(current, val);
+            let vec2 = unsafe { PersistentVector::conj(current, val) };
             // Now vec2: tree=[0..63], tail=[64]
 
             // Both vectors should share most nodes
             // Verify by checking root is different (path copying)
-            assert_ne!((*current).root, (*vec2).root);
+            unsafe { assert_ne!((*current).root, (*vec2).root); }
 
-            release_vector(current);
-            release_vector(vec2);
+            unsafe { release_vector(current) };
+            unsafe { release_vector(vec2) };
         }
     }
 }

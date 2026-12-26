@@ -9,7 +9,7 @@ use crate::value::Value;
 
 /// The number `val` is, as a double; the cast error for anything else.
 unsafe fn double_arg(val: *mut Value) -> Result<f64, *mut Value> {
-    crate::arithmetic::num(val).map(|n| n.as_f64())
+    (unsafe { crate::arithmetic::num(val) }).map(|n| n.as_f64())
 }
 
 /// `op` applied to the double `x`, for the one-argument functions.
@@ -122,24 +122,22 @@ fn round(x: f64) -> i64 {
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_math1(op: *mut Value, x: *mut Value) -> *mut Value {
-    unsafe {
-        let op = (*op).as_keyword();
-        let x = match double_arg(x) {
-            Ok(x) => x,
-            Err(e) => return e,
-        };
-        match op {
-            "round" => Value::long(round(x)),
-            "get-exponent" => Value::long(if x == 0.0 || !x.is_finite() {
-                if x.is_finite() { -1023 } else { 1024 }
-            } else {
-                ((x.to_bits() >> 52) & 0x7ff) as i64 - 1023
-            }),
-            _ => match unary(op, x) {
-                Some(result) => Value::double(result),
-                None => error::raise(Kind::IllegalArgument, &format!("no math function {op}")),
-            },
-        }
+    let op = unsafe { (*op).as_keyword() };
+    let x = match unsafe { double_arg(x) } {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    match op {
+        "round" => Value::long(round(x)),
+        "get-exponent" => Value::long(if x == 0.0 || !x.is_finite() {
+            if x.is_finite() { -1023 } else { 1024 }
+        } else {
+            ((x.to_bits() >> 52) & 0x7ff) as i64 - 1023
+        }),
+        _ => match unary(op, x) {
+            Some(result) => Value::double(result),
+            None => error::raise(Kind::IllegalArgument, &format!("no math function {op}")),
+        },
     }
 }
 
@@ -153,18 +151,16 @@ pub unsafe extern "C" fn clorus_math1(op: *mut Value, x: *mut Value) -> *mut Val
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_math2(op: *mut Value, x: *mut Value, y: *mut Value) -> *mut Value {
-    unsafe {
-        let op = (*op).as_keyword();
-        let (x, y) = match (double_arg(x), double_arg(y)) {
-            (Ok(x), Ok(y)) => (x, y),
-            (Err(e), _) | (_, Err(e)) => return e,
-        };
-        if op == "scalb" {
-            return Value::double(x * 2f64.powi(y as i32));
-        }
-        match binary(op, x, y) {
-            Some(result) => Value::double(result),
-            None => error::raise(Kind::IllegalArgument, &format!("no math function {op}")),
-        }
+    let op = unsafe { (*op).as_keyword() };
+    let (x, y) = match (unsafe { double_arg(x) }, unsafe { double_arg(y) }) {
+        (Ok(x), Ok(y)) => (x, y),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    if op == "scalb" {
+        return Value::double(x * 2f64.powi(y as i32));
+    }
+    match binary(op, x, y) {
+        Some(result) => Value::double(result),
+        None => error::raise(Kind::IllegalArgument, &format!("no math function {op}")),
     }
 }

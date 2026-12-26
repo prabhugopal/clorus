@@ -31,3 +31,6 @@ serde = { version = "1", features = ["derive"] }
 # Reference-count debugging: double-free detection with backtraces and
 # value tracing (see src/rc_debug.rs and docs/guides/DEBUGGING_MEMORY.md).
 debug-rc = []
+
+[lints]
+workspace = true

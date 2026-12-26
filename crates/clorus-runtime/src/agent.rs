@@ -108,19 +108,19 @@ impl ClorusAgent {
 
 /// The agent `val` is (borrowed), or the cast error to raise.
 unsafe fn agent_of<'a>(val: *mut Value) -> Result<&'a ClorusAgent, *mut Value> {
-    if val.is_null() || crate::value::tag_of(val) != ValueTag::Agent {
+    if val.is_null() || unsafe { crate::value::tag_of(val) } != ValueTag::Agent {
         return Err(crate::protocols::cast_error(val, "clojure.lang.Agent"));
     }
-    Ok(&*((*val).as_ptr() as *const ClorusAgent))
+    Ok(unsafe { &*((*val).as_ptr() as *const ClorusAgent) })
 }
 
 unsafe fn agent_at<'a>(agent: &Owned) -> &'a ClorusAgent {
-    &*((*agent.get()).as_ptr() as *const ClorusAgent)
+    unsafe { &*((*agent.get()).as_ptr() as *const ClorusAgent) }
 }
 
 /// Queues `action` on `agent`, scheduling it if the agent is idle.
 unsafe fn enqueue(agent: Owned, action: Action) {
-    let a = agent_at(&agent);
+    let a = unsafe { agent_at(&agent) };
     let mut queue = locked(&a.queue);
     let solo = action.solo;
     queue.actions.push_back(action);
@@ -145,10 +145,10 @@ fn schedule(agent: Owned, solo: bool) {
 /// Runs the agent's next queued action, then schedules the one after, if
 /// any and the agent hasn't failed.
 unsafe fn run_next(agent: Owned) {
-    let a = agent_at(&agent);
+    let a = unsafe { agent_at(&agent) };
     let action = locked(&a.queue).actions.pop_front();
     if let Some(action) = action {
-        run(&agent, a, action);
+        unsafe { run(&agent, a, action) };
     }
     let mut queue = locked(&a.queue);
     match queue.actions.front().map(|next| next.solo) {
@@ -178,11 +178,11 @@ unsafe fn run(agent: &Owned, a: &ClorusAgent, action: Action) {
     let outcome = bindings.run(|| {
         let var = agent_var();
         if let Some(var) = var {
-            crate::var::clorus_var_push_binding(var, agent.get());
+            unsafe { crate::var::clorus_var_push_binding(var, agent.get()) };
         }
-        let outcome = apply(agent, a, &f, &args);
+        let outcome = unsafe { apply(agent, a, &f, &args) };
         if let Some(var) = var {
-            crate::var::clorus_var_pop_binding(var);
+            unsafe { crate::var::clorus_var_pop_binding(var) };
         }
         outcome
     });
@@ -191,7 +191,7 @@ unsafe fn run(agent: &Owned, a: &ClorusAgent, action: Action) {
         Ok(()) => sends.into_iter().for_each(Dispatch::dispatch),
         Err(error) => {
             drop(sends);
-            failed(agent, a, error);
+            unsafe { failed(agent, a, error) };
         }
     }
 }
@@ -203,25 +203,25 @@ unsafe fn apply(agent: &Owned, a: &ClorusAgent, f: &Owned, args: &[Owned]) -> Re
     let mut call = Vec::with_capacity(args.len() + 1);
     call.push(old.get());
     call.extend(args.iter().map(|arg| arg.get()));
-    let new = crate::function::clorus_function_call(f.get(), call.as_ptr(), call.len() as i32);
+    let new = unsafe { crate::function::clorus_function_call(f.get(), call.as_ptr(), call.len() as i32) };
     if crate::error::is_exception(new) {
         return Err(new);
     }
     let new = Owned::take(new);
-    a.reference.validate(new.get())?;
+    (unsafe { a.reference.validate(new.get()) })?;
     *locked(&a.state) = new.clone();
-    a.reference.notify(agent.get(), old.get(), new.get())
+    unsafe { a.reference.notify(agent.get(), old.get(), new.get()) }
 }
 
 /// An action failed, raising `exception` (taken): the handler is told its
 /// error, what a `catch` would bind, and in `:fail` mode the agent keeps it.
 unsafe fn failed(agent: &Owned, a: &ClorusAgent, exception: *mut Value) {
-    let error = Owned::new(crate::value::clorus_exception_payload(exception));
-    clorus_release(exception);
+    let error = unsafe { Owned::new(crate::value::clorus_exception_payload(exception)) };
+    unsafe { clorus_release(exception) };
     if let Some(handler) = locked(&a.error_handler).clone() {
         let args = [agent.get(), error.get()];
         // What the handler returns or throws is ignored, as in Clojure.
-        clorus_release(crate::function::clorus_function_call(handler.get(), args.as_ptr(), 2));
+        unsafe { clorus_release(crate::function::clorus_function_call(handler.get(), args.as_ptr(), 2)) };
     }
     if !a.continue_on_error.load(Ordering::Acquire) {
         *locked(&a.error) = Some(error);
@@ -275,42 +275,40 @@ pub unsafe extern "C" fn clorus_agent_deref(agent_val: *mut Value) -> *mut Value
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_send(agent_val: *mut Value, f: *mut Value, args: *mut Value, solo: *mut Value) -> *mut Value {
-    unsafe {
-        let a = match agent_of(agent_val) {
-            Ok(a) => a,
-            Err(e) => return e,
-        };
-        if a.failed() {
-            return failed_error();
-        }
-        let args = match crate::function::realize_items(args) {
-            Ok(args) => args.into_iter().map(Owned::take).collect(),
-            Err(e) => return e,
-        };
-        let action = Action {
-            f: Owned::new(f),
-            args,
-            bindings: crate::var::Bindings::capture(),
-            solo: crate::value::clorus_is_truthy(solo) != 0,
-        };
-        let dispatch = Dispatch { agent: Owned::new(agent_val), action };
-        // Held by the transaction, or by the action sending it, if any.
-        let dispatch = match crate::transaction::hold_send(dispatch) {
-            Ok(()) => None,
-            Err(dispatch) => NESTED.with(|nested| match nested.borrow_mut().as_mut() {
-                Some(held) => {
-                    held.push(dispatch);
-                    None
-                }
-                None => Some(dispatch),
-            }),
-        };
-        if let Some(dispatch) = dispatch {
-            dispatch.dispatch();
-        }
-        clorus_retain(agent_val);
-        agent_val
+    let a = match unsafe { agent_of(agent_val) } {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    if a.failed() {
+        return failed_error();
     }
+    let args = match crate::function::realize_items(args) {
+        Ok(args) => args.into_iter().map(Owned::take).collect(),
+        Err(e) => return e,
+    };
+    let action = Action {
+        f: unsafe { Owned::new(f) },
+        args,
+        bindings: crate::var::Bindings::capture(),
+        solo: unsafe { crate::value::clorus_is_truthy(solo) } != 0,
+    };
+    let dispatch = Dispatch { agent: unsafe { Owned::new(agent_val) }, action };
+    // Held by the transaction, or by the action sending it, if any.
+    let dispatch = match crate::transaction::hold_send(dispatch) {
+        Ok(()) => None,
+        Err(dispatch) => NESTED.with(|nested| match nested.borrow_mut().as_mut() {
+            Some(held) => {
+                held.push(dispatch);
+                None
+            }
+            None => Some(dispatch),
+        }),
+    };
+    if let Some(dispatch) = dispatch {
+        dispatch.dispatch();
+    }
+    unsafe { clorus_retain(agent_val) };
+    agent_val
 }
 
 /// `(release-pending-sends)`: sends now the actions the running action
@@ -325,7 +323,7 @@ pub extern "C" fn clorus_release_pending_sends() -> *mut Value {
 
 /// Whether `val` (borrowed) is an agent that failed, as printing tells.
 pub(crate) unsafe fn is_failed(val: *mut Value) -> bool {
-    !val.is_null() && crate::value::tag_of(val) == ValueTag::Agent && agent_of(val).is_ok_and(|a| a.failed())
+    !val.is_null() && unsafe { crate::value::tag_of(val) } == ValueTag::Agent && unsafe { agent_of(val) }.is_ok_and(|a| a.failed())
 }
 
 /// How many actions are queued on the agent, not yet run.
@@ -371,33 +369,31 @@ pub unsafe extern "C" fn clorus_agent_error(agent_val: *mut Value) -> *mut Value
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_restart_agent(agent_val: *mut Value, state: *mut Value, clear: *mut Value) -> *mut Value {
-    unsafe {
-        let a = match agent_of(agent_val) {
-            Ok(a) => a,
-            Err(e) => return e,
-        };
-        if !a.failed() {
-            return crate::error::raise(crate::error::Kind::Runtime, "Agent does not need a restart");
-        }
-        if let Err(e) = a.reference.validate(state) {
-            return e;
-        }
-        *locked(&a.state) = Owned::new(state);
-        *locked(&a.error) = None;
-        let mut queue = locked(&a.queue);
-        if crate::value::clorus_is_truthy(clear) != 0 {
-            queue.actions.clear();
-        }
-        if let Some(solo) = queue.actions.front().map(|next| next.solo) {
-            if !queue.running {
-                queue.running = true;
-                drop(queue);
-                schedule(Owned::new(agent_val), solo);
-            }
-        }
-        clorus_retain(state);
-        state
+    let a = match unsafe { agent_of(agent_val) } {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    if !a.failed() {
+        return crate::error::raise(crate::error::Kind::Runtime, "Agent does not need a restart");
     }
+    if let Err(e) = unsafe { a.reference.validate(state) } {
+        return e;
+    }
+    *locked(&a.state) = unsafe { Owned::new(state) };
+    *locked(&a.error) = None;
+    let mut queue = locked(&a.queue);
+    if unsafe { crate::value::clorus_is_truthy(clear) } != 0 {
+        queue.actions.clear();
+    }
+    if let Some(solo) = queue.actions.front().map(|next| next.solo) {
+        if !queue.running {
+            queue.running = true;
+            drop(queue);
+            schedule(unsafe { Owned::new(agent_val) }, solo);
+        }
+    }
+    unsafe { clorus_retain(state) };
+    state
 }
 
 /// `(set-error-handler! agent f)`: nil for none. Returns nil.
@@ -444,24 +440,22 @@ pub unsafe extern "C" fn clorus_error_handler(agent_val: *mut Value) -> *mut Val
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_set_error_mode(agent_val: *mut Value, mode: *mut Value) -> *mut Value {
-    unsafe {
-        let a = match agent_of(agent_val) {
-            Ok(a) => a,
-            Err(e) => return e,
-        };
-        let keyword = (!mode.is_null() && crate::value::tag_of(mode) == ValueTag::Keyword).then(|| (*mode).as_keyword().to_string());
-        match keyword.as_deref() {
-            Some("continue") => a.continue_on_error.store(true, Ordering::Release),
-            Some("fail") => a.continue_on_error.store(false, Ordering::Release),
-            _ => {
-                return crate::error::raise(
-                    crate::error::Kind::IllegalArgument,
-                    &format!("error mode must be :continue or :fail, not {}", crate::string::print_value(mode, crate::string::PrintMode::Readable)),
-                )
-            }
+    let a = match unsafe { agent_of(agent_val) } {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    let keyword = (!mode.is_null() && unsafe { crate::value::tag_of(mode) } == ValueTag::Keyword).then(|| unsafe { (*mode).as_keyword() }.to_string());
+    match keyword.as_deref() {
+        Some("continue") => a.continue_on_error.store(true, Ordering::Release),
+        Some("fail") => a.continue_on_error.store(false, Ordering::Release),
+        _ => {
+            return crate::error::raise(
+                crate::error::Kind::IllegalArgument,
+                &unsafe { format!("error mode must be :continue or :fail, not {}", crate::string::print_value(mode, crate::string::PrintMode::Readable)) },
+            )
         }
-        Value::nil()
     }
+    Value::nil()
 }
 
 /// `(error-mode agent)`: `:continue` or `:fail`.
@@ -491,9 +485,9 @@ mod tests {
     /// Waits until `agent`'s state is `n`, as `await` would.
     unsafe fn wait_for(agent: *mut Value, n: i64) -> bool {
         for _ in 0..2000 {
-            let v = clorus_agent_deref(agent);
-            let done = crate::value::long_of(v) == n;
-            clorus_release(v);
+            let v = unsafe { clorus_agent_deref(agent) };
+            let done = unsafe { crate::value::long_of(v) } == n;
+            unsafe { clorus_release(v) };
             if done {
                 return true;
             }
@@ -505,19 +499,17 @@ mod tests {
     /// More agents than pool threads all run: an idle agent holds no thread.
     #[test]
     fn more_agents_than_threads_all_run() {
-        unsafe {
-            let f = crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0);
-            let agents: Vec<*mut Value> = (0..64).map(|_| clorus_agent(Value::long(0))).collect();
-            for agent in &agents {
-                for _ in 0..10 {
-                    clorus_release(clorus_send(*agent, f, Value::nil(), Value::boolean(false)));
-                }
+        let f = unsafe { crate::function::clorus_function_new(inc as *const u8, 1, std::ptr::null(), 0) };
+        let agents: Vec<*mut Value> = (0..64).map(|_| unsafe { clorus_agent(Value::long(0)) }).collect();
+        for agent in &agents {
+            for _ in 0..10 {
+                unsafe { clorus_release(clorus_send(*agent, f, Value::nil(), Value::boolean(false))) };
             }
-            for agent in &agents {
-                assert!(wait_for(*agent, 10));
-            }
-            crate::value::release_all(agents);
-            clorus_release(f);
         }
+        for agent in &agents {
+            unsafe { assert!(wait_for(*agent, 10)); }
+        }
+        crate::value::release_all(agents);
+        unsafe { clorus_release(f) };
     }
 }
