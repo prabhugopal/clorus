@@ -36,7 +36,8 @@ clorus repl
 
 A project is laid out as a Leiningen app: `src/my_app/core.clrs` holds
 `(ns my-app.core)` and its `-main`, and `test/my_app/core_test.clrs` its
-`clojure.test` tests. Every command is described in
+`clojure.test` tests. [Getting started](docs/guides/GETTING_STARTED.md)
+walks through each step, and every command is described in
 [`docs/guides/CLI_REFERENCE.md`](docs/guides/CLI_REFERENCE.md).
 
 ## The language
