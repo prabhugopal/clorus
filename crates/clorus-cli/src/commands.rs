@@ -768,11 +768,11 @@ fn split_run_entry_override(extra_args: Vec<String>) -> (Option<String>, Vec<Str
     (None, extra_args)
 }
 
-pub fn run(verbose: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), String> {
+pub fn run(verbose: bool, use_jit: bool, repl: bool, extra_args: Vec<String>) -> Result<(), String> {
     let (entry_override, extra_args) = split_run_entry_override(extra_args);
 
     if use_jit {
-        run_jit_internal(verbose, entry_override, extra_args)
+        run_jit_internal(verbose, entry_override, extra_args, repl)
     } else {
         // Ahead of time: build the executable, then run it.
         build_internal(verbose, entry_override.clone())?;
@@ -802,7 +802,7 @@ pub fn run(verbose: bool, use_jit: bool, extra_args: Vec<String>) -> Result<(), 
 }
 
 /// JIT execution mode used by `clorus run` default and REPL flows.
-fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: Vec<String>) -> Result<(), String> {
+fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: Vec<String>, repl: bool) -> Result<(), String> {
     let started = Instant::now();
     let manifest = Manifest::find_in_current_dir()?;
 
@@ -852,6 +852,15 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
 
     let mut result = program.flush()?;
 
+    if repl {
+        // -main is the REPL's first input, evaluated in the entry file's
+        // namespace, where the REPL starts.
+        program.enter_namespace(&entry_namespace);
+        let main = program.var_names().iter().any(|name| name == "-main").then(|| main_call(&extra_args));
+        let config = clorus_repl::ReplConfig { gui: true, first_input: main, ..Default::default() };
+        return clorus_repl::run(program, &config);
+    }
+
     // -main is looked up in the entry file's namespace.
     let has_main = {
         let mut codegen = program.codegen.borrow_mut();
@@ -890,6 +899,15 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
     // As clojure.main, the result of -main (or of the last form) is not printed.
     drop(result);
     Ok(())
+}
+
+/// `(-main "arg" ...)`: `-main` called with `args`, as source.
+fn main_call(args: &[String]) -> String {
+    let quoted = args.iter().map(|arg| {
+        let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        format!(" \"{escaped}\"")
+    });
+    format!("(-main{})", quoted.collect::<String>())
 }
 
 /// Start a REPL session: in a project, with its dependencies, and (unless
@@ -1105,7 +1123,15 @@ pub fn pack_workspace(output_dir: Option<String>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{new, new_with_template, split_run_entry_override, NewTemplate};
+    use super::{main_call, new, new_with_template, split_run_entry_override, NewTemplate};
+
+    /// `run --repl`'s call of -main reads back as the arguments given.
+    #[test]
+    fn main_call_quotes_each_argument() {
+        let args = ["plain".to_string(), "a \"quote\"".to_string(), "back\\slash".to_string(), "two\nlines".to_string()];
+        assert_eq!(main_call(&args), r#"(-main "plain" "a \"quote\"" "back\\slash" "two\nlines")"#);
+        assert_eq!(main_call(&[]), "(-main)");
+    }
     use clorus::parse_and_expand;
     use crate::test_support::with_cwd;
     use std::fs;

@@ -1,0 +1,10 @@
+(ns main)
+
+(def args-seen (atom nil))
+
+(defn greet [who] (str "hello " who))
+
+(defn -main [& args]
+  (reset! args-seen (vec args))
+  (println (greet "from -main"))
+  :main-returned)
