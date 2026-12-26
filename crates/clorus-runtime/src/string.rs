@@ -1,12 +1,17 @@
-/// String operations for Clorus
-///
-/// This module provides comprehensive string manipulation functions including
-/// concatenation, extraction, splitting, joining, case conversion, and more.
-///
-/// All functions follow the Clorus memory model:
-/// - Input strings are read-only
-/// - New strings are created with refcount 1
-/// - Caller owns the returned reference
+//! String operations for Clorus
+//!
+//! This module provides comprehensive string manipulation functions including
+//! concatenation, extraction, splitting, joining, case conversion, and more.
+//!
+//! All functions follow the Clorus memory model:
+//! - Input strings are read-only
+//! - New strings are created with refcount 1
+//! - Caller owns the returned reference
+
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::value::{Value, ValueTag};
 use crate::vector::PersistentVector;
@@ -270,10 +275,7 @@ pub extern "C" fn clorus_subs3(s: *mut Value, start: i64, end: i64) -> *mut Valu
 #[no_mangle]
 pub extern "C" fn clorus_join(sep: *mut Value, coll: *mut Value) -> *mut Value {
     unsafe {
-        let separator = match get_string_value(sep) {
-            Some(s) => s,
-            None => String::new(),
-        };
+        let separator = get_string_value(sep).unwrap_or_default();
 
         if coll.is_null() {
             return rust_string_to_value(String::new());
@@ -652,7 +654,7 @@ impl Seqable for StringType {
     unsafe fn seq(&self, this: *mut Value) -> Raises<*mut Value> {
         let chars: Vec<*mut Value> = (*this).as_string().chars().map(Value::char).collect();
         let seq = crate::interfaces::list_seq(&chars);
-        chars.into_iter().for_each(|c| crate::value::clorus_release(c));
+        crate::value::release_all(chars);
         Ok(seq)
     }
 }

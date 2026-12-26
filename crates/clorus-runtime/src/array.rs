@@ -8,6 +8,12 @@
 //! As Java arrays, they are not synchronized: elements are read and written
 //! without locking, and concurrent writers must coordinate themselves.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
+use crate::value::release_all;
 use crate::interfaces::{Counted, ILookup, Indexed, Raises, Seqable, ValueType};
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::cell::UnsafeCell;
@@ -530,10 +536,6 @@ unsafe fn length_arg(size: *mut Value) -> Raises<usize> {
 
 unsafe fn owned_items(coll: *mut Value) -> Raises<Vec<*mut Value>> {
     crate::interfaces::items(coll)
-}
-
-fn release_all(items: Vec<*mut Value>) {
-    items.into_iter().for_each(|v| clorus_release(v));
 }
 
 /// `(long-array size-or-seq)` and the others: `size` default elements, or

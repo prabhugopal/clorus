@@ -4,6 +4,11 @@
 //! delivered once and deref blocks until then; a future runs its thunk on
 //! another thread; a volatile is a mutable box without atomic updates.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -373,7 +378,7 @@ pub extern "C" fn clorus_vreset(volatile: *mut Value, v: *mut Value) -> *mut Val
 /// `Ok(None)` when the wait timed out.
 pub(crate) unsafe fn deref(d: &Deferred, timeout: Option<Duration>) -> Result<Option<*mut Value>, *mut Value> {
     match d {
-        Deferred::Delay(cell) => match cell.force(|r| Completion::Cache(r)) {
+        Deferred::Delay(cell) => match cell.force(Completion::Cache) {
             Ok(v) => Ok(Some(v)),
             Err(()) => Err(raise(Kind::IllegalState, "recursive delay realization")),
         },

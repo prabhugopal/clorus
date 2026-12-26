@@ -1,7 +1,7 @@
-/// Clorus Runtime Library
-///
-/// Provides persistent data structures with reference counting for the Clorus language.
-/// Designed to be called from LLVM-generated code.
+//! Clorus Runtime Library
+//!
+//! Provides persistent data structures with reference counting for the Clorus language.
+//! Designed to be called from LLVM-generated code.
 
 pub mod value;
 pub mod list;

@@ -7,6 +7,11 @@
 //! `*out*` captures all of them, compiled `print` and `println` included.
 //! A string writer reads back with `str`, as Java's StringWriter does.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{Value, ValueTag};
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -142,7 +147,7 @@ fn current(
         if unsafe { crate::protocols::type_info(value) }.is_some() {
             let args: Vec<*mut Value> = text.map(Value::string).into_iter().collect();
             let result = unsafe { crate::method::call(value, method, &args) };
-            args.into_iter().for_each(|arg| crate::value::clorus_release(arg));
+            crate::value::release_all(args);
             crate::value::clorus_release(value);
             if crate::value::clorus_is_exception(result) {
                 return result;

@@ -122,11 +122,11 @@ pub(crate) unsafe fn value_for_commute(_ref_val: *mut Value, r: &ClorusRef) -> *
 /// set; else `f` is applied again at commit.
 pub(crate) unsafe fn commute(ref_val: *mut Value, r: &ClorusRef, f: *mut Value, args: Vec<*mut Value>, value: *mut Value) {
     let id = r.id();
-    let args: Vec<Owned> = args.into_iter().map(|a| Owned::take(a)).collect();
+    let args: Vec<Owned> = args.into_iter().map(Owned::take).collect();
     with(|tx| {
         tx.refs.entry(id).or_insert_with(|| Owned::new(ref_val));
-        if tx.writes.contains_key(&id) {
-            tx.writes.insert(id, Owned::new(value));
+        if let std::collections::hash_map::Entry::Occupied(mut e) = tx.writes.entry(id) {
+            e.insert(Owned::new(value));
         } else {
             tx.commutes.entry(id).or_default().push((Owned::new(f), args));
             tx.commuted.insert(id, Owned::new(value));
@@ -346,7 +346,7 @@ mod tests {
             assert!(crate::error::is_exception(outside));
             clorus_release(outside);
             assert_eq!(long_of(TEST_REF), 2);
-            [body, TEST_INC, TEST_REF].into_iter().for_each(|v| clorus_release(v));
+            crate::value::release_all([body, TEST_INC, TEST_REF]);
         }
     }
 
@@ -367,7 +367,7 @@ mod tests {
             let tx = CURRENT.with(|tx| tx.borrow_mut().take()).unwrap();
             assert!(matches!(tx.commit(), Commit::Done(..)));
             assert_eq!(long_of(ref_val), 6);
-            [f, ref_val].into_iter().for_each(|v| clorus_release(v));
+            crate::value::release_all([f, ref_val]);
         }
     }
 

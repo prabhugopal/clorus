@@ -282,11 +282,10 @@ fn expand_pattern(pattern: &Pattern, value: Expr, out: &mut Vec<(Pattern, Box<Ex
             }
             for (target, key) in bindings {
                 let mut args = vec![Expr::Symbol(local.clone()), key.clone()];
-                if let Pattern::Symbol(name) = target {
-                    if let Some((_, default)) = defaults.iter().find(|(local, _)| local == name) {
+                if let Pattern::Symbol(name) = target
+                    && let Some((_, default)) = defaults.iter().find(|(local, _)| local == name) {
                         args.push(default.clone());
                     }
-                }
                 expand_pattern(target, core_call("get", args), out);
             }
         }
@@ -339,8 +338,10 @@ fn lower_arity(arity: FunctionArity) -> FunctionArity {
     FunctionArity { params, rest_param: arity.rest_param, body, hints: arity.hints }
 }
 
-fn lower_box(expr: Box<Expr>) -> Box<Expr> {
-    Box::new(lower(*expr))
+fn lower_box(mut expr: Box<Expr>) -> Box<Expr> {
+    // Lower in place, reusing the allocation.
+    *expr = lower(std::mem::replace(&mut *expr, Expr::Nil));
+    expr
 }
 
 fn lower_all(exprs: Vec<Expr>) -> Vec<Expr> {

@@ -22,6 +22,11 @@
 //! take the variadic calling convention (a vector of arguments plus an
 //! unused environment pointer) and borrow the vector.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::decimal::{Decimal, MathContext};
 use crate::error::{raise, Kind};
 use crate::value::{Value, ValueTag};
@@ -721,7 +726,7 @@ mod tests {
         crate::value::clorus_is_truthy(v) != 0
     }
 
-    fn with2<R>(a: *mut Value, b: *mut Value, f: impl FnOnce(*mut Value, *mut Value) -> R) -> R {
+    fn with2(a: *mut Value, b: *mut Value, f: extern "C" fn(*mut Value, *mut Value) -> *mut Value) -> *mut Value {
         let r = f(a, b);
         clorus_release(a);
         clorus_release(b);
@@ -731,10 +736,10 @@ mod tests {
     #[test]
     fn longs_stay_exact() {
         unsafe {
-            let r = with2(Value::long(42), Value::long(10), |a, b| clorus_add(a, b));
+            let r = with2(Value::long(42), Value::long(10), clorus_add);
             assert_eq!(long_of(r), 52);
             clorus_release(r);
-            let r = with2(Value::long(6), Value::long(3), |a, b| clorus_div(a, b));
+            let r = with2(Value::long(6), Value::long(3), clorus_div);
             assert_eq!(long_of(r), 2);
             clorus_release(r);
         }
@@ -743,19 +748,19 @@ mod tests {
     #[test]
     fn mixed_promotes_to_double() {
         unsafe {
-            let r = with2(Value::long(42), Value::double(3.14), |a, b| clorus_add(a, b));
+            let r = with2(Value::long(42), Value::double(2.5), clorus_add);
             assert_eq!(crate::value::tag_of(r), ValueTag::Double);
-            assert!(((*r).as_double() - 45.14).abs() < 1e-9);
+            assert_eq!((*r).as_double(), 44.5);
             clorus_release(r);
         }
     }
 
     #[test]
     fn overflow_raises() {
-        let r = with2(Value::long(i64::MAX), Value::long(1), |a, b| clorus_add(a, b));
+        let r = with2(Value::long(i64::MAX), Value::long(1), clorus_add);
         assert!(clorus_is_exception(r));
         clorus_release(r);
-        let r = with2(Value::long(i64::MIN), Value::long(-1), |a, b| clorus_quot(a, b));
+        let r = with2(Value::long(i64::MIN), Value::long(-1), clorus_quot);
         assert!(clorus_is_exception(r));
         clorus_release(r);
     }
@@ -763,7 +768,7 @@ mod tests {
     #[test]
     fn integer_division_by_zero_raises() {
         for f in [clorus_div, clorus_quot, clorus_rem, clorus_mod] {
-            let r = with2(Value::long(1), Value::long(0), |a, b| f(a, b));
+            let r = with2(Value::long(1), Value::long(0), f);
             assert!(clorus_is_exception(r));
             clorus_release(r);
         }
@@ -771,10 +776,10 @@ mod tests {
 
     #[test]
     fn non_numbers_raise() {
-        let r = with2(Value::long(1), Value::keyword("a"), |a, b| clorus_add(a, b));
+        let r = with2(Value::long(1), Value::keyword("a"), clorus_add);
         assert!(clorus_is_exception(r));
         clorus_release(r);
-        let r = with2(Value::long(1), Value::nil(), |a, b| clorus_lt(a, b));
+        let r = with2(Value::long(1), Value::nil(), clorus_lt);
         assert!(clorus_is_exception(r));
         clorus_release(r);
     }
@@ -782,7 +787,7 @@ mod tests {
     #[test]
     fn large_longs_compare_exactly() {
         unsafe {
-            let r = with2(Value::long(9007199254740992), Value::long(9007199254740993), |a, b| clorus_lt(a, b));
+            let r = with2(Value::long(9007199254740992), Value::long(9007199254740993), clorus_lt);
             assert!(bool_of(r));
             clorus_release(r);
         }
@@ -792,7 +797,7 @@ mod tests {
     fn nan_compares_false() {
         unsafe {
             for f in [clorus_lt, clorus_lte, clorus_gt, clorus_gte, clorus_num_eq] {
-                let r = with2(Value::double(f64::NAN), Value::long(1), |a, b| f(a, b));
+                let r = with2(Value::double(f64::NAN), Value::long(1), f);
                 assert!(!bool_of(r));
                 clorus_release(r);
             }
@@ -802,10 +807,10 @@ mod tests {
     #[test]
     fn floored_and_truncated_remainders() {
         unsafe {
-            let r = with2(Value::long(-7), Value::long(2), |a, b| clorus_mod(a, b));
+            let r = with2(Value::long(-7), Value::long(2), clorus_mod);
             assert_eq!(long_of(r), 1);
             clorus_release(r);
-            let r = with2(Value::long(-7), Value::long(2), |a, b| clorus_rem(a, b));
+            let r = with2(Value::long(-7), Value::long(2), clorus_rem);
             assert_eq!(long_of(r), -1);
             clorus_release(r);
         }
@@ -814,13 +819,13 @@ mod tests {
     #[test]
     fn bit_operations() {
         unsafe {
-            let r = with2(Value::long(0b1100), Value::long(0b1010), |a, b| clorus_bit_and(a, b));
+            let r = with2(Value::long(0b1100), Value::long(0b1010), clorus_bit_and);
             assert_eq!(long_of(r), 0b1000);
             clorus_release(r);
-            let r = with2(Value::long(1), Value::long(65), |a, b| clorus_bit_shift_left(a, b));
+            let r = with2(Value::long(1), Value::long(65), clorus_bit_shift_left);
             assert_eq!(long_of(r), 2);
             clorus_release(r);
-            let r = with2(Value::long(1), Value::double(2.0), |a, b| clorus_bit_and(a, b));
+            let r = with2(Value::long(1), Value::double(2.0), clorus_bit_and);
             assert!(clorus_is_exception(r));
             clorus_release(r);
         }

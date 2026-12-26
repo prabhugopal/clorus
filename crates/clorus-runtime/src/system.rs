@@ -2,6 +2,11 @@
 //! `java.lang.System` Clojure programs call (`System/getenv`,
 //! `System/getProperty`, `System/exit`).
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::host::string_arg;
 use crate::value::{clorus_release, Value};
 

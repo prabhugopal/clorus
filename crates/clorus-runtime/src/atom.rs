@@ -1,5 +1,11 @@
-/// Atom implementation for Clorus
-/// Provides thread-safe mutable references with atomic updates
+//! Atom implementation for Clorus
+//! Provides thread-safe mutable references with atomic updates
+
+// The C ABI that compiled code calls: some exports take raw value pointers
+// but are not yet marked `unsafe`, and some unsafe functions do not yet
+// document their `# Safety` contract. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::{Mutex, MutexGuard};
@@ -81,7 +87,7 @@ impl ClorusAtom {
                 return Err(new_val);
             }
             if let Err(invalid) = self.reference.validate(new_val) {
-                [current, new_val].into_iter().filter(|v| !v.is_null()).for_each(|v| clorus_release(v));
+                crate::value::release_all([current, new_val].into_iter().filter(|v| !v.is_null()));
                 return Err(invalid);
             }
             if self.compare_and_set(current, new_val) {
@@ -282,10 +288,10 @@ unsafe fn swap_with(atom_val: *mut Value, f: *mut Value, args: *mut Value) -> Re
     let atom = atom_of(atom_val)?;
     let extra = crate::function::realize_items(args)?;
     let result = atom.swap(f, &extra);
-    extra.into_iter().for_each(|item| clorus_release(item));
+    crate::value::release_all(extra);
     let (old, new) = result?;
     if let Some(exception) = changed(atom_val, atom, old, new) {
-        [old, new].into_iter().filter(|v| !v.is_null()).for_each(|v| clorus_release(v));
+        crate::value::release_all([old, new].into_iter().filter(|v| !v.is_null()));
         return Err(exception);
     }
     Ok((old, new))

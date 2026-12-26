@@ -4,6 +4,10 @@
 //! selection locks by ID. Cleanup runs only after the channel lock is released
 //! and holds at most one channel lock, preventing cross-channel lock cycles.
 
+// The parent module allows this lint for its C-ABI exports (issue #12);
+// this module has none, so it keeps the default.
+#![deny(clippy::not_unsafe_ptr_arg_deref)]
+
 use super::*;
 use crate::value::clorus_release;
 use std::sync::atomic::AtomicBool;

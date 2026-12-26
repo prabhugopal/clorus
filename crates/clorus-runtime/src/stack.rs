@@ -55,7 +55,7 @@ fn bounds() -> Option<(usize, usize)> {
         let (mut low, mut size) = (std::ptr::null_mut(), 0usize);
         let ok = pthread_attr_getstack(&attr, &mut low, &mut size) == 0;
         pthread_attr_destroy(&mut attr);
-        (ok && size > 0).then(|| (low as usize, size))
+        (ok && size > 0).then_some((low as usize, size))
     }
 }
 

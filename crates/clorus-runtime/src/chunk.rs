@@ -15,6 +15,11 @@
 //! `IChunkedSeq`): `chunk-first` gives the first chunk and `chunk-next` /
 //! `chunk-rest` the seq after it.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::sync::Arc;
 
 use crate::interfaces::{Counted, ISeq, Indexed, Raises, Seqable, ValueType};
@@ -99,7 +104,7 @@ unsafe impl Sync for ChunkBuffer {}
 impl Drop for ChunkBuffer {
     fn drop(&mut self) {
         if let Some(items) = self.0.get_mut().items.take() {
-            items.into_iter().for_each(|item| clorus_release(item));
+            crate::value::release_all(items);
         }
     }
 }

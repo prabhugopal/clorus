@@ -14,12 +14,24 @@ pub struct Arg {
     pub(crate) callee: &'static str,
     /// What conversions keep alive, their lifetimes erased: each borrows
     /// the argument's value, which the caller keeps alive for the call.
-    pub(crate) held: RefCell<Vec<Box<dyn Held>>>,
+    pub(crate) held: RefCell<Vec<Kept>>,
 }
 
 /// Anything an [`Arg`] holds.
 pub trait Held {}
 impl<T: ?Sized> Held for T {}
+
+/// A value an [`Arg`] holds for the call, owned through the raw pointer it
+/// was boxed into: what it lends is reached through that pointer only, so
+/// no `Box` is moved or retagged while a loan of it lives.
+pub(crate) struct Kept(*mut (dyn Held + 'static));
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // SAFETY: made by `Box::into_raw` in `Arg::keep`, dropped once.
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
 
 impl Arg {
     /// The `position`th argument (from 1) of a call of `callee`.
@@ -36,28 +48,34 @@ impl Arg {
         unsafe { Value::from_raw(self.raw) }
     }
 
-    /// Keep `held` until the call is over; `extended` is what it lends.
-    pub(crate) fn hold<'b, H: 'b, R: ?Sized>(&'b self, held: H, lent: impl FnOnce(&H) -> &R) -> &'b R {
-        let boxed = Box::new(held);
-        let lent: *const R = lent(&boxed);
-        let boxed: Box<dyn Held + 'b> = boxed;
+    /// Keep `held` until the call is over: where it lives, which never
+    /// moves and is reached through this pointer only.
+    fn keep<'b, H: 'b>(&'b self, held: H) -> *mut H {
+        let raw: *mut H = Box::into_raw(Box::new(held));
+        let erased: *mut (dyn Held + 'b) = raw;
         // SAFETY: what is held borrows only the argument's value, live for
-        // the call; it is dropped with `self`, after every use of `lent`,
-        // which `'b` (a borrow of `self`) bounds. Boxed, it does not move.
-        let boxed: Box<dyn Held + 'static> = unsafe { std::mem::transmute(boxed) };
-        self.held.borrow_mut().push(boxed);
-        unsafe { &*lent }
+        // the call; it is dropped with `self`, after every use of what it
+        // lends, which `'b` (a borrow of `self`) bounds.
+        let erased: *mut (dyn Held + 'static) = unsafe { std::mem::transmute(erased) };
+        self.held.borrow_mut().push(Kept(erased));
+        raw
     }
 
-    /// Like [`Arg::hold`], lending mutably.
+    /// Keep `held` until the call is over; `lent` is what it lends.
+    pub(crate) fn hold<'b, H: 'b, R: ?Sized>(&'b self, held: H, lent: impl FnOnce(&H) -> &R) -> &'b R {
+        let raw = self.keep(held);
+        // SAFETY: `raw` lives until `self` drops (see `keep`).
+        lent(unsafe { &*raw })
+    }
+
+    /// Like [`Arg::hold`], lending mutably. A `&mut` from `&self`, as an
+    /// arena's allocation is: each call keeps a value of its own, which
+    /// only the loan returned reaches, so no two loans alias.
+    #[allow(clippy::mut_from_ref)]
     pub(crate) fn hold_mut<'b, H: 'b, R: ?Sized>(&'b self, held: H, lent: impl FnOnce(&mut H) -> &mut R) -> &'b mut R {
-        let mut boxed = Box::new(held);
-        let lent: *mut R = lent(&mut boxed);
-        let boxed: Box<dyn Held + 'b> = boxed;
-        // SAFETY: as in `hold`; nothing else lends from this box.
-        let boxed: Box<dyn Held + 'static> = unsafe { std::mem::transmute(boxed) };
-        self.held.borrow_mut().push(boxed);
-        unsafe { &mut *lent }
+        let raw = self.keep(held);
+        // SAFETY: as in `hold`; this call's value, lent once.
+        lent(unsafe { &mut *raw })
     }
 
     pub(crate) fn named(&self, error: Error) -> Error {
@@ -217,14 +235,14 @@ pub fn taken<T: 'static>(arg: &Arg) -> Result<T, Error> {
 
 /// An argument for a parameter taking a `T` by value, given a handle of a
 /// `T`: a copy of its value, as a Clojure value is never consumed.
-pub fn cloned<'b, T: Clone + 'static>(arg: &'b Arg) -> Result<T, Error> {
-    arg_at::<&T>(arg).map(T::clone)
+pub fn cloned<T: Clone + 'static>(arg: &Arg) -> Result<T, Error> {
+    arg_at::<&T>(arg).cloned()
 }
 
 /// A copy of the value a handle holds, of the type `ty` returns (never
 /// run): a value of a type the program has passed where Rust takes any
 /// type it converts from (`impl Into<Fill>` given an `Rgba`).
-pub fn cloned_like<'b, T: Clone + 'static>(arg: &'b Arg, _ty: impl FnOnce() -> T) -> Result<T, Error> {
+pub fn cloned_like<T: Clone + 'static>(arg: &Arg, _ty: impl FnOnce() -> T) -> Result<T, Error> {
     cloned::<T>(arg)
 }
 

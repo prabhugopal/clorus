@@ -476,7 +476,7 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         // tried again with the call's value settled as data.
         let plain = combinations(&[1], &Passing::default());
         let data = combinations(&[1], &Passing { data: true, ..Passing::default() });
-        assert!(plain.iter().all(|(_, t)| !uses_data(&[t.clone()])));
+        assert!(plain.iter().all(|(_, t)| !uses_data(std::slice::from_ref(t))));
         assert_eq!(data.len(), (plain.len() + AS_DATA.len()) * 2);
         let ways: Vec<&Vec<String>> = data.iter().map(|(_, t)| t).collect();
         assert_eq!(ways[plain.len()], &vec![AS_DATA[0].to_string()]);
@@ -537,7 +537,9 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
             let vector = |items: &[i64]| {
                 let items: Vec<_> = items.iter().map(|n| long(*n)).collect();
                 let vector = clorus_runtime::collections::clorus_vector_of(items.as_ptr(), items.len() as u32);
-                items.into_iter().for_each(|v| clorus_runtime::value::clorus_release(v));
+                for item in items {
+                    clorus_runtime::value::clorus_release(item);
+                }
                 vector
             };
             assert!(call_through(&host, by("find"), vec![vector(&[1, 2]), long(2)]).contains("square 2"));

@@ -8,6 +8,11 @@
 //! In place or not, the result is the one the persistent operation gives;
 //! only the copy is saved.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{clorus_release, Value, ValueTag};
 
 /// Add `x` to `coll` in place, as `conj` would, when `coll` is the only

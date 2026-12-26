@@ -2,6 +2,11 @@
 //! (`clojure.string` in `stdlib/clojure/string.clrs` wraps them), with
 //! Clojure's semantics. Indexes count characters, as `subs` and `count` do.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::regex::{match_value, pattern_of};
 use crate::value::{clorus_release, Value, ValueTag};
 

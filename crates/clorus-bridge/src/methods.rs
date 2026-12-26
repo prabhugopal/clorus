@@ -70,7 +70,7 @@ fn cannot_settle(call: &clorus::RustCall, message: String, calls: &BTreeMap<Stri
 impl Receiver {
     /// The receiver, from the handle's slot `receiver`, for the method
     /// `label` (what a value it takes names as having taken it).
-    fn from_slot(self, label: &str) -> String {
+    fn on_slot(self, label: &str) -> String {
         match self {
             Receiver::Shared => "(&*receiver.read()?)".to_string(),
             Receiver::Exclusive => "(&mut *receiver.write()?)".to_string(),
@@ -256,7 +256,7 @@ impl Methods {
     /// each way it is called, and each settled method's on a type found.
     fn add_candidates(
         &mut self,
-        functions: &[(clorus::RustCall, Vec<usize>, Vec<Vec<String>>)],
+        functions: &[crate::host::FunctionCall],
         methods: &[clorus::RustCall],
         lent: &[String],
     ) {
@@ -413,7 +413,7 @@ fn entry_source(
     };
     let invoke = |types: &[String]| {
         let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
-        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.from_slot(&label), call.path, args.join(", "))))
+        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.on_slot(&label), call.path, args.join(", "))))
     };
     let body = if open.is_empty() {
         invoke(&[] as &[String])

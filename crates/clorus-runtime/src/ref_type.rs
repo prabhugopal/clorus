@@ -14,6 +14,12 @@
 //!   (alter to + 100))
 //! ```
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
+use crate::value::release_all;
 use crate::transaction as tx;
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -132,10 +138,6 @@ unsafe fn apply(f: *mut Value, value: *mut Value, args: &[*mut Value]) -> Result
 /// The items of `args`, a seqable (nil for none), owned.
 unsafe fn items(args: *mut Value) -> Result<Vec<*mut Value>, *mut Value> {
     crate::function::realize_items(args)
-}
-
-fn release_all(values: Vec<*mut Value>) {
-    values.into_iter().for_each(|v| clorus_release(v));
 }
 
 // ============================================================================

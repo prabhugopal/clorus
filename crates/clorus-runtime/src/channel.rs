@@ -1,15 +1,20 @@
-/// CSP-style Channels for Clorus
-///
-/// Channels provide message passing between threads/go-blocks.
-/// Inspired by Go channels and Clojure's core.async.
-///
-/// Example:
-/// ```clojure
-/// (def ch (chan 10))
-/// (>!! ch 42)      ; Put (blocks if full)
-/// (println (<!! ch))  ; Take (blocks if empty)
-/// (close! ch)
-/// ```
+//! CSP-style Channels for Clorus
+//!
+//! Channels provide message passing between threads/go-blocks.
+//! Inspired by Go channels and Clojure's core.async.
+//!
+//! Example:
+//! ```clojure
+//! (def ch (chan 10))
+//! (>!! ch 42)      ; Put (blocks if full)
+//! (println (<!! ch))  ; Take (blocks if empty)
+//! (close! ch)
+//! ```
+
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::value::{Value, ValueTag};
 use crate::parking::ParkedTask;
@@ -124,7 +129,7 @@ impl Drop for ParkedPut {
 /// A CSP-style channel
 pub struct ClorusChannel {
     /// Buffer, close state, and rendezvous waiter count.
-    state: Arc<Mutex<ChannelState>>,
+    state: Mutex<ChannelState>,
 
     /// Maximum capacity (None = unbounded)
     capacity: Option<usize>,
@@ -165,13 +170,13 @@ impl ClorusChannel {
         let id = CHANNEL_COUNTER.fetch_add(1, Ordering::SeqCst);
 
         ClorusChannel {
-            state: Arc::new(Mutex::new(ChannelState {
+            state: Mutex::new(ChannelState {
                 buffer: Buffer { items: VecDeque::new(), kind, size: capacity.unwrap_or(0) },
                 closed: false,
                 waiting_takers: 0,
                 parked_takers: VecDeque::new(),
                 parked_putters: VecDeque::new(),
-            })),
+            }),
             capacity,
             not_full: Arc::new(Condvar::new()),
             not_empty: Arc::new(Condvar::new()),
@@ -892,7 +897,10 @@ unsafe fn parked_task_from_ffi(
     if continuation.is_null() {
         return None;
     }
-    let continuation = std::mem::transmute(continuation);
+    let continuation = std::mem::transmute::<
+        *mut Value,
+        unsafe extern "C" fn(*mut Value, *mut Value, *mut Value) -> *mut Value,
+    >(continuation);
     Some(ParkedTask::new(continuation, captures, result_channel))
 }
 
@@ -1253,7 +1261,7 @@ mod tests {
             // Put a value
             let val = Value::double(42.0);
             let put_result = clorus_chan_put(chan, val);
-            assert_eq!((*put_result).as_bool(), true);
+            assert!((*put_result).as_bool());
 
             // Take the value
             let taken = clorus_chan_take(chan);
@@ -1276,7 +1284,7 @@ mod tests {
             // Put should fail
             let val = Value::double(42.0);
             let put_result = clorus_chan_put(chan, val);
-            assert_eq!((*put_result).as_bool(), false);
+            assert!(!(*put_result).as_bool());
 
             // Take should return nil
             let taken = clorus_chan_take(chan);

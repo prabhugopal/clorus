@@ -71,52 +71,6 @@ pub extern "C" fn clorus_is_lazy_seq_i32(value: *mut Value) -> i32 {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{clorus_is_lazy_seq_i32, clorus_lazy_seq_force, clorus_lazy_seq_new, LazySeqCell};
-    use crate::collections::{clorus_first, clorus_rest, clorus_seq};
-    use crate::value::{clorus_is_seq, clorus_release};
-
-    #[test]
-    fn nil_result_is_cached_and_released_with_the_cell() {
-        unsafe {
-            // A null thunk follows the runtime's normal defensive function
-            // call behavior and returns nil. This exercises both cache paths
-            // without needing LLVM-generated test code.
-            let cell = LazySeqCell::new(std::ptr::null_mut());
-            let first = cell.force().expect("first force should not recurse");
-            let second = cell.force().expect("cached force should not recurse");
-            clorus_release(first);
-            clorus_release(second);
-            drop(cell);
-        }
-    }
-
-    #[test]
-    fn native_wrapper_forces_and_releases_cached_result() {
-        let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
-        assert_eq!(clorus_is_lazy_seq_i32(lazy), 1);
-        assert!(clorus_is_seq(lazy));
-        let first = clorus_lazy_seq_force(lazy);
-        let second = clorus_lazy_seq_force(lazy);
-        clorus_release(first);
-        clorus_release(second);
-        clorus_release(lazy);
-    }
-
-    #[test]
-    fn core_sequence_boundary_accepts_an_empty_native_lazy_sequence() {
-        let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
-        let seq = clorus_seq(lazy);
-        let first = clorus_first(lazy);
-        let rest = clorus_rest(lazy);
-        clorus_release(seq);
-        clorus_release(first);
-        clorus_release(rest);
-        clorus_release(lazy);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Interfaces (see crate::interfaces)
 // ---------------------------------------------------------------------------
@@ -187,5 +141,51 @@ impl crate::interfaces::ISeq for LazySeqType {
     }
     unsafe fn more(&self, this: *mut Value) -> Raises<*mut Value> {
         crate::interfaces::rest(this)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clorus_is_lazy_seq_i32, clorus_lazy_seq_force, clorus_lazy_seq_new, LazySeqCell};
+    use crate::collections::{clorus_first, clorus_rest, clorus_seq};
+    use crate::value::{clorus_is_seq, clorus_release};
+
+    #[test]
+    fn nil_result_is_cached_and_released_with_the_cell() {
+        unsafe {
+            // A null thunk follows the runtime's normal defensive function
+            // call behavior and returns nil. This exercises both cache paths
+            // without needing LLVM-generated test code.
+            let cell = LazySeqCell::new(std::ptr::null_mut());
+            let first = cell.force().expect("first force should not recurse");
+            let second = cell.force().expect("cached force should not recurse");
+            clorus_release(first);
+            clorus_release(second);
+            drop(cell);
+        }
+    }
+
+    #[test]
+    fn native_wrapper_forces_and_releases_cached_result() {
+        let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
+        assert_eq!(clorus_is_lazy_seq_i32(lazy), 1);
+        assert!(clorus_is_seq(lazy));
+        let first = clorus_lazy_seq_force(lazy);
+        let second = clorus_lazy_seq_force(lazy);
+        clorus_release(first);
+        clorus_release(second);
+        clorus_release(lazy);
+    }
+
+    #[test]
+    fn core_sequence_boundary_accepts_an_empty_native_lazy_sequence() {
+        let lazy = clorus_lazy_seq_new(std::ptr::null_mut());
+        let seq = clorus_seq(lazy);
+        let first = clorus_first(lazy);
+        let rest = clorus_rest(lazy);
+        clorus_release(seq);
+        clorus_release(first);
+        clorus_release(rest);
+        clorus_release(lazy);
     }
 }

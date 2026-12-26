@@ -4,6 +4,12 @@
 //! captures and result channel until a channel resumes it; the resumed value is
 //! owned for the duration of the continuation call.
 
+
+// Some unsafe functions here do not yet document their `# Safety` contract.
+// Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::missing_safety_doc)]
+
 use crate::value::{clorus_release, Value};
 use std::sync::Arc;
 

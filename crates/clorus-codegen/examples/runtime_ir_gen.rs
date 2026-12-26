@@ -1,7 +1,7 @@
-/// Example showing LLVM IR generation for runtime functions
-///
-/// This demonstrates how the clorus-codegen can generate calls to
-/// the clorus-runtime library functions for persistent data structures.
+//! Example showing LLVM IR generation for runtime functions
+//!
+//! This demonstrates how the clorus-codegen can generate calls to
+//! the clorus-runtime library functions for persistent data structures.
 
 use inkwell::context::Context;
 use clorus_codegen::CodeGen;

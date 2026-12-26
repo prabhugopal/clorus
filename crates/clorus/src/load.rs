@@ -60,7 +60,7 @@ impl<'ctx> Loader<'ctx> {
             resolved: Default::default(),
             forms_loaded: 0,
             target,
-            object_cache: object_cache,
+            object_cache,
         };
         // The engine has made this process's symbols searchable.
         loader.check_externals_resolve(&first, codegen)?;

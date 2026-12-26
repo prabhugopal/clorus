@@ -438,6 +438,9 @@ pub struct Converted;
 pub struct Handle<T>(PhantomData<T>);
 
 pub trait ViaInto {
+    // `&self`, not `self`: these traits pick an impl by autoref, which only
+    // works on a borrowed receiver. The value is still taken (`Ret::take`).
+    #[allow(clippy::wrong_self_convention)]
     fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
     fn witness(&self) -> Converted;
 }
@@ -454,6 +457,9 @@ impl<T: IntoClorus> ViaInto for &Ret<T> {
 /// A handle of a lent reference (on `&Ret`, beside `ViaInto`, which
 /// `Lent` is not).
 pub trait ViaLent {
+    // `&self`, not `self`: these traits pick an impl by autoref, which only
+    // works on a borrowed receiver. The value is still taken (`Ret::take`).
+    #[allow(clippy::wrong_self_convention)]
     fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
     fn witness(&self) -> Handle<Self::Of>;
     type Of;
@@ -472,6 +478,9 @@ impl<T> ViaLent for &Ret<Lent<T>> {
 
 /// A handle any thread may use: the type is `Send`.
 pub trait ViaShared {
+    // `&self`, not `self`: these traits pick an impl by autoref, which only
+    // works on a borrowed receiver. The value is still taken (`Ret::take`).
+    #[allow(clippy::wrong_self_convention)]
     fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
     fn witness(&self) -> Handle<Self::Of>;
     type Of;
@@ -490,6 +499,9 @@ impl<T: Send + 'static> ViaShared for &&Ret<T> {
 
 /// A handle that stays on this thread: the type is not `Send`.
 pub trait ViaBound {
+    // `&self`, not `self`: these traits pick an impl by autoref, which only
+    // works on a borrowed receiver. The value is still taken (`Ret::take`).
+    #[allow(clippy::wrong_self_convention)]
     fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
     fn witness(&self) -> Handle<Self::Of>;
     type Of;

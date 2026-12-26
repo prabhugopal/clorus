@@ -6,6 +6,11 @@
 //! interfaces it implements, its class and how it is freed, so another
 //! native seq needs no new tag.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::interfaces::{
     IPersistentCollection, IReduceInit, ISeq, Raises, Seqable, ValueType,
 };

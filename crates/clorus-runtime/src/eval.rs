@@ -6,6 +6,11 @@
 //! starts; a program built ahead of time does not, and `eval` there is an
 //! error that says so, rather than every binary carrying LLVM.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::sync::OnceLock;
 
 use crate::error::{self, Kind};

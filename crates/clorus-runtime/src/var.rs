@@ -1,3 +1,8 @@
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 /// Var (variable) support for dynamic bindings
 /// Vars are first-class objects that hold a root value and metadata
 use crate::value::{Value, ValueTag};
@@ -79,7 +84,7 @@ pub struct Var {
     pub(crate) root: crate::lock::ValueSlot,
 
     /// Metadata map (e.g., {:dynamic true, :doc "..."})
-    pub metadata: Arc<Mutex<HashMap<String, *mut Value>>>,
+    pub metadata: Mutex<HashMap<String, *mut Value>>,
 
     /// How many thread bindings of this var are in effect on any thread. A
     /// read looks for this thread's binding only while there are some, as
@@ -138,7 +143,7 @@ impl Var {
         Var {
             name,
             root: crate::lock::ValueSlot::new(root),
-            metadata: Arc::new(Mutex::new(HashMap::new())),
+            metadata: Mutex::new(HashMap::new()),
             bindings: AtomicUsize::new(0),
             altering: Mutex::new(()),
             reference: Default::default(),
@@ -305,7 +310,7 @@ impl Drop for Var {
     }
 }
 
-/// FFI functions for Var operations
+// FFI functions for Var operations
 
 /// Create a new Var
 /// Args: name (String*), root_value (Value*)
@@ -751,7 +756,8 @@ pub extern "C" fn clorus_deref_var_value(value_ptr: *mut Value) -> *mut Value {
             return std::ptr::null_mut();
         }
 
-        let out = if crate::value::tag_of(value_ptr) == ValueTag::Var {
+        
+        if crate::value::tag_of(value_ptr) == ValueTag::Var {
             let value = clorus_var_get((*value_ptr).as_var());
             if value.is_null() {
                 unbound(value_ptr)
@@ -761,8 +767,7 @@ pub extern "C" fn clorus_deref_var_value(value_ptr: *mut Value) -> *mut Value {
         } else {
             crate::value::clorus_retain(value_ptr);
             value_ptr
-        };
-        out
+        }
     }
 }
 

@@ -6,6 +6,11 @@
 //! value. Unused, it costs one atomic load per change: the validator and
 //! the watches are only locked once one has been set.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;

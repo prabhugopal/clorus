@@ -3,6 +3,12 @@
 //! piece at a time costs as much as the text. Positions count characters,
 //! as Clorus's strings do.
 
+
+// Some unsafe functions here do not yet document their `# Safety` contract.
+// Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::missing_safety_doc)]
+
 use std::sync::Mutex;
 
 use crate::error::{self, Kind};

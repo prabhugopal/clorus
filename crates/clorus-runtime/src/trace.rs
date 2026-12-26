@@ -8,6 +8,11 @@
 //! emitted (which live as long as the program: modules are never unloaded)
 //! and a line and column, so recording one builds no values.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
 use std::sync::{Mutex, MutexGuard, OnceLock};

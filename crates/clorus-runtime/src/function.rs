@@ -1,7 +1,12 @@
-/// Function runtime support for Clorus
-///
-/// Functions are first-class values that can capture their environment (closures).
-/// They are represented as FunctionData structures with optional captured values.
+//! Function runtime support for Clorus
+//!
+//! Functions are first-class values that can capture their environment (closures).
+//! They are represented as FunctionData structures with optional captured values.
+
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::value::Value;
 
@@ -554,7 +559,7 @@ unsafe fn apply_compiled(f: *mut Value, args: *mut Value, arities: Arities) -> *
         wrong_arg_count(limit as i32 + 1)
     };
     crate::value::clorus_release(rest);
-    items.into_iter().for_each(|item| crate::value::clorus_release(item));
+    crate::value::release_all(items);
     result
 }
 
@@ -599,7 +604,7 @@ pub extern "C" fn clorus_apply(f: *mut Value, args: *mut Value) -> *mut Value {
     match realize_items(args) {
         Ok(items) => {
             let result = clorus_function_call(f, items.as_ptr(), items.len() as i32);
-            items.into_iter().for_each(|item| crate::value::clorus_release(item));
+            crate::value::release_all(items);
             result
         }
         Err(e) => e,

@@ -10,6 +10,11 @@
 //! its Rust type's `Display`, `PartialEq`, `Hash` and `PartialOrd`, where
 //! the type has them.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::host::HostObject;
 use crate::value::{clorus_release, clorus_retain, tag_of, Value, ValueTag};
 use crate::interfaces::{Counted, ILookup, Raises, Seqable, ValueType};
@@ -203,7 +208,7 @@ unsafe extern "C" fn list(items: *const RawValue, len: usize) -> RawValue {
         clorus_release(list);
         list = next;
     }
-    items.into_iter().for_each(|item| clorus_release(item));
+    crate::value::release_all(items);
     raw(list)
 }
 
@@ -247,7 +252,7 @@ unsafe extern "C" fn each_item(coll: RawValue, context: *mut c_void, f: ItemFn) 
             going = f(context, raw(*item));
         }
     }
-    items.into_iter().for_each(|item| clorus_release(item));
+    crate::value::release_all(items);
     RawValue(std::ptr::null_mut())
 }
 
@@ -865,12 +870,12 @@ mod tests {
         let map = map.into_clorus().unwrap();
         let empty: HashMap<Keyword, i64> = HashMap::new();
         let empty = empty.into_clorus().unwrap();
-        assert_eq!(a.call_back::<i64>(&[map.clone()]), -3);
+        assert_eq!(a.call_back::<i64>(std::slice::from_ref(&map)), -3);
         // A predicate's value by truthiness, a comparator's by sign.
-        assert!(a.call_back::<bool>(&[map.clone()]));
-        assert!(!a.call_back::<bool>(&[empty.clone()]));
-        assert_eq!(a.call_back::<std::cmp::Ordering>(&[map.clone()]), std::cmp::Ordering::Less);
-        assert_eq!(a.call_back::<Option<i64>>(&[empty.clone()]), None);
+        assert!(a.call_back::<bool>(std::slice::from_ref(&map)));
+        assert!(!a.call_back::<bool>(std::slice::from_ref(&empty)));
+        assert_eq!(a.call_back::<std::cmp::Ordering>(std::slice::from_ref(&map)), std::cmp::Ordering::Less);
+        assert_eq!(a.call_back::<Option<i64>>(std::slice::from_ref(&empty)), None);
         // What it raises unwinds to the call that called into Rust, which
         // raises it, unchanged.
         let raised = clorus_interop::call(|| {
@@ -881,7 +886,7 @@ mod tests {
         assert!(crate::value::clorus_is_exception(val(raised)));
         crate::value::clorus_release(val(raised));
         // A value it cannot be, named as the argument it was passed as.
-        let raised = clorus_interop::call(|| Ok(a.call_back::<String>(&[map.clone()]).into_clorus()?));
+        let raised = clorus_interop::call(|| a.call_back::<String>(std::slice::from_ref(&map)).into_clorus());
         let message = str_of(val(raised));
         assert!(message.contains("test: argument 1, a function, returned a value Rust cannot take"), "{message}");
         crate::value::clorus_release(val(raised));
@@ -1147,7 +1152,7 @@ mod tests {
         {
             // Any number of `&` borrows; printing and comparing read too.
             let (r1, r2) = (slot.read().unwrap(), slot.read().unwrap());
-            assert_eq!((*r1).0 + r2.0, 2);
+            assert_eq!(r1.0 + r2.0, 2);
             assert_eq!(str_of(val(a.borrow().raw())), "(1, 2)");
             // `&mut` while borrowed `&` on this thread: Rust's error, not a deadlock.
             assert!(message(slot.write().err().unwrap()).contains("already borrowed"));

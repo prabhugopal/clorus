@@ -138,11 +138,10 @@ impl FileNamespace {
                 state.aliases.clear();
                 state.refers.clear();
                 for clause in clauses {
-                    if let Form::List(clause, ..) = clause {
-                        if matches!(clause.first(), Some(Form::Keyword(k)) if k == "require") {
+                    if let Form::List(clause, ..) = clause
+                        && matches!(clause.first(), Some(Form::Keyword(k)) if k == "require") {
                             clause[1..].iter().for_each(|spec| state.add_spec(spec));
                         }
-                    }
                 }
             }
             [Form::Symbol(head), specs @ ..] if head == "require" => {
@@ -463,11 +462,10 @@ impl<'r> Reader<'r> {
 
     fn read_one(&mut self) -> Result<Read, String> {
         let token = self.next()?;
-        if self.options.edn {
-            if let Some(error) = not_edn(&token) {
+        if self.options.edn
+            && let Some(error) = not_edn(&token) {
                 return Err(error);
             }
-        }
         let form = match token {
             Token::Nil(_) => Form::Nil,
             Token::Bool(b, _) => Form::Bool(b),
@@ -572,8 +570,8 @@ impl<'r> Reader<'r> {
     }
 
     fn symbol(&mut self, s: String) -> Result<Form, String> {
-        if let Some(params) = self.fn_params.as_mut() {
-            if let Some(index) = shorthand_param(&s) {
+        if let Some(params) = self.fn_params.as_mut()
+            && let Some(index) = shorthand_param(&s) {
                 let name = match index {
                     ShorthandParam::Rest => {
                         params.rest = true;
@@ -586,7 +584,6 @@ impl<'r> Reader<'r> {
                 };
                 return Ok(Form::Symbol(name));
             }
-        }
         Ok(Form::Symbol(crate::parser::canonical_symbol(&s)))
     }
 
@@ -736,11 +733,10 @@ impl<'r> Reader<'r> {
     /// (`Exception`) as is, since a class belongs to no namespace, and any
     /// other symbol as the resolver qualifies it.
     fn qualify(&self, s: &str, gensyms: &mut HashMap<String, String>) -> String {
-        if let Some(base) = s.strip_suffix('#') {
-            if !base.is_empty() && !s.contains('/') {
+        if let Some(base) = s.strip_suffix('#')
+            && !base.is_empty() && !s.contains('/') {
                 return gensyms.entry(s.to_string()).or_insert_with(|| fresh(base)).clone();
             }
-        }
         if SPECIAL_FORMS.contains(&s) || s.ends_with('.') || s.starts_with('.') {
             return s.to_string();
         }
@@ -1183,7 +1179,7 @@ mod tests {
         );
         assert_eq!(one("`helper"), "(quote my.ns/helper)");
         assert_eq!(one("`str/join"), "(quote clojure.string/join)");
-        assert_eq!(one("`(if a b)").contains("(quote if)"), true);
+        assert!(one("`(if a b)").contains("(quote if)"));
         assert_eq!(one("`()"), "(clojure.core/list)");
         let text = one("`[a# a# b#]");
         let syms: Vec<&str> = text.matches("__auto__").collect();

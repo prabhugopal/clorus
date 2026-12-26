@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Weekly, on main: the Clippy step alone, on whatever Rust is stable that
+  # day, so a new lint shows up here before it fails someone's pull request.
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,46 +33,60 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install LLVM 18 (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          wget https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh 18
-          # apt.llvm.org splits Polly (LLVM's polyhedral loop optimizer) out
-          # of the main llvm-18/llvm-18-dev packages; llvm-sys still links
-          # against it unconditionally, so without this llvm-sys fails with
-          # "could not find native static library `Polly`".
-          sudo apt-get install -y clojure libpolly-18-dev ripgrep
-          echo "LLVM_SYS_181_PREFIX=/usr/lib/llvm-18" >> "$GITHUB_ENV"
-
-      - name: Install LLVM 18 (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install clojure llvm@18 ripgrep
-          echo "LLVM_SYS_181_PREFIX=$(brew --prefix llvm@18)" >> "$GITHUB_ENV"
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup
 
       - name: Build workspace (release, all targets)
+        if: github.event_name != 'schedule'
         run: cargo build --release --workspace --all-targets
 
+      # Every warning fails, not only new ones; the versions say which Rust
+      # found them.
+      - name: Clippy (warnings are errors)
+        run: |
+          rustc -Vv
+          cargo clippy --version
+          cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run Rust unit/doc tests
+        if: github.event_name != 'schedule'
         run: cargo test --workspace --release
 
       - name: Run differential Clojure core parity
+        if: github.event_name != 'schedule'
         run: CLORUS_BIN=./target/release/clorus python3 tests/parity/run_core_parity.py
 
       # The suite runs every test and reports them all, exiting non-zero on
       # any failure; one job per core.
       - name: Run dual-engine language/stdlib test suite
+        if: github.event_name != 'schedule'
         run: CLORUS_TEST_JOBS=$(getconf _NPROCESSORS_ONLN) ./tests/run_all_tests.sh
 
       # What failed, and how: the suite writes each failure's output there.
+      - name: Show test failures
+        if: failure()
+        run: cat test_failures.log 2>/dev/null || true
+
+  # The suite again on a build that counts every value it allocates and frees:
+  # a double free, a use after free or a long read as a box fails the test
+  # that does it. Linux only; the checks do not depend on the platform.
+  refcounts:
+    name: Refcount checks (ubuntu-24.04)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: debug-rc
+
+      - name: Build workspace (release, debug-rc)
+        run: cargo build --release --workspace --features clorus-runtime/debug-rc
+
+      # The counting makes each test slower, hence the longer timeout.
+      - name: Run dual-engine language/stdlib test suite
+        run: CLORUS_TEST_TIMEOUT_SECONDS=120 CLORUS_TEST_JOBS=$(getconf _NPROCESSORS_ONLN) ./tests/run_all_tests.sh
+
       - name: Show test failures
         if: failure()
         run: cat test_failures.log 2>/dev/null || true

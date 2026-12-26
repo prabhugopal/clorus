@@ -13,6 +13,11 @@
 //! for a value whose type, a type it implements, or `:type` metadata is one
 //! of them: printing anything else stays here.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use crate::value::{clorus_release, Value, ValueTag};
 use crate::vector::PersistentVector;
 use std::collections::BTreeSet;
@@ -415,13 +420,11 @@ impl Printer {
             ValueTag::Channel => "#<channel>".to_string(),
             ValueTag::Var => {
                 let var_ptr = (*val).as_var();
-                if var_ptr.is_null() {
-                    "#<var>".to_string()
-                } else if (&(*var_ptr).name).is_empty() {
+                match var_ptr.as_ref() {
+                    None => "#<var>".to_string(),
                     // A var with no name, as with-local-vars makes.
-                    "#<Var: --unnamed-->".to_string()
-                } else {
-                    format!("#'{}", (*var_ptr).name)
+                    Some(var) if var.name.is_empty() => "#<Var: --unnamed-->".to_string(),
+                    Some(var) => format!("#'{}", var.name),
                 }
             }
             // As Java prints an object: its class and identity.
@@ -562,7 +565,7 @@ unsafe fn push_not_readably() -> bool {
     let bindings = crate::map::clorus_map_empty();
     let no = Value::boolean(false);
     let map = crate::map::clorus_map_assoc(bindings, var, no);
-    [bindings, no].into_iter().for_each(|v| clorus_release(v));
+    crate::value::release_all([bindings, no]);
     let pushed = crate::var::clorus_push_thread_bindings(map);
     clorus_release(map);
     let ok = !crate::value::clorus_is_exception(pushed);
@@ -631,7 +634,7 @@ unsafe fn has_method_for(dup: bool, val: *mut Value) -> bool {
             let key = Value::keyword("type");
             let t = crate::map::clorus_map_get(meta, key);
             let typed = dispatch_name(t).is_some_and(|name| values.names.contains(&name));
-            [key, t].into_iter().for_each(|v| clorus_release(v));
+            crate::value::release_all([key, t]);
             if typed {
                 clorus_release(meta);
                 return true;
@@ -701,6 +704,6 @@ pub(crate) unsafe fn write_to(writer: *mut Value, text: &str) -> *mut Value {
     let text = Value::string(text);
     let args = crate::collections::clorus_vector_of(&text as *const _ as *mut *mut Value, 1);
     let result = crate::method::clorus_method_call(writer, name, args);
-    [name, text, args].into_iter().for_each(|v| clorus_release(v));
+    crate::value::release_all([name, text, args]);
     result
 }

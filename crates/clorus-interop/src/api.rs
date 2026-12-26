@@ -315,6 +315,9 @@ pub fn newer(loaded_at: &AtomicU64, symbol: &str) -> Option<*const c_void> {
 
 /// The first statement of every adapter: forwards the call, as [`newer`]
 /// says, to the newest library's adapter of the same name.
+// `crate::CLORUS_LOADED_AT` is meant to name the calling crate: each
+// generated bridge library defines its own, so it cannot be `$crate`.
+#[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! forward {
     ($symbol:literal $(, $arg:ident)*) => {

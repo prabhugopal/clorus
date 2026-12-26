@@ -2,6 +2,11 @@
 //! receive the forms of their call as values and return a form as a value,
 //! and for `read-string` and `clojure.edn`, which read text to values.
 
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::ffi::CString;
 
 use crate::value::{clorus_release, Value, ValueTag};
@@ -86,7 +91,7 @@ impl Values<'_> {
                 ]);
                 let meta = self.convert(&at, thrown);
                 let with = crate::var::clorus_with_meta(list, meta);
-                [list, meta].into_iter().for_each(|v| clorus_release(v));
+                crate::value::release_all([list, meta]);
                 with
             }
             Form::Vector(items) => {
@@ -110,7 +115,7 @@ impl Values<'_> {
                 for (k, v) in entries {
                     let (key, value) = (self.convert(k, thrown), self.convert(v, thrown));
                     let next = map::clorus_map_assoc(map, key, value);
-                    [map, key, value].into_iter().for_each(|v| clorus_release(v));
+                    crate::value::release_all([map, key, value]);
                     map = next;
                 }
                 map
@@ -118,7 +123,7 @@ impl Values<'_> {
             Form::Meta { meta, form } => {
                 let (value, meta) = (self.convert(form, thrown), self.convert(meta, thrown));
                 let with = crate::var::clorus_with_meta(value, meta);
-                [value, meta].into_iter().for_each(|v| clorus_release(v));
+                crate::value::release_all([value, meta]);
                 with
             }
             Form::Tagged { tag, form } => {

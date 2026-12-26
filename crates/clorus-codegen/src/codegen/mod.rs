@@ -1780,7 +1780,7 @@ impl<'ctx> CodeGen<'ctx> {
                             .map(|f| (name.to_string(), f))
                             .or_else(|| {
                                 // Try mangled name for current namespace
-                                let mangled_name = Self::mangle_symbol(&self.namespace.current, &name);
+                                let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
                                 self.functions
                                     .get(&mangled_name, &self.module)
                                     .map(|f| (mangled_name, f))
@@ -2872,7 +2872,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // shadowing a `:refer [union]` from clorus.set was silently
                 // ignored: every direct call `(union a b)` kept resolving
                 // to the imported one instead of the local definition.
-                let current_ns_mangled = Self::mangle_symbol(&self.namespace.current, &func);
+                let current_ns_mangled = Self::mangle_symbol(&self.namespace.current, func);
                 let function_to_lookup = if self.functions.contains_key(&current_ns_mangled) {
                     current_ns_mangled
                 } else if let Some(binding) = self.namespace.imports.get(func) {
@@ -3189,7 +3189,7 @@ impl<'ctx> CodeGen<'ctx> {
             }
 
             // `()` evaluates to the empty list, as in Clojure.
-            Expr::List(_, ..) => {
+            Expr::List(..) => {
                 let empty = self
                     .module
                     .get_function("clorus_list_empty")
@@ -3548,7 +3548,7 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn qualified_symbol(namespace: &str, name: &str) -> String {
         format!(
             "clorus_{}_{}",
-            namespace.replace('.', "_").replace('-', "_"),
+            namespace.replace(['.', '-'], "_"),
             name.replace('-', "_")
         )
     }
@@ -3579,9 +3579,12 @@ pub struct ErrorSubject {
     pub help: Option<String>,
 }
 
+/// Where a def is: its line, column and file.
+type DefPlace = (i64, i64, String);
+
 /// A def's metadata as where it is defined (`:line`, `:column` and `:file`,
 /// all given as constants), and the rest of it.
-fn split_place(entries: &[(Expr, Expr)]) -> (Option<(i64, i64, String)>, Vec<(Expr, Expr)>) {
+fn split_place(entries: &[(Expr, Expr)]) -> (Option<DefPlace>, Vec<(Expr, Expr)>) {
     let constant = |key: &str| {
         entries.iter().find_map(|(k, v)| match (k, v) {
             (Expr::Keyword(k), value) if k == key => Some(value),

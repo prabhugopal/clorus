@@ -1,6 +1,11 @@
-/// Keyword support for Clorus
-/// Keywords are interned symbols that start with :
-/// Same keyword always has the same pointer address for fast equality
+//! Keyword support for Clorus
+//! Keywords are interned symbols that start with :
+//! Same keyword always has the same pointer address for fast equality
+
+// The C ABI that compiled code calls: these exports take raw value pointers
+// but are not yet marked `unsafe`. Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::value::{Value, ValueTag};
 use std::collections::HashMap;
@@ -192,6 +197,24 @@ fn local_part(qualified: &str) -> &str {
     }
 }
 
+/// `(find-keyword name)`: the keyword named `name` (a string or symbol,
+/// borrowed) if one has been made, else nil; it makes none.
+#[no_mangle]
+pub extern "C" fn clorus_find_keyword(name: *mut Value) -> *mut Value {
+    unsafe {
+        let text = match (!name.is_null()).then(|| crate::value::tag_of(name)) {
+            Some(ValueTag::String) => (*name).as_string().to_string(),
+            Some(ValueTag::Symbol) => (*name).as_symbol().to_string(),
+            _ => return crate::protocols::cast_error(name, "java.lang.String"),
+        };
+        let table = get_keyword_table();
+        match table.as_ref().and_then(|t| t.get(&text)) {
+            Some(&existing) => existing as *mut Value,
+            None => Value::nil(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,24 +251,6 @@ mod tests {
             let name = CStr::from_ptr(name_ptr).to_str().unwrap();
             assert_eq!(name, "test");
             crate::value::clorus_free_cstring(name_ptr);
-        }
-    }
-}
-
-/// `(find-keyword name)`: the keyword named `name` (a string or symbol,
-/// borrowed) if one has been made, else nil; it makes none.
-#[no_mangle]
-pub extern "C" fn clorus_find_keyword(name: *mut Value) -> *mut Value {
-    unsafe {
-        let text = match (!name.is_null()).then(|| crate::value::tag_of(name)) {
-            Some(ValueTag::String) => (*name).as_string().to_string(),
-            Some(ValueTag::Symbol) => (*name).as_symbol().to_string(),
-            _ => return crate::protocols::cast_error(name, "java.lang.String"),
-        };
-        let table = get_keyword_table();
-        match table.as_ref().and_then(|t| t.get(&text)) {
-            Some(&existing) => existing as *mut Value,
-            None => Value::nil(),
         }
     }
 }

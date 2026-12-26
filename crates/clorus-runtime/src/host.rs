@@ -6,6 +6,11 @@
 //! them. One value tag holds them all, so a new kind of object needs no
 //! change to how values are compared, hashed, printed or freed.
 
+// Some unsafe functions here do not yet document their `# Safety` contract.
+// Temporary, until the audit in
+// https://github.com/prabhugopal/clorus/issues/12 settles each contract.
+#![allow(clippy::missing_safety_doc)]
+
 use crate::value::{Value, ValueTag};
 use std::any::Any;
 use std::cmp::Ordering;
