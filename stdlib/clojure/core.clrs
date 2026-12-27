@@ -3548,8 +3548,6 @@
   [x]
   (__clorus_var_q x))
 
-(declare var?)
-
 (defn macroexpand-1
   "form, expanded once if it is a call of a macro (its head names a macro
   in *ns*); else form itself."

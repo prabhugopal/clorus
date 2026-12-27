@@ -611,6 +611,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_current_time_millis", "clorus_current_time_millis", 0),
         ("__clorus_reset_meta", "clorus_reset_meta", 2),
         ("__clorus_var_q", "clorus_var_q", 1),
+        ("__clorus_source_file", "clorus_source_file", 1),
         ("__clorus_format", "clorus_format", 2),
         ("__clorus_to_long", "clorus_to_long", 1),
         ("__clorus_to_int", "clorus_to_int", 1),
@@ -3293,8 +3294,7 @@ impl<'ctx> CodeGen<'ctx> {
             if let Some(alias) = &spec.alias {
                 calls.push(call("__clorus_ns_add_alias", [&ns, alias, module]));
             }
-            let renamed = spec.rename.iter().map(|(source, local)| (source.as_str(), local.as_str()));
-            for (source, local) in spec.refer.iter().map(|n| (n.as_str(), n.as_str())).chain(renamed) {
+            for (local, source) in spec.referred_names() {
                 calls.push(call("__clorus_ns_add_refer", [&ns, local, &format!("{module}/{source}")]));
             }
             if spec.refer_all {
@@ -3320,10 +3320,12 @@ impl<'ctx> CodeGen<'ctx> {
         let mangled_name = Self::mangle_symbol(&self.namespace.current, name);
         let global = self.global_slot(&mangled_name);
         let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-        // Where it is defined goes to the var as it is, not as a map built
-        // at every def: the var makes it entries of its metadata when that
-        // is asked for (see clorus_define_var).
+        // Where it is defined, and its parameter lists, go to the var as
+        // they are, not as a map built at every def: the var makes them
+        // entries of its metadata when that is asked for (see
+        // clorus_define_var).
         let (place, rest) = split_place(metadata.as_deref().unwrap_or_default());
+        let (arglists, rest) = split_arglists(rest);
         let meta = match rest.is_empty() {
             false => Some(self.compile_expr(&Expr::Map(rest))?),
             true => None,
@@ -3336,6 +3338,10 @@ impl<'ctx> CodeGen<'ctx> {
                 self.builder.build_global_string_ptr(&file, "var_file").unwrap().as_pointer_value(),
             ),
             None => (i64_type.const_zero(), i64_type.const_zero(), value_ptr_type.const_null()),
+        };
+        let arglists = match arglists {
+            Some(text) => self.builder.build_global_string_ptr(&text, "var_arglists").unwrap().as_pointer_value(),
+            None => value_ptr_type.const_null(),
         };
         let qualified = format!("{}/{}", self.namespace.current, name);
         let name_str = self.builder.build_global_string_ptr(&qualified, "var_name").unwrap();
@@ -3355,6 +3361,7 @@ impl<'ctx> CodeGen<'ctx> {
                     line.into(),
                     column.into(),
                     file.into(),
+                    arglists.into(),
                 ],
                 "var",
             )
@@ -3581,6 +3588,19 @@ pub struct ErrorSubject {
 
 /// Where a def is: its line, column and file.
 type DefPlace = (i64, i64, String);
+
+/// A def's metadata as the text of its parameter lists (see
+/// `ARGLISTS_TEXT`), and the rest of it.
+fn split_arglists(mut entries: Vec<(Expr, Expr)>) -> (Option<String>, Vec<(Expr, Expr)>) {
+    let at = entries.iter().position(|(k, v)| {
+        matches!((k, v), (Expr::Keyword(k), Expr::String(_)) if k == clorus_syntax::ast::ARGLISTS_TEXT)
+    });
+    let text = at.map(|at| match entries.remove(at).1 {
+        Expr::String(text) => text,
+        _ => unreachable!("the entry found is a string"),
+    });
+    (text, entries)
+}
 
 /// A def's metadata as where it is defined (`:line`, `:column` and `:file`,
 /// all given as constants), and the rest of it.

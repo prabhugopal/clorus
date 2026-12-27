@@ -188,6 +188,9 @@ pub(crate) fn intern(qualified: &str, var: *mut Value) {
     if mappings.interns.get(name) == Some(&var) {
         return;
     }
+    // Its own var replaces what the name referred, as Clojure's intern
+    // replaces the mapping.
+    mappings.refers.remove(name);
     unsafe { crate::value::clorus_retain(var) };
     if let Some(old) = mappings.interns.insert(name.to_string(), var) {
         unsafe { crate::value::clorus_release(old) };

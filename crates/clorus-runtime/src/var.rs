@@ -104,6 +104,11 @@ pub struct Var {
     /// the metadata is asked for.
     place: Mutex<Option<Place>>,
 
+    /// Its parameter lists, as `defn` and `defmacro` record them: the text
+    /// of the list `:arglists` is, read only when the metadata is asked
+    /// for, so defining a function builds no data for it.
+    arglists: Mutex<Option<Box<str>>>,
+
     /// The Var value that is this var (`Value::from_var` records it), so a
     /// var met by its address, as the binding stacks key it, is the same
     /// value `#'x` is.
@@ -144,6 +149,7 @@ impl Var {
             reference: Default::default(),
             direct: AtomicPtr::new(std::ptr::null_mut()),
             place: Mutex::new(None),
+            arglists: Mutex::new(None),
             this: AtomicPtr::new(std::ptr::null_mut()),
             dynamic: AtomicBool::new(false),
         }
@@ -237,6 +243,15 @@ impl Var {
                 unsafe { crate::value::clorus_release(old) };
             }
         }
+    }
+
+    /// `(reset-meta! var m)`: `m` is all its metadata from now on, where it
+    /// is defined and its parameter lists included (`alter-meta!` passes
+    /// them on in the map it makes from the metadata).
+    pub(crate) fn reset_meta(&self, meta_map: *mut Value) {
+        self.replace_meta_from_map(meta_map);
+        *self.place.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.arglists.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Replace all metadata with entries from `meta_map`.
@@ -337,14 +352,15 @@ pub unsafe extern "C" fn clorus_var_new(name_ptr: *mut Value, root_value: *mut V
 /// `meta`; returns the var (owned), what `def` evaluates to.
 ///
 /// `line`, `column` and `file` (null, or a C string) are where it is
-/// defined, for its metadata; a line of 0 is no place.
+/// defined, for its metadata; a line of 0 is no place. `arglists` (null,
+/// or a C string) is the text of its parameter lists, its `:arglists`.
 ///
 /// # Safety
 ///
 /// `value` and `meta` are live values (`value` and `meta` may be null), borrowed: see the
 /// [calling convention](crate#calling-convention). `slot` points to the var's global slot,
 /// which lives as long as the program and holds null or the var this export put there.
-/// `name` is a NUL-terminated string; `file` is null or one.
+/// `name` is a NUL-terminated string; `file` and `arglists` are null or one.
 #[no_mangle]
 pub unsafe extern "C" fn clorus_define_var(
     slot: *mut *mut Value,
@@ -354,6 +370,7 @@ pub unsafe extern "C" fn clorus_define_var(
     line: i64,
     column: i64,
     file: *const std::os::raw::c_char,
+    arglists: *const std::os::raw::c_char,
 ) -> *mut Value {
     let existing = unsafe { *slot };
     let var_value = if !existing.is_null() && unsafe { crate::value::tag_of(existing) } == ValueTag::Var {
@@ -387,6 +404,8 @@ pub unsafe extern "C" fn clorus_define_var(
         file: interned_file(&unsafe { std::ffi::CStr::from_ptr(file) }.to_string_lossy()),
     });
     *var.place.lock().unwrap_or_else(|e| e.into_inner()) = place;
+    let arglists = (!arglists.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(arglists) }.to_string_lossy().into());
+    *var.arglists.lock().unwrap_or_else(|e| e.into_inner()) = arglists;
     // Interned in its namespace, for resolve, ns-publics and the rest.
     crate::namespace::intern(&var.name, var_value);
     unsafe { crate::value::clorus_retain(var_value) };
@@ -601,6 +620,14 @@ pub unsafe extern "C" fn clorus_var_meta(var_ptr: *mut Var) -> *mut Value {
         entries.push(("column", Value::long(place.column)));
         entries.push(("file", Value::string(&place.file)));
     }
+    if let Some(text) = var.arglists.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
+        let source = Value::string(text);
+        let nil = Value::nil();
+        let arglists = unsafe { crate::read::clorus_read_string(nil, source) };
+        unsafe { crate::value::clorus_release(source) };
+        unsafe { crate::value::clorus_release(nil) };
+        entries.push(("arglists", arglists));
+    }
     for (key, value) in entries {
         let key = Value::keyword(key);
         out = unsafe { map_assoc_fn(out, key, value) };
@@ -658,7 +685,7 @@ pub unsafe extern "C" fn clorus_reset_meta(reference: *mut Value, meta_map: *mut
         Some(ValueTag::Var) => {
             let var_ptr = unsafe { (*reference).as_var() };
             if !var_ptr.is_null() {
-                (unsafe { &*var_ptr }).replace_meta_from_map(meta_map);
+                (unsafe { &*var_ptr }).reset_meta(meta_map);
             }
         }
         Some(ValueTag::Atom | ValueTag::Ref | ValueTag::Agent) => {

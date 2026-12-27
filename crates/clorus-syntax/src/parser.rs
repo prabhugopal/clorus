@@ -833,8 +833,12 @@ impl Parser {
             self.advance(); // consume (
 
             // Get method name, after any metadata on it (a return type
-            // hint, ^{:added "1.3"}).
-            self.parse_tag()?;
+            // hint, ^{:added "1.3"}): its var's.
+            let mut metadata = Vec::new();
+            while matches!(self.current_token(), Token::Meta(_)) {
+                self.advance(); // consume ^
+                Self::add_outer_metadata(&mut metadata, self.parse_metadata_form()?);
+            }
             let method_name = match self.current_token() {
                 Token::Symbol(s, _) => s.clone(),
                 _ => return Err("Protocol method name must be a symbol".to_string()),
@@ -874,6 +878,7 @@ impl Parser {
                 name: method_name,
                 arities,
                 docstring,
+                metadata,
             });
         }
 
@@ -3124,6 +3129,8 @@ mod tests {
                 assert_eq!(doc.as_deref(), Some("doc"));
                 assert_eq!(methods.len(), 1);
                 assert_eq!(methods[0].name, "diff-similar");
+                assert_eq!(methods[0].docstring.as_deref(), Some("d"));
+                assert_eq!(methods[0].metadata, vec![(Expr::Keyword("added".into()), Expr::String("1.3".into()))]);
             }
             other => panic!("Expected defprotocol, got {other:?}"),
         }

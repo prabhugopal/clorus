@@ -164,6 +164,8 @@ impl<'ctx> Program<'ctx> {
         source_dirs: Vec<String>,
     ) -> Result<Self, String> {
         let loader = Loader::new(&mut codegen)?;
+        // Where a var's :file is, for clojure.repl/source.
+        clorus_runtime::sources::set_roots(std::iter::once(project_root.clone()).chain(crate::toolchain::stdlib_dirs()).collect());
         let vars = Vars { intrinsics: CodeGen::intrinsic_names().collect(), ..Vars::default() };
         Ok(Program {
             codegen: RefCell::new(codegen),
@@ -962,7 +964,10 @@ impl<'ctx> Program<'ctx> {
             if let Some(pos) = parser.error_at() {
                 *self.error_place.borrow_mut() = Some(ErrorPlace { pos, subject: None, file: None });
             }
-            if expanded == *form { e } else { format!("{e}, in its expansion {expanded}") }
+            // The parameter lists defn records are not part of what the
+            // macros made of it.
+            let shown = macroexpand::without_arglists(&expanded);
+            if shown == *form { e } else { format!("{e}, in its expansion {shown}") }
         })?;
         for mut expr in exprs {
             for module in required_namespaces(&expr) {
@@ -979,6 +984,7 @@ impl<'ctx> Program<'ctx> {
             }
             self.refer_all(&mut expr, file);
             let defining: Vec<String> = defined_names(&expr).into_iter().map(|(name, _)| name).collect();
+            self.replace_referred(&defining, file);
             self.import_classes(&expr, &defining).map_err(LoadError::Here)?;
             // A namespace an `ns` form makes is loaded, as Clojure's `ns`
             // adds it to *loaded-libs*: requiring it does not look for a file.
@@ -1153,6 +1159,24 @@ impl<'ctx> Program<'ctx> {
                 }
             }
             spec.refer_all = false;
+        }
+    }
+
+    /// A def of a name `file` refers from another namespace (not
+    /// clojure.core, whose names a namespace's own defs shadow) makes the
+    /// name this namespace's own var from then on, as Clojure's does, with
+    /// the warning Clojure gives.
+    fn replace_referred(&self, defining: &[String], file: &FileNamespace) {
+        let namespace = file.namespace();
+        for name in defining {
+            let Some(from) = file.referred(name).filter(|from| *from != namespace && from.as_str() != CORE_NAMESPACE) else {
+                continue;
+            };
+            // The var it referred, by its own name: a :rename gave it another here.
+            let import = self.codegen.borrow_mut().get_namespace_mut().imports.remove(name);
+            let referred = import.map_or_else(|| format!("{from}/{name}"), |import| format!("{}/{}", import.namespace, import.symbol));
+            eprintln!("warning: {name} referred to #'{referred} in namespace {namespace}; it is #'{namespace}/{name} from now on");
+            file.unrefer(name);
         }
     }
 

@@ -1,0 +1,5 @@
+(doc when)
+(dir clojure.repl)
+(source clojure.repl/root-cause)
+(defn dir [] :mine)
+(dir)

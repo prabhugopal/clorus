@@ -1,0 +1,311 @@
+;; clojure.repl, as Clojure's: what the REPL offers for finding your way
+;; around loaded code. doc and source take a name; dir lists a namespace;
+;; apropos and find-doc search every loaded namespace.
+
+(ns clojure.repl
+  "Tools for the REPL: the documentation and source of what is loaded, the
+  names in a namespace, and searches across all of them."
+  (:require [clojure.string :as str]))
+
+;; ============================================================================
+;; Forms the compiler handles itself
+;; ============================================================================
+;; They have no var to carry a docstring, so their documentation is here.
+;; How each is shown follows Clojure's doc: its special forms by their bare
+;; name, the ones Clojure defines as macros or functions under clojure.core.
+
+(def ^:private special-forms
+  {'def {:forms '[(def symbol doc-string? init?)]
+         :doc "Makes the var symbol names in the current namespace (or finds it, when
+  it exists), sets its root to the value of init when given, and gives it
+  the metadata on symbol and the docstring. Evaluates to the var."}
+   'if {:forms '[(if test then else?)]
+        :doc "Evaluates test; when it is neither nil nor false, evaluates and returns
+  then, else evaluates and returns else (nil when there is none)."}
+   'do {:forms '[(do exprs*)]
+        :doc "Evaluates the expressions in order and returns the value of the last;
+  nil when there are none."}
+   'quote {:forms '[(quote form)]
+           :doc "The form itself, not evaluated. 'form is read as (quote form)."}
+   'var {:forms '[(var symbol)]
+         :doc "The var symbol names, not its value. #'symbol is read as (var symbol)."}
+   'recur {:forms '[(recur exprs*)]
+           :doc "Evaluates the expressions, then jumps back to the nearest enclosing loop
+  or function with them as its new bindings or arguments, in order. Only
+  in tail position; it uses no stack."}
+   'throw {:forms '[(throw expr)]
+           :doc "Throws the exception expr evaluates to."}
+   'try {:forms '[(try expr* catch-clause* finally-clause?)]
+         :doc "catch-clause => (catch class name expr*)
+  finally-clause => (finally expr*)
+
+  Evaluates the expressions and returns the value of the last. When one
+  throws, the first catch clause whose class the exception is an instance
+  of (the class :default catches anything) is evaluated with name bound to the
+  exception, and its value is the try's. The finally clause is evaluated
+  last whatever happened, for its effects only."}
+   'catch {:forms '[(catch class name expr*)]
+           :doc "A clause of try: see try."}
+   'finally {:forms '[(finally expr*)]
+             :doc "A clause of try: see try."}
+   'set! {:forms '[(set! var-symbol expr)]
+          :doc "Sets the current thread's binding of a dynamic var (one bound by
+  binding) to the value of expr, and returns that value."}
+   'new {:forms '[(new Class args*) (Class. args*)]
+         :doc "A new instance of the type or record Class, made from args in the
+  order of its fields."}
+   '. {:forms '[(. target method args*) (.method target args*)]
+       :doc "Calls method on target with args: a method a type or record implements,
+  or one the Rust interop provides for the value."}
+   'monitor-enter {:forms '[(monitor-enter x)]
+                   :doc "Takes the lock on x. Use locking, which releases it however its
+  body ends."}
+   'monitor-exit {:forms '[(monitor-exit x)]
+                  :doc "Releases the lock on x taken by monitor-enter. Use locking instead."}
+   'let {:ns 'clojure.core
+         :forms '[(let [bindings*] exprs*)]
+         :doc "binding => binding-form init-expr
+
+  Evaluates each init-expr in order and binds its value to the
+  binding-form (a symbol, or a destructuring pattern of vectors and maps)
+  for the rest of the bindings and the body, then evaluates the body as do
+  does."}
+   'letfn {:ns 'clojure.core
+           :forms '[(letfn [fnspecs*] exprs*)]
+           :doc "fnspec => (fname [params*] exprs) or (fname ([params*] exprs)+)
+
+  Binds each fname to its function, every function seeing all the names,
+  so they may call each other; then evaluates the body as do does."}
+   'loop {:ns 'clojure.core
+          :forms '[(loop [bindings*] exprs*)]
+          :doc "Binds as let does, then evaluates the body, which recur may jump back
+  to with new values for the bindings, in order."}
+   'fn {:ns 'clojure.core
+        :forms '[(fn name? [params*] exprs*) (fn name? ([params*] exprs*) +)]
+        :doc "params => positional-param* , or positional-param* & rest-param
+
+  A function. Each arity takes its parameters (symbols or destructuring
+  patterns); rest-param, after &, is bound to a sequence of the arguments
+  left, or nil. name, when given, is bound to the function itself in its
+  body, so it can call itself."}
+   'ns {:ns 'clojure.core :macro true
+        :arglists '([name docstring? attr-map? references*])
+        :doc "Makes the namespace name the current one, creating it when it does not
+  exist, and loads what its references say: (:require ...), (:use ...),
+  (:import ...), (:refer-clojure ...), as the functions of those names do.
+  The docstring and attr-map become the namespace's metadata."}
+   'require {:ns 'clojure.core
+             :arglists '([& args])
+             :doc "Loads the namespaces named, unless they are loaded already. Each arg is
+  a symbol, or a vector [ns-symbol & options] where :as alias makes alias
+  name the namespace here and :refer [names] (or :refer :all) makes its
+  public names usable unqualified. The flags :reload and :reload-all load
+  again what is loaded."}
+   'use {:ns 'clojure.core
+         :arglists '([& args])
+         :doc "As require, also referring every public name of each namespace (or those
+  :only names) into the current one."}
+   'declare {:ns 'clojure.core :macro true
+             :arglists '([& names])
+             :doc "Makes a var for each name, with no root binding, so code before their
+  definitions can refer to them."}
+   'defn {:ns 'clojure.core :macro true
+          :arglists '([name doc-string? attr-map? [params*] body]
+                      [name doc-string? attr-map? ([params*] body) +])
+          :doc "Defines name as the function (fn name [params*] body), or with each
+  arity given; the docstring and attr-map become the var's metadata, with
+  its parameter lists under :arglists."}
+   'defn- {:ns 'clojure.core :macro true
+           :arglists '([name & decls])
+           :doc "As defn, defining a private var: one only its own namespace refers to."}
+   'defonce {:ns 'clojure.core :macro true
+             :arglists '([name expr])
+             :doc "Defines name as the value of expr only when name has no root value
+  yet; expr is not evaluated otherwise. Loading a file again keeps it."}
+   'defmacro {:ns 'clojure.core :macro true
+              :arglists '([name doc-string? attr-map? [params*] body]
+                          [name doc-string? attr-map? ([params*] body) +])
+              :doc "As defn, defining a macro: a function the compiler calls with the
+  unevaluated forms of a call, whose result it compiles in the call's
+  place. In the body, &form is the whole call and &env its locals."}
+   'defrecord {:ns 'clojure.core :macro true
+               :arglists '([name [fields*] & opts+specs])
+               :doc "Defines the record type name with the fields given, implementing the
+  protocols and methods in specs. A record is also a map of its fields'
+  keywords to their values, and takes other keys too. Defines ->name, a
+  factory taking the fields in order, and map->name, one taking a map."}
+   'deftype {:ns 'clojure.core :macro true
+             :arglists '([name [fields*] & opts+specs])
+             :doc "Defines the type name with the fields given, implementing the protocols
+  and methods in specs, which see the fields as locals. Defines ->name, a
+  factory taking the fields in order."}
+   'defprotocol {:ns 'clojure.core :macro true
+                 :arglists '([name doc-string? & opts+sigs])
+                 :doc "sig => (method-name [this params*]+ doc-string?)
+
+  Defines the protocol name and a function for each method, which calls
+  the implementation for the type of its first argument (see extend-type,
+  extend-protocol, defrecord, deftype and reify). With
+  :extend-via-metadata true, a value's metadata may implement it too."}
+   'extend-type {:ns 'clojure.core :macro true
+                 :arglists '([type & specs])
+                 :doc "specs => protocol (method [this params*] body)+ ...
+
+  Implements the protocols for type."}
+   'extend-protocol {:ns 'clojure.core :macro true
+                     :arglists '([protocol & specs])
+                     :doc "specs => type (method [this params*] body)+ ...
+
+  Implements the protocol for each type."}
+   'reify {:ns 'clojure.core :macro true
+           :arglists '([& opts+specs])
+           :doc "An object of a new anonymous type implementing the protocols and
+  methods in specs, whose bodies see the locals around the reify."}
+   'defmulti {:ns 'clojure.core :macro true
+              :arglists '([name docstring? attr-map? dispatch-fn & options])
+              :doc "Defines name as a multimethod: a call applies dispatch-fn to the
+  arguments and calls the method defmethod gave for that dispatch value,
+  else the one for :default (or :default given among options). Options:
+  :default value and :hierarchy ref."}
+   'defmethod {:ns 'clojure.core :macro true
+               :arglists '([multifn dispatch-val & fn-tail])
+               :doc "Adds the method (fn fn-tail) to the multimethod multifn, for
+  dispatch-val."}
+   'binding {:ns 'clojure.core :macro true
+             :arglists '([bindings & body])
+             :doc "bindings => var-symbol init-expr
+
+  Binds each dynamic var to the value of its init-expr for this thread,
+  evaluates the body as do does, and restores the vars' previous values
+  however the body ends. The init-exprs are evaluated first, in order."}
+   'lazy-seq {:ns 'clojure.core :macro true
+              :arglists '([& body])
+              :doc "A sequence that evaluates the body (as do does, to a sequence or nil)
+  only when it is first used, and keeps what it got for later uses."}})
+
+(defn- special-doc
+  "The documentation of the form the compiler handles itself that sym names,
+  as a var's metadata is; nil when it is none."
+  [sym]
+  (when-let [entry (get special-forms sym)]
+    (cond-> (assoc entry :name sym)
+      (not (or (:macro entry) (:arglists entry))) (assoc :special-form true))))
+
+(defn- namespace-doc [ns]
+  (assoc (meta ns) :name (ns-name ns)))
+
+(defn- print-doc
+  [{:keys [ns name forms arglists special-form macro doc]}]
+  (println "-------------------------")
+  (println (str (when ns (str ns "/")) name))
+  (doseq [form forms]
+    (print "  ")
+    (prn form))
+  (when arglists
+    (prn arglists))
+  (cond
+    special-form (println "Special Form")
+    macro (println "Macro"))
+  (when doc
+    (println " " doc)))
+
+(defmacro doc
+  "Prints the documentation of the var, namespace or special form name
+  names: its name, parameter lists and docstring. Nothing when it names
+  none of them."
+  [name]
+  (cond
+    (special-doc name) `(#'clojure.repl/print-doc (#'clojure.repl/special-doc '~name))
+    (find-ns name) `(#'clojure.repl/print-doc (#'clojure.repl/namespace-doc (find-ns '~name)))
+    (var? (resolve name)) `(#'clojure.repl/print-doc (meta (var ~name)))))
+
+(defn find-doc
+  "Prints the documentation of every var in a loaded namespace, namespace and
+  special form whose docstring or name has a match for re-string-or-pattern."
+  [re-string-or-pattern]
+  (let [re (re-pattern re-string-or-pattern)
+        found? (fn [{:keys [doc name]}]
+                 (and doc (or (re-find re doc) (re-find re (str name)))))]
+    (doseq [m (concat (mapcat (fn [ns] (sort-by :name (map meta (vals (ns-interns ns))))) (all-ns))
+                      (map namespace-doc (all-ns))
+                      (map special-doc (keys special-forms)))
+            :when (found? m)]
+      (print-doc m))))
+
+;; ============================================================================
+;; Names
+;; ============================================================================
+
+(defn dir-fn
+  "The sorted names of the public vars of the namespace ns, a symbol (or an
+  alias in the current namespace) or a namespace."
+  [ns]
+  (let [ns (if (symbol? ns) (get (ns-aliases *ns*) ns ns) ns)]
+    (sort (map first (ns-publics (the-ns ns))))))
+
+(defmacro dir
+  "Prints the sorted names of the public vars of the namespace nsname names
+  (or an alias in the current namespace), one per line."
+  [nsname]
+  `(doseq [v# (dir-fn '~nsname)]
+     (println v#)))
+
+(defn apropos
+  "The sorted namespace-qualified names of the public vars, in every loaded
+  namespace, whose names contain str-or-pattern, a string (or match it, a
+  regular expression)."
+  [str-or-pattern]
+  (let [matches? (if (instance? java.util.regex.Pattern str-or-pattern)
+                   #(re-find str-or-pattern (str %))
+                   #(str/includes? (str %) (str str-or-pattern)))]
+    (sort (mapcat (fn [ns]
+                    (let [ns-name (str ns)]
+                      (map #(symbol ns-name (str %)) (filter matches? (keys (ns-publics ns))))))
+                  (all-ns)))))
+
+;; ============================================================================
+;; Source
+;; ============================================================================
+
+(defn- line-start
+  "Where line n (1 for the first) of text starts, or nil when text has
+  fewer lines."
+  [text n]
+  (loop [at 0 line 1]
+    (cond
+      (= line n) at
+      :else (let [newline (str/index-of text "\n" at)]
+              (when newline
+                (recur (inc newline) (inc line)))))))
+
+(defn source-fn
+  "The text of the form that defined the var x (a symbol) names, as it is in
+  its source file; nil when it has no place (a var made at run time) or the
+  file is not where the program loaded it from."
+  [x]
+  (when-let [v (resolve x)]
+    (let [{:keys [file line]} (meta v)]
+      (when-let [path (and file line (__clorus_source_file file))]
+        (let [text (slurp path)]
+          (when-let [start (line-start text line)]
+            (let [[_ form-text] (with-in-str (subs text start) (read+string))]
+              form-text)))))))
+
+(defmacro source
+  "Prints the source of the function, macro or other var n names, when its
+  source file is found."
+  [n]
+  `(println (or (source-fn '~n) (str "Source not found"))))
+
+;; ============================================================================
+;; Exceptions
+;; ============================================================================
+
+(defn root-cause
+  "The exception at the end of t's chain of causes: t itself when it has no
+  cause."
+  [t]
+  (loop [t t]
+    (if-let [cause (ex-cause t)]
+      (recur cause)
+      t)))
