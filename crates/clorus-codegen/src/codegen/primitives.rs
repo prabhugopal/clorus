@@ -130,7 +130,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// The `clojure.core` function a call of `func` is, when it is one the
     /// compiler inlines: not shadowed by a local or by a var of the current
     /// namespace.
-    fn inlined<'f>(&self, func: &'f str, scope: &Scope) -> Option<&'f str> {
+    pub(super) fn inlined<'f>(&self, func: &'f str, scope: &Scope) -> Option<&'f str> {
         if let Some(name) = func.strip_prefix("clojure.core/") {
             return Some(name);
         }

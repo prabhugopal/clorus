@@ -1200,19 +1200,16 @@ impl<'ctx> Program<'ctx> {
 
     /// A def of a name `file` refers from another namespace (not
     /// clojure.core, whose names a namespace's own defs shadow) makes the
-    /// name this namespace's own var from then on, as Clojure's does, with
-    /// the warning Clojure gives.
+    /// name this namespace's own var from then on, as Clojure's does, for
+    /// the code compiled after it. (The runtime's intern gives Clojure's
+    /// warning, when the def runs.)
     fn replace_referred(&self, defining: &[String], file: &FileNamespace) {
         let namespace = file.namespace();
         for name in defining {
-            let Some(from) = file.referred(name).filter(|from| *from != namespace && from.as_str() != CORE_NAMESPACE) else {
-                continue;
-            };
-            // The var it referred, by its own name: a :rename gave it another here.
-            let import = self.codegen.borrow_mut().get_namespace_mut().imports.remove(name);
-            let referred = import.map_or_else(|| format!("{from}/{name}"), |import| format!("{}/{}", import.namespace, import.symbol));
-            eprintln!("warning: {name} referred to #'{referred} in namespace {namespace}; it is #'{namespace}/{name} from now on");
-            file.unrefer(name);
+            if file.referred(name).is_some_and(|from| from != namespace && from != CORE_NAMESPACE) {
+                self.codegen.borrow_mut().get_namespace_mut().imports.remove(name);
+                file.unrefer(name);
+            }
         }
     }
 

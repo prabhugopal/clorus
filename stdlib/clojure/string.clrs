@@ -4,7 +4,8 @@
 ;; are in crates/clorus-runtime/src/text.rs.
 
 (ns clojure.string
-  "Functions on strings. Indexes count characters, as subs and count do.")
+  "Functions on strings. Indexes count characters, as subs and count do."
+  (:refer-clojure :exclude [replace reverse]))
 
 (defn upper-case
   "Converts string to all upper-case."

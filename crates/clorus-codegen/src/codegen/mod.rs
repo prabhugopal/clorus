@@ -2785,13 +2785,17 @@ impl<'ctx> CodeGen<'ctx> {
                     return self.compile_core_call(func, args);
                 }
 
-                // Arithmetic, bare or core-qualified as syntax-quote writes
-                // it (`clojure.core/+`), compiles inline.
-                let operator = func.strip_prefix("clojure.core/").unwrap_or(func);
-                if let Some((binary, variadic)) = Self::numeric_op(operator) {
+                // The core function a call names, bare or core-qualified as
+                // syntax-quote writes it (`clojure.core/+`): None when a var
+                // of this namespace's or a name referred from another one
+                // has the name, as `(defn inc ...)` makes `inc` its own.
+                let core = self.inlined(func, &primitives::Scope::new());
+
+                // Arithmetic compiles inline.
+                if let Some((binary, variadic)) = core.and_then(Self::numeric_op) {
                     return self.compile_numeric_op(binary, variadic, args);
                 }
-                if operator == "mod" {
+                if core == Some("mod") {
                     return self.compile_mod(args);
                 }
 
@@ -2857,8 +2861,8 @@ impl<'ctx> CodeGen<'ctx> {
                     return self.compile_function_value_call(mark, value, args, "qualified_value_call");
                 }
 
-                // Check if this is a core intrinsic call
-                if self.is_core_function(func) {
+                // A core function the compiler compiles itself.
+                if core.is_some_and(|name| self.is_core_function(name)) {
                     return self.compile_core_call(func, args);
                 }
 
