@@ -71,6 +71,8 @@ pub struct Parser {
     /// Where the last error arose: the innermost list being parsed then,
     /// so a diagnostic points at the form that is wrong, not the top one.
     error_at: Option<Pos>,
+    /// How many forms deep the parser is: 1 in a top-level form itself.
+    depth: usize,
 }
 
 /// `(__clorus_defonce_value name init)`: the current value of the global
@@ -92,6 +94,7 @@ impl Parser {
             namespace: namespace.to_string(),
             aliases,
             error_at: None,
+            depth: 0,
         }
     }
 
@@ -173,6 +176,13 @@ impl Parser {
     }
 
     pub fn parse_expr(&mut self) -> Result<Expr, String> {
+        self.depth += 1;
+        let expr = self.parse_form();
+        self.depth -= 1;
+        expr
+    }
+
+    fn parse_form(&mut self) -> Result<Expr, String> {
         match self.current_token() {
             Token::Long(n, _) => {
                 let num = *n;
@@ -1957,10 +1967,23 @@ impl Parser {
     }
 
     fn parse_require(&mut self) -> Result<Expr, String> {
-        // (require [my.lib :as lib :refer [func1 func2]]
-        //          [other.lib :refer :all])
+        // (require '[my.lib :as lib :refer [func1 func2]]
+        //          '[other.lib :refer :all])
 
         self.advance(); // Skip 'require'
+
+        // A top-level form of literal specs is required as the program is
+        // compiled, for the code after it to use its aliases and referrals.
+        // Any other is a call of clojure.core/require, which loads the libs
+        // when it runs, as Clojure's require does.
+        if self.depth != 1 || !self.literal_require_specs() {
+            let mut args = Vec::new();
+            while !matches!(self.current_token(), Token::RParen(_) | Token::Eof(_)) {
+                args.push(self.parse_expr()?);
+            }
+            self.expect(Token::RParen(Span::dummy()))?;
+            return Ok(Expr::Call { func: "clojure.core/require".to_string(), args, pos: Pos::NONE });
+        }
 
         let mut specs = Vec::new();
 
@@ -1975,6 +1998,33 @@ impl Parser {
         self.expect(Token::RParen(Span::dummy()))?;
 
         Ok(Expr::Require { specs })
+    }
+
+    /// Whether each argument of the require form at hand is a spec as
+    /// written: `(quote spec)`, as the reader reads `'spec`, or a vector.
+    fn literal_require_specs(&self) -> bool {
+        let mut at = self.position;
+        let mut nesting = 0usize;
+        loop {
+            let token = self.tokens.get(at);
+            if nesting == 0 {
+                match token {
+                    None | Some(Token::Eof(_) | Token::RParen(_)) => return true,
+                    Some(Token::LParen(_)) if matches!(self.tokens.get(at + 1), Some(Token::Symbol(s, _)) if s == "quote") => {}
+                    Some(Token::LBracket(_)) => {}
+                    Some(_) => return false,
+                }
+            }
+            match token {
+                Some(Token::LParen(_) | Token::LBracket(_) | Token::LBrace(_) | Token::HashSetStart(_) | Token::ShorthandFnStart(_)) => {
+                    nesting += 1
+                }
+                Some(Token::RParen(_) | Token::RBracket(_) | Token::RBrace(_)) => nesting = nesting.saturating_sub(1),
+                None | Some(Token::Eof(_)) => return true,
+                Some(_) => {}
+            }
+            at += 1;
+        }
     }
 
     fn parse_declare(&mut self) -> Result<Expr, String> {
@@ -2603,6 +2653,23 @@ mod tests {
         } else {
             panic!("Expected Require expression");
         }
+    }
+
+    #[test]
+    fn a_require_that_is_not_a_top_level_form_of_literal_specs_is_a_call() {
+        // As the reader reads them: 'x is (quote x).
+        let is_call = |source: &str| match &parse_str(source).unwrap()[0] {
+            Expr::Require { .. } => false,
+            Expr::Call { func, .. } if func == "clojure.core/require" => true,
+            Expr::Defn { body, .. } => matches!(body.as_ref(), Expr::Call { func, .. } if func == "clojure.core/require"),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(!is_call("(require (quote a.b) (quote [c.d :as cd]))"));
+        assert!(!is_call("(require [a.b :as ab])"));
+        assert!(is_call("(require n)"));
+        assert!(is_call("(require (quote a.b) n)"));
+        assert!(is_call("(require (symbol \"a.b\"))"));
+        assert!(is_call("(defn f [] (require (quote a.b)))"));
     }
 
     #[test]
