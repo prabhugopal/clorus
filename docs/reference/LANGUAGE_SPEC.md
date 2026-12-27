@@ -35,7 +35,12 @@ arguments as strings.
 - `ns` takes Clojure's clauses: `:require` (`:as`, `:refer`, `:refer :all`,
   `:rename`), `:use`, `:import`, `:refer-clojure` and `:load`. `:gen-class`
   is accepted and has no effect, as in Clojure when no Java class is being
-  generated. `:rust` imports a Rust crate (see [Rust](#rust)).
+  generated. `:rust` imports a Rust crate (see [Rust](#rust)). Its
+  docstring and attribute map are the namespace's metadata.
+- `require` is a function, as Clojure's. A top-level `(require '...)` of
+  quoted specs is done as the program is compiled, so the code after it
+  can use its aliases; any other (in a function, or of a computed name)
+  loads its libs when it runs, which needs the compiler, as `eval` does.
 - Clojure's namespaces keep their names: `clojure.core`, `clojure.string`,
   `clojure.set`, `clojure.walk`, `clojure.edn`, `clojure.math`,
   `clojure.test`, `clojure.template`, `clojure.data`, `clojure.pprint`,

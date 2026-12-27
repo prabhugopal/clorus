@@ -131,12 +131,21 @@ impl FileNamespace {
     pub fn observe(&self, form: &Form) {
         let Form::List(items, ..) = form else { return };
         let mut state = self.state.borrow_mut();
+        // `clojure.core/require` is `require`, as written in code a macro or
+        // a tool makes.
+        let core = |head: &str, name: &str| head.strip_prefix("clojure.core/").unwrap_or(head) == name;
         match items.as_slice() {
-            [Form::Symbol(head), name, clauses @ ..] if head == "ns" && matches!(without_meta(name), Form::Symbol(_)) => {
+            [Form::Symbol(head), name, clauses @ ..] if core(head, "ns") && matches!(without_meta(name), Form::Symbol(_)) => {
                 let Form::Symbol(name) = without_meta(name) else { unreachable!() };
-                state.name = crate::parser::canonical_namespace(name);
-                state.aliases.clear();
-                state.refers.clear();
+                // An ns form for the namespace it is in keeps what it maps,
+                // as Clojure's namespace keeps its mappings; another starts
+                // with none.
+                let name = crate::parser::canonical_namespace(name);
+                if state.name != name {
+                    state.name = name;
+                    state.aliases.clear();
+                    state.refers.clear();
+                }
                 for clause in clauses {
                     if let Form::List(clause, ..) = clause
                         && matches!(clause.first(), Some(Form::Keyword(k)) if k == "require") {
@@ -144,7 +153,7 @@ impl FileNamespace {
                         }
                 }
             }
-            [Form::Symbol(head), specs @ ..] if head == "require" => {
+            [Form::Symbol(head), specs @ ..] if core(head, "require") => {
                 for spec in specs {
                     match spec {
                         Form::List(quoted, ..) if matches!(quoted.first(), Some(Form::Symbol(q)) if q == "quote") => {
@@ -167,6 +176,12 @@ impl FileNamespace {
         self.state.borrow_mut().refers.insert(symbol.to_string(), namespace.to_string());
     }
 
+    /// `symbol` no longer refers a var of another namespace: a def made it
+    /// this namespace's own.
+    pub fn unrefer(&self, symbol: &str) {
+        self.state.borrow_mut().refers.remove(symbol);
+    }
+
     /// Go back to what `earlier` (a clone of this one) knew.
     pub fn restore(&self, earlier: &FileNamespace) {
         *self.state.borrow_mut() = earlier.state.borrow().clone();
@@ -184,20 +199,31 @@ impl NamespaceState {
         let Form::Vector(parts) = spec else { return };
         let Some(Form::Symbol(module)) = parts.first() else { return };
         let module = crate::parser::canonical_namespace(module);
+        let mut refer = Vec::new();
+        let mut rename = Vec::new();
         for pair in parts[1..].windows(2) {
             match pair {
                 [Form::Keyword(k), Form::Symbol(alias)] if k == "as" => {
                     self.aliases.insert(alias.clone(), module.clone());
                 }
                 [Form::Keyword(k), Form::Vector(names)] if k == "refer" => {
-                    for name in names {
-                        if let Form::Symbol(name) = name {
-                            self.refers.insert(name.clone(), module.clone());
-                        }
-                    }
+                    refer.extend(names.iter().filter_map(|name| match name {
+                        Form::Symbol(name) => Some(name.clone()),
+                        _ => None,
+                    }));
+                }
+                [Form::Keyword(k), Form::Map(entries)] if k == "rename" => {
+                    rename.extend(entries.iter().filter_map(|entry| match entry {
+                        (Form::Symbol(source), Form::Symbol(local)) => Some((source.clone(), local.clone())),
+                        _ => None,
+                    }));
                 }
                 _ => {}
             }
+        }
+        let spec = crate::ast::RequireSpec { module: module.clone(), alias: None, refer, refer_all: false, rename };
+        for (local, _) in spec.referred_names() {
+            self.refers.insert(local.to_string(), module.clone());
         }
     }
 }
@@ -1048,8 +1074,31 @@ impl std::fmt::Display for Form {
             Form::Long(n) => write!(f, "{n}"),
             Form::Double(d) => write!(f, "{d:?}"),
             Form::BigNum(text) => write!(f, "{text}"),
-            Form::String(s) => write!(f, "{s:?}"),
-            Form::Char(c) => write!(f, "\\{c}"),
+            Form::String(s) => {
+                f.write_str("\"")?;
+                for c in s.chars() {
+                    match c {
+                        '"' => f.write_str("\\\"")?,
+                        '\\' => f.write_str("\\\\")?,
+                        '\n' => f.write_str("\\n")?,
+                        '\t' => f.write_str("\\t")?,
+                        '\r' => f.write_str("\\r")?,
+                        '\u{8}' => f.write_str("\\b")?,
+                        '\u{c}' => f.write_str("\\f")?,
+                        c => write!(f, "{c}")?,
+                    }
+                }
+                f.write_str("\"")
+            }
+            Form::Char(c) => match c {
+                '\n' => f.write_str("\\newline"),
+                ' ' => f.write_str("\\space"),
+                '\t' => f.write_str("\\tab"),
+                '\r' => f.write_str("\\return"),
+                '\u{8}' => f.write_str("\\backspace"),
+                '\u{c}' => f.write_str("\\formfeed"),
+                c => write!(f, "\\{c}"),
+            },
             Form::Regex(s) => write!(f, "#\"{s}\""),
             Form::Symbol(s) => f.write_str(s),
             Form::Keyword(k) => write!(f, ":{k}"),
@@ -1099,6 +1148,33 @@ mod tests {
         fn resolve(&self, symbol: &str) -> Option<String> {
             matches!(symbol, "map" | "inc" | "+").then(|| format!("{CORE}/{symbol}"))
         }
+    }
+
+    #[test]
+    fn a_require_notes_its_refers_whether_or_not_its_head_is_qualified() {
+        let file = FileNamespace::new("user");
+        for source in ["(require '[a.b :refer [x]])", "(clojure.core/require '[c.d :as cd :refer [y]])"] {
+            let form = read_all(source, &Ns).unwrap().remove(0);
+            file.observe(&form);
+        }
+        assert_eq!(file.referred("x").as_deref(), Some("a.b"));
+        assert_eq!(file.referred("y").as_deref(), Some("c.d"));
+        // A renamed var is referred by its new name only, as Clojure's.
+        file.observe(&read_all("(require '[e.f :refer [z w] :rename {z zz}])", &Ns).unwrap().remove(0));
+        assert_eq!(file.referred("zz").as_deref(), Some("e.f"));
+        assert_eq!(file.referred("w").as_deref(), Some("e.f"));
+        assert_eq!(file.referred("z"), None);
+    }
+
+    #[test]
+    fn an_ns_form_for_the_namespace_it_is_in_keeps_its_refers() {
+        let file = FileNamespace::new("user");
+        let observe = |source: &str| file.observe(&read_all(source, &Ns).unwrap().remove(0));
+        observe("(ns a (:require [b :as bb :refer [x]]))");
+        observe("(ns a)");
+        assert_eq!(file.referred("x").as_deref(), Some("b"));
+        observe("(ns c)");
+        assert_eq!(file.referred("x"), None);
     }
 
     /// The keys of the map `src` reads as, as written.

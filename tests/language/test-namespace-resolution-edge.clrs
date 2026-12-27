@@ -1,5 +1,8 @@
 ;; Namespace resolution parity edge cases:
-;; - local defs should shadow referred/renamed symbols
+;; - a renamed var is referred by its new name only, so its old name is
+;;   free for a local def
+;; - a local def of a referred name replaces the referral (Clojure warns),
+;;   for calls and for values alike
 ;; - alias/qualified calls should still resolve imported vars
 
 (ns tests.language.test-namespace-resolution-edge
@@ -24,6 +27,8 @@
         b #{2 3}]
     (assert-eq "local union shadows refer" (union a b) :local-union)
     (assert-eq "local set-union shadows rename" (set-union a b) :local-renamed-union)
+    (assert-eq "local set-union as a value" ((identity set-union) a b) :local-renamed-union)
+    (assert-eq "local union as a value" (first (map union [a] [b])) :local-union)
     (assert-eq "alias call still resolves imported var" (s/union a b) #{1 2 3})
     (assert-eq "qualified full-ns call still resolves imported var" (clorus.set/union a b) #{1 2 3})
     "PASS"))

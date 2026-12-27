@@ -1,0 +1,27 @@
+-------------------------
+clojure.core/when
+([test & body])
+Macro
+  Evaluates test. If logical true, evaluates body in an implicit do.
+nil
+apropos
+dir
+dir-fn
+doc
+find-doc
+root-cause
+source
+source-fn
+nil
+(defn root-cause
+  "The exception at the end of t's chain of causes: t itself when it has no
+  cause."
+  [t]
+  (loop [t t]
+    (if-let [cause (ex-cause t)]
+      (recur cause)
+      t)))
+nil
+warning: dir referred to #'clojure.repl/dir in namespace user; it is #'user/dir from now on
+#'user/dir
+:mine

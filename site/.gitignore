@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.astro/
+# Made from the repository's docs by scripts/sync.mjs; index.mdx is the
+# only page written here.
+src/content/docs/*
+!src/content/docs/index.mdx

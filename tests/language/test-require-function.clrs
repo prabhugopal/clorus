@@ -1,0 +1,20 @@
+;; require is a function, as Clojure's: a var, called with specs it
+;; evaluates. A lib loaded already is not loaded again, so a require of it
+;; does nothing more, in a program built ahead of time too.
+
+(ns test-require-function
+  (:require [clojure.set :as set]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed: " label) {:actual actual :expected expected}))))
+
+(defn -main [& _args]
+  (assert-eq "a var" (var? #'require) true)
+  (assert-eq "a function" (fn? require) true)
+  (assert-eq "of a loaded lib" (require 'clojure.set) nil)
+  (assert-eq "applied" (apply require ['clojure.set 'clojure.core]) nil)
+  (let [lib 'clojure.set]
+    (assert-eq "of a computed name" (require lib) nil))
+  (assert-eq "still the lib" (set/union #{1} #{2}) #{1 2})
+  "PASS")

@@ -1,7 +1,8 @@
 ;; clojure.java.io, as Clojure's: files, and the readers and writers of
 ;; them. Clorus has no byte streams, URLs or classpath, so input-stream,
 ;; output-stream, as-url and resource are not here.
-(ns clojure.java.io)
+(ns clojure.java.io
+  "Files, and the readers and writers of them.")
 
 (defn as-file
   "x as a file: the file a string names, a file as is; nil for nil."

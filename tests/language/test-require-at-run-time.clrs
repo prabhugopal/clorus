@@ -1,0 +1,21 @@
+;; ENGINES: jit
+;; A require that runs (in a function, or of a computed name) loads the
+;; lib then, as Clojure's: it needs the compiler, as eval does.
+
+(ns test-require-at-run-time)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed: " label) {:actual actual :expected expected}))))
+
+(defn -main [& _args]
+  (assert-eq "not loaded yet" (find-ns 'clojure.walk) nil)
+  (let [lib 'clojure.walk]
+    (require lib))
+  (assert-eq "loaded" ((resolve 'clojure.walk/keywordize-keys) {"a" 1}) {:a 1})
+  (require '[clojure.data :as data-alias])
+  (assert-eq "aliased" (get (ns-aliases *ns*) 'data-alias) (find-ns 'clojure.data))
+  (assert-eq "requiring-resolve" (requiring-resolve 'clojure.template/apply-template)
+             (resolve 'clojure.template/apply-template))
+  (assert-eq "a missing lib" (try (require 'no.such.lib) (catch Exception e (some? (ex-message e)))) true)
+  "PASS")

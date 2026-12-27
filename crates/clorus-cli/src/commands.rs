@@ -463,6 +463,16 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     builder.position_at_end(entry_block);
 
 
+    // Its sources are where they were when it was built, for
+    // clojure.repl/source: the roots this session found them in.
+    {
+        let ptr = context.ptr_type(inkwell::AddressSpace::default());
+        let set_roots = codegen.get_module().add_function("clorus_set_source_roots", context.void_type().fn_type(&[ptr.into()], false), None);
+        let roots: Vec<String> = clorus_runtime::sources::roots().iter().map(|root| root.display().to_string()).collect();
+        let roots = builder.build_global_string_ptr(&roots.join("\n"), "source_roots").unwrap();
+        builder.build_call(set_roots, &[roots.as_pointer_value().into()], "").unwrap();
+    }
+
     // A program calling Rust first connects the bridge it links to the
     // runtime, as `run` does when it loads the bridge.
     if codegen.calls_rust() {
@@ -935,6 +945,7 @@ fn with_repl_session(run: impl FnOnce(&clorus::program::Program) -> Result<(), S
             Err(e) => eprintln!("Error loading {entry}: {e}"),
         }
     }
+    clorus_repl::tools::refer(&session.program);
     run(&session.program)
 }
 
