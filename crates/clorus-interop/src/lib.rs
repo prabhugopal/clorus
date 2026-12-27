@@ -127,11 +127,56 @@ mod tests {
         }
     }
 
+    /// Implemented twice for a `Send` type, so `<T as NotSend<_>>::check()`
+    /// compiles only for a type that is not `Send`; `NotSync` likewise.
+    trait NotSend<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> NotSend<()> for T {}
+    impl<T: ?Sized + Send> NotSend<u8> for T {}
+    trait NotSync<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> NotSync<()> for T {}
+    impl<T: ?Sized + Sync> NotSync<u8> for T {}
+
+    #[test]
+    fn a_borrow_stays_on_the_thread_that_took_it() {
+        // Its drop releases the borrow of the thread it runs on, and what
+        // it reaches may be reachable only there (an Rc).
+        <handles::SlotRef<'static, i64> as NotSend<_>>::check();
+        <handles::SlotRef<'static, i64> as NotSync<_>>::check();
+        <handles::SlotMut<'static, i64> as NotSend<_>>::check();
+        <handles::SlotMut<'static, i64> as NotSync<_>>::check();
+        <handles::SlotRef<'static, std::rc::Rc<()>> as NotSend<_>>::check();
+        <handles::SlotMut<'static, std::rc::Rc<()>> as NotSend<_>>::check();
+    }
+
+    #[test]
+    fn threads_reading_at_once_each_release_their_own_borrow() {
+        let slot = Slot::shared_sync(5i64);
+        let (both_reading, wait) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
+        std::thread::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| {
+                    let read = slot.read().unwrap();
+                    both_reading.wait();
+                    assert_eq!(*read, 5);
+                    drop(read);
+                    wait.wait();
+                });
+            }
+        });
+        // Every borrow released: the write is not left waiting.
+        *slot.write().unwrap() += 1;
+        assert_eq!(*slot.read().unwrap(), 6);
+    }
+
     #[test]
     fn a_lent_value_is_reached_while_its_call_runs_and_gone_after() {
         let mut n = 41_i64;
         let lease = Lease::open();
-        let slot = Slot::lent(&mut n as *mut i64, true);
+        let slot = unsafe { Slot::lent(&mut n as *mut i64, true) };
         *slot.write().unwrap() += 1;
         assert_eq!(*slot.read().unwrap(), 42);
         assert!(refused(slot.take(Taker::Returned)).contains("cannot take it by value"));
@@ -150,7 +195,7 @@ mod tests {
             (Taker::Returned, "taken by Rust, as a value Clorus code returned to it: this handle holds nothing now"),
         ];
         for (taker, says) in cases {
-            let slot = Slot::shared(String::from("held"), true);
+            let slot = Slot::shared_sync(String::from("held"));
             assert_eq!(slot.take(taker).unwrap(), "held");
             for message in [refused(slot.read()), refused(slot.write()), refused(slot.take(Taker::Returned))] {
                 assert!(message.starts_with("the alloc::string::String was "), "{message}");
@@ -163,7 +208,7 @@ mod tests {
     fn a_value_lent_by_shared_reference_cannot_be_changed() {
         let n = 7_i64;
         let _lease = Lease::open();
-        let slot = Slot::lent(&n as *const i64 as *mut i64, false);
+        let slot = unsafe { Slot::lent(&n as *const i64 as *mut i64, false) };
         assert_eq!(*slot.read().unwrap(), 7);
         assert!(refused(slot.write()).contains("lent as &"));
     }
@@ -172,15 +217,15 @@ mod tests {
     fn leases_nest_and_one_lent_outside_any_is_gone_at_once() {
         let (mut a, mut b) = (1_i64, 2_i64);
         let outer = Lease::open();
-        let first = Slot::lent(&mut a as *mut i64, true);
+        let first = unsafe { Slot::lent(&mut a as *mut i64, true) };
         let inner = Lease::open();
-        let second = Slot::lent(&mut b as *mut i64, true);
+        let second = unsafe { Slot::lent(&mut b as *mut i64, true) };
         drop(inner);
         assert!(refused(second.read()).contains("returned"));
         assert_eq!(*first.read().unwrap(), 1);
         drop(outer);
         assert!(refused(first.read()).contains("returned"));
         let mut c = 3_i64;
-        assert!(refused(Slot::lent(&mut c as *mut i64, true).read()).contains("returned"));
+        assert!(refused(unsafe { Slot::lent(&mut c as *mut i64, true) }.read()).contains("returned"));
     }
 }
