@@ -61,6 +61,19 @@ jobs:
         if: github.event_name != 'schedule'
         run: CLORUS_TEST_JOBS=$(getconf _NPROCESSORS_ONLN) ./tests/run_all_tests.sh
 
+      # The stdlib reference (docs/reference/stdlib) is generated from the
+      # docstrings: it must be what they generate now.
+      - name: Check the stdlib reference is up to date
+        if: github.event_name != 'schedule'
+        working-directory: scripts/docs/stdlib-reference
+        run: |
+          CLORUS_HOME="$GITHUB_WORKSPACE" ../../../target/release/clorus -q run -- ../../../stdlib ../../../docs/reference/stdlib
+          if [ -n "$(git status --porcelain -- ../../../docs/reference/stdlib)" ]; then
+            git status --short -- ../../../docs/reference/stdlib
+            echo "The stdlib reference is not what the docstrings generate: run scripts/docs/stdlib-reference (see its README) and commit the result."
+            exit 1
+          fi
+
       # What failed, and how: the suite writes each failure's output there.
       - name: Show test failures
         if: failure()
