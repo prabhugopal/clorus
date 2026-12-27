@@ -390,7 +390,10 @@ run_project_tests() {
     clorus_home="$(cd "$(dirname "$CLORUS_BIN_ABS")/../.." && pwd)"
     for script in "$projects_dir"/*.sh; do
         name=$(basename "$script" .sh)
-        expected="$projects_dir/$name.out"
+        # NAME.<os>.out, where there is one for this OS (`uname -s`,
+        # lowercased: darwin, linux), is what the test gives there.
+        expected="$projects_dir/$name.$(uname -s | tr '[:upper:]' '[:lower:]').out"
+        [ -f "$expected" ] || expected="$projects_dir/$name.out"
         actual=$(mktemp "/tmp/clorus-project-$name.XXXXXX")
         work=$(mktemp -d "/tmp/clorus-project-$name.XXXXXX")
         printf "%-50s" "Testing projects/$name..."

@@ -83,6 +83,11 @@ enum Command {
         /// Build a native executable, as `clorus build` does, and run it
         #[arg(long)]
         aot: bool,
+        /// Attach a REPL to the running program: -main runs on the main
+        /// thread with the event loop, as `clorus repl --gui` evaluates,
+        /// and the prompt comes back while it runs (macOS)
+        #[arg(long, conflicts_with = "aot")]
+        repl: bool,
         /// Entry file override and/or arguments passed to -main: after
         /// the first, flags pass through too; after `--`, anything does
         #[arg(trailing_var_arg = true)]
@@ -103,7 +108,12 @@ enum Command {
         workspace: bool,
     },
     /// Start an interactive REPL
-    Repl,
+    Repl {
+        /// Run the platform's event loop on the main thread, so code can open
+        /// windows and the prompt comes back while they are open (macOS)
+        #[arg(long)]
+        gui: bool,
+    },
     /// Package project as a .clip library
     #[command(after_help = "WORKSPACE EXAMPLES:\n    clorus pack --workspace     Package all libraries to dist/")]
     Pack {
@@ -182,7 +192,7 @@ fn main() -> ExitCode {
                 commands::build_with_verbose(verbose)
             }
         }
-        Command::Run { verbose, aot, args } => commands::run(verbose, !aot, args),
+        Command::Run { verbose, aot, repl, args } => commands::run(verbose, !aot, repl, args),
         Command::Check => commands::check(),
         Command::Test { namespaces } => commands::test(namespaces),
         Command::Clean { workspace } => {
@@ -192,7 +202,7 @@ fn main() -> ExitCode {
                 commands::clean()
             }
         }
-        Command::Repl => commands::repl(),
+        Command::Repl { gui } => commands::repl(gui),
         Command::Pack { workspace, output } => {
             if workspace {
                 commands::pack_workspace(output)

@@ -1,0 +1,10 @@
+hello from -main
+:main-returned
+["one" "two words"]
+"hello repl"
+#'main/greet
+"hi repl"
+exit 0
+error: the argument '--aot' cannot be used with '--repl'
+
+exit 2

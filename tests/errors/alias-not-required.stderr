@@ -1,0 +1,8 @@
+error: No such namespace: s
+ --> errors/alias-not-required.clrs:6:4
+  |
+5 | (defn -main []
+6 |   (s/upper-case "x"))
+  |    ^^^^^^^^^^^^ not found in this scope
+  |
+  = help: no namespace is required as `s` here: add `(:require [clojure.string :as s])` to the ns form

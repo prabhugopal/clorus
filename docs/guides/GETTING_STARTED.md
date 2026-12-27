@@ -100,6 +100,12 @@ As in Clojure's REPL, `clojure.repl`'s tools are there too:
 (find-doc "lazy")      ; docstrings that match
 ```
 
+For a program with windows, `clorus repl --gui` runs the platform's event
+loop while you type, and `clorus run --repl` starts the program with a REPL
+attached to it, to look at its state and redefine functions as it runs (see
+the CLI reference's [`clorus repl --gui`](CLI_REFERENCE.md#clorus-repl---gui)
+and [`clorus run`](CLI_REFERENCE.md#clorus-run)).
+
 ## Call a Rust crate
 
 Rust crates are Clorus's host library, as Java's are Clojure's. Add one

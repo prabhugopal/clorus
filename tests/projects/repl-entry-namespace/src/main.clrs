@@ -1,0 +1,5 @@
+(ns main
+  (:require [clojure.string :as s]
+            [clojure.set :refer [union]]))
+
+(def greeting "hello")
