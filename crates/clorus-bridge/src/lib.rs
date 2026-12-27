@@ -618,6 +618,31 @@ pub fn twice<N: Into<f64>>(n: N) -> f64 { n.into() * 2.0 }
         });
     }
 
+    /// A call whose closure returns a value of a type that breaks the
+    /// call's bound says so, naming the type and the bound: what `rustc`
+    /// said of the way the program's code says, not of the closure's type
+    /// before it was known (`!`).
+    #[test]
+    fn a_closure_returning_a_type_the_bound_refuses_names_both() {
+        in_own_process("a_closure_returning_a_type_the_bound_refuses_names_both", || {
+            let dir = tempfile::tempdir().unwrap();
+            let geometry = path_crate(
+                &dir.path().join("geometry"),
+                "pub struct Badge;\npub struct Plain;\nimpl Plain { pub fn new() -> Self { Plain } }\n\
+                 pub trait Screen { fn title(&self) -> String; }\n\
+                 impl Screen for Badge { fn title(&self) -> String { String::new() } }\n\
+                 pub fn open<T: Screen + 'static>(build: impl FnOnce() -> T) -> String { build().title() }\n",
+            );
+            let mut host = BridgeHost::new([("geometry".to_string(), geometry)].into_iter().collect(), dir.path().join("target"), false);
+            let returns = vec![clorus::ClosureReturn { arg: 1, params: 0, returned: clorus::Returned::Type("geometry::Plain".to_string()) }];
+            let call = clorus::RustCall::function("geometry::open", 1).returning(returns);
+            let error = host.add(&[call]).unwrap_err().into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n");
+            assert!(error.starts_with("geometry::open cannot be called with 1 argument"), "{error}");
+            assert!(error.contains("`Plain: Screen` is not satisfied"), "{error}");
+            assert!(!error.contains("`!`"), "{error}");
+        });
+    }
+
     #[test]
     fn a_call_into_a_crate_the_project_does_not_depend_on_says_to_add_it() {
         let dir = tempfile::tempdir().unwrap();

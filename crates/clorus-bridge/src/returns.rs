@@ -20,6 +20,12 @@ use super::*;
 /// of the type of the expression that follows (`<closure>:1:like:...`).
 pub(super) const RETURNING_LIKE: &str = ":like:";
 
+/// Whether `ty`, a way an argument is passed, is a closure returning a
+/// value of a type the program's code says (see `ways`).
+pub(super) fn says_its_value(ty: &str) -> bool {
+    ty.starts_with(CLOSURE) && ty.contains(RETURNING_LIKE)
+}
+
 /// The closure calling `function` with `params` parameters and returning
 /// its value as a value of the type of `expr` (never run).
 pub(super) fn closure(function: &str, params: usize, expr: &str) -> String {
@@ -62,7 +68,7 @@ pub(super) fn among(open: &[usize], accepted: &[Vec<String>]) -> BTreeMap<usize,
     let mut ways: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for types in accepted {
         for (at, ty) in types.iter().enumerate().take(open.len()) {
-            if ty.starts_with(CLOSURE) && ty.contains(RETURNING_LIKE) {
+            if says_its_value(ty) {
                 let of = ways.entry(open[at]).or_default();
                 if !of.contains(ty) {
                     of.push(ty.clone());
