@@ -792,6 +792,11 @@ as doubles, NaN if either is NaN and -0.0 less than 0.0.</pre>
 (String-join sep coll)
 ```
 
+<pre class="docstring">(String/join sep coll): the strings of coll, sep between them, as Java's
+String.join: a nil among them is "null", and anything but a string (or
+another text, a StringBuilder) is refused, as are a nil sep and a coll that
+is not a collection.</pre>
+
 ## `String-valueOf`
 
 *Function*
