@@ -3,7 +3,9 @@
 ;; #', ::k, #? or regex literals. Reading it runs no code but the tag
 ;; readers given.
 
-(ns clojure.edn)
+(ns clojure.edn
+  "Reading edn, Clojure's data notation without its code. Reading runs no
+  code but the tag readers given.")
 
 (defn read-string
   "The first form of the string s, as edn data; nil for nil or for text

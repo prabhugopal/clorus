@@ -1,0 +1,33 @@
+;; A namespace's metadata, as Clojure 1.12's: the metadata on the name in
+;; its ns form, merged with the docstring as :doc and the attribute map,
+;; the later replacing the earlier; meta, alter-meta! and reset-meta! of
+;; the namespace; and the stdlib's namespaces documented.
+
+(ns ^{:author "me" :doc "replaced" :k 1} test-namespace-metadata
+  "About this namespace."
+  {:added "1.0" :k 2}
+  (:require [clojure.repl :refer [doc]]
+            [clojure.set]
+            [clojure.string :as str]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed: " label) {:actual actual :expected expected}))))
+
+(def this (find-ns 'test-namespace-metadata))
+
+;; An ns form without metadata leaves the namespace's as it is.
+(ns test-namespace-metadata)
+
+(defn -main [& _args]
+  (assert-eq "merged, and kept" (meta this) {:author "me" :doc "About this namespace." :added "1.0" :k 2})
+  (assert-eq "alter-meta!" (alter-meta! this assoc :z 1) (assoc (meta this) :z 1))
+  (assert-eq "reset-meta!" [(reset-meta! this {:only 1}) (meta this)] [{:only 1} {:only 1}])
+  (assert-eq "none" (meta (create-ns 'test-namespace-metadata.made)) nil)
+  (reset-meta! this {:doc "Shown by doc."})
+  (assert-eq "doc" (with-out-str (doc test-namespace-metadata))
+             "-------------------------\ntest-namespace-metadata\n  Shown by doc.\n")
+  ;; The stdlib's: those loaded at startup, from their own ns forms, too.
+  (doseq [ns '[clojure.core rust clojure.string clojure.set clojure.repl]]
+    (assert-eq (str "documented " ns) (string? (:doc (meta (find-ns ns)))) true))
+  "PASS")

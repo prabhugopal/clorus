@@ -36,6 +36,19 @@ struct Mappings {
     chose_core: bool,
     /// Names of core's no longer referred here (`ns-unmap`).
     unmapped: BTreeSet<String>,
+    /// The namespace's metadata, a map (retained), or None for none:
+    /// what its `ns` form's docstring and attr map give, or `reset-meta!`.
+    metadata: Option<*mut Value>,
+}
+
+// A namespace no longer registered (`remove-ns`) and no longer a value
+// anywhere releases what it retained: its vars and its metadata.
+impl Drop for Mappings {
+    fn drop(&mut self) {
+        for owned in std::mem::take(&mut self.interns).into_values().chain(self.metadata.take()) {
+            unsafe { crate::value::clorus_release(owned) };
+        }
+    }
 }
 
 impl Mappings {
@@ -54,6 +67,30 @@ unsafe impl Sync for Namespace {}
 impl Namespace {
     fn mappings(&self) -> std::sync::MutexGuard<'_, Mappings> {
         self.mappings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The namespace's metadata, owned: a map, or nil.
+    pub(crate) fn meta(&self) -> *mut Value {
+        match self.mappings().metadata {
+            Some(map) => {
+                unsafe { crate::value::clorus_retain(map) };
+                map
+            }
+            None => Value::nil(),
+        }
+    }
+
+    /// `(reset-meta! ns map)`: `map` (borrowed; nil for none) is the
+    /// namespace's metadata from now on.
+    pub(crate) fn reset_meta(&self, map: *mut Value) {
+        let map = (!map.is_null() && unsafe { crate::value::tag_of(map) } == ValueTag::HashMap).then(|| {
+            unsafe { crate::value::clorus_retain(map) };
+            map
+        });
+        let old = std::mem::replace(&mut self.mappings().metadata, map);
+        if let Some(old) = old {
+            unsafe { crate::value::clorus_release(old) };
+        }
     }
 
     /// The var interned as `name`, borrowed.
@@ -289,6 +326,22 @@ pub extern "C" fn clorus_all_ns() -> *mut Value {
         vector = next;
     }
     vector
+}
+
+/// What an `ns` form with a docstring or attr map does: the metadata of
+/// the namespace `name` (made if there is none) is `map` from now on, as
+/// Clojure's `ns` resets it. Returns nil; borrows both.
+///
+/// # Safety
+///
+/// `name` and `map` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
+#[no_mangle]
+pub unsafe extern "C" fn clorus_ns_reset_meta(name: *mut Value, map: *mut Value) -> *mut Value {
+    if let Some(name) = unsafe { name_of(name) } {
+        find_or_create(name).reset_meta(map);
+    }
+    Value::nil()
 }
 
 /// `(ns-name ns)`: the namespace's name, a symbol.
@@ -790,6 +843,39 @@ mod tests {
             assert_eq!(find("nstest.c").unwrap().interned("z"), Some(second));
             for var in [first, second] {
                 crate::value::clorus_release(var);
+            }
+        }
+    }
+
+    #[test]
+    fn a_namespace_keeps_its_metadata_and_a_removed_one_releases_what_it_held() {
+        unsafe {
+            let var = define("nstest.meta/v", 1);
+            let empty = crate::map::clorus_map_empty();
+            let (key, doc) = (Value::keyword("doc"), Value::string("about it"));
+            let map = crate::collections::clorus_assoc(empty, key, doc);
+            for owned in [empty, key, doc] {
+                crate::value::clorus_release(owned);
+            }
+            let name = Value::symbol("nstest.meta");
+            assert!(crate::value::tag_of(clorus_ns_reset_meta(name, map)) == ValueTag::Nil);
+            let held = crate::value::header_of(map).refcount();
+            let namespace = find("nstest.meta").unwrap();
+            let meta = namespace.meta();
+            assert_eq!(meta, map);
+            crate::value::clorus_release(meta);
+            namespace.reset_meta(Value::nil());
+            assert!(crate::value::tag_of(namespace.meta()) == ValueTag::Nil);
+            assert_eq!(crate::value::header_of(map).refcount(), held - 1);
+            namespace.reset_meta(map);
+            drop(namespace);
+
+            let vars = crate::value::header_of(var).refcount();
+            crate::value::clorus_release(clorus_remove_ns(name));
+            assert_eq!(crate::value::header_of(var).refcount(), vars - 1);
+            assert_eq!(crate::value::header_of(map).refcount(), held - 1);
+            for owned in [var, map, name] {
+                crate::value::clorus_release(owned);
             }
         }
     }

@@ -7,6 +7,7 @@
 ;; here: Clorus has no reflection over host classes.
 
 (ns clojure.datafy
+  "Values as data, and navigating that data: datafy and nav."
   (:require [clojure.core.protocols :as p]))
 
 (defn datafy

@@ -11,7 +11,9 @@
 ;;   form, not an AssertionError when the code runs.
 ;; - Channels are values of the class Channel.
 
-(ns clojure.core.async)
+(ns clojure.core.async
+  "Channels, their buffers, go blocks that park instead of holding a
+  thread, and the functions over them, as core.async's.")
 
 ;; ---------------------------------------------------------------------------
 ;; Buffers
