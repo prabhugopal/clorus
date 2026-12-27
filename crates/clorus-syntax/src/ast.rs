@@ -336,6 +336,22 @@ pub struct RequireSpec {
     pub rename: Vec<(String, String)>, // :rename {old new}
 }
 
+impl RequireSpec {
+    /// The names this spec refers, as `(local, source)`: each `:refer`red
+    /// var by its own name, unless `:rename` gives it another, as Clojure's
+    /// refer renames (`:refer [a] :rename {a b}` refers `b` only), and
+    /// each renamed one.
+    pub fn referred_names(&self) -> Vec<(&str, &str)> {
+        let renamed = |name: &String| self.rename.iter().any(|(source, _)| source == name);
+        self.refer
+            .iter()
+            .filter(|name| !renamed(name))
+            .map(|name| (name.as_str(), name.as_str()))
+            .chain(self.rename.iter().map(|(source, local)| (local.as_str(), source.as_str())))
+            .collect()
+    }
+}
+
 /// Specification for importing a Rust FFI library
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RustImport {
@@ -440,6 +456,9 @@ pub struct ProtocolMethod {
     /// `(m [this] [this x])` is `[1, 2]`.
     pub arities: Vec<usize>,
     pub docstring: Option<String>, // Optional documentation
+    /// The metadata on its name (`^{:added "1.3"}`), its var's.
+    #[serde(default)]
+    pub metadata: Vec<(Expr, Expr)>,
 }
 
 /// Protocol method implementation
@@ -576,3 +595,9 @@ impl Expr {
             || self.children().into_iter().any(|child| child.assigns(name))
     }
 }
+
+/// The metadata key `defn` and `defmacro` give their parameter lists
+/// under, as the text of the list Clojure's `:arglists` is: the var keeps
+/// the text and reads it only when its metadata is asked for, so defining
+/// a function builds no data for it.
+pub const ARGLISTS_TEXT: &str = "clorus.core/arglists-text";

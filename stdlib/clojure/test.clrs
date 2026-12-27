@@ -13,6 +13,7 @@
 ;;   namespace's metadata.
 
 (ns clojure.test
+  "Unit tests: deftest, is, are, testing, fixtures and run-tests."
   (:require [clojure.template :as temp]
             [clojure.string :as str]))
 

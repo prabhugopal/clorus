@@ -1,6 +1,6 @@
 # Clorus performance: where the time goes, and the plan
 
-First measured 2026-12-08 at commit `f0dc081`; [where it stands](#where-it-stands-2026-12-21)
+First measured 2026-12-08 at commit `f0dc081`; [where it stands](#where-it-stands-2026-12-22)
 was measured 2026-12-21 at `208a62f`, on the same machine. Everything here
 comes from the code and from running it, not from other docs. Reproduce the
 runtime numbers with:

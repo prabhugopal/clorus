@@ -279,6 +279,15 @@ fn method_key(protocol: &str, method: &str) -> Expr {
     )
 }
 
+/// A record or type factory's metadata: the text of its parameter lists
+/// (see `ARGLISTS_TEXT`), and its docstring.
+fn factory_metadata(arglists: &str, doc: &str) -> Vec<(Expr, Expr)> {
+    vec![
+        (Expr::Keyword(crate::ast::ARGLISTS_TEXT.to_string()), Expr::String(arglists.to_string())),
+        (Expr::Keyword("doc".to_string()), Expr::String(doc.to_string())),
+    ]
+}
+
 /// `(defprotocol P (m [this x]) ...)`: `P` is a value naming the protocol
 /// by its namespace (`{:__protocol__ "geo/P"}`), so protocols of the same
 /// name in different namespaces stay distinct; its docstring is the var's
@@ -324,6 +333,13 @@ pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod], vi
                 }
             })
             .collect();
+        // Its var's metadata: what its name carries (its parameter lists,
+        // as the expander gives them), and its docstring.
+        let mut metadata = method.metadata.clone();
+        if let Some(doc) = &method.docstring {
+            metadata.push((Expr::Keyword("doc".to_string()), Expr::String(doc.clone())));
+        }
+        let metadata = (!metadata.is_empty()).then_some(metadata);
         forms.push(if arities.len() == 1 {
             let arity = arities.pop().expect("one arity");
             Expr::Defn {
@@ -331,11 +347,11 @@ pub fn defprotocol(name: &str, doc: Option<&str>, methods: &[ProtocolMethod], vi
                 params: arity.params,
                 rest_param: None,
                 body: arity.body,
-                metadata: None,
+                metadata,
                 hints: Default::default(),
             }
         } else {
-            Expr::DefnMulti { name: method.name.clone(), arities, metadata: None }
+            Expr::DefnMulti { name: method.name.clone(), arities, metadata }
         });
     }
     Expr::Do { exprs: forms }
@@ -636,7 +652,10 @@ pub fn define_type(
             body: Box::new(new_instance(Expr::Map(
                 field_keywords().into_iter().zip(params.iter().cloned().map(Expr::Symbol)).collect(),
             ))),
-            metadata: None,
+            metadata: Some(factory_metadata(
+                &format!("([{}])", fields.join(" ")),
+                &format!("A new {name} of the given field values, in the order its fields are declared."),
+            )),
             // A primitive field's argument is converted as the field holds it.
             hints: Hints { params: field_hints.to_vec(), ret: None },
         },
@@ -648,7 +667,10 @@ pub fn define_type(
             params: vec![Pattern::Symbol(m.clone())],
             rest_param: None,
             body: Box::new(new_instance(Expr::Symbol(m))),
-            metadata: None,
+            metadata: Some(factory_metadata(
+                "([m])",
+                &format!("A new {name} from the map m: its fields' values under their keywords, other keys kept as the record's own."),
+            )),
             hints: Default::default(),
         });
     }

@@ -3,7 +3,9 @@
 ;; tells errors apart by the class it catches; this is the same fact as a
 ;; value, for code that reports or dispatches on errors.
 
-(ns clorus.error)
+(ns clorus.error
+  "The kind of error an error is, as a keyword, for code that reports or
+  dispatches on errors.")
 
 (defn kind
   "The kind of error e is: :cast, :arity, :index, :arithmetic,

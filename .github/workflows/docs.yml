@@ -1,0 +1,58 @@
+# The docs site (site/), built from docs/, the README and examples/.
+# On a pull request it is built and its links checked; on a push to main it
+# is also published to GitHub Pages, which needs Pages enabled for the repo
+# with "GitHub Actions" as its source (Settings → Pages).
+name: Docs
+
+on:
+  pull_request:
+    paths: [docs/**, site/**, examples/**, README.md, .github/workflows/docs.yml]
+  push:
+    branches: [main]
+    paths: [docs/**, site/**, examples/**, README.md, .github/workflows/docs.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+        working-directory: site
+      # A project site lives under /<repo>/: build with that base, and check
+      # every link under it.
+      - run: npm run build && npm run check-links
+        working-directory: site
+        env:
+          DOCS_SITE: https://${{ github.repository_owner }}.github.io
+          DOCS_BASE: /${{ github.event.repository.name }}
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

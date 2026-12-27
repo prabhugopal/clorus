@@ -6,8 +6,8 @@ A namespace's file is its name with `.` as `/`.
 
 - `stdlib/clojure/`: `clojure.core`, `clojure.core.async`, `clojure.string`,
   `clojure.set`, `clojure.walk`, `clojure.edn`, `clojure.math`,
-  `clojure.test`, `clojure.template`, `clojure.data`, `clojure.pprint` and
-  `clojure.java.io`. `clojure.set`, `clojure.walk` and `clojure.pprint` are
+  `clojure.test`, `clojure.template`, `clojure.data`, `clojure.pprint`,
+  `clojure.repl` and `clojure.java.io`. `clojure.set`, `clojure.walk` and `clojure.pprint` are
   Clojure's own source.
 - `stdlib/clorus/`: `clorus.net` (TCP sockets), `clorus.http` (an HTTP
   server) and `clorus.error` (an error's kind).

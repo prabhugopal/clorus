@@ -7,6 +7,7 @@
 use clorus_syntax::pos::Pos;
 use std::collections::HashSet;
 
+use clorus_syntax::ast::ARGLISTS_TEXT;
 use clorus_syntax::reader::Form;
 
 /// The macros visible where a form is expanded, and how to run one.
@@ -119,9 +120,10 @@ impl Expander<'_> {
             _ => return Ok(Form::List(self.all(&items, locals)?, pos)),
         };
         let expanded = match head.as_str() {
-            "quote" | "ns" | "require" | "defprotocol" | "definterface" => items,
+            "defprotocol" => protocol_arglists(items),
+            "quote" | "ns" | "require" | "definterface" => items,
             "fn" | "fn*" => self.function(&items, 1, locals)?,
-            "defn" | "defn-" | "defmacro" => self.function(&items, 2, locals)?,
+            "defn" | "defn-" | "defmacro" => with_arglists(self.function(&items, 2, locals)?),
             "defmethod" => {
                 // (defmethod name dispatch-value [params] body...)
                 let mut out = items[..2].to_vec();
@@ -291,6 +293,97 @@ fn bare(symbol: &str) -> &str {
     symbol.strip_prefix("clojure.core/").unwrap_or(symbol)
 }
 
+/// `(defn name doc? attrs? [params] body...)` (or its arities), with the
+/// name tagged with the list of its parameter vectors, Clojure's
+/// `:arglists` for `defn` and `defmacro`, as text (see `ARGLISTS_TEXT`).
+/// Parameter lists the form states itself, in the name's metadata or its
+/// attribute map, are kept; so a form already given them (one expanded
+/// again) is unchanged.
+fn with_arglists(mut items: Vec<Form>) -> Vec<Form> {
+    let keys = [Form::Keyword("arglists".into()), Form::Keyword(ARGLISTS_TEXT.into())];
+    let states_arglists = |form: &Form| matches!(form, Form::Map(entries) if entries.iter().any(|(k, _)| keys.contains(k)));
+    let mut name_meta = items.get(1);
+    while let Some(Form::Meta { meta, form }) = name_meta {
+        if states_arglists(meta) {
+            return items;
+        }
+        name_meta = Some(form);
+    }
+    let mut arglists = Vec::new();
+    for item in items.iter().skip(2) {
+        match strip_meta(item) {
+            Form::Vector(_) => {
+                arglists.push(item.clone());
+                break;
+            }
+            Form::List(arity, _) => match arity.first() {
+                Some(params) if matches!(strip_meta(params), Form::Vector(_)) => arglists.push(params.clone()),
+                _ => break,
+            },
+            Form::String(_) => {}
+            map @ Form::Map(_) if !states_arglists(map) => {}
+            _ => return items,
+        }
+    }
+    if arglists.is_empty() || items.len() < 2 {
+        return items;
+    }
+    let text = Form::String(Form::List(arglists, Pos::NONE).to_string());
+    let name = items[1].clone();
+    items[1] = Form::Meta { meta: Box::new(Form::Map(vec![(Form::Keyword(ARGLISTS_TEXT.into()), text)])), form: Box::new(name) };
+    items
+}
+
+/// `(defprotocol P doc? options... (m [this] [this x] doc?)...)`, each
+/// method's name tagged with the text of its parameter lists, as `defn`'s
+/// are (see `with_arglists`).
+fn protocol_arglists(items: Vec<Form>) -> Vec<Form> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| match item {
+            Form::List(mut signature, pos) if i >= 2 && signature.len() >= 2 => {
+                let vectors: Vec<Form> = signature[1..].iter().filter(|p| matches!(strip_meta(p), Form::Vector(_))).cloned().collect();
+                if !vectors.is_empty() {
+                    let text = Form::String(Form::List(vectors, Pos::NONE).to_string());
+                    let name = signature[0].clone();
+                    signature[0] = Form::Meta { meta: Box::new(Form::Map(vec![(Form::Keyword(ARGLISTS_TEXT.into()), text)])), form: Box::new(name) };
+                }
+                Form::List(signature, pos)
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// `form` without the parameter lists `with_arglists` and
+/// `protocol_arglists` tagged names with: as the macros made it, for
+/// showing.
+pub fn without_arglists(form: &Form) -> Form {
+    let all = |forms: &[Form]| forms.iter().map(without_arglists).collect::<Vec<_>>();
+    match form {
+        Form::Meta { meta, form: inner } => {
+            let tagged = Form::Keyword(ARGLISTS_TEXT.into());
+            match meta.as_ref() {
+                Form::Map(entries) if entries.iter().any(|(k, _)| *k == tagged) => {
+                    let rest: Vec<(Form, Form)> = entries.iter().filter(|(k, _)| *k != tagged).cloned().collect();
+                    if rest.is_empty() {
+                        without_arglists(inner)
+                    } else {
+                        Form::Meta { meta: Box::new(Form::Map(rest)), form: Box::new(without_arglists(inner)) }
+                    }
+                }
+                _ => Form::Meta { meta: meta.clone(), form: Box::new(without_arglists(inner)) },
+            }
+        }
+        Form::List(items, pos) => Form::List(all(items), *pos),
+        Form::Vector(items) => Form::Vector(all(items)),
+        Form::Set(items) => Form::Set(all(items)),
+        Form::Map(entries) => Form::Map(entries.iter().map(|(k, v)| (without_arglists(k), without_arglists(v))).collect()),
+        other => other.clone(),
+    }
+}
+
 fn strip_meta(form: &Form) -> &Form {
     match form {
         Form::Meta { form, .. } => strip_meta(form),
@@ -348,6 +441,33 @@ mod tests {
     fn expanded(source: &str) -> String {
         let form = read_all(source, &FileNamespace::default()).unwrap().remove(0);
         expand_all(&form, &mut Test).unwrap().to_string()
+    }
+
+    #[test]
+    fn defn_and_defmacro_record_their_parameter_lists() {
+        let tagged = |arglists: &str, rest: &str| format!("^{{:{ARGLISTS_TEXT} {arglists:?}}} {rest}");
+        assert_eq!(expanded("(defn f \"doc\" [x] (twice x))"), format!("(defn {} \"doc\" [x] (do x x))", tagged("([x])", "f")));
+        assert_eq!(
+            expanded("(defn- f {:a 1} ([] 0) ([x & more] x))"),
+            format!("(defn- {} {{:a 1}} ([] 0) ([x & more] x))", tagged("([] [x & more])", "f"))
+        );
+        assert_eq!(
+            expanded("(defmacro m [{:keys [a] :or {a \"x\\ny\"}}] a)"),
+            format!("(defmacro {} [{{:keys [a] :or {{a \"x\\ny\"}}}}] a)", tagged("([{:keys [a] :or {a \"x\\ny\"}}])", "m"))
+        );
+        // Parameter lists the form states are its own.
+        assert_eq!(expanded("(defn f {:arglists '([y])} [x] x)"), "(defn f {:arglists (quote ([y]))} [x] x)");
+        assert_eq!(expanded("(defn ^{:arglists '([y])} f [x] x)"), "(defn ^{:arglists (quote ([y]))} f [x] x)");
+        assert_eq!(
+            expanded("(defprotocol P \"doc\" :extend-via-metadata true (m [this] [this x] \"m doc\"))"),
+            format!("(defprotocol P \"doc\" :extend-via-metadata true ({} [this] [this x] \"m doc\"))", tagged("([this] [this x])", "m"))
+        );
+        // Expanding again changes nothing; without them, the form is as written.
+        let once = expanded("(defn f [x] x)");
+        assert_eq!(expanded(&once), once);
+        let source = "(defn ^:private f \"doc\" ([] 0) ([x] (twice x)))";
+        let form = read_all(source, &FileNamespace::default()).unwrap().remove(0);
+        assert_eq!(without_arglists(&expand_all(&form, &mut Test).unwrap()).to_string(), "(defn ^{:private true} f \"doc\" ([] 0) ([x] (do x x)))");
     }
 
     #[test]
