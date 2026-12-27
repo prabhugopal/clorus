@@ -1094,9 +1094,9 @@ mod tests {
     fn a_handle_is_its_rust_value_printed_compared_hashed_and_dropped() {
         installed();
         let before = DROPS.load(std::sync::atomic::Ordering::SeqCst);
-        let a = unsafe { handle(Slot::shared(Point(1, 2), true), point_class()) };
-        let b = unsafe { handle(Slot::shared(Point(1, 2), true), point_class()) };
-        let c = unsafe { handle(Slot::shared(Point(3, 4), true), point_class()) };
+        let a = unsafe { handle(Slot::shared_sync(Point(1, 2)), point_class()) };
+        let b = unsafe { handle(Slot::shared_sync(Point(1, 2)), point_class()) };
+        let c = unsafe { handle(Slot::shared_sync(Point(3, 4)), point_class()) };
         assert_eq!(*slot_of::<Point>(a.borrow()).unwrap().read().unwrap(), Point(1, 2));
         assert!(slot_of::<String>(a.borrow()).is_none(), "a handle is only its own type");
         let (av, bv, cv) = (val(a.borrow().raw()), val(b.borrow().raw()), val(c.borrow().raw()));
@@ -1144,7 +1144,7 @@ mod tests {
     #[test]
     fn a_handles_value_is_borrowed_as_rust_borrows_it() {
         installed();
-        let a = unsafe { handle(Slot::shared(Point(1, 2), true), point_class()) };
+        let a = unsafe { handle(Slot::shared_sync(Point(1, 2)), point_class()) };
         let slot = slot_of::<Point>(a.borrow()).unwrap();
         {
             // Any number of `&` borrows; printing and comparing read too.
@@ -1192,5 +1192,49 @@ mod tests {
         .join()
         .unwrap();
         assert!(elsewhere.contains("stays on the thread that made it"), "{elsewhere}");
+    }
+
+    /// Whether a second thread's `&` borrow of the value `value` holds, as
+    /// a `T`, waits while a first thread's is held.
+    fn a_second_reader_waits<T: 'static>(value: &Owned) -> bool {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let slot = slot_of::<T>(value.borrow()).expect("a handle of T");
+        let (held, is_held) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (got, is_got) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _first = slot.read().unwrap();
+                held.send(()).unwrap();
+                released.recv().unwrap();
+            });
+            is_held.recv().unwrap();
+            scope.spawn(move || {
+                let _second = slot.read().unwrap();
+                got.send(()).unwrap();
+            });
+            let waited = is_got.recv_timeout(Duration::from_millis(300)).is_err();
+            release.send(()).unwrap();
+            if waited {
+                is_got.recv().unwrap();
+            }
+            waited
+        })
+    }
+
+    /// Whether threads may borrow a handle's value `&` at once is what
+    /// `rustc` proves of its type, in the dispatch `value_of!` makes: a
+    /// `Sync` type may be, one that is only `Send` (a `Cell`) is not; no
+    /// flag a caller passes decides it.
+    #[test]
+    fn threads_borrow_a_value_at_once_only_when_its_type_is_sync() {
+        installed();
+        #[derive(Debug)]
+        struct Tally(#[allow(dead_code)] u8);
+        let tally = clorus_interop::value_of!(Tally(1)).unwrap();
+        let cell = clorus_interop::value_of!(std::cell::Cell::new(1u8)).unwrap();
+        assert!(!a_second_reader_waits::<Tally>(&tally), "a Sync value is read by two threads at once");
+        assert!(a_second_reader_waits::<std::cell::Cell<u8>>(&cell), "a Cell is read by one thread at a time");
     }
 }
