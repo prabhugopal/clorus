@@ -4632,13 +4632,28 @@
   []
   (apply sorted-set (__clorus_loaded_libs)))
 
+(defn require
+  "Loads the libs the specs name, each unless it is loaded already, and
+  makes the aliases and referrals they ask for in the current namespace.
+  A spec is a lib's name, a symbol, or a vector of it and options:
+  [lib :as alias :refer [names] :rename {name new-name}]. A require that
+  is a top-level form of quoted specs is done as the program is compiled,
+  for the code after it; this one runs when called, and loading a lib
+  needs the compiler, as eval does."
+  [& specs]
+  (let [loaded (conj (__clorus_loaded_libs) 'clojure.core)
+        needed (remove #(and (symbol? %) (some #{%} loaded)) specs)]
+    (when (seq needed)
+      (eval (cons 'require (map #(list 'quote %) needed))))
+    nil))
+
 (defn requiring-resolve
   "The var the qualified symbol sym names, requiring its namespace first
   when it does not resolve (which needs the compiler, as eval does)."
   [sym]
   (if (and (symbol? sym) (namespace sym))
     (or (resolve sym)
-        (do (eval (list 'require (list 'quote (symbol (namespace sym)))))
+        (do (require (symbol (namespace sym)))
             (resolve sym)))
     (throw (__clorus_error :illegal-argument (str "Not a qualified symbol: " sym)))))
 

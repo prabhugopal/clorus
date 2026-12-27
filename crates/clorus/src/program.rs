@@ -905,12 +905,8 @@ impl<'ctx> Program<'ctx> {
                 }
             };
             // A file loaded in its namespace already (the startup stdlib)
-            // skips its `ns`, but not the namespace's metadata.
-            let form = match (skip_ns && is_ns_form(&form)).then(|| ns_metadata(&form)) {
-                Some(Some(metadata)) => metadata,
-                Some(None) => continue,
-                None => form,
-            };
+            // skips its `ns`, but not what it records of the namespace.
+            let form = if skip_ns && is_ns_form(&form) { startup_ns_form(&form) } else { form };
             file.observe(&form);
             let at = location(&shown, reader.form_start());
             if let Err(e) = self.set_runtime_file(path, &shown) {
@@ -1451,6 +1447,22 @@ fn ns_forms(form: &Form) -> Option<Vec<Form>> {
         }
     }
     changed.then(|| std::iter::once(Form::List(ns, *pos)).chain(after).collect())
+}
+
+/// What the `ns` form of a file loaded at startup does: the lib is loaded
+/// (clojure.core is not a lib, as Clojure's `*loaded-libs*` does not have
+/// it), and the namespace has its metadata. The namespace itself is made
+/// before the file is loaded.
+fn startup_ns_form(form: &Form) -> Form {
+    let mut forms = vec![Form::Symbol("do".into())];
+    if let Form::List(items, _) = form
+        && let Some(Form::Symbol(name)) = items.get(1).map(clorus_syntax::reader::without_meta)
+        && name != CORE_NAMESPACE
+    {
+        forms.push(Form::List(vec![Form::Symbol("__clorus_lib_loaded".into()), Form::String(name.clone())], form.pos()));
+    }
+    forms.extend(ns_metadata(form));
+    Form::List(forms, form.pos())
 }
 
 /// What sets the metadata of the namespace an `ns` form declares, as
