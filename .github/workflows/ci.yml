@@ -105,6 +105,12 @@ jobs:
       - name: Build workspace (release, debug-rc)
         run: cargo build --release --workspace --features clorus-runtime/debug-rc
 
+      # The Rust unit tests on the counting build: those that depend on how
+      # values are allocated (nil and booleans are counted here) run as the
+      # suite's programs do.
+      - name: Run Rust unit tests (debug-rc)
+        run: cargo test --release --workspace --features clorus-runtime/debug-rc --lib --bins
+
       # The counting makes each test slower, hence the longer timeout.
       - name: Run dual-engine language/stdlib test suite
         run: CLORUS_TEST_TIMEOUT_SECONDS=120 CLORUS_TEST_JOBS=$(getconf _NPROCESSORS_ONLN) ./tests/run_all_tests.sh
