@@ -1,0 +1,4 @@
+@args-seen
+(greet "repl")
+(defn greet [who] (str "hi " who))
+(greet "repl")

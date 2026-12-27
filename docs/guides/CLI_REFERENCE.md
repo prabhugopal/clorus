@@ -97,7 +97,7 @@ frameworks = ["Metal"]           # macOS frameworks
 ## `clorus run`
 
 ```
-clorus run [--aot] [-v] [ENTRY.clrs] [ARGS...] [-- ARGS...]
+clorus run [--aot | --repl] [-v] [ENTRY.clrs] [ARGS...] [-- ARGS...]
 ```
 
 Runs the entry namespace's top-level forms, then its `-main` with the
@@ -117,6 +117,14 @@ with 1.
   through as they are (`clorus run serve --port 80`); anything after `--`
   does (`clorus run -- --port 80`). An unknown flag before them is an
   error, so a mistyped flag never silently becomes an argument.
+- **`--repl`** attaches a REPL to the running program, in the entry
+  namespace. `-main` runs as the REPL's first input, on the main thread
+  with the platform's event loop, as [`clorus repl --gui`](#clorus-repl---gui)
+  evaluates: the prompt comes back when `-main` returns, or while it runs
+  an app's event loop, so you can look at the program's state and
+  redefine its functions while it runs. Needs the JIT (a built executable
+  has no compiler to evaluate new forms), so not with `--aot`; macOS only
+  so far.
 - **`-v`, `--verbose`** prints what the run does: the Rust libraries it
   loads and the entry point it calls.
 

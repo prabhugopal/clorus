@@ -1,0 +1,5 @@
+error: the GUI event loop (`clorus repl --gui`, `clorus run --repl`) runs on macOS so far; on this platform use `clorus repl` or `clorus run`
+exit 1
+error: the argument '--aot' cannot be used with '--repl'
+
+exit 2

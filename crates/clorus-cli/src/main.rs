@@ -83,6 +83,11 @@ enum Command {
         /// Build a native executable, as `clorus build` does, and run it
         #[arg(long)]
         aot: bool,
+        /// Attach a REPL to the running program: -main runs on the main
+        /// thread with the event loop, as `clorus repl --gui` evaluates,
+        /// and the prompt comes back while it runs (macOS)
+        #[arg(long, conflicts_with = "aot")]
+        repl: bool,
         /// Entry file override and/or arguments passed to -main: after
         /// the first, flags pass through too; after `--`, anything does
         #[arg(trailing_var_arg = true)]
@@ -187,7 +192,7 @@ fn main() -> ExitCode {
                 commands::build_with_verbose(verbose)
             }
         }
-        Command::Run { verbose, aot, args } => commands::run(verbose, !aot, args),
+        Command::Run { verbose, aot, repl, args } => commands::run(verbose, !aot, repl, args),
         Command::Check => commands::check(),
         Command::Test { namespaces } => commands::test(namespaces),
         Command::Clean { workspace } => {

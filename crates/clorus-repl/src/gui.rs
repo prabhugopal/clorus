@@ -45,10 +45,13 @@ pub(crate) struct Prompt {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn run(program: &Program, reader: Reader) -> Result<(), String> {
+pub(crate) fn run(program: &Program, reader: Reader, first_input: Option<String>) -> Result<(), String> {
     let event_loop = platform::EventLoop::new()?;
     let waker = event_loop.waker();
     let (to_main, inputs) = mpsc::channel();
+    if let Some(first) = first_input {
+        let _ = to_main.send(Message::Input(first));
+    }
     let (prompts, from_main) = mpsc::channel();
     let reading = std::thread::Builder::new()
         .name("clorus-repl-input".to_string())
@@ -69,8 +72,8 @@ pub(crate) fn run(program: &Program, reader: Reader) -> Result<(), String> {
 /// The platforms the GUI REPL does not support yet: it says so before
 /// reading anything.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn run(_: &Program, _: Reader) -> Result<(), String> {
-    Err("`clorus repl --gui` runs on macOS so far; on this platform use `clorus repl`".to_string())
+pub(crate) fn run(_: &Program, _: Reader, _: Option<String>) -> Result<(), String> {
+    Err("the GUI event loop (`clorus repl --gui`, `clorus run --repl`) runs on macOS so far; on this platform use `clorus repl` or `clorus run`".to_string())
 }
 
 /// Read an input each time the main thread asks for one, until `:quit` or
