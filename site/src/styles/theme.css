@@ -1,5 +1,5 @@
-/* Clorus's look: the logo's oxide orange (Rust) as the accent, its blue
-   (the lambda) for links in prose, IBM Plex for text and code. */
+/* Clorus's look: an oxide orange (Rust) as the accent, a blue for links
+   in prose, IBM Plex for text and code. */
 :root {
   --sl-font: 'IBM Plex Sans', system-ui, sans-serif;
   --sl-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
