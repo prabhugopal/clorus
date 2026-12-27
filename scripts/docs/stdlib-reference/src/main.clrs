@@ -1,0 +1,118 @@
+(ns main
+  "Writes the standard library's reference: a Markdown page for each
+  namespace the stdlib defines, of its docstring and each public var's
+  usage and docstring, and an index of them. Run from this directory:
+
+    clorus run -- <stdlib dir> <output dir>
+
+  The pages are generated: edit the docstrings, then run it again."
+  (:require [clojure.java.io :as io]
+            [clojure.repl]
+            [clojure.string :as str]))
+
+(defn namespaces
+  "The names of the namespaces the stdlib's files declare, sorted: each
+  file's first form, when it is an ns form."
+  [stdlib]
+  (->> (file-seq (io/file stdlib))
+       (map str)
+       (filter #(str/ends-with? % ".clrs"))
+       (keep (fn [path]
+               (let [form (read-string (slurp path))]
+                 (when (and (seq? form) (= 'ns (first form)))
+                   ;; Without the metadata on the name.
+                   (symbol (name (second form)))))))
+       sort))
+
+(defn page-name
+  "The file a namespace's page is written to, its dots as dashes."
+  [ns]
+  (str (str/replace (str ns) "." "-") ".md"))
+
+(defn html
+  "text with the characters HTML gives a meaning escaped."
+  [text]
+  (-> text (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;")))
+
+(defn unindented
+  "A docstring without the two spaces its lines after the first are
+  indented by in the source."
+  [doc]
+  (str/replace doc #"\n  " "\n"))
+
+(defn usages
+  "How each of the arities of the var or form named name is called."
+  [name {:keys [arglists forms]}]
+  (or (seq (map pr-str forms))
+      (map #(pr-str (apply list name %)) arglists)))
+
+(defn kind
+  "What the entry documents: a special form, a macro, a function or a var."
+  [{:keys [special-form macro arglists dynamic]}]
+  (cond special-form "Special form"
+        macro "Macro"
+        arglists "Function"
+        dynamic "Dynamic var"
+        :else "Var"))
+
+(defn entry
+  "The Markdown of one documented name."
+  [name doc]
+  (str "## `" name "`\n\n"
+       "*" (kind doc) "*\n\n"
+       (when-let [usage (seq (usages name doc))]
+         (str "```clojure\n" (str/join "\n" usage) "\n```\n\n"))
+       (when-let [text (:doc doc)]
+         (str "<pre class=\"docstring\">" (html (unindented text)) "</pre>\n\n"))))
+
+(defn special-forms
+  "The forms the compiler handles itself, as clojure.repl/doc documents
+  them, besides those that are vars too."
+  [publics]
+  (for [name (sort (keys @#'clojure.repl/special-forms))
+        :when (not (contains? publics name))]
+    [name (#'clojure.repl/special-doc name)]))
+
+(defn page
+  "The Markdown page of the namespace ns."
+  [ns]
+  (let [publics (->> (ns-publics ns)
+                     (remove #(str/starts-with? (name (key %)) "__clorus"))
+                     (into (sorted-map)))
+        named (concat (when (= ns 'clojure.core) (special-forms publics))
+                      (for [[name v] publics] [name (meta v)]))]
+    (str "# " ns "\n\n"
+         (when-let [doc (:doc (meta (find-ns ns)))]
+           (str (unindented doc) "\n\n"))
+         (str/join (for [[name doc] (sort-by (comp str first) named)]
+                     (entry name doc))))))
+
+(defn summary
+  "The first sentence of the namespace's docstring's first paragraph, on
+  one line."
+  [ns]
+  (let [doc (-> (or (:doc (meta (find-ns ns))) "")
+                (str/split #"\n\s*\n" 2)
+                first
+                (str/replace #"\s+" " "))]
+    (str/trim (first (str/split doc #"(?<=\.) " 2)))))
+
+(defn index
+  "The index of the namespaces' pages."
+  [nss]
+  (str "# Standard library\n\n"
+       "The namespaces Clorus provides, each with its public functions, macros\n"
+       "and vars: how each is called and its docstring, as `doc` shows it. These\n"
+       "pages are generated from the docstrings, by\n"
+       "[`scripts/docs/stdlib-reference`](../../../scripts/docs/stdlib-reference/src/main.clrs).\n\n"
+       "| Namespace | |\n|---|---|\n"
+       (str/join (for [ns nss] (str "| [`" ns "`](" (page-name ns) ") | " (summary ns) " |\n")))))
+
+(defn -main [stdlib out]
+  (let [nss (namespaces stdlib)]
+    (doseq [ns nss] (require ns))
+    (.mkdirs (io/file out))
+    (doseq [ns nss]
+      (spit (io/file out (page-name ns)) (page ns)))
+    (spit (io/file out "README.md") (index nss))
+    (println "wrote" (count nss) "namespaces to" out)))

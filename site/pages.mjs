@@ -11,6 +11,17 @@ export const repo = 'https://github.com/prabhugopal/clorus';
  * where its source's first heading is not the one wanted. */
 const page = (source, route, title) => ({ source, route, title });
 
+/** The standard library's reference: its index, then a page for each
+ * namespace, as scripts/docs/stdlib-reference generates them. */
+function stdlib() {
+  const dir = 'docs/reference/stdlib';
+  const pages = readdirSync(join(root, dir))
+    .filter((name) => name.endsWith('.md') && name !== 'README.md')
+    .sort()
+    .map((name) => page(`${dir}/${name}`, `reference/stdlib/${name.replace(/\.md$/, '')}`));
+  return [page(`${dir}/README.md`, 'reference/stdlib', 'Standard library'), ...pages];
+}
+
 /** Every example project (a directory of examples/ with a Clorus.toml),
  * each a page of its own. */
 function examples() {
@@ -64,6 +75,7 @@ export const topics = [
           page('docs/CORE_COVERAGE.md', 'reference/core-coverage'),
         ],
       },
+      { label: 'Standard library', pages: stdlib() },
     ],
   },
   {

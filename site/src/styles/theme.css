@@ -18,3 +18,12 @@
 .sl-markdown-content a:not(:where(.not-content *)) {
   color: var(--clorus-blue);
 }
+/* A docstring in the stdlib reference: as written, wrapped where it is,
+   in the text font rather than as code. */
+.sl-markdown-content pre.docstring {
+  font-family: var(--sl-font);
+  white-space: pre-wrap;
+  background: none;
+  border: none;
+  padding: 0;
+}
