@@ -41,6 +41,11 @@ arguments as strings.
   quoted specs is done as the program is compiled, so the code after it
   can use its aliases; any other (in a function, or of a computed name)
   loads its libs when it runs, which needs the compiler, as `eval` does.
+- A def of a name the namespace refers from another one, `clojure.core`'s
+  included, makes it the namespace's own var, as in Clojure: `(defn inc
+  ...)` is what `inc` calls and names from then on, and
+  `clojure.core/inc` is core's. The def warns, unless the namespace left
+  the name out with `(:refer-clojure :exclude [inc])`.
 - Clojure's namespaces keep their names: `clojure.core`, `clojure.string`,
   `clojure.set`, `clojure.walk`, `clojure.edn`, `clojure.math`,
   `clojure.test`, `clojure.template`, `clojure.data`, `clojure.pprint`,

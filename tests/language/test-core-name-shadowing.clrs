@@ -1,0 +1,33 @@
+;; A namespace's own def of a name clojure.core has makes the name its own
+;; var, as Clojure's does: direct calls, values and calls in functions
+;; compiled after it are of its own, even for the functions the compiler
+;; compiles itself (inc, first, count) and arithmetic (+). Core's are still
+;; there qualified. Each def warns, as Clojure's does, unless the namespace
+;; excludes the name with :refer-clojure.
+
+(ns test-core-name-shadowing
+  (:refer-clojure :exclude [dec]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed: " label) {:actual actual :expected expected}))))
+
+(defn inc [x] (clojure.core/+ x 100))
+(defn first [_] :mine)
+(defn count [c] (if (empty? c) 0 (clojure.core/+ 10 (count (rest c)))))
+(defn + [a b] (str a "+" b))
+(defn dec [x] [:dec x])
+
+(defn twice [x] (inc (inc x)))
+
+(defn -main [& _args]
+  (assert-eq "a direct call" (inc 1) 101)
+  (assert-eq "as a value" (map inc [1 2]) [101 102])
+  (assert-eq "a compiled-in core function" (first [1 2]) :mine)
+  (assert-eq "recursion" (count [1 2 3]) 30)
+  (assert-eq "arithmetic" (+ 1 2) "1+2")
+  (assert-eq "in a function" (twice 0) 200)
+  (assert-eq "an excluded name" (dec 1) [:dec 1])
+  (assert-eq "core's, qualified" [(clojure.core/inc 1) (clojure.core/+ 1 2) (clojure.core/first [7])] [2 3 7])
+  (assert-eq "the var is this namespace's" (str #'inc) "#'test-core-name-shadowing/inc")
+  (println "test-core-name-shadowing passed"))

@@ -9,4 +9,11 @@
 (str *ns*)
 (str (in-ns (quote user)))
 repl.other/here
+(inc 1)
+(defn inc [x] (clojure.core/+ x 100))
+(inc 1)
+(map inc [1 2])
+(defn count-up [n] (inc n))
+(count-up 1)
+(clojure.core/inc 1)
 :q
