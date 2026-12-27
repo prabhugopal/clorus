@@ -199,5 +199,8 @@ mod tests {
         owner.join().unwrap();
         assert!(!unsafe { send(owner_id, object as *mut c_void, drop_bound) }, "no queue: the value is leaked");
         assert!(dropped.try_recv().is_err());
+        // What interop leaks, the test frees, so Miri finds no leak: no
+        // thread but this one reaches the value now its own has ended.
+        unsafe { drop_bound(object as *mut c_void) };
     }
 }

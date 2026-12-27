@@ -398,6 +398,12 @@ impl Widget for Seal {
     }
 }
 
+/// A widget a closure builds, drawn: the closure's return type is a
+/// generic `T` only what it returns says.
+pub fn open_widget<T: Widget + 'static>(build: impl FnOnce() -> T) -> String {
+    build().draw()
+}
+
 /// A view whose parts' types its implementor chooses, as a UI toolkit's
 /// `render(&mut self, ...) -> impl IntoElement` does.
 pub trait View {

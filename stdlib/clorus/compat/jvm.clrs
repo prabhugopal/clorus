@@ -205,7 +205,23 @@
 (defn Boolean-parseBoolean [s] (and (string? s) (= "true" (.toLowerCase s))))
 (defn Boolean-valueOf [x] (if (string? x) (Boolean-parseBoolean x) (boolean x)))
 (defn String-valueOf [x] (if (nil? x) "null" (str x)))
-(defn String-join [sep coll] (apply str (interpose sep coll)))
+(defn String-join
+  "(String/join sep coll): the strings of coll, sep between them, as Java's
+  String.join: a nil among them is \"null\", and anything but a string (or
+  another text, a StringBuilder) is refused, as are a nil sep and a coll that
+  is not a collection."
+  [sep coll]
+  (cond
+    (nil? sep) (throw (__clorus_error :nil "String/join's separator is nil"))
+    (nil? coll) (throw (__clorus_error :nil "String/join's collection is nil"))
+    (or (string? coll) (not (seqable? coll)))
+    (throw (__clorus_error :illegal-argument (str "String/join joins a collection of strings, and " (pr-str coll) " is not one"))))
+  (apply str (interpose sep (map (fn [x]
+                                   (cond
+                                     (nil? x) "null"
+                                     (instance? CharSequence x) (str x)
+                                     :else (throw (__clorus_error :cast (str "String/join joins strings, and " (pr-str x) " is not one")))))
+                                 coll))))
 (defn String-format [fmt & args] (apply format fmt (if (and (= 1 (count args)) (.isArray (class (first args)))) (seq (first args)) args)))
 (defn System-lineSeparator [] "\n")
 (defn System-getenv

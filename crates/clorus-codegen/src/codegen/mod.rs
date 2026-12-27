@@ -108,6 +108,11 @@ pub struct CodeGen<'ctx> {
     rust_calls_new: Vec<RustCall>,
     /// Where each adapter is first called (`file:line:column`), for its errors.
     rust_call_sites: HashMap<String, (String, Pos)>,
+    /// The adapter each Rust call compiled in this top-level form calls,
+    /// by its node (see `rust_bridge::call_node`): what a closure returning
+    /// that call's value returns is the call as it was compiled, never one
+    /// derived again from its form (see `RustCall::returning`).
+    rust_calls_by_node: HashMap<usize, String>,
     /// The adapters of the reifies of the program's types implementing
     /// Rust traits, by the type's name (`Hello`): what a closure returning
     /// such a value returns (see `RustCall::returning`).
@@ -233,6 +238,7 @@ impl<'ctx> CodeGen<'ctx> {
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
             rust_call_sites: HashMap::new(),
+            rust_calls_by_node: HashMap::new(),
             rust_trait_types: HashMap::new(),
             rust_bridge: None,
             namespace: NamespaceContext::default_namespace(),
@@ -1253,6 +1259,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// expands to) is, for an error the bridge raises of it.
     pub fn set_form_position(&mut self, pos: Pos) {
         self.form_position = pos;
+        self.rust_calls_by_node.clear();
     }
 
     /// Compile what `f` compiles as the body of the function `name`, for

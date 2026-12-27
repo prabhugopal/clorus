@@ -29,6 +29,7 @@ mod building;
 mod dependency;
 mod host;
 mod layout;
+mod local_packages;
 mod loading;
 mod rejection;
 mod ways;
@@ -320,6 +321,43 @@ pub unsafe extern "C" fn clorus_test_area(w: clorus_interop::RawValue, h: clorus
         assert!(changed.built && changed.deps_lib != first.deps_lib);
         let refused = load(&changed).err().expect("another dependency library is refused");
         assert!(refused.contains("restart it to use the new"), "{refused}");
+    }
+
+    #[test]
+    fn a_change_only_a_dependency_reaches_rebuilds_as_a_fresh_build_would() {
+        in_own_process("a_change_only_a_dependency_reaches_rebuilds_as_a_fresh_build_would", rebuilds_for_a_sibling);
+    }
+
+    /// The project depends on `geometry`, which depends on a sibling crate,
+    /// `units`, by path: a change to `units` alone is a change of what the
+    /// build and what `rustc` settled depend on.
+    fn rebuilds_for_a_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let units = dir.path().join("units");
+        fs::create_dir_all(units.join("src")).unwrap();
+        fs::write(units.join("Cargo.toml"), "[package]\nname = \"units\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        fs::write(units.join("src/lib.rs"), "pub const SCALE: i64 = 1;\n").unwrap();
+        let geometry = path_crate(&dir.path().join("geometry"), "pub fn area(w: i64, h: i64) -> i64 { w * h * units::SCALE }\n");
+        let manifest = dir.path().join("geometry/Cargo.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(&manifest, format!("{text}\n[dependencies]\nunits = {{ path = \"../units\" }}\n")).unwrap();
+        let mut spec = BridgeSpec::default();
+        spec.dependencies.insert("geometry".into(), geometry);
+        spec.adapters.insert("clorus_test_area".into(), ADAPTER.into());
+        let target = dir.path().join("target");
+
+        let first = build(&spec, &target, false).expect("the bridge builds");
+        assert_eq!(call(&first, 6, 7), 42);
+        assert!(!build(&spec, &target, false).unwrap().built, "nothing changed: Cargo is not run");
+        let settled_by = settling_key(&spec.dependencies, &target);
+
+        fs::write(units.join("src/lib.rs"), "pub const SCALE: i64 = 2;\n").unwrap();
+        assert_ne!(settling_key(&spec.dependencies, &target), settled_by, "what rustc settled is settled again");
+        let changed = build(&spec, &target, false).unwrap();
+        assert!(changed.built && changed.deps_lib != first.deps_lib, "the sibling's change is built: {changed:?}");
+        let fresh = build(&spec, &dir.path().join("fresh"), false).unwrap();
+        let names = |bridge: &Bridge| (bridge.dynamic_lib.file_name().map(ToOwned::to_owned), bridge.deps_lib.file_name().map(ToOwned::to_owned));
+        assert_eq!(names(&changed), names(&fresh), "the warm build is the fresh one");
     }
 
     /// `value` printed as `pr-str` prints it; released.
