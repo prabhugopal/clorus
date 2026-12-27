@@ -1815,16 +1815,27 @@
   (__clorus_abs x))
 
 ;; min / max - As Clojure: at least one argument; non-numbers raise.
+(defn- __clorus-nan?
+  "Whether x is a double that is NaN, as min and max test their arguments."
+  [x]
+  (and (__clorus_instance_of "Double" x) (not (== x x))))
+
 (defn min
-  "The least of the numbers."
+  "The least of the numbers. NaN if any is NaN, as in Clojure."
   ([x] (if (number? x) x (throw (cast-error x "java.lang.Number"))))
-  ([x y] (if (< x y) x y))
+  ([x y] (cond (__clorus-nan? x) x
+               (__clorus-nan? y) y
+               (< x y) x
+               :else y))
   ([x y & more] (reduce min (min x y) more)))
 
 (defn max
-  "The greatest of the numbers."
+  "The greatest of the numbers. NaN if any is NaN, as in Clojure."
   ([x] (if (number? x) x (throw (cast-error x "java.lang.Number"))))
-  ([x y] (if (> x y) x y))
+  ([x y] (cond (__clorus-nan? x) x
+               (__clorus-nan? y) y
+               (> x y) x
+               :else y))
   ([x y & more] (reduce max (max x y) more)))
 
 

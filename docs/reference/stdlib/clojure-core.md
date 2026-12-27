@@ -3790,7 +3790,7 @@ the result is all of them in turn. With no collection, a transducer.</pre>
 (max x y & more)
 ```
 
-<pre class="docstring">The greatest of the numbers.</pre>
+<pre class="docstring">The greatest of the numbers. NaN if any is NaN, as in Clojure.</pre>
 
 ## `max-key`
 
@@ -3884,7 +3884,7 @@ one gets (f value-so-far value).</pre>
 (min x y & more)
 ```
 
-<pre class="docstring">The least of the numbers.</pre>
+<pre class="docstring">The least of the numbers. NaN if any is NaN, as in Clojure.</pre>
 
 ## `min-key`
 

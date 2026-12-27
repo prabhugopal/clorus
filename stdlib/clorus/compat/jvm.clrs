@@ -95,8 +95,17 @@
 ;; it can be called or passed as a value (Clojure 1.12's method values).
 
 (defn Math-abs [a] (abs a))
-(defn Math-max [a b] (max a b))
-(defn Math-min [a b] (min a b))
+(defn Math-max
+  "The greater of a and b, as Java's Math.max: of integers, as longs; else
+  as doubles, NaN if either is NaN and 0.0 greater than -0.0."
+  [a b]
+  (if (and (integer? a) (integer? b)) (if (>= a b) a b) (__clorus_math2 :max a b)))
+
+(defn Math-min
+  "The lesser of a and b, as Java's Math.min: of integers, as longs; else
+  as doubles, NaN if either is NaN and -0.0 less than 0.0."
+  [a b]
+  (if (and (integer? a) (integer? b)) (if (<= a b) a b) (__clorus_math2 :min a b)))
 (defn Math-floor [a] (__clorus_math1 :floor a))
 (defn Math-ceil [a] (__clorus_math1 :ceil a))
 (defn Math-rint [a] (__clorus_math1 :rint a))
