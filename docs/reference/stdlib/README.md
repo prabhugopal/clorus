@@ -23,6 +23,7 @@ pages are generated from the docstrings, by
 | [`clojure.test`](clojure-test.md) | Unit tests: deftest, is, are, testing, fixtures and run-tests. |
 | [`clojure.walk`](clojure-walk.md) | This file defines a generic tree walker for Clojure data structures. |
 | [`clorus.error`](clorus-error.md) | The kind of error an error is, as a keyword, for code that reports or dispatches on errors. |
+| [`clorus.host`](clorus-host.md) | Java's classes as Clojure code uses them, for a language with no JVM: each static method or field, constructor and exception class Clorus has is a function or value here. |
 | [`clorus.http`](clorus-http.md) | A small HTTP/1.1 server with Ring's contract: a handler is a function of a request map to a response map. |
 | [`clorus.net`](clorus-net.md) | TCP sockets: a server socket to accept connections on, and connected sockets to read and write text on. |
 | [`rust`](rust.md) | Rust interop's forms besides calls (see docs/RUST_INTEROP.md). |
