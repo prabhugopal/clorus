@@ -98,6 +98,21 @@ so these behave as Java's (`tests/language/test-host-methods.clrs`):
   compile error "No such static field or method". Programs never name the
   namespace. The [`clorus.compat.jvm`](reference/stdlib/clorus-compat-jvm.md)
   reference lists them all.
+- `Math`'s functions of doubles, which `clojure.math`'s are: Clorus uses
+  Rust's `libm` crate for the transcendental functions and targets
+  reproducible results across the platforms it supports. CI checks every
+  function's results bit for bit, on both engines, on Linux x86-64 and
+  macOS ARM64 (`tests/language/test-math-reproducible.clrs`); Windows is
+  not checked yet. Each result is within the error Java allows its `Math`
+  (an ulp; 2 for `atan2`, 2.5 for `sinh`, `cosh` and `tanh`), checked
+  against values exact to 300 bits (`tests/math/check_accuracy.py`), so
+  its last digit can differ from a JVM's, whose `Math` may use the
+  processor's instructions: `(Math/exp 1)` is `2.7182818284590455`, Java's
+  `StrictMath.exp(1)`, where a JVM's `Math` gives `2.718281828459045`.
+  What Java specifies exactly is Java's: signed zeros, NaN and infinities,
+  `round` (ties toward positive infinity), `rint`, `min` and `max` (`-0.0`
+  below `0.0`, NaN if either is), `pow`'s special cases, `scalb` and
+  `IEEEremainder`.
 - Constructors of host classes are functions of `clorus.compat.jvm` too:
   `(java.io.StringWriter.)`, `(Object.)`, `(StringBuilder.)` call
   `clorus.compat.jvm/new-StringWriter` and so on.
@@ -155,6 +170,10 @@ they are listed above, backed by native buffers.
   a BigDecimal's `.unscaledValue` give a long when it fits, else a BigInt,
   where Clojure's give a BigInteger (printed without `N`). Reading a ratio with a zero denominator (`1/0`)
   is a read error; Clojure's reader throws the ArithmeticException.
+  `min` and `max` give NaN if any argument is NaN, as Clojure's do; like
+  Clojure's on boxed numbers, they do not order `-0.0` below `0.0`
+  (`(min -0.0 0.0)` is `0.0`), where Clojure's do when its compiler knows
+  both arguments are doubles. `Math/min` and `Math/max` always do.
 - `read-string`, `read` and `read+string` have no
   `{:read-cond :preserve}` (Clorus has no reader-conditional values to
   keep) and no `#=`; their platform feature is `:clorus`, not `:clj`.

@@ -16,6 +16,12 @@ num-bigint = "0.4"
 num-integer = "0.1"
 num-rational = { version = "0.4", default-features = false, features = ["num-bigint-std", "std"] }
 num-traits = "0.2"
+# Math's transcendental functions, the same code on every platform (a port
+# of musl's libm, mostly fdlibm, which Java's StrictMath is), where the
+# operating system's library rounds differently on each. Its default `arch`
+# feature only puts processor instructions in for correctly rounded
+# operations (sqrt, rint, fma, floor, ceil), which give the same bits.
+libm = "0.2"
 # The reader, for read-string and clojure.edn: the one the compiler uses.
 clorus-syntax = { path = "../clorus-syntax" }
 fancy-regex = "0.22.0"
