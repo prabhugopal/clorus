@@ -653,6 +653,18 @@ impl BridgeHost {
         let said = if way_probes.is_empty() { BTreeMap::new() } else { check(&beside, &way_probes, &self.target).map_err(|e| vec![e.into()])? };
         let mut probes = BTreeMap::new();
         let mut combined = 0;
+        // The probes of ways the program's code says (a closure returning a
+        // value it names), by call: why they are refused tells why the call
+        // is, where what `rustc` said of the call itself is of types it
+        // could not infer.
+        let mut told: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for ((call, _), ways) in calls.iter().zip(&ways_of) {
+            for (name, _, ty) in ways {
+                if returns::says_its_value(ty) {
+                    told.entry(call.symbol.as_str()).or_default().push(name.clone());
+                }
+            }
+        }
         for ((call, rejected), ways) in calls.iter().zip(&ways_of) {
             let open = rejected.passed();
             let passing = self.passing_for(call, rejected, &reified, data);
@@ -663,6 +675,9 @@ impl BridgeHost {
             combined += all.len();
             for (at, (name, _, types)) in all.into_iter().enumerate() {
                 if unruled.contains(&at) {
+                    if types.iter().any(|ty| returns::says_its_value(ty)) {
+                        told.entry(call.symbol.as_str()).or_default().push(name.clone());
+                    }
                     probes.insert(name.clone(), probe_source(&name, call, &open, &types));
                 }
             }
@@ -674,8 +689,8 @@ impl BridgeHost {
                 probes.len()
             );
         }
-        let rejected = check(&beside, &probes, &self.target).map_err(|e| vec![e.into()])?;
-        let accepted: BTreeSet<String> = probes.keys().filter(|name| !rejected.contains_key(*name)).cloned().collect();
+        let rejected_probes = check(&beside, &probes, &self.target).map_err(|e| vec![e.into()])?;
+        let accepted: BTreeSet<String> = probes.keys().filter(|name| !rejected_probes.contains_key(*name)).cloned().collect();
         // Calls whose literals are of kinds no way passes: settled again as
         // if their kinds were not known, so the call raises when it runs,
         // as one passing such a value from a local does (Clojure's too),
@@ -696,9 +711,18 @@ impl BridgeHost {
                     widened.push((call, rejected.clone()));
                 }
                 None => {
+                    // Why a way the program's code says is refused, when one
+                    // is: of the types it names (`Plain` is no `Screen`).
+                    let why = told
+                        .get(call.symbol.as_str())
+                        .into_iter()
+                        .flatten()
+                        .find_map(|name| rejected_probes.get(name).or_else(|| said.get(name)))
+                        .unwrap_or(rejected);
+                    let message = cannot_call(call, &why.said, &self.calls);
                     self.calls.remove(&call.symbol);
                     self.remember();
-                    return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message: cannot_call(call, &rejected.said, &self.calls) }]);
+                    return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message }]);
                 }
             }
         }
