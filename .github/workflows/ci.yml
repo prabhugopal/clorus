@@ -90,7 +90,8 @@ jobs:
 
   # The suite again on a build that counts every value it allocates and frees:
   # a double free, a use after free or a long read as a box fails the test
-  # that does it. Linux only; the checks do not depend on the platform.
+  # that does it. Interop's unsafe code is checked under Miri here too.
+  # Linux only; the checks do not depend on the platform.
   refcounts:
     name: Refcount checks (ubuntu-24.04)
     if: github.event_name != 'schedule'
@@ -101,6 +102,15 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache-key: debug-rc
+
+      # Interop's slots (handles.rs) and owner-thread drops are unsafe code
+      # whose rules no compiler checks; Miri runs their unit tests looking
+      # for undefined behaviour, data races and leaks. Permissive
+      # provenance: the tests pass pointers between threads as integers.
+      - name: Check interop's unsafe code under Miri
+        run: |
+          rustup toolchain install nightly --profile minimal --component miri
+          MIRIFLAGS=-Zmiri-permissive-provenance cargo +nightly miri test -p clorus-interop --lib
 
       - name: Build workspace (release, debug-rc)
         run: cargo build --release --workspace --features clorus-runtime/debug-rc

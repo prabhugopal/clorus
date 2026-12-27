@@ -142,19 +142,52 @@ impl std::fmt::Display for Taker {
 }
 
 // SAFETY: the value is reached only through `read` and `write`, which give
-// a thread `&T` only when `T` is `Sync` or no other thread has it borrowed,
-// and `&mut T` only to one thread at a time; a value that is not `Send` is
-// reached only from its owner thread.
+// a thread `&T` only when `T` is `Sync` (`shared_sync` proves it) or no
+// other thread has it borrowed, and `&mut T` only to one thread at a time;
+// a value that is not `Send` is reached only from its owner thread, and
+// dropped only there (see `Drop`).
 unsafe impl<T> Send for Slot<T> {}
 unsafe impl<T> Sync for Slot<T> {}
 
+/// A slot dropped off the thread its value belongs to (one that is not
+/// `Send`) drops the value on that thread: the value is moved there,
+/// untouched, and dropped the next time the thread enters interop code
+/// (see `owner_drops`). A value whose thread has ended is leaked: no
+/// thread is left that may drop it.
+impl<T> Drop for Slot<T> {
+    fn drop(&mut self) {
+        let Some(owner) = self.owner.filter(|owner| *owner != std::thread::current().id()) else { return };
+        if let Some(value) = self.value.get_mut().take() {
+            let object = Box::into_raw(Box::new(value)) as *mut c_void;
+            // SAFETY: `object` is a `T`, which `drop_boxed::<T>` drops; it
+            // is reached by nothing else.
+            let _queued = unsafe { crate::owner_drops::send(owner, object, drop_boxed::<T>) };
+        }
+    }
+}
+
+/// Drop the `T` boxed at `object`.
+unsafe fn drop_boxed<T>(object: *mut c_void) {
+    drop(unsafe { Box::from_raw(object as *mut T) });
+}
+
 impl<T> Slot<T> {
-    /// A value any thread may use.
-    pub fn shared(value: T, sync: bool) -> Self
+    /// A value any thread may use, one thread at a time: as it is not
+    /// `Sync`, a `&` borrow on one thread waits for another's to end.
+    pub fn shared(value: T) -> Self
     where
         T: Send,
     {
-        Slot { borrows: Mutex::default(), released: Condvar::new(), owner: None, sync, value: UnsafeCell::new(Some(value)), loan: None }
+        Slot { borrows: Mutex::default(), released: Condvar::new(), owner: None, sync: false, value: UnsafeCell::new(Some(value)), loan: None }
+    }
+
+    /// A value any thread may use, and threads may borrow `&` at once, as
+    /// it is `Sync`.
+    pub fn shared_sync(value: T) -> Self
+    where
+        T: Send + Sync,
+    {
+        Slot { borrows: Mutex::default(), released: Condvar::new(), owner: None, sync: true, value: UnsafeCell::new(Some(value)), loan: None }
     }
 
     /// A value that stays on this thread.
@@ -166,7 +199,13 @@ impl<T> Slot<T> {
 
     /// A value lent by the call running on this thread, mutably or not:
     /// it stays on this thread, and lives as long as the call's lease.
-    pub fn lent(value: *mut T, mutable: bool) -> Self {
+    ///
+    /// # Safety
+    /// `value` points to a `T` that lives, and that nothing but this slot
+    /// reaches (only `&`, if not `mutable`), until the lease of the call
+    /// running on this thread ends (see `Lease`): the slot reaches it only
+    /// until then.
+    pub unsafe fn lent(value: *mut T, mutable: bool) -> Self {
         crate::owner_drops::own();
         let owner = Some(std::thread::current().id());
         let loan = Some(Loan { value, mutable, live: Lease::register() });
@@ -192,8 +231,18 @@ impl<T> Slot<T> {
     /// Its value, borrowed or lent.
     ///
     /// # Safety
-    /// A borrow is registered (see `read` and `write`).
-    pub(crate) unsafe fn get(&self) -> *mut T {
+    /// The value, for a `&` borrow registered (see `read`): reached
+    /// through `&` only, so the `&T` another thread may hold alongside
+    /// (a `Sync` value's) stays valid.
+    pub(crate) unsafe fn get_ref(&self) -> *const T {
+        match &self.loan {
+            Some(loan) => loan.value,
+            None => (unsafe { (*self.value.get()).as_ref() }).expect("a borrow is only of a value there"),
+        }
+    }
+
+    /// The value, for the one `&mut` borrow registered (see `write`).
+    pub(crate) unsafe fn get_mut(&self) -> *mut T {
         match &self.loan {
             Some(loan) => loan.value,
             None => (unsafe { (*self.value.get()).as_mut() }).expect("a borrow is only of a value there"),
@@ -256,7 +305,7 @@ impl<T> Slot<T> {
                     return Err(error);
                 }
                 borrows.shared.push(me);
-                return Ok(SlotRef { slot: self });
+                return Ok(SlotRef { slot: self, on_this_thread: std::marker::PhantomData });
             }
             borrows = self.released.wait(borrows).unwrap_or_else(|e| e.into_inner());
         }
@@ -281,7 +330,7 @@ impl<T> Slot<T> {
                     ));
                 }
                 borrows.exclusive = Some(me);
-                return Ok(SlotMut { slot: self });
+                return Ok(SlotMut { slot: self, on_this_thread: std::marker::PhantomData });
             }
             borrows = self.released.wait(borrows).unwrap_or_else(|e| e.into_inner());
         }
@@ -306,16 +355,19 @@ impl<T> Slot<T> {
     }
 }
 
-/// A `&` borrow of a handle's value.
+/// A `&` borrow of a handle's value, on the thread that took it: neither
+/// `Send` nor `Sync`, as its drop releases the borrow of the thread it
+/// runs on, and a value that is not `Sync` may be reached only from there.
 pub struct SlotRef<'a, T> {
     pub(crate) slot: &'a Slot<T>,
+    on_this_thread: std::marker::PhantomData<*const ()>,
 }
 
 impl<T> std::ops::Deref for SlotRef<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
         // SAFETY: a `&` borrow is registered (see `Slot`).
-        unsafe { &*self.slot.get() }
+        unsafe { &*self.slot.get_ref() }
     }
 }
 
@@ -331,16 +383,18 @@ impl<T> Drop for SlotRef<'_, T> {
     }
 }
 
-/// A `&mut` borrow of a handle's value.
+/// A `&mut` borrow of a handle's value, on the thread that took it:
+/// neither `Send` nor `Sync`, as a [`SlotRef`].
 pub struct SlotMut<'a, T> {
     pub(crate) slot: &'a Slot<T>,
+    on_this_thread: std::marker::PhantomData<*const ()>,
 }
 
 impl<T> std::ops::Deref for SlotMut<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
         // SAFETY: the one borrow there is (see `Slot`).
-        unsafe { &*self.slot.get() }
+        unsafe { &*self.slot.get_mut() }
     }
 }
 
@@ -348,7 +402,7 @@ impl<T> std::ops::DerefMut for SlotMut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: the one borrow there is (see `Slot`); a loan's is `&mut`
         // (`write` refuses one lent as `&`).
-        unsafe { &mut *self.slot.get() }
+        unsafe { &mut *self.slot.get_mut() }
     }
 }
 
@@ -404,24 +458,10 @@ pub(crate) fn lent_refused<T>(value: Value<'_>) -> Option<Error> {
 /// # Safety
 /// `object` is a `Box<Slot<T>>` made by [`handle`].
 pub unsafe extern "C" fn drop_slot<T>(object: *mut c_void) {
-    let slot = object as *mut Slot<T>;
-    // A value that is not Send, still there, off its thread: dropped there.
-    // (A slot whose value is taken, or a loan, holds no `T`: freed here.)
-    if let Some(owner) = unsafe { (*slot).owner.filter(|owner| *owner != std::thread::current().id()) } {
-        if unsafe { (*(*slot).value.get()).is_some() } {
-            // Not queued when its thread has ended: no thread may drop it,
-            // so it leaks.
-            let _queued = unsafe { crate::owner_drops::send(owner, object, drop_owned::<T>) };
-            return;
-        }
-    }
-    drop(unsafe { Box::from_raw(slot) });
-    crate::owner_drops::drain();
-}
-
-/// Drop the `Slot<T>` boxed at `object`, on the thread its value belongs to.
-unsafe fn drop_owned<T>(object: *mut c_void) {
+    // Its value, if it is not Send and this is not its thread, is dropped
+    // on its own (see `Drop for Slot`).
     drop(unsafe { Box::from_raw(object as *mut Slot<T>) });
+    crate::owner_drops::drain();
 }
 
 /// Make `(.name handle args…)` on a handle of `T` call `f`, `T` being the

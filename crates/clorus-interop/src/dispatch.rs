@@ -39,23 +39,6 @@ capability!(EqYes, EqNo, eq_fn, unsafe extern "C" fn(*mut c_void, *mut c_void) -
 capability!(HashYes, HashNo, hash_fn, unsafe extern "C" fn(*mut c_void) -> u64, Hash, hash_of);
 capability!(CompareYes, CompareNo, compare_fn, unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32, PartialOrd, compare_of);
 
-pub trait SyncYes {
-    fn is_sync(&self) -> bool;
-}
-impl<T: Sync> SyncYes for Probe<T> {
-    fn is_sync(&self) -> bool {
-        true
-    }
-}
-pub trait SyncNo {
-    fn is_sync(&self) -> bool;
-}
-impl<T> SyncNo for &Probe<T> {
-    fn is_sync(&self) -> bool {
-        false
-    }
-}
-
 /// A value being unwrapped, by stages, before it is returned.
 pub struct Stage<T>(Cell<Option<T>>);
 
@@ -412,8 +395,6 @@ pub struct ClassParts {
     pub eq: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool>,
     pub hash: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     pub compare: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>,
-    /// Whether threads may share `&` borrows of it at once.
-    pub sync: bool,
 }
 
 /// The value a call returned, to convert once.
@@ -429,8 +410,11 @@ impl<T> Ret<T> {
     }
 }
 
-// Called on `&&Ret<T>`: `ViaInto` (on `&Ret`) applies first, then
-// `ViaShared` (on `&&Ret`), then `ViaBound` (on `Ret`).
+// Called on `&&&Ret<T>`: `ViaInto` and `ViaLent` (on `&&Ret`) apply
+// first, then `ViaSharedSync` (on `&&&Ret`, for a `Send + Sync` type),
+// then `ViaShared` (on `&Ret`, for a `Send` one), then `ViaBound` (on
+// `Ret`). That a type is `Sync`, so threads may borrow it `&` at once, is
+// this choice's: what `rustc` proves, no flag a caller sets.
 
 /// A value [`returned!`] converts to Clorus data.
 pub struct Converted;
@@ -445,7 +429,7 @@ pub trait ViaInto {
     fn witness(&self) -> Converted;
 }
 
-impl<T: IntoClorus> ViaInto for &Ret<T> {
+impl<T: IntoClorus> ViaInto for &&Ret<T> {
     fn into_clorus_value(&self, _parts: ClassParts) -> Result<Owned, Error> {
         self.take().into_clorus()
     }
@@ -465,18 +449,42 @@ pub trait ViaLent {
     type Of;
 }
 
-impl<T> ViaLent for &Ret<Lent<T>> {
+impl<T> ViaLent for &&Ret<Lent<T>> {
     type Of = T;
     fn witness(&self) -> Handle<T> {
         Handle(PhantomData)
     }
     fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error> {
         let lent = self.take();
+        // SAFETY: a `Lent` is made of a reference for the call running on
+        // this thread, which its lease outlives no further (see `Lent`).
         Ok(unsafe { handle(Slot::lent(lent.value, lent.mutable), class_of::<T>(parts)) })
     }
 }
 
-/// A handle any thread may use: the type is `Send`.
+/// A handle any thread may use, and threads may borrow `&` at once: the
+/// type is `Send` and `Sync`.
+pub trait ViaSharedSync {
+    // `&self`, not `self`: these traits pick an impl by autoref, which only
+    // works on a borrowed receiver. The value is still taken (`Ret::take`).
+    #[allow(clippy::wrong_self_convention)]
+    fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error>;
+    fn witness(&self) -> Handle<Self::Of>;
+    type Of;
+}
+
+impl<T: Send + Sync + 'static> ViaSharedSync for &&&Ret<T> {
+    type Of = T;
+    fn witness(&self) -> Handle<T> {
+        Handle(PhantomData)
+    }
+    fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error> {
+        Ok(unsafe { handle(Slot::shared_sync(self.take()), class_of::<T>(parts)) })
+    }
+}
+
+/// A handle any thread may use, one at a time: the type is `Send`, not
+/// `Sync`.
 pub trait ViaShared {
     // `&self`, not `self`: these traits pick an impl by autoref, which only
     // works on a borrowed receiver. The value is still taken (`Ret::take`).
@@ -486,14 +494,13 @@ pub trait ViaShared {
     type Of;
 }
 
-impl<T: Send + 'static> ViaShared for &&Ret<T> {
+impl<T: Send + 'static> ViaShared for &Ret<T> {
     type Of = T;
     fn witness(&self) -> Handle<T> {
         Handle(PhantomData)
     }
     fn into_clorus_value(&self, parts: ClassParts) -> Result<Owned, Error> {
-        let sync = parts.sync;
-        Ok(unsafe { handle(Slot::shared(self.take(), sync), class_of::<T>(parts)) })
+        Ok(unsafe { handle(Slot::shared(self.take()), class_of::<T>(parts)) })
     }
 }
 
