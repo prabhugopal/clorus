@@ -10,3 +10,11 @@ error: Divide by zero
 "repl.other"
 "user"
 5
+2
+warning: inc referred to #'clojure.core/inc in namespace user; it is #'user/inc from now on
+#'user/inc
+101
+(101 102)
+#'user/count-up
+101
+2

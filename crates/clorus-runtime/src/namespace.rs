@@ -127,6 +127,24 @@ impl Namespace {
 }
 
 impl Namespace {
+    /// The qualified name of the var of another namespace that `name`
+    /// refers to here, which interning a var of its own as `name` replaces;
+    /// None when it names one of this namespace's or nothing.
+    fn replaced_by_intern(&self, name: &str) -> Option<String> {
+        let (referred, refers_core) = {
+            let mappings = self.mappings();
+            if mappings.interns.contains_key(name) {
+                return None;
+            }
+            (mappings.refers.get(name).cloned(), mappings.refers_core(name))
+        };
+        match referred {
+            Some(qualified) => Some(qualified),
+            None if self.name != CORE && refers_core => find(CORE)?.interned(name).map(|_| format!("{CORE}/{name}")),
+            None => None,
+        }
+    }
+
     /// Its aliases: (alias, the namespace it names).
     pub fn aliases(&self) -> Vec<(String, String)> {
         self.mappings().aliases.iter().map(|(a, n)| (a.clone(), n.clone())).collect()
@@ -221,6 +239,13 @@ pub(crate) fn intern(qualified: &str, var: *mut Value) {
         return;
     };
     let namespace = find_or_create(ns);
+    // A name that referred another namespace's var -- one it was told to
+    // refer, or core's -- is this namespace's own from now on, with the
+    // warning Clojure gives. Found before the mappings are held: core's
+    // are another lock.
+    if let Some(replaced) = namespace.replaced_by_intern(name) {
+        eprintln!("warning: {name} referred to #'{replaced} in namespace {ns}; it is #'{ns}/{name} from now on");
+    }
     let mut mappings = namespace.mappings();
     if mappings.interns.get(name) == Some(&var) {
         return;
@@ -829,6 +854,32 @@ mod tests {
         assert_eq!(a.resolve("missing"), None);
         assert_eq!(a.resolve("b/missing"), None);
         for var in [own, other, core] {
+            unsafe { crate::value::clorus_release(var) };
+        }
+    }
+
+    #[test]
+    fn a_var_of_its_own_replaces_a_referred_or_core_name_unless_core_left_it_out() {
+        let core = unsafe { define("clojure.core/nstest-shadowed", 1) };
+        let other = unsafe { define("nstest.e/lent", 2) };
+        let ns = find_or_create("nstest.d");
+        ns.mappings().refers.insert("lent".into(), "nstest.e/lent".into());
+        assert_eq!(ns.replaced_by_intern("nstest-shadowed").as_deref(), Some("clojure.core/nstest-shadowed"));
+        assert_eq!(ns.replaced_by_intern("lent").as_deref(), Some("nstest.e/lent"));
+        assert_eq!(ns.replaced_by_intern("nothing-here"), None);
+        // Once its own, a def of it again replaces nothing.
+        let own = unsafe { define("nstest.d/nstest-shadowed", 3) };
+        assert_eq!(ns.replaced_by_intern("nstest-shadowed"), None);
+        // A core name refer-clojure left out, or ns-unmap took away.
+        let chose = find_or_create("nstest.f");
+        chose.mappings().chose_core = true;
+        assert_eq!(chose.replaced_by_intern("nstest-shadowed"), None);
+        let unmapped = find_or_create("nstest.g");
+        unmapped.mappings().unmapped.insert("nstest-shadowed".into());
+        assert_eq!(unmapped.replaced_by_intern("nstest-shadowed"), None);
+        // Core's own names are its own.
+        assert_eq!(find_or_create(CORE).replaced_by_intern("nstest-shadowed"), None);
+        for var in [core, other, own] {
             unsafe { crate::value::clorus_release(var) };
         }
     }

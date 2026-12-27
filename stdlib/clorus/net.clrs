@@ -6,7 +6,8 @@
 
 (ns clorus.net
   "TCP sockets: a server socket to accept connections on, and connected
-  sockets to read and write text on.")
+  sockets to read and write text on."
+  (:refer-clojure :exclude [read]))
 
 (defn listen
   "A server socket listening on port, on every interface; port 0 takes

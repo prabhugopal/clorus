@@ -5,7 +5,8 @@
 
 (ns clojure.edn
   "Reading edn, Clojure's data notation without its code. Reading runs no
-  code but the tag readers given.")
+  code but the tag readers given."
+  (:refer-clojure :exclude [read read-string]))
 
 (defn read-string
   "The first form of the string s, as edn data; nil for nil or for text
