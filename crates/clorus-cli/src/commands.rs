@@ -866,6 +866,8 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
         // -main is the REPL's first input, evaluated in the entry file's
         // namespace, where the REPL starts.
         program.enter_namespace(&entry_namespace);
+        // The REPL's tools, as `clorus repl` refers them.
+        clorus_repl::tools::refer(program);
         let main = program.var_names().iter().any(|name| name == "-main").then(|| main_call(&extra_args));
         let config = clorus_repl::ReplConfig { gui: true, first_input: main, ..Default::default() };
         return clorus_repl::run(program, &config);
