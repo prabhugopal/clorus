@@ -646,8 +646,8 @@ pub unsafe extern "C" fn clorus_var_meta(var_ptr: *mut Var) -> *mut Value {
     out
 }
 
-/// Generic metadata lookup.
-/// Currently only Var metadata is supported.
+/// `(meta x)`: the metadata of a var, a namespace or any value that has
+/// some, owned; nil for none.
 ///
 /// # Safety
 ///
@@ -663,11 +663,14 @@ pub unsafe extern "C" fn clorus_meta(value_ptr: *mut Value) -> *mut Value {
         let var_ptr = unsafe { (*value_ptr).as_var() };
         return unsafe { clorus_var_meta(var_ptr) };
     }
+    if let Some(namespace) = unsafe { crate::namespace::namespace_of(value_ptr) } {
+        return namespace.meta();
+    }
     unsafe { crate::value::clorus_value_meta(value_ptr) }
 }
 
-/// `(reset-meta! reference m)`: sets the metadata of an atom, ref, agent
-/// or var in place, as Clojure's IReference. Returns `m`; borrows both.
+/// `(reset-meta! reference m)`: sets the metadata of an atom, ref, agent,
+/// var or namespace in place, as Clojure's IReference. Returns `m`; borrows both.
 ///
 /// # Safety
 ///
@@ -690,6 +693,11 @@ pub unsafe extern "C" fn clorus_reset_meta(reference: *mut Value, meta_map: *mut
         }
         Some(ValueTag::Atom | ValueTag::Ref | ValueTag::Agent) => {
             crate::value::value_meta_set(reference, meta_map)
+        }
+        Some(ValueTag::Namespace) => {
+            if let Some(namespace) = unsafe { crate::namespace::namespace_of(reference) } {
+                namespace.reset_meta(meta_map);
+            }
         }
         _ => return crate::error::cast(reference, "clojure.lang.IReference"),
     }

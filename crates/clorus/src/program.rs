@@ -904,9 +904,13 @@ impl<'ctx> Program<'ctx> {
                     break Err(LoadError::At(diagnostic::reading(&at, Some(&source), &e, (form.line, form.column))));
                 }
             };
-            if skip_ns && is_ns_form(&form) {
-                continue;
-            }
+            // A file loaded in its namespace already (the startup stdlib)
+            // skips its `ns`, but not the namespace's metadata.
+            let form = match (skip_ns && is_ns_form(&form)).then(|| ns_metadata(&form)) {
+                Some(Some(metadata)) => metadata,
+                Some(None) => continue,
+                None => form,
+            };
             file.observe(&form);
             let at = location(&shown, reader.form_start());
             if let Err(e) = self.set_runtime_file(path, &shown) {
@@ -1408,20 +1412,21 @@ fn defined_names(expr: &Expr) -> Vec<(String, bool)> {
 
 /// An `ns` form as the forms it stands for, as Clojure's `ns` macro
 /// expands: the namespace with its :require, :use and :rust clauses (the
-/// `ns` the compiler knows), then each :refer-clojure, :import and :load
-/// clause as the call it is. :gen-class, a docstring and an attribute map
-/// change nothing (Clojure's :gen-class only matters when AOT-compiling
-/// a Java class). None when the form needs no splitting.
+/// `ns` the compiler knows), then the setting of its metadata (see
+/// `ns_metadata`), then each :refer-clojure, :import and :load clause as
+/// the call it is. :gen-class changes nothing (Clojure's only matters when
+/// AOT-compiling a Java class). None when the form needs no splitting.
 fn ns_forms(form: &Form) -> Option<Vec<Form>> {
     let Form::List(items, pos) = form else { return None };
     if !matches!(items.first(), Some(Form::Symbol(head)) if head == "ns" || head == "clojure.core/ns") {
         return None;
     }
     let (head, name) = (items.first()?, items.get(1)?);
-    // Metadata on the name (^{:author ...}) documents the namespace.
+    // Metadata on the name, a docstring and an attribute map are the
+    // namespace's metadata, which a form of its own sets.
     let mut changed = matches!(name, Form::Meta { .. });
     let mut ns = vec![head.clone(), clorus_syntax::reader::without_meta(name).clone()];
-    let mut after = Vec::new();
+    let mut after: Vec<Form> = ns_metadata(form).into_iter().collect();
     for item in &items[2..] {
         let clause = match item {
             Form::List(clause, at) => match clause.first() {
@@ -1448,7 +1453,45 @@ fn ns_forms(form: &Form) -> Option<Vec<Form>> {
     changed.then(|| std::iter::once(Form::List(ns, *pos)).chain(after).collect())
 }
 
-/// A form for an error message, shortened.
+/// What sets the metadata of the namespace an `ns` form declares, as
+/// Clojure's `ns` resets it: the metadata on its name, merged with its
+/// docstring as `:doc` and its attribute map, the later replacing the
+/// earlier. None when it has none, as Clojure's `ns` then leaves the
+/// metadata as it is.
+fn ns_metadata(form: &Form) -> Option<Form> {
+    let Form::List(items, pos) = form else { return None };
+    let name = items.get(1)?;
+    let Form::Symbol(symbol) = clorus_syntax::reader::without_meta(name) else { return None };
+    let mut entries: Vec<(Form, Form)> = Vec::new();
+    let mut set = |key: Form, value: Form| {
+        entries.retain(|(existing, _)| *existing != key);
+        entries.push((key, value));
+    };
+    let mut named = name;
+    while let Form::Meta { meta, form } = named {
+        if let Form::Map(meta) = meta.as_ref() {
+            for (key, value) in meta {
+                set(key.clone(), value.clone());
+            }
+        }
+        named = form;
+    }
+    let mut rest = items[2..].iter().peekable();
+    if let Some(Form::String(doc)) = rest.peek() {
+        set(Form::Keyword("doc".into()), Form::String(doc.clone()));
+        rest.next();
+    }
+    if let Some(Form::Map(attributes)) = rest.peek() {
+        for (key, value) in attributes {
+            set(key.clone(), value.clone());
+        }
+    }
+    (!entries.is_empty()).then(|| {
+        let call = vec![Form::Symbol("__clorus_ns_reset_meta".into()), Form::String(symbol.clone()), Form::Map(entries)];
+        Form::List(call, *pos)
+    })
+}
+
 /// A failure loading source. It is located once, at the innermost form
 /// it happened in, as Clojure reports it: an error in a required file names
 /// that file's form, and the files requiring it leave it as it is.

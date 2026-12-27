@@ -137,9 +137,15 @@ impl FileNamespace {
         match items.as_slice() {
             [Form::Symbol(head), name, clauses @ ..] if core(head, "ns") && matches!(without_meta(name), Form::Symbol(_)) => {
                 let Form::Symbol(name) = without_meta(name) else { unreachable!() };
-                state.name = crate::parser::canonical_namespace(name);
-                state.aliases.clear();
-                state.refers.clear();
+                // An ns form for the namespace it is in keeps what it maps,
+                // as Clojure's namespace keeps its mappings; another starts
+                // with none.
+                let name = crate::parser::canonical_namespace(name);
+                if state.name != name {
+                    state.name = name;
+                    state.aliases.clear();
+                    state.refers.clear();
+                }
                 for clause in clauses {
                     if let Form::List(clause, ..) = clause
                         && matches!(clause.first(), Some(Form::Keyword(k)) if k == "require") {
@@ -1158,6 +1164,17 @@ mod tests {
         assert_eq!(file.referred("zz").as_deref(), Some("e.f"));
         assert_eq!(file.referred("w").as_deref(), Some("e.f"));
         assert_eq!(file.referred("z"), None);
+    }
+
+    #[test]
+    fn an_ns_form_for_the_namespace_it_is_in_keeps_its_refers() {
+        let file = FileNamespace::new("user");
+        let observe = |source: &str| file.observe(&read_all(source, &Ns).unwrap().remove(0));
+        observe("(ns a (:require [b :as bb :refer [x]]))");
+        observe("(ns a)");
+        assert_eq!(file.referred("x").as_deref(), Some("b"));
+        observe("(ns c)");
+        assert_eq!(file.referred("x"), None);
     }
 
     /// The keys of the map `src` reads as, as written.

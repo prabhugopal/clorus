@@ -612,6 +612,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_reset_meta", "clorus_reset_meta", 2),
         ("__clorus_var_q", "clorus_var_q", 1),
         ("__clorus_source_file", "clorus_source_file", 1),
+        ("__clorus_ns_reset_meta", "clorus_ns_reset_meta", 2),
         ("__clorus_format", "clorus_format", 2),
         ("__clorus_to_long", "clorus_to_long", 1),
         ("__clorus_to_int", "clorus_to_int", 1),

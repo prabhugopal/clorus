@@ -4,7 +4,9 @@
 ;; IKVReduce) are not here: Clorus's reduce is the runtime's, through the
 ;; IReduceInit interface a deftype implements.
 
-(ns clojure.core.protocols)
+(ns clojure.core.protocols
+  "The protocols clojure.datafy calls, Datafiable and Navigable, extended
+  by type or by metadata.")
 
 (defprotocol Datafiable
   :extend-via-metadata true
