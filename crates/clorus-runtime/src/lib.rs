@@ -74,6 +74,7 @@ pub mod printer; // pr and print: print settings and print-method
 pub mod method;  // (.method target args): type methods and host methods
 pub mod instant; // UUIDs and instants: #uuid, #inst, random-uuid, inst-ms
 pub mod read;   // read-string and clojure.edn
+pub mod sources; // where source files are: clojure.repl/source
 pub mod eval;   // eval and load-string: the compiler, when the program has it
 pub mod diagnostic;  // errors as shown: message, place, source, notes, help
 pub mod trace;  // where an exception passed, and the report of an uncaught one

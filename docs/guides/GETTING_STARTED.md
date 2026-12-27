@@ -90,6 +90,16 @@ clorus repl
 It loads the project and starts in its entry namespace, with its aliases
 and imports, so `(greeting "REPL")` works at once.
 
+As in Clojure's REPL, `clojure.repl`'s tools are there too:
+
+```clojure
+(doc map)              ; a var's parameter lists and docstring
+(source greeting)      ; the form that defined it, as written
+(dir clojure.string)   ; the public names of a namespace
+(apropos "index")      ; names that contain "index", in every namespace
+(find-doc "lazy")      ; docstrings that match
+```
+
 ## Call a Rust crate
 
 Rust crates are Clorus's host library, as Java's are Clojure's. Add one

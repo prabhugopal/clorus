@@ -1,0 +1,84 @@
+(ns test-clojure-repl
+  (:require [clojure.repl :refer [doc dir dir-fn apropos find-doc source source-fn root-cause]]
+            [clojure.string :as str]))
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str "assert failed: " label) {:actual actual :expected expected}))))
+
+(defn sum
+  "The sum of xs, or of x and more."
+  ([] 0)
+  ([x & more] (apply + x more)))
+
+(defmacro unless "Evaluates body when test is logical false." [test & body]
+  `(if ~test nil (do ~@body)))
+
+(defprotocol Shape "Things with an area."
+  (area [s] "The area of s.")
+  (scale [s k] [s kx ky]))
+
+(defrecord Square [side]
+  Shape
+  (area [_] (* side side))
+  (scale [_ k] (->Square (* side k)))
+  (scale [_ kx _] (->Square (* side kx))))
+
+(defn -main []
+  (println "Testing clojure.repl and :arglists ...")
+
+  ;; defn, defmacro and protocol methods record their parameter lists.
+  (assert-eq "defn arglists" (:arglists (meta #'sum)) '([] [x & more]))
+  (assert-eq "core arglists" (:arglists (meta #'map)) '([f] [f coll] [f coll1 coll2] [f coll1 coll2 & colls]))
+  (assert-eq "macro arglists" (:arglists (meta #'unless)) '([test & body]))
+  (assert-eq "destructuring arglists" (:arglists (meta (defn pick [{:keys [a]} [b & _]] [a b]))) '([{:keys [a]} [b & _]]))
+  (assert-eq "stated arglists" (:arglists (meta (defn stated {:arglists '([n])} [x] x))) '([n]))
+  (assert-eq "method arglists" (:arglists (meta #'scale)) '([s k] [s kx ky]))
+  (assert-eq "method doc" (:doc (meta #'area)) "The area of s.")
+  (assert-eq "factory arglists" (:arglists (meta #'->Square)) '([side]))
+  (assert-eq "map factory arglists" (:arglists (meta #'map->Square)) '([m]))
+  (assert-eq "a def has none" (:arglists (meta (def plain 1))) nil)
+
+  ;; reset-meta! replaces all of it; alter-meta! keeps what it is given.
+  (defn kept [a b] a)
+  (alter-meta! #'kept assoc :doc "kept")
+  (assert-eq "alter keeps arglists" (:arglists (meta #'kept)) '([a b]))
+  (reset-meta! #'kept {:only true})
+  (assert-eq "reset drops arglists" (contains? (meta #'kept) :arglists) false)
+  (assert-eq "reset drops place" (contains? (meta #'kept) :line) false)
+
+  ;; doc prints the name, the parameter lists and the docstring.
+  (assert-eq "doc of a fn"
+             (with-out-str (doc sum))
+             "-------------------------\ntest-clojure-repl/sum\n([] [x & more])\n  The sum of xs, or of x and more.\n")
+  (assert-eq "doc of a macro"
+             (with-out-str (doc unless))
+             "-------------------------\ntest-clojure-repl/unless\n([test & body])\nMacro\n  Evaluates body when test is logical false.\n")
+  (assert-eq "doc of a special form"
+             (first (str/split-lines (subs (with-out-str (doc if)) 26)))
+             "if")
+  (assert-eq "doc of if says so" (str/includes? (with-out-str (doc if)) "\nSpecial Form\n") true)
+  (assert-eq "doc of defn" (str/includes? (with-out-str (doc defn)) "clojure.core/defn\n") true)
+  (assert-eq "doc of an alias" (str/includes? (with-out-str (doc str/join)) "clojure.string/join\n([coll] [separator coll])") true)
+  (assert-eq "doc of nothing" (with-out-str (doc no-such-thing)) "")
+
+  ;; dir lists a namespace's public names; apropos searches them all.
+  (assert-eq "dir-fn" (take 3 (dir-fn 'clojure.repl)) '(apropos dir dir-fn))
+  (assert-eq "dir-fn of a namespace" (first (dir-fn 'clojure.string)) 'blank?)
+  (assert-eq "dir" (first (str/split-lines (with-out-str (dir clojure.repl)))) "apropos")
+  (assert-eq "apropos string" (apropos "dir-f") '(clojure.repl/dir-fn))
+  (assert-eq "apropos pattern" (apropos #"^source") '(clojure.repl/source clojure.repl/source-fn))
+  (assert-eq "find-doc" (str/includes? (with-out-str (find-doc "chain of causes")) "clojure.repl/root-cause") true)
+
+  ;; source gives the defining form as written. source-fn resolves when it
+  ;; runs, in *ns* (user while -main runs), as Clojure's does.
+  (assert-eq "source-fn" (source-fn 'test-clojure-repl/unless)
+             "(defmacro unless \"Evaluates body when test is logical false.\" [test & body]\n  `(if ~test nil (do ~@body)))")
+  (assert-eq "source-fn of core" (str/starts-with? (source-fn 'clojure.core/when) "(defmacro when") true)
+  (assert-eq "source-fn of nothing" (source-fn 'no-such-thing) nil)
+  (assert-eq "source" (with-out-str (source no-such-thing)) "Source not found\n")
+
+  (assert-eq "root-cause" (ex-message (root-cause (ex-info "outer" {} (ex-info "inner" {})))) "inner")
+
+  (println "clojure.repl and :arglists passed")
+  0)

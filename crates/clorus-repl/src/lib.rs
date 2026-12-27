@@ -2,6 +2,8 @@
 //! JIT session, print its value, loop. Every form is compiled and run once;
 //! what it defines stays defined for the rest of the session.
 
+pub mod tools;
+
 use std::borrow::Cow;
 use std::io::{self, BufRead, IsTerminal, Write};
 
