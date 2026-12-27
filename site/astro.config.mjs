@@ -13,8 +13,6 @@ export default defineConfig({
     starlight({
       title: 'Clorus',
       description: 'Clojure, compiled to native code, with Rust crates as its host library.',
-      logo: { src: './src/assets/logo.svg' },
-      favicon: '/favicon.svg',
       customCss: [
         '@fontsource/ibm-plex-sans/400.css',
         '@fontsource/ibm-plex-sans/600.css',
