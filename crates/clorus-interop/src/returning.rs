@@ -84,8 +84,8 @@ macro_rules! returned_now {
                     CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _,
                     DisplayYes as _, EqNo as _, EqYes as _, HashNo as _, HashYes as _, OptionNo as _,
                     OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _, StepNo as _,
-                    StepYes as _, StreamNo as _, StreamYes as _, SyncNo as _, SyncYes as _, ViaBound as _,
-                    ViaInto as _, ViaShared as _,
+                    StepYes as _, StreamNo as _, StreamYes as _, ViaBound as _,
+                    ViaInto as _, ViaShared as _, ViaSharedSync as _,
                 };
                 // A stream, as a value Clorus walks as a seq.
                 let value = (&$crate::dispatch::Stage::new(value)).stage_stream();
@@ -137,7 +137,7 @@ macro_rules! value_of {
                 use $crate::dispatch::{
                     CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _,
                     DisplayYes as _, EqNo as _, EqYes as _, HashNo as _, HashYes as _, OwnedNo as _,
-                    OwnedYes as _, SyncNo as _, SyncYes as _, ViaBound as _, ViaInto as _, ViaShared as _,
+                    OwnedYes as _, ViaBound as _, ViaInto as _, ViaShared as _, ViaSharedSync as _,
                 };
                 let value = (&$crate::dispatch::Stage::new(value)).stage_owned();
                 let probe = $crate::dispatch::Probe::of(&value);
@@ -147,9 +147,8 @@ macro_rules! value_of {
                     eq: (&probe).eq_fn(),
                     hash: (&probe).hash_fn(),
                     compare: (&probe).compare_fn(),
-                    sync: (&probe).is_sync(),
                 };
-                (&&$crate::dispatch::Ret::new(value)).into_clorus_value(parts)
+                (&&&$crate::dispatch::Ret::new(value)).into_clorus_value(parts)
             }
         }
     };
@@ -168,8 +167,8 @@ macro_rules! arg_of {
                 use $crate::dispatch::{
                     ArgAs as _, ArgCopied as _, ArgLent as _, CompareNo as _, CompareYes as _, DebugNo as _,
                     DebugYes as _, DisplayNo as _, DisplayYes as _, EqNo as _, EqYes as _, HashNo as _,
-                    HashYes as _, ProbeAs as _, ProbeLent as _, SyncNo as _, SyncYes as _, ViaBound as _,
-                    ViaInto as _, ViaLent as _, ViaShared as _,
+                    HashYes as _, ProbeAs as _, ProbeLent as _, ViaBound as _,
+                    ViaInto as _, ViaLent as _, ViaShared as _, ViaSharedSync as _,
                 };
                 let value = (&&&$crate::dispatch::Stage::new(value)).stage_arg();
                 let probe = (&value).probe();
@@ -179,9 +178,8 @@ macro_rules! arg_of {
                     eq: (&probe).eq_fn(),
                     hash: (&probe).hash_fn(),
                     compare: (&probe).compare_fn(),
-                    sync: (&probe).is_sync(),
                 };
-                (&&$crate::dispatch::Ret::new(value)).into_clorus_value(parts)
+                (&&&$crate::dispatch::Ret::new(value)).into_clorus_value(parts)
             }
         }
     };
@@ -232,7 +230,7 @@ macro_rules! returned_type {
 macro_rules! returned_witness {
     ($value:expr) => {{
         #[allow(unused_imports)]
-        use $crate::dispatch::{ViaBound as _, ViaInto as _, ViaShared as _};
-        (&&$crate::dispatch::Ret::new($crate::returned_type!($value))).witness()
+        use $crate::dispatch::{ViaBound as _, ViaInto as _, ViaShared as _, ViaSharedSync as _};
+        (&&&$crate::dispatch::Ret::new($crate::returned_type!($value))).witness()
     }};
 }
