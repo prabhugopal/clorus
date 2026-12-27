@@ -1,7 +1,7 @@
 //! The static methods of `java.lang`'s Character, Integer, Long, Double
 //! and Boolean that Clojure code calls (`Character/isDigit`,
 //! `Integer/parseInt`), as Java's. Each `Class/method` symbol stands for
-//! a function of `clorus.host`'s (see `clorus_syntax::protocols::host_static_method`)
+//! a function of `clorus.compat.jvm`'s (see `clorus_syntax::protocols::host_static_method`)
 //! that calls one of these.
 
 use crate::error::{self, Kind};

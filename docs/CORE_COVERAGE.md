@@ -92,14 +92,15 @@ so these behave as Java's (`tests/language/test-host-methods.clrs`):
   Multilingual Plane.
 - Static methods of `Math`, `Character`, `Integer`, `Long`, `Double`,
   `Boolean`, `String`, `System` and `Thread`: each `Class/method` is a
-  function of the `clorus.host` namespace (`Math/floor` is
-  `clorus.host/Math-floor`), so it can be passed as a value, as Clojure
-  1.12's method values can; one Clorus lacks is the compile error "No such
-  static field or method". The [`clorus.host`](reference/stdlib/clorus-host.md)
+  function of the `clorus.compat.jvm` namespace, implemented in Rust
+  (`Math/floor` is `clorus.compat.jvm/Math-floor`), so it can be passed as
+  a value, as Clojure 1.12's method values can; one Clorus lacks is the
+  compile error "No such static field or method". Programs never name the
+  namespace. The [`clorus.compat.jvm`](reference/stdlib/clorus-compat-jvm.md)
   reference lists them all.
-- Constructors of host classes are functions of `clorus.host` too:
+- Constructors of host classes are functions of `clorus.compat.jvm` too:
   `(java.io.StringWriter.)`, `(Object.)`, `(StringBuilder.)` call
-  `clorus.host/new-StringWriter` and so on.
+  `clorus.compat.jvm/new-StringWriter` and so on.
 - `StringBuilder`: `append`, `insert`, `delete`, `deleteCharAt`, `replace`,
   `reverse`, `setCharAt`, `setLength`, `charAt`, `indexOf`, `substring`,
   `length` and `toString`, changing it in place, with positions in

@@ -213,18 +213,20 @@ const STATIC_CLASSES: &[&str] = &[
     "BigDecimal", "MathContext", "RoundingMode", "MapEntry", "Var",
 ];
 
-/// The namespace whose vars stand for host classes' static members and
-/// constructors (stdlib/clorus/host.clrs), loaded at startup after core.
-pub const HOST_NAMESPACE: &str = "clorus.host";
+/// The namespace whose vars stand for the static members and constructors
+/// of the JVM's classes Clojure code uses (stdlib/clorus/compat/jvm.clrs),
+/// loaded at startup after core: Clorus gives their behavior without a
+/// JVM. Programs never name it; `(Math/floor x)` compiles to a call of it.
+pub const JVM_COMPAT_NAMESPACE: &str = "clorus.compat.jvm";
 
 /// The prefix of its constructors' names: `new-File` is `(File. ...)`.
 const CONSTRUCTOR_PREFIX: &str = "new-";
 
 /// The var a static member of a host class stands for: Clorus has no
-/// classes, so `(Math/floor x)` calls `clorus.host/Math-floor`, and
-/// `RoundingMode/HALF_UP` is the value of `clorus.host/RoundingMode-HALF_UP`.
-/// `clorus.host` defines one for each member Clorus has (and using one it
-/// lacks is an error naming the member). The class is named as the namespace imports it (`java.lang`'s
+/// classes, so `(Math/floor x)` calls `clorus.compat.jvm/Math-floor`, and
+/// `RoundingMode/HALF_UP` is the value of `clorus.compat.jvm/RoundingMode-HALF_UP`.
+/// `clorus.compat.jvm` defines one for each member Clorus has (and using one
+/// it lacks is an error naming the member). The class is named as the namespace imports it (`java.lang`'s
 /// always, any by its full name); `StrictMath` is `Math`. `None` for any
 /// other symbol.
 pub fn host_static_method(symbol: &str) -> Option<String> {
@@ -243,27 +245,27 @@ pub fn host_static_method(symbol: &str) -> Option<String> {
         return None;
     }
     let class = if class == "StrictMath" { "Math" } else { class };
-    Some(format!("{HOST_NAMESPACE}/{class}-{method}"))
+    Some(format!("{JVM_COMPAT_NAMESPACE}/{class}-{method}"))
 }
 
-/// The var of `clorus.host` a constructor call `(Class. ...)` of a host
-/// class calls: `clorus.host/new-File`.
+/// The var of `clorus.compat.jvm` a constructor call `(Class. ...)` of a host
+/// class calls: `clorus.compat.jvm/new-File`.
 pub fn host_constructor(class: &str) -> String {
-    format!("{HOST_NAMESPACE}/{CONSTRUCTOR_PREFIX}{class}")
+    format!("{JVM_COMPAT_NAMESPACE}/{CONSTRUCTOR_PREFIX}{class}")
 }
 
 /// The class whose constructor a name made by `host_constructor` stands
-/// for (`clorus.host/new-File` -> `File`), for errors naming what the
+/// for (`clorus.compat.jvm/new-File` -> `File`), for errors naming what the
 /// program wrote.
 pub fn constructor_class(name: &str) -> Option<&str> {
-    name.strip_prefix(HOST_NAMESPACE)?.strip_prefix('/')?.strip_prefix(CONSTRUCTOR_PREFIX)
+    name.strip_prefix(JVM_COMPAT_NAMESPACE)?.strip_prefix('/')?.strip_prefix(CONSTRUCTOR_PREFIX)
 }
 
 /// The `Class/member` a name made by `host_static_method` stands for
-/// (`clorus.host/Math-floor` -> `Math/floor`), for errors naming what the
+/// (`clorus.compat.jvm/Math-floor` -> `Math/floor`), for errors naming what the
 /// program wrote.
 pub fn static_member_named(name: &str) -> Option<String> {
-    let rest = name.strip_prefix(HOST_NAMESPACE)?.strip_prefix('/')?;
+    let rest = name.strip_prefix(JVM_COMPAT_NAMESPACE)?.strip_prefix('/')?;
     let (class, member) = rest.split_once('-')?;
     (STATIC_CLASSES.contains(&class) && !member.is_empty()).then(|| format!("{class}/{member}"))
 }
@@ -945,9 +947,9 @@ pub fn lower_call(func: &str, args: Vec<Expr>) -> Result<Expr, String> {
                     args.insert(0, Expr::String(c.name.to_string()));
                     Ok(call(&host_constructor("exception"), args))
                 }
-                // A host class's constructor is a function of clorus.host's,
+                // A host class's constructor is a function of clorus.compat.jvm's,
                 // as its static methods are: (StringWriter.) calls
-                // clorus.host/new-StringWriter, (Object.) a value with an
+                // clorus.compat.jvm/new-StringWriter, (Object.) a value with an
                 // identity of its own.
                 Some(crate::classes::Resolved::Host(c)) => Ok(call(&host_constructor(c.name), args)),
                 // A record's or type's, by its qualified name (an imported
@@ -1082,17 +1084,17 @@ mod tests {
 
     #[test]
     fn host_members_are_clorus_hosts_vars_and_read_back_as_written() {
-        assert_eq!(host_static_method("Math/floor").as_deref(), Some("clorus.host/Math-floor"));
-        assert_eq!(host_static_method("java.lang.StrictMath/sqrt").as_deref(), Some("clorus.host/Math-sqrt"));
+        assert_eq!(host_static_method("Math/floor").as_deref(), Some("clorus.compat.jvm/Math-floor"));
+        assert_eq!(host_static_method("java.lang.StrictMath/sqrt").as_deref(), Some("clorus.compat.jvm/Math-sqrt"));
         assert_eq!(host_static_method("Foo/bar"), None);
         assert_eq!(host_static_method("Long/MAX_VALUE"), None, "a field the compiler inlines");
-        assert_eq!(host_constructor("File"), "clorus.host/new-File");
-        assert_eq!(static_member_named("clorus.host/Math-floor").as_deref(), Some("Math/floor"));
-        assert_eq!(static_member_named("clorus.host/RoundingMode-HALF_UP").as_deref(), Some("RoundingMode/HALF_UP"));
-        assert_eq!(static_member_named("clorus.host/new-File"), None, "a constructor, not a static member");
+        assert_eq!(host_constructor("File"), "clorus.compat.jvm/new-File");
+        assert_eq!(static_member_named("clorus.compat.jvm/Math-floor").as_deref(), Some("Math/floor"));
+        assert_eq!(static_member_named("clorus.compat.jvm/RoundingMode-HALF_UP").as_deref(), Some("RoundingMode/HALF_UP"));
+        assert_eq!(static_member_named("clorus.compat.jvm/new-File"), None, "a constructor, not a static member");
         assert_eq!(static_member_named("my.app/Math-floor"), None);
-        assert_eq!(constructor_class("clorus.host/new-File"), Some("File"));
-        assert_eq!(constructor_class("clorus.host/Math-floor"), None);
+        assert_eq!(constructor_class("clorus.compat.jvm/new-File"), Some("File"));
+        assert_eq!(constructor_class("clorus.compat.jvm/Math-floor"), None);
         assert_eq!(constructor_class("my.app/new-File"), None);
     }
 

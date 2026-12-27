@@ -1,13 +1,15 @@
-# clorus.host
+# clorus.compat.jvm
 
-Java's classes as Clojure code uses them, for a language with no JVM:
-each static method or field, constructor and exception class Clorus
-has is a function or value here. The compiler reads (Math/floor x) as
-(clorus.host/Math-floor x), RoundingMode/HALF_UP as
-clorus.host/RoundingMode-HALF_UP and (StringBuilder.) as
-(clorus.host/new-StringBuilder), so a static method can also be passed
-as a value, as Clojure 1.12's method values are. A member Clorus does
-not have is an error naming it.
+The JVM's classes as Clojure code uses them, without a JVM: each static
+method or field, constructor and exception class Clorus has -- Java's
+Math, StringBuilder, BigDecimal and the rest, and Clojure's own Var and
+MapEntry -- is a function or value here, implemented in Rust. Programs
+do not name this namespace: the compiler reads (Math/floor x) as
+(clorus.compat.jvm/Math-floor x), RoundingMode/HALF_UP as
+clorus.compat.jvm/RoundingMode-HALF_UP and (StringBuilder.) as
+(clorus.compat.jvm/new-StringBuilder), so a static method can also be
+passed as a value, as Clojure 1.12's method values are. A member Clorus
+does not have is an error naming it.
 
 ## `BigDecimal-ONE`
 
