@@ -223,6 +223,11 @@ fn output_while(command: &mut Command, waiting: Option<fn()>) -> std::io::Result
 /// are all at hand never touches the network; again online when Cargo says
 /// it needs to fetch one (a local crate's own dependencies).
 pub(crate) fn cargo(spec: &BridgeSpec, dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    cargo_with(&spec.dependencies, dir, args)
+}
+
+/// `cargo args…` in `dir`, for a bridge of `dependencies` (see [`cargo`]).
+pub(crate) fn cargo_with(dependencies: &BTreeMap<String, RustDependency>, dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     let run = |offline: bool| {
         // Cargo's own flags go before a `--`, after which are rustc's.
         let (own, passed) = args.split_at(args.iter().position(|a| *a == "--").unwrap_or(args.len()));
@@ -236,7 +241,7 @@ pub(crate) fn cargo(spec: &BridgeSpec, dir: &Path, args: &[&str]) -> Result<std:
         let waiting = *WHILE_WAITING.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         output_while(&mut cargo, waiting).map_err(|e| cannot_run("cargo", &e))
     };
-    if spec.dependencies.values().all(|d| d.get_path().is_some()) {
+    if dependencies.values().all(|d| d.get_path().is_some()) {
         let output = run(true)?;
         if output.status.success() || !needs_network(&String::from_utf8_lossy(&output.stderr)) {
             return Ok(output);
@@ -259,9 +264,9 @@ pub(crate) fn cache_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str, lib_rs:
 }
 
 /// What a build depends on besides its adapters: the dependencies (their
-/// specs, the lock file, path dependencies' sources), the boundary crate,
-/// the Rust compiler and the bridge ABI. What `rustc` settled holds while
-/// this does.
+/// specs, the lock file, the sources of every local package they reach),
+/// the boundary crate, the Rust compiler and the bridge ABI. What `rustc`
+/// settled holds while this does.
 pub(crate) fn dependencies_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str) -> Result<String, String> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(format!("bridge-abi {}\n", clorus_interop::ABI_VERSION).as_bytes());
@@ -270,12 +275,7 @@ pub(crate) fn dependencies_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str) 
     if let Ok(lock) = fs::read(dir.join("Cargo.lock")) {
         hasher.update(&lock);
     }
-    for (name, dependency) in &spec.dependencies {
-        if let Some(path) = dependency.get_path() {
-            hasher.update(name.as_bytes());
-            source_fingerprint(Path::new(path), &mut hasher);
-        }
-    }
+    crate::local_packages::fingerprint(&spec.dependencies, dir, &mut hasher);
     // The boundary crate is a path dependency too: a Clorus whose
     // boundary changed rebuilds the bridge.
     hasher.update(b"clorus-interop");

@@ -721,8 +721,9 @@ impl BridgeHost {
 }
 
 /// What the saved settling was made by: this Clorus (its executable,
-/// which a build or install replaces), the crates (`Cargo.lock`) and local
-/// crates' sources. Another settles again: a newer Clorus may pass a value
+/// which a build or install replaces), the crates (`Cargo.lock`) and the
+/// sources of every local package the bridge reaches, as the build's key
+/// has them (see `local_packages`). Another settles again: a newer Clorus may pass a value
 /// another way, a changed crate may take other types.
 pub(crate) fn settling_key(dependencies: &BTreeMap<String, RustDependency>, target: &Path) -> String {
     let mut hasher = blake3::Hasher::new();
@@ -733,12 +734,7 @@ pub(crate) fn settling_key(dependencies: &BTreeMap<String, RustDependency>, targ
     if let Ok(lock) = fs::read(bridge_dir(target).join("Cargo.lock")) {
         hasher.update(&lock);
     }
-    for (name, dependency) in dependencies {
-        if let Some(path) = dependency.get_path() {
-            hasher.update(name.as_bytes());
-            source_fingerprint(Path::new(path), &mut hasher);
-        }
-    }
+    crate::local_packages::fingerprint(dependencies, &bridge_dir(target), &mut hasher);
     hasher.finalize().to_hex()[..16].to_string()
 }
 
