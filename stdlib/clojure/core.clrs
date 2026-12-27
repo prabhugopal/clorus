@@ -3145,20 +3145,20 @@
 
 (declare isa? global-hierarchy)
 
-(defn __clorus-multi-state [mf]
+(defn- __clorus-multi-state [mf]
   @(.-state mf))
 
-(defn __clorus-multi-hierarchy
+(defn- __clorus-multi-hierarchy
   "The hierarchy mf dispatches with: its :hierarchy reference, else the
   global hierarchy, read at each dispatch as Clojure's MultiFn does."
   [mf]
   @(or (.-hierarchy mf) #'global-hierarchy))
 
-(defn __clorus-multi-dominates? [h state x y]
+(defn- __clorus-multi-dominates? [h state x y]
   (or (contains? (get (get state :prefers) x #{}) y)
       (isa? h x y)))
 
-(defn __clorus-multi-find
+(defn- __clorus-multi-find
   "The method for dispatch value dv: an exact match, else the most specific
   isa? match, else the default method; nil when there is none."
   [h state dv default]
@@ -3183,7 +3183,7 @@
           (get methods (first best))
           (get methods default))))))
 
-(defn __clorus-multi-method
+(defn- __clorus-multi-method
   "The method of mf for the dispatch value dv; throws when there is none."
   [mf dv]
   (let [f (__clorus-multi-find (__clorus-multi-hierarchy mf) (__clorus-multi-state mf) dv (.-default mf))]
@@ -3192,7 +3192,7 @@
                            "' for dispatch value: " (pr-str dv))))
       f)))
 
-(defn __clorus-multi-invoke
+(defn- __clorus-multi-invoke
   "Calls mf on its arguments, as Clojure's MultiFn invoke: up to four
   passed as they are, more through apply."
   ([mf] ((__clorus-multi-method mf ((.-dispatch-fn mf)))))
@@ -3220,7 +3220,7 @@
 
 (declare __clorus-multi-changed)
 
-(defn __clorus-multi-update [mf f]
+(defn- __clorus-multi-update [mf f]
   (swap! (.-state mf) f)
   (__clorus-multi-changed mf)
   mf)
@@ -3230,7 +3230,7 @@
 
 (declare methods get-method remove-method remove-all-methods prefers prefer-method)
 
-(defn __clorus-multi-methods
+(defn- __clorus-multi-methods
   "MultiFn's Java methods, as Clojure code calls them ((.addMethod mf dv f)):
   over the functions defmethod, remove-method and the others are."
   []
@@ -3290,7 +3290,7 @@
   "Writes x to the writer w as pr prints it when *print-dup* is true."
   (fn [x w] (class x)))
 
-(defn __clorus-multi-changed
+(defn- __clorus-multi-changed
   "Tells the printer the dispatch values print-method and print-dup have
   methods for when their methods change."
   [mf]
@@ -3304,7 +3304,7 @@
 (defmethod print-dup :default [x w]
   (__clorus_print_default x w))
 
-(defn __clorus-print-method-of
+(defn- __clorus-print-method-of
   "The method print-method (print-dup when dup) has for x other than its
   default, or nil."
   [x dup]
@@ -3478,7 +3478,7 @@
 ;; validator and watches (the runtime kernel: clorus-runtime/src/reference.rs).
 ;; ---------------------------------------------------------------------------
 
-(defn __clorus-option
+(defn- __clorus-option
   "The value of the option k among options, keys and values in turn: the
   last given, or nil."
   [options k]
@@ -3487,7 +3487,7 @@
       (recur (next (next os)) (if (= (first os) k) (first (next os)) found))
       found)))
 
-(defn __clorus-setup-reference
+(defn- __clorus-setup-reference
   "Applies the :meta and :validator options to the reference r."
   [r options]
   (let [m (__clorus-option options :meta)
@@ -3680,7 +3680,7 @@
 
 (declare promise deliver)
 
-(defn __clorus-await-promises
+(defn- __clorus-await-promises
   "Sends each agent an action delivering a promise once the actions sent
   before it have run; the promises."
   [agents]
@@ -5159,7 +5159,7 @@
            (when-let [data (ex-data root)] {:data data})
            (when-let [phase (get (ex-data o) :clojure.error/phase)] {:phase phase}))))
 
-(defn __clorus-print-throwable
+(defn- __clorus-print-throwable
   "Writes the exception o to the writer w as Clojure prints one."
   [o w]
   (.write w "#error {\n :cause ")
@@ -5914,7 +5914,7 @@
 ;; Structmaps, as Clojure's: a basis is a sequence of keys, and a struct
 ;; map a map holding those keys first, in order (superseded by records).
 
-(def __clorus-struct-def
+(def ^:private __clorus-struct-def
   (__clorus_define_type :type "clojure.lang.PersistentStructMap$Def" [:keys] nil nil nil nil))
 
 (defn create-struct
