@@ -125,6 +125,11 @@
              (g/sorted-by ["pear" "fig" "banana"] #(compare (count %1) (count %2)))
              (let [seen (atom [])] (g/each-below 3 #(swap! seen conj %)) @seen)
              (g/once (fn [] {:made 1})) (g/on-thread #(* % 2)))
+    ;; A closure returning a Rust call's value returns that call as it
+    ;; compiled, its string argument known: no return hint is needed.
+    (println "returned calls" (g/open-widget (fn [] (Badge/new "ok")))
+             (g/open-widget (fn [] (let [b (Badge/new "local")] b)))
+             (g/open-widget (fn [] (if (pos? 1) (Badge/new "same") (Badge/new "same")))))
     (println "closure errors"
              (try (g/twice (fn [x] (throw (ex-info "inside" {:x x}))) 1) (catch Exception e [(ex-message e) (ex-data e)]))
              (try (g/twice (fn [_] "no") 1) (catch Exception e (ex-message e)))

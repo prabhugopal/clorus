@@ -2519,20 +2519,52 @@ mod tests {
         }
     }
 
+    /// A long that fits is held in its pointer, in every build (a
+    /// `debug-rc` one too): equal longs are the same pointer, and retains
+    /// and releases leave them alone. One that does not fit is a box.
     #[test]
-    fn small_longs_nil_and_booleans_are_shared() {
-        for (a, b) in [(Value::long(7), Value::long(7)), (Value::nil(), Value::nil()), (Value::boolean(true), Value::boolean(true))] {
+    fn longs_that_fit_are_held_in_their_pointer() {
+        for n in [7, 0, -128, 1024, IMMEDIATE_MIN, IMMEDIATE_MAX] {
+            let (a, b) = (Value::long(n), Value::long(n));
+            assert!(is_immediate(a), "{n}");
+            assert_eq!(a, b, "{n}");
+            unsafe {
+                assert_eq!(tag_of(a), ValueTag::Long);
+                assert_eq!(long_of(a), n);
+                clorus_retain(a);
+                for value in [a, a, b] {
+                    clorus_release(value);
+                }
+                assert_eq!(long_of(a), n, "a held long is not freed");
+            }
+        }
+        for n in [IMMEDIATE_MAX + 1, IMMEDIATE_MIN - 1, i64::MAX, i64::MIN] {
+            let boxed = Value::long(n);
+            assert!(!is_immediate(boxed), "{n}");
+            unsafe {
+                assert_eq!(long_of(boxed), n);
+                assert_eq!(header_of(boxed).refcount(), 1);
+                clorus_release(boxed);
+            }
+        }
+    }
+
+    /// nil and the booleans are shared by the whole program, as the JVM
+    /// shares Clojure's: one value each, which retains and releases leave
+    /// alone. A `debug-rc` build allocates each as any other value, so its
+    /// checks cover them: there two are equal values, not one.
+    #[test]
+    fn nil_and_booleans_are_shared_but_where_counted() {
+        for (a, b) in [(Value::nil(), Value::nil()), (Value::boolean(true), Value::boolean(true)), (Value::boolean(false), Value::boolean(false))] {
             unsafe {
                 assert_eq!(header_of(a).tag(), header_of(b).tag());
                 assert_eq!(a == b, !cfg!(feature = "debug-rc"));
-            }
-            unsafe { clorus_retain(a) };
-            for value in [a, a, b] {
-                unsafe { clorus_release(value) };
+                clorus_retain(a);
+                for value in [a, a, b] {
+                    clorus_release(value);
+                }
             }
         }
-        unsafe { assert_eq!(long_of(Value::long(-128)), -128) };
-        unsafe { assert_eq!(long_of(Value::long(1024)), 1024) };
     }
 
     #[test]

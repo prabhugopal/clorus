@@ -234,6 +234,22 @@ impl<'ctx> CodeGen<'ctx> {
     }
 }
 
+/// `base`, a call of `args`, with all the compiler knows of them: what its
+/// closures return, the Rust types its arguments are hinted, and the kinds
+/// of value they are known to be. The one way a call is made, so a call is
+/// the same call wherever it is named.
+fn finished(base: RustCall, args: &[Expr], returns: Vec<ClosureReturn>, known: Vec<(usize, String)>) -> RustCall {
+    base.returning(returns).hinting(args).knowing(known).untold_of(args)
+}
+
+/// A Rust call's node, by its arguments as written (`args`, borrowed from
+/// the call's form): the address they are at, the same where the call is
+/// compiled and where a closure returning its value is read, as both read
+/// the one form. A call of no arguments has none.
+fn call_node(args: &[Expr]) -> Option<usize> {
+    (!args.is_empty()).then_some(args.as_ptr() as usize)
+}
+
 /// What follows a method's name for a call of its own (see
 /// `RustCall::returning`): the runtime finds `new#…` on a Rust value, and
 /// `new` on any other.
@@ -630,7 +646,8 @@ impl<'ctx> CodeGen<'ctx> {
                     symbols.push(call.symbol.clone());
                 }
             }
-            self.record_rust_call(&call);
+            let pos = self.call_position();
+            self.record_rust_call(&call, pos, None);
         }
         self.compile_expr(instance)
     }
@@ -659,34 +676,66 @@ impl<'ctx> CodeGen<'ctx> {
         Ok((rest, types))
     }
 
-    /// Record `(.name target args…)`, a call of `__clorus_method_call` with
-    /// its name and arguments as written, for the bridge to register on the
-    /// Rust types that have the method. Only with a bridge to build it.
-    /// When the call's closures make it one of its own (see
-    /// `RustCall::returning`), the arguments calling it by its own name.
-    pub(super) fn record_rust_method(&mut self, args: &[Expr]) -> Option<Vec<Expr>> {
+    /// `(.name target args…)`, a call of `__clorus_method_call` with its
+    /// name and arguments as written, recorded for the bridge to register
+    /// on the Rust types that have the method: compiled here, with a bridge
+    /// to build it (`None` without one). Its arguments are compiled first,
+    /// so what its closures return is what their code compiled to (see
+    /// `closure_returns`); then its name, a constant, which is the call's
+    /// own (see `RustCall::returning`) when its closures make it one.
+    pub(super) fn compile_rust_method_call(&mut self, args: &[Expr]) -> Option<Result<PointerValue<'ctx>, String>> {
         self.rust_bridge.as_ref()?;
-        let [target, Expr::String(name), Expr::Vector(arguments)] = args else { return None };
-        let call = RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).hinting(arguments).knowing(self.known_kinds(arguments)).untold_of(arguments);
-        self.record_rust_call(&call);
-        let own = call.method.filter(|method| method != name)?;
-        Some(vec![target.clone(), Expr::String(own), Expr::Vector(arguments.clone())])
+        let [target, Expr::String(name), list @ Expr::Vector(arguments)] = args else { return None };
+        Some(self.compile_recorded_method_call(call_node(args), target, name, list, arguments))
+    }
+
+    fn compile_recorded_method_call(
+        &mut self,
+        node: Option<usize>,
+        target: &Expr,
+        name: &str,
+        list: &Expr,
+        arguments: &[Expr],
+    ) -> Result<PointerValue<'ctx>, String> {
+        let (runtime_name, _) = Self::runtime_primitive("__clorus_method_call").ok_or("__clorus_method_call is no runtime primitive")?;
+        let function = self.module.get_function(runtime_name).ok_or_else(|| format!("{runtime_name} not declared"))?;
+        let pos = self.call_position();
+        let known = self.known_kinds(arguments);
+        let mark = self.temporaries.len();
+        let target = self.compile_argument(target)?;
+        let list = self.compile_argument(list)?;
+        let call = finished(RustCall::method(name, arguments.len()), arguments, self.closure_returns(arguments)?, known);
+        self.record_rust_call(&call, pos, node);
+        let own = call.method.clone().unwrap_or_else(|| name.to_string());
+        let name = self.compile_argument(&Expr::String(own))?;
+        let result = self
+            .builder
+            .build_call(function, &[target.into(), name.into(), list.into()], &format!("{runtime_name}_call"))
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| format!("{runtime_name} returns no value"))?
+            .into_pointer_value();
+        self.release_arguments(mark)?;
+        Ok(result)
     }
 
     /// What the closure literals among `args` return, where their code says
-    /// (see `ClosureReturn`).
-    fn closure_returns(&self, args: &[Expr]) -> Vec<ClosureReturn> {
-        args.iter()
-            .enumerate()
-            .filter_map(|(at, arg)| {
-                let Expr::Fn { params, rest_param: None, body, hints } = arg else { return None };
-                let returned = match hints.ret.as_deref() {
-                    Some(hint) => self.hinted_return(hint),
-                    None => self.returned_by(body),
-                }?;
-                Some(ClosureReturn { arg: at + 1, params: params.len(), returned })
-            })
-            .collect()
+    /// (see `ClosureReturn`). Read once `args` are compiled: a closure
+    /// returning a Rust call's value returns that call as it compiled.
+    fn closure_returns(&self, args: &[Expr]) -> Result<Vec<ClosureReturn>, String> {
+        let mut returns = Vec::new();
+        for (at, arg) in args.iter().enumerate() {
+            let Expr::Fn { params, rest_param: None, body, hints } = arg else { continue };
+            let returned = match hints.ret.as_deref() {
+                Some(hint) => self.hinted_return(hint),
+                None => self.returned_by(body)?,
+            };
+            if let Some(returned) = returned {
+                returns.push(ClosureReturn { arg: at + 1, params: params.len(), returned });
+            }
+        }
+        Ok(returns)
     }
 
     /// What a closure's hint says it returns: a value of a type of the
@@ -707,7 +756,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// The last form of a `do` or `let` is what it evaluates to; a local
     /// is what its binding's value is; an `if` is what both its branches
     /// are, when they agree.
-    fn returned_by(&self, expr: &Expr) -> Option<Returned> {
+    fn returned_by(&self, expr: &Expr) -> Result<Option<Returned>, String> {
         self.returned_in(expr, &mut Vec::new())
     }
 
@@ -715,13 +764,16 @@ impl<'ctx> CodeGen<'ctx> {
     /// with what its value returns, `None` when its form does not say (a
     /// destructured name, or one bound to anything else), so it hides an
     /// outer binding of the same name.
-    fn returned_in(&self, expr: &Expr, locals: &mut Vec<(String, Option<Returned>)>) -> Option<Returned> {
-        match expr {
-            Expr::Do { exprs } => self.returned_in(exprs.last()?, locals),
+    fn returned_in(&self, expr: &Expr, locals: &mut Vec<(String, Option<Returned>)>) -> Result<Option<Returned>, String> {
+        Ok(match expr {
+            Expr::Do { exprs } => match exprs.last() {
+                Some(last) => self.returned_in(last, locals)?,
+                None => None,
+            },
             Expr::Let { bindings, body } => {
                 let scope = locals.len();
                 for (pattern, value) in bindings {
-                    let returned = self.returned_in(value, locals);
+                    let returned = self.returned_in(value, locals)?;
                     match pattern {
                         Pattern::Symbol(name) => locals.push((name.clone(), returned)),
                         _ => locals.extend(clorus_syntax::destructure::pattern_names(pattern).into_iter().map(|n| (n, None))),
@@ -729,39 +781,76 @@ impl<'ctx> CodeGen<'ctx> {
                 }
                 let returned = self.returned_in(body, locals);
                 locals.truncate(scope);
-                returned
+                returned?
             }
-            Expr::Symbol(name) => locals.iter().rev().find(|(local, _)| local == name)?.1.clone(),
+            Expr::Symbol(name) => locals.iter().rev().find(|(local, _)| local == name).and_then(|(_, returned)| returned.clone()),
             Expr::If { then_branch, else_branch, .. } => {
                 let then = self.returned_in(then_branch, locals)?;
-                (self.returned_in(else_branch, locals)? == then).then_some(then)
+                let otherwise = self.returned_in(else_branch, locals)?;
+                then.filter(|then| otherwise.as_ref() == Some(then))
             }
-            Expr::Call { func, args, .. } if func == "__clorus_method_call" => {
-                let [_, Expr::String(name), Expr::Vector(arguments)] = args.as_slice() else { return None };
-                Some(Returned::Call(RustCall::method(name, arguments.len()).returning(self.closure_returns(arguments)).symbol))
-            }
+            Expr::Call { func, args, .. } if func == "__clorus_method_call" => match args.as_slice() {
+                [_, Expr::String(name), Expr::Vector(_)] if self.rust_bridge.is_some() => Some(self.compiled_call(args, || format!(".{name}"))?),
+                _ => None,
+            },
             Expr::Call { func, args, .. } => {
                 // `(Hello. "x")`, which is `(->Hello "x")`.
                 let constructed = func.rsplit('/').next().and_then(|f| f.strip_prefix("->"));
                 if let Some(symbols) = constructed.and_then(|ty| self.rust_trait_types.get(ty)) {
-                    return Some(Returned::Reified(symbols.clone()));
+                    return Ok(Some(Returned::Reified(symbols.clone())));
                 }
-                let (namespace, name) = func.split_once('/')?;
-                let path = self.rust_call_path(namespace, name)?.ok()?;
-                let (args, types) = self.rust_generic_arguments(&path, args).ok()?;
-                Some(Returned::Call(RustCall::generic(&path, args.len(), &types).returning(self.closure_returns(args)).symbol))
+                let Some((namespace, name)) = func.split_once('/') else { return Ok(None) };
+                let Some(Ok(path)) = self.rust_call_path(namespace, name) else { return Ok(None) };
+                if args.is_empty() {
+                    // No arguments: nothing about the call depends on where
+                    // it is, so it is the call compiled (and recorded by no
+                    // node, as it has no arguments to be found by).
+                    let (rest, types) = self.rust_generic_arguments(&path, args)?;
+                    Some(Returned::Call(finished(RustCall::generic(&path, rest.len(), &types), rest, Vec::new(), Vec::new()).symbol))
+                } else {
+                    Some(self.compiled_call(args, || path.clone())?)
+                }
             }
             _ => None,
+        })
+    }
+
+    /// The Rust call of `args` (a call's arguments, as written), as it
+    /// compiled: what a closure returning its value returns. Its closure is
+    /// compiled before the call it is passed to is, so the call is there;
+    /// were it not, the compiler would have lost track of it, which is
+    /// said rather than taken for a closure returning nothing known.
+    fn compiled_call(&self, args: &[Expr], what: impl FnOnce() -> String) -> Result<Returned, String> {
+        match call_node(args).and_then(|node| self.rust_calls_by_node.get(&node)) {
+            Some(symbol) => Ok(Returned::Call(symbol.clone())),
+            None => Err(format!(
+                "internal compiler error: the Rust call {} a closure returns was not compiled before the call the closure is passed to, \
+                 so what the closure returns is not known; saying it, as (fn ^Type [...] ...), lets the call compile",
+                what()
+            )),
         }
     }
 
-    fn record_rust_call(&mut self, call: &RustCall) {
+    /// Where a call about to be compiled is: at the code making it; else at
+    /// its top-level form.
+    fn call_position(&self) -> Pos {
+        if self.position.is_known() {
+            self.position
+        } else {
+            self.form_position
+        }
+    }
+
+    /// Record `call`, made at `pos`, by the node of its arguments (see
+    /// `call_node`) when it has one.
+    fn record_rust_call(&mut self, call: &RustCall, pos: Pos, node: Option<usize>) {
+        if let Some(node) = node {
+            self.rust_calls_by_node.insert(node, call.symbol.clone());
+        }
         if !self.rust_calls.contains_key(&call.symbol) {
             self.rust_calls.insert(call.symbol.clone(), call.clone());
             self.rust_calls_new.push(call.clone());
         }
-        // At the code making it; else at its top-level form.
-        let pos = if self.position.is_known() { self.position } else { self.form_position };
         if pos.is_known() && !self.source_file.is_empty() && !self.rust_call_sites.contains_key(&call.symbol) {
             self.rust_call_sites.insert(call.symbol.clone(), (self.source_file.clone(), pos));
         }
@@ -788,10 +877,18 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// `(path args...)`: a call of the Rust function at `path`, through its
     /// adapter.
+    /// Its arguments are compiled first, so what its closures return is
+    /// what their code compiled to (see `closure_returns`).
     pub(super) fn compile_rust_bridge_call(&mut self, path: &str, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let node = call_node(args);
         let (args, types) = self.rust_generic_arguments(path, args)?;
-        let call = RustCall::generic(path, args.len(), &types).returning(self.closure_returns(args)).hinting(args).knowing(self.known_kinds(args)).untold_of(args);
-        self.compile_rust_adapter_call(call, args)
+        let pos = self.call_position();
+        let known = self.known_kinds(args);
+        let mark = self.temporaries.len();
+        let values = self.compile_arguments(args)?;
+        let call = finished(RustCall::generic(path, args.len(), &types), args, self.closure_returns(args)?, known);
+        self.record_rust_call(&call, pos, node);
+        self.call_adapter(&call, mark, &values)
     }
 
     /// `g/f` naming a Rust function, as a value: a Clorus function calling
@@ -812,6 +909,16 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     fn compile_rust_adapter_call(&mut self, call: RustCall, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let pos = self.call_position();
+        self.record_rust_call(&call, pos, None);
+        let mark = self.temporaries.len();
+        let values = self.compile_arguments(args)?;
+        self.call_adapter(&call, mark, &values)
+    }
+
+    /// Call `call`'s adapter with `values`, the arguments compiled since
+    /// `mark`, released once it returns.
+    fn call_adapter(&mut self, call: &RustCall, mark: usize, values: &[PointerValue<'ctx>]) -> Result<PointerValue<'ctx>, String> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let function = match self.module.get_function(&call.symbol) {
             Some(function) => function,
@@ -820,9 +927,6 @@ impl<'ctx> CodeGen<'ctx> {
                 self.module.add_function(&call.symbol, ptr.fn_type(&params, false), None)
             }
         };
-        self.record_rust_call(&call);
-        let mark = self.temporaries.len();
-        let values = self.compile_arguments(args)?;
         let path = call.target();
         let call_args: Vec<BasicMetadataValueEnum> = values.iter().map(|v| (*v).into()).collect();
         let result = self
@@ -959,6 +1063,59 @@ mod tests {
         // program calls it by.
         assert!(news.iter().any(|c| c.returns.is_empty() && c.method.as_deref() == Some("new")));
         assert!(news.iter().filter(|c| !c.returns.is_empty()).all(|c| c.method.as_deref().is_some_and(|m| m.starts_with("new#"))));
+    }
+
+    /// What a closure returns is the call its code compiled to, with all
+    /// the compiler knows where it is (a literal's kind, a local's): the
+    /// call is never derived again from its form, so the two cannot differ.
+    /// So `(g/open (fn [] (Badge/new "ok")))` needs no hint.
+    #[test]
+    fn a_closure_returns_the_call_its_code_compiled_to() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        let badge = "(rust/geo::Badge::new \"ok\")";
+        let closures = [
+            format!("(fn [] {badge})"),                                    // a literal argument
+            format!("(fn [] (let [b {badge}] b))"),                        // through a local
+            format!("(fn [] (if c {badge} {badge}))"),                     // two branches that agree
+            "(fn [] (let [s \"ok\"] (rust/geo::Badge::new s)))".to_string(),  // a local, shadowing s
+            "(fn [] (__clorus_method_call d \"badge\" [\"ok\"]))".to_string(),   // a method
+            "(fn [] (rust/geo::wrap 1 :types [i64]))".to_string(),         // explicit types
+            "(fn [] (rust/geo::Badge::default))".to_string(),              // no arguments
+        ];
+        let opens: Vec<String> = closures.iter().map(|f| format!("(rust/geo::open {f})")).collect();
+        compile(&mut codegen, &format!("(defn f [d c s] (let [s 1] [{}]))", opens.join(" "))).unwrap();
+        let calls = codegen.rust_calls();
+        let opens: Vec<&RustCall> = calls.iter().filter(|c| c.path == "geo::open").collect();
+        assert!(!opens.is_empty());
+        for open in &opens {
+            let [ClosureReturn { returned: Returned::Call(symbol), .. }] = open.returns.as_slice() else {
+                panic!("{open:?} returns one call's value")
+            };
+            assert!(calls.iter().any(|c| &c.symbol == symbol && c.path != "geo::open"), "{symbol} is a call compiled: {calls:?}");
+        }
+        // The literal and the inner `s` are strings, wherever the closure
+        // is (the outer `s` is a long): one call, knowing so.
+        let news: Vec<&RustCall> = calls.iter().filter(|c| c.path == "geo::Badge::new").collect();
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert_eq!(news[0].known, vec![(1, "String".to_string())]);
+        // One `open` for each call returned: the badge, the method, the
+        // explicitly typed wrap and the default.
+        assert_eq!(opens.len(), 4, "{opens:?}");
+    }
+
+    /// A closure returning a Rust call the compiler has no record of says
+    /// so, where it is, rather than becoming a closure that returns nothing
+    /// known (which `rustc` would report as a type it cannot infer).
+    #[test]
+    fn a_returned_call_with_no_record_is_an_internal_error() {
+        let context = inkwell::context::Context::create();
+        let codegen = CodeGen::new(&context, "test");
+        let args = clorus_syntax::parse("[\"ok\"]").unwrap();
+        let Expr::Vector(args) = &args[0] else { panic!() };
+        let error = codegen.compiled_call(args, || "geo::Badge::new".to_string()).unwrap_err();
+        assert!(error.contains("internal compiler error") && error.contains("geo::Badge::new") && error.contains("(fn ^Type"), "{error}");
     }
 
     /// What a local is bound to says what the closure returns, as the
