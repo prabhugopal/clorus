@@ -6,6 +6,7 @@ How Clorus is tested, and which command to run for what.
 |---|---|---|
 | Language suite | `./tests/run_all_tests.sh` | Every `.clrs` file under `tests/{language,stdlib,compiler,integration}`, on both engines (JIT and AOT), plus REPL and runtime-noise regressions |
 | Clojure parity | `python3 tests/parity/run_core_parity.py` | `tests/parity/core_cases.json`: expressions whose Clorus results must match JVM Clojure's |
+| Math accuracy | `python3 tests/math/check_accuracy.py` (needs `mpmath`) | `Math`'s functions against Java's error bounds, with values exact to 300 bits; reports where they differ from JVM Clojure's (see `tests/math/README.md`) |
 | Rust unit tests | `cargo test --workspace --release` | Lexer, parser, macro expansion, destructuring, code generation, runtime |
 | Everything | `make test` | The Rust tests and the language suite |
 | Memory checks | see [DEBUGGING_MEMORY.md](DEBUGGING_MEMORY.md) | The suite on the `debug-rc` build (double frees), ThreadSanitizer, AddressSanitizer |
@@ -26,6 +27,7 @@ links is rebuilt too: `cargo build --release --workspace`.
 | `tests/projects/` | Whole projects driven through the CLI (below) |
 | `tests/fixtures/` | Namespaces other tests require |
 | `tests/parity/` | The differential harness against JVM Clojure |
+| `tests/math/` | The check of `Math`'s accuracy against Java's bounds |
 | `tests/coverage/` | Clojure's var list, for `scripts/core-coverage.sh` |
 
 Rust unit tests live beside the code they test (`#[cfg(test)] mod tests`).
