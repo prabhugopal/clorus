@@ -55,6 +55,15 @@ jobs:
         if: github.event_name != 'schedule'
         run: CLORUS_BIN=./target/release/clorus python3 tests/parity/run_core_parity.py
 
+      # Math's results against Java's error bounds, with values exact to 300
+      # bits; the comparison with JVM Clojure's is reported, never failed.
+      - name: Check Math against Java's error bounds
+        if: github.event_name != 'schedule'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/math-venv"
+          "$RUNNER_TEMP/math-venv/bin/pip" install --quiet mpmath==1.4.1
+          CLORUS_BIN=./target/release/clorus "$RUNNER_TEMP/math-venv/bin/python" tests/math/check_accuracy.py
+
       # The suite runs every test and reports them all, exiting non-zero on
       # any failure; one job per core.
       - name: Run dual-engine language/stdlib test suite

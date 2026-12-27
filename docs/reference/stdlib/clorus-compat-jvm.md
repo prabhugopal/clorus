@@ -544,6 +544,9 @@ gives them.</pre>
 (Math-max a b)
 ```
 
+<pre class="docstring">The greater of a and b, as Java's Math.max: of integers, as longs; else
+as doubles, NaN if either is NaN and 0.0 greater than -0.0.</pre>
+
 ## `Math-min`
 
 *Function*
@@ -551,6 +554,9 @@ gives them.</pre>
 ```clojure
 (Math-min a b)
 ```
+
+<pre class="docstring">The lesser of a and b, as Java's Math.min: of integers, as longs; else
+as doubles, NaN if either is NaN and -0.0 less than 0.0.</pre>
 
 ## `Math-multiplyExact`
 

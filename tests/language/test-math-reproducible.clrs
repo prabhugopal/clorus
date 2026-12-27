@@ -1,0 +1,211 @@
+;; Clorus's math functions give the same results on every platform and
+;; engine Clorus supports, and Java's where Java specifies them exactly.
+;;
+;; Reproducible: each function over a fixed set of inputs, printed (pr-str
+;; tells -0.0 from 0.0 and prints every NaN alike), gives the digest below
+;; on JIT and AOT, on each platform CI runs. A change of libm, of the
+;; compiler or of the platform that changes a single result changes a
+;; digest. The digests are Clorus's own results, not a JVM's: to check one
+;; against Java's error bounds, see tests/math/README.md. If a change is
+;; meant to change results, the failure lists the new digests to put here.
+;;
+;; Exact: the cases Java specifies to the bit (signed zeros, NaN and
+;; infinities, round's ties, pow's special cases, IEEEremainder, overflow),
+;; each with the result real Clojure gives.
+;;
+;; One call, whatever its argument's origin: a literal argument, one read
+;; at run time, a method value and clojure.math all give the same result,
+;; so no compile-time evaluation of a call can give another.
+
+(ns test-math-reproducible
+  (:require [clojure.math :as m]
+            [clojure.string :as str]))
+
+(defn assert-same [label actual expected]
+  (when-not (= (pr-str actual) expected)
+    (throw (ex-info (str "assert failed: " label) {:actual (pr-str actual) :expected expected}))))
+
+(def inputs
+  (vec (concat
+        (map #(* % 0.0137) (range -730 731))
+        (map #(/ % 997.0) (range -997 998 3))
+        (for [k (range -300 301 3) mantissa ["1.234" "-7.89" "3.3"]]
+          (Double/parseDouble (str mantissa "E" k)))
+        (map #(* % 1.0E-7) (range 1 201))
+        [0.0 -0.0 1.0 -1.0 0.5 -0.5 2.0 2.5 -2.5 -1.5 Math/PI (/ Math/PI 2)
+         0.49999999999999994 709.7827128933841 710.0 -745.2 1.0E300 1.0E-300
+         4.9E-324 Double/MAX_VALUE ##Inf ##-Inf ##NaN])))
+
+(defn- second-argument
+  "The second argument the binary functions take with the input at i."
+  [i]
+  (nth inputs (mod (+ (* 7 i) 3) (count inputs))))
+
+(def unary
+  {"sin" Math/sin "cos" Math/cos "tan" Math/tan "asin" Math/asin "acos" Math/acos
+   "atan" Math/atan "sinh" Math/sinh "cosh" Math/cosh "tanh" Math/tanh "exp" Math/exp
+   "expm1" Math/expm1 "log" Math/log "log10" Math/log10 "log1p" Math/log1p
+   "sqrt" Math/sqrt "cbrt" Math/cbrt "rint" Math/rint "floor" Math/floor
+   "ceil" Math/ceil "signum" Math/signum "ulp" Math/ulp "toRadians" Math/toRadians
+   "toDegrees" Math/toDegrees "round" Math/round "getExponent" Math/getExponent
+   "nextUp" Math/nextUp "nextDown" Math/nextDown})
+
+(def binary
+  {"atan2" Math/atan2 "pow" Math/pow "hypot" Math/hypot
+   "IEEEremainder" Math/IEEEremainder "min" Math/min "max" Math/max
+   "copySign" Math/copySign "nextAfter" Math/nextAfter
+   "scalb" (fn [x y] (Math/scalb x (int (- (mod (Math/round (* y 997.0)) 2200) 1100))))})
+
+(defn digest [results] (hash (mapv pr-str results)))
+
+(defn digests []
+  (into (sorted-map)
+        (concat
+         (for [[name f] unary] [name (digest (map f inputs))])
+         (for [[name f] binary]
+           [name (digest (map-indexed (fn [i x] (f x (second-argument i))) inputs))]))))
+
+(def expected-digests
+  {"IEEEremainder" 380409895
+   "acos"          -1660337585
+   "asin"          537942401
+   "atan"          -492625550
+   "atan2"         121925025
+   "cbrt"          1178504105
+   "ceil"          -1019834899
+   "copySign"      2100788082
+   "cos"           1784202439
+   "cosh"          1079301385
+   "exp"           581725823
+   "expm1"         -1070992939
+   "floor"         -385081136
+   "getExponent"   715217589
+   "hypot"         -2063675607
+   "log"           14023792
+   "log10"         -2022170352
+   "log1p"         -1146028780
+   "max"           -786550350
+   "min"           -743443620
+   "nextAfter"     -1977747683
+   "nextDown"      -1041467551
+   "nextUp"        -1141796287
+   "pow"           -1237107948
+   "rint"          -1790938712
+   "round"         241588178
+   "scalb"         611904227
+   "signum"        1545559696
+   "sin"           1588787006
+   "sinh"          -1471295454
+   "sqrt"          1909407649
+   "tan"           -894909985
+   "tanh"          1409721082
+   "toDegrees"     1083249438
+   "toRadians"     417588272
+   "ulp"           1671705143})
+
+(def exact
+  [   ["(Math/round -1.5)" (Math/round -1.5) "-1"]
+   ["(Math/round 0.49999999999999994)" (Math/round 0.49999999999999994) "0"]
+   ["(Math/round -0.5)" (Math/round -0.5) "0"]
+   ["(Math/round 2.5)" (Math/round 2.5) "3"]
+   ["(Math/round -2.5)" (Math/round -2.5) "-2"]
+   ["(Math/round 4.503599627370497E15)" (Math/round 4.503599627370497E15) "4503599627370497"]
+   ["(Math/round ##NaN)" (Math/round ##NaN) "0"]
+   ["(Math/round ##Inf)" (Math/round ##Inf) "9223372036854775807"]
+   ["(Math/round -1.0E20)" (Math/round -1.0E20) "-9223372036854775808"]
+   ["(Math/round 1.0E20)" (Math/round 1.0E20) "9223372036854775807"]
+   ["(Math/round -0.49999999999999994)" (Math/round -0.49999999999999994) "0"]
+   ["(Math/rint 2.5)" (Math/rint 2.5) "2.0"]
+   ["(Math/rint -2.5)" (Math/rint -2.5) "-2.0"]
+   ["(Math/rint -0.4)" (Math/rint -0.4) "-0.0"]
+   ["(Math/floor -0.0)" (Math/floor -0.0) "-0.0"]
+   ["(Math/ceil -0.4)" (Math/ceil -0.4) "-0.0"]
+   ["(Math/min -0.0 0.0)" (Math/min -0.0 0.0) "-0.0"]
+   ["(Math/min 0.0 -0.0)" (Math/min 0.0 -0.0) "-0.0"]
+   ["(Math/max -0.0 0.0)" (Math/max -0.0 0.0) "0.0"]
+   ["(Math/max 0.0 -0.0)" (Math/max 0.0 -0.0) "0.0"]
+   ["(Math/min 1.0 ##NaN)" (Math/min 1.0 ##NaN) "##NaN"]
+   ["(Math/max ##NaN 1.0)" (Math/max ##NaN 1.0) "##NaN"]
+   ["(Math/min 1 2)" (Math/min 1 2) "1"]
+   ["(Math/max -1 -2)" (Math/max -1 -2) "-1"]
+   ["(Math/pow 1.0 ##NaN)" (Math/pow 1.0 ##NaN) "##NaN"]
+   ["(Math/pow -1.0 ##Inf)" (Math/pow -1.0 ##Inf) "##NaN"]
+   ["(Math/pow 1.0 ##-Inf)" (Math/pow 1.0 ##-Inf) "##NaN"]
+   ["(Math/pow ##NaN 0.0)" (Math/pow ##NaN 0.0) "1.0"]
+   ["(Math/pow 2.0 -0.0)" (Math/pow 2.0 -0.0) "1.0"]
+   ["(Math/pow -0.0 3.0)" (Math/pow -0.0 3.0) "-0.0"]
+   ["(Math/pow -0.0 -3.0)" (Math/pow -0.0 -3.0) "##-Inf"]
+   ["(Math/pow -8.0 (/ 1.0 3))" (Math/pow -8.0 (/ 1.0 3)) "##NaN"]
+   ["(Math/pow 2.0 10.0)" (Math/pow 2.0 10.0) "1024.0"]
+   ["(Math/pow 5.0 20.0)" (Math/pow 5.0 20.0) "9.5367431640625E13"]
+   ["(Math/pow -2.0 63.0)" (Math/pow -2.0 63.0) "-9.223372036854776E18"]
+   ["(Math/pow ##NaN 1.0)" (Math/pow ##NaN 1.0) "##NaN"]
+   ["(Math/pow 0.5 ##Inf)" (Math/pow 0.5 ##Inf) "0.0"]
+   ["(Math/pow 1.0 5.5)" (Math/pow 1.0 5.5) "1.0"]
+   ["(Math/sin -0.0)" (Math/sin -0.0) "-0.0"]
+   ["(Math/tan -0.0)" (Math/tan -0.0) "-0.0"]
+   ["(Math/asin -0.0)" (Math/asin -0.0) "-0.0"]
+   ["(Math/atan -0.0)" (Math/atan -0.0) "-0.0"]
+   ["(Math/sinh -0.0)" (Math/sinh -0.0) "-0.0"]
+   ["(Math/tanh -0.0)" (Math/tanh -0.0) "-0.0"]
+   ["(Math/tanh ##Inf)" (Math/tanh ##Inf) "1.0"]
+   ["(Math/tanh ##-Inf)" (Math/tanh ##-Inf) "-1.0"]
+   ["(Math/cbrt -0.0)" (Math/cbrt -0.0) "-0.0"]
+   ["(Math/cbrt -27.0)" (Math/cbrt -27.0) "-3.0"]
+   ["(Math/expm1 -0.0)" (Math/expm1 -0.0) "-0.0"]
+   ["(Math/log1p -0.0)" (Math/log1p -0.0) "-0.0"]
+   ["(Math/log1p -1.0)" (Math/log1p -1.0) "##-Inf"]
+   ["(Math/log 0.0)" (Math/log 0.0) "##-Inf"]
+   ["(Math/log -1.0)" (Math/log -1.0) "##NaN"]
+   ["(Math/log10 1000.0)" (Math/log10 1000.0) "3.0"]
+   ["(Math/log10 1.0E22)" (Math/log10 1.0E22) "22.0"]
+   ["(Math/log10 1.0E-5)" (Math/log10 1.0E-5) "-5.0"]
+   ["(Math/exp ##-Inf)" (Math/exp ##-Inf) "0.0"]
+   ["(Math/exp 0.0)" (Math/exp 0.0) "1.0"]
+   ["(Math/sqrt -0.0)" (Math/sqrt -0.0) "-0.0"]
+   ["(Math/atan2 0.0 -0.0)" (Math/atan2 0.0 -0.0) "3.141592653589793"]
+   ["(Math/atan2 -0.0 -0.0)" (Math/atan2 -0.0 -0.0) "-3.141592653589793"]
+   ["(Math/atan2 -0.0 0.0)" (Math/atan2 -0.0 0.0) "-0.0"]
+   ["(Math/atan2 1.0 ##Inf)" (Math/atan2 1.0 ##Inf) "0.0"]
+   ["(Math/hypot ##Inf ##NaN)" (Math/hypot ##Inf ##NaN) "##Inf"]
+   ["(Math/hypot ##NaN 1.0)" (Math/hypot ##NaN 1.0) "##NaN"]
+   ["(Math/hypot 3.0 4.0)" (Math/hypot 3.0 4.0) "5.0"]
+   ["(Math/IEEEremainder 5.0 ##Inf)" (Math/IEEEremainder 5.0 ##Inf) "5.0"]
+   ["(Math/IEEEremainder ##Inf 2.0)" (Math/IEEEremainder ##Inf 2.0) "##NaN"]
+   ["(Math/IEEEremainder 5.0 0.0)" (Math/IEEEremainder 5.0 0.0) "##NaN"]
+   ["(Math/IEEEremainder -5.0 2.0)" (Math/IEEEremainder -5.0 2.0) "-1.0"]
+   ["(Math/IEEEremainder 1.0E300 3.0)" (Math/IEEEremainder 1.0E300 3.0) "0.0"]
+   ["(Math/IEEEremainder -0.0 1.0)" (Math/IEEEremainder -0.0 1.0) "-0.0"]
+   ["(Math/IEEEremainder 7.5 2.0)" (Math/IEEEremainder 7.5 2.0) "-0.5"]
+   ["(Math/cos ##Inf)" (Math/cos ##Inf) "##NaN"]
+   ["(Math/acos 2.0)" (Math/acos 2.0) "##NaN"]
+   ["(Math/signum -0.0)" (Math/signum -0.0) "-0.0"]
+   ["(Math/cosh ##-Inf)" (Math/cosh ##-Inf) "##Inf"]
+   ["(Math/sinh ##-Inf)" (Math/sinh ##-Inf) "##-Inf"]
+   ["(Math/exp 709.7827128933841)" (Math/exp 709.7827128933841) "##Inf"]
+   ["(Math/exp 710.0)" (Math/exp 710.0) "##Inf"]
+   ["(Math/exp -745.2)" (Math/exp -745.2) "0.0"]])
+
+(defn -main [& _args]
+  (let [actual (digests)
+        changed (remove #(= (get expected-digests %) (get actual %)) (keys actual))]
+    (when (seq changed)
+      (throw (ex-info (str "assert failed: math results changed for " (str/join ", " changed)
+                           "; the digests now: " (pr-str actual))
+                      {:changed changed}))))
+  (doseq [[label actual expected] exact]
+    (assert-same label actual expected))
+  (let [one (Long/parseLong "1")
+        one-double (Double/parseDouble "1.0")
+        literal (Math/exp 1)]
+    (assert-same "a long read at run time" (Math/exp one) (pr-str literal))
+    (assert-same "a double read at run time" (Math/exp one-double) (pr-str literal))
+    (assert-same "a ^double parameter" ((fn [^double d] (Math/exp d)) one-double) (pr-str literal))
+    (assert-same "a method value" (apply Math/exp [one]) (pr-str literal))
+    (assert-same "clojure.math" (m/exp one) (pr-str literal)))
+  (doseq [[name clojure-math java] [["sin" m/sin Math/sin]
+                                    ["round" m/round Math/round]
+                                    ["pow" #(m/pow % 1.5) #(Math/pow % 1.5)]
+                                    ["IEEE-remainder" #(m/IEEE-remainder % 3.0) #(Math/IEEEremainder % 3.0)]]]
+    (assert-same (str "clojure.math/" name " is Math's") (digest (map clojure-math inputs)) (pr-str (digest (map java inputs)))))
+  (println "test-math-reproducible: ok"))
