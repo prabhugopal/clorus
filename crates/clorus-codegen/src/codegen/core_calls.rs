@@ -36,15 +36,12 @@ impl<'ctx> CodeGen<'ctx> {
         func: &str,
         args: &[Expr],
     ) -> Result<PointerValue<'ctx>, String> {
-        // A Rust method call of its own is called by its own name.
-        let own;
-        let args = match (func == "__clorus_method_call").then(|| self.record_rust_method(args)).flatten() {
-            Some(keyed) => {
-                own = keyed;
-                own.as_slice()
+        // A Rust method call, recorded for the bridge (with one to build it).
+        if func == "__clorus_method_call" {
+            if let Some(result) = self.compile_rust_method_call(args) {
+                return result;
             }
-            None => args,
-        };
+        }
         if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
             return self.compile_runtime_primitive(func, runtime_name, arity, args);
         }
