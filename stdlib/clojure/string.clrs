@@ -3,7 +3,8 @@
 ;; Indexes count characters, as subs and count do. The runtime primitives
 ;; are in crates/clorus-runtime/src/text.rs.
 
-(ns clojure.string)
+(ns clojure.string
+  "Functions on strings. Indexes count characters, as subs and count do.")
 
 (defn upper-case
   "Converts string to all upper-case."

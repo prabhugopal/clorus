@@ -130,11 +130,8 @@ impl NamespaceContext {
         if let Some(alias) = &spec.alias {
             self.register_alias(alias.clone(), spec.module.clone())?;
         }
-        for symbol in &spec.refer {
-            self.register_import(symbol.clone(), spec.module.clone(), symbol.clone())?;
-        }
-        for (source, local) in &spec.rename {
-            self.register_import(local.clone(), spec.module.clone(), source.clone())?;
+        for (local, source) in spec.referred_names() {
+            self.register_import(local.to_string(), spec.module.clone(), source.to_string())?;
         }
         Ok(())
     }

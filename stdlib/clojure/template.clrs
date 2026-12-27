@@ -2,6 +2,8 @@
 ;; symbols, filled in with values. clojure.test's `are` uses it.
 
 (ns clojure.template
+  "An expression as a template of symbols, filled in with values.
+  clojure.test's are uses it."
   (:require [clojure.walk :as walk]))
 
 (defn apply-template

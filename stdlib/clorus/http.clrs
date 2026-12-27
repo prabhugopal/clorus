@@ -17,6 +17,8 @@
 ;; encoding); bodies are text, UTF-8.
 
 (ns clorus.http
+  "A small HTTP/1.1 server with Ring's contract: a handler is a function
+  of a request map to a response map."
   (:require [clojure.string :as str]
             [clorus.net :as net]))
 
