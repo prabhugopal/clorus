@@ -15,6 +15,14 @@
     (println "in a result" (.x p) (.text l)))
   (println "err" (try (v/parsed "nope") (catch Exception e (ex-message e)))))
 
+(defn borrowing []
+  ;; Values a call gives while it borrows keep their methods: each item of
+  ;; an iterator, and a Rust value in a Result's tuple beside a borrowed str.
+  (println "steps" (mapv #(.x %) (.steps (Point/new 1 2) 3)))
+  (let [[tag p] (v/tagged "home:3,4")]
+    (println "tagged" tag (.x p) (.y p)))
+  (println "untagged" (try (v/tagged "nope") (catch Exception e (ex-message e)))))
+
 (defn byte-arrays []
   (println "bytes" (v/checksum (.getBytes "abc")) (v/owned-len (byte-array [1 2 3]))
            (v/first-byte (byte-array [-1])) (v/checksum [1 2 3]))
@@ -56,6 +64,7 @@
 
 (defn -main [& _]
   (tuples)
+  (borrowing)
   (byte-arrays)
   (async-methods)
   (generic))

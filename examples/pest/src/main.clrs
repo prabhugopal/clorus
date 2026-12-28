@@ -1,0 +1,65 @@
+;; pest called as it is: a grammar written in Clorus is compiled by
+;; pest_meta and run by pest_vm, with no wrapper crate. The parse tree
+;; borrows the text it parsed, so a few lines of inline Rust (rust/defn)
+;; turn it into data while it is alive; from there it is Clojure.
+(ns main
+  (:require [clojure.datafy :as d]
+            [clojure.walk :as walk])
+  (:rust [pest-meta :as meta]
+         [pest-vm::Vm]))
+
+(def grammar "
+num    = @{ ASCII_DIGIT+ }
+add_op = { \"+\" | \"-\" }
+mul_op = { \"*\" | \"/\" }
+term   = { num ~ (mul_op ~ num)* }
+expr   = { term ~ (add_op ~ term)* }
+calc   = { SOI ~ expr ~ EOI }
+WHITESPACE = _{ \" \" }")
+
+(rust/defn parse-tree
+  "Parses `input` as `rule` with the grammar `vm` runs: each node a map of
+  its rule, its text and its children. A parse error is thrown."
+  ^"Result<serde_json::Value, String>" [^"&pest_vm::Vm" vm ^"&str" rule ^"&str" input]
+  "fn node(pair: pest::iterators::Pair<&str>) -> serde_json::Value {
+       serde_json::json!({
+           \"rule\": pair.as_rule(),
+           \"text\": pair.as_str(),
+           \"children\": pair.into_inner().map(node).collect::<Vec<_>>(),
+       })
+   }
+   vm.parse(rule, input)
+       .map(|pairs| serde_json::Value::Array(pairs.map(node).collect()))
+       .map_err(|e| e.to_string())")
+
+(defn parse
+  "The tree of `input`, as Clojure data with keyword keys."
+  [vm input]
+  (walk/keywordize-keys (d/datafy (parse-tree vm "calc" input))))
+
+(def ops {"+" + "-" - "*" * "/" quot})
+
+(defn evaluate
+  "A node's value: a number, or its children folded left to right, each
+  operator applied to the value so far and the next operand."
+  [{:keys [rule text children]}]
+  (case rule
+    "num" (parse-long text)
+    ("term" "expr") (reduce (fn [acc [op operand]] ((ops (:text op)) acc (evaluate operand)))
+                            (evaluate (first children))
+                            (partition 2 (rest children)))
+    "calc" (evaluate (first children))))
+
+(defn -main [& _]
+  ;; The grammar compiles to its rules: a Result holding a tuple, unwrapped
+  ;; and destructured; the rules are a Rust Vec, passed back as they are.
+  (let [[builtins rules] (meta/parse-and-optimize grammar)
+        vm (Vm/new rules)]
+    ;; Rust gives the builtins as a set, in no order: sorted to print.
+    (println "pest builtins used:" (vec (sort builtins)))
+    (let [[calc] (parse vm "1 + 22 * 3")]
+      (println "rules in the tree:" (->> (tree-seq map? :children calc) (map :rule) distinct vec))
+      (println "numbers:" (->> (tree-seq map? :children calc) (filter #(= "num" (:rule %))) (mapv :text))))
+    (doseq [input ["1 + 22 * 3" "100 / 7 - 2 * 3" "42"]]
+      (println input "=" (evaluate (first (parse vm input)))))
+    (println "bad input:" (try (parse vm "1 + * 2") (catch Exception e (ex-message e))))))

@@ -331,15 +331,16 @@ impl<T> StepNo for &Stage<T> {
     }
 }
 
-/// A `Result`: its `Err` is returned as a value of its own, for the
-/// exception to hold.
+/// A `Result`, whatever its error: its `Err` is returned as a value of its
+/// own, for the exception to hold, and said as [`crate::error_message!`]
+/// says it.
 pub trait ResultYes {
     type Out;
-    type Err: std::fmt::Display;
+    type Err;
     fn stage_result(&self) -> Result<Self::Out, Self::Err>;
 }
 
-impl<T, E: std::fmt::Display> ResultYes for Stage<Result<T, E>> {
+impl<T, E> ResultYes for Stage<Result<T, E>> {
     type Out = T;
     type Err = E;
     fn stage_result(&self) -> Result<T, E> {
@@ -349,7 +350,7 @@ impl<T, E: std::fmt::Display> ResultYes for Stage<Result<T, E>> {
 
 pub trait ResultNo {
     type Out;
-    type Err: std::fmt::Display;
+    type Err;
     fn stage_result(&self) -> Result<Self::Out, Self::Err>;
 }
 
@@ -402,6 +403,72 @@ impl<T> StreamNo for &Stage<T> {
     type Out = T;
     fn stage_stream(&self) -> T {
         self.take()
+    }
+}
+
+/// What an error says, for the exception raised for it: its `Display`
+/// ([`DescribeDisplay`]), else its `Debug` ([`DescribeDebug`]), else its
+/// type's name ([`DescribeName`]). See [`crate::error_message!`].
+pub struct Describe<'a, T>(pub &'a T);
+
+pub trait DescribeDisplay {
+    fn describe(&self) -> String;
+}
+
+impl<T: std::fmt::Display> DescribeDisplay for &&Describe<'_, T> {
+    fn describe(&self) -> String {
+        self.0.to_string()
+    }
+}
+
+pub trait DescribeDebug {
+    fn describe(&self) -> String;
+}
+
+impl<T: std::fmt::Debug> DescribeDebug for &Describe<'_, T> {
+    fn describe(&self) -> String {
+        format!("{:?}", self.0)
+    }
+}
+
+pub trait DescribeName {
+    fn describe(&self) -> String;
+}
+
+impl<T> DescribeName for Describe<'_, T> {
+    fn describe(&self) -> String {
+        format!("an error of type {}", std::any::type_name::<T>())
+    }
+}
+
+/// A value that borrows, returned by [`crate::returned_in_call!`]: what Rust
+/// can iterate as its items ([`ItemsYes`]), anything else as a value
+/// ([`ItemsNo`]). Each gives the other arm a type that is never made.
+pub trait ItemsYes {
+    type Value;
+    type Items: Iterator;
+    fn stage_items(&self) -> Result<Self::Value, Self::Items>;
+}
+
+impl<I: IntoIterator> ItemsYes for Stage<I> {
+    type Value = ();
+    type Items = I::IntoIter;
+    fn stage_items(&self) -> Result<(), I::IntoIter> {
+        Err(self.take().into_iter())
+    }
+}
+
+pub trait ItemsNo {
+    type Value;
+    type Items: Iterator;
+    fn stage_items(&self) -> Result<Self::Value, Self::Items>;
+}
+
+impl<T> ItemsNo for &Stage<T> {
+    type Value = T;
+    type Items = std::iter::Empty<()>;
+    fn stage_items(&self) -> Result<T, std::iter::Empty<()>> {
+        Ok(self.take())
     }
 }
 

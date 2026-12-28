@@ -682,6 +682,11 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     // Add output path
     link_cmd.arg("-o").arg(&exe_path);
 
+    // For the macOS version the bridge's crates were built for.
+    if let Some(version) = clorus::toolchain::macos_deployment_target() {
+        link_cmd.arg(format!("-mmacosx-version-min={version}"));
+    }
+
     // Link C++ standard library (for LLVM runtime). macOS/BSD ship libc++
     // as the system default; Linux ships libstdc++ and doesn't have libc++
     // installed unless a caller explicitly added it (e.g. `libc++-18-dev`),

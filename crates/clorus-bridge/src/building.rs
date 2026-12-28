@@ -234,6 +234,11 @@ pub(crate) fn cargo_with(dependencies: &BTreeMap<String, RustDependency>, dir: &
         let mut cargo = Command::new("cargo");
         cargo.args(own).current_dir(dir);
         cargo.env("CARGO_TARGET_DIR", dir.join("target")).env_remove("CARGO_BUILD_TARGET_DIR");
+        // Built for the macOS version the executable is linked for, C and
+        // assembly in crates too (see `macos_deployment_target`).
+        if let Some(version) = clorus::toolchain::macos_deployment_target() {
+            cargo.env("MACOSX_DEPLOYMENT_TARGET", version);
+        }
         if offline {
             cargo.arg("--offline");
         }

@@ -365,3 +365,48 @@ mod tests {
         );
     }
 }
+
+/// The macOS version a program is built for, one for all its parts: the
+/// Rust bridge's crates (`MACOSX_DEPLOYMENT_TARGET` for Cargo, which the
+/// `cc` crate's C and assembly also follow) and the executable's link
+/// (`-mmacosx-version-min`). Otherwise `cc` builds for the SDK's version
+/// and the linker warns an object is "built for newer macOS version than
+/// being linked". The user's `MACOSX_DEPLOYMENT_TARGET`, else the running
+/// system's version (`15.8`). None off macOS.
+pub fn macos_deployment_target() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    static TARGET: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TARGET
+        .get_or_init(|| {
+            let chosen = std::env::var("MACOSX_DEPLOYMENT_TARGET").ok().filter(|v| !v.trim().is_empty());
+            chosen.or_else(|| {
+                let output = std::process::Command::new("sw_vers").arg("-productVersion").output().ok()?;
+                major_minor(String::from_utf8_lossy(&output.stdout).trim())
+            })
+        })
+        .clone()
+}
+
+/// `15.8` of a version `15.8.3`; None of one that is no version.
+fn major_minor(version: &str) -> Option<String> {
+    let mut parts = version.split('.');
+    let major = parts.next().filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))?;
+    let minor = parts.next().filter(|p| p.chars().all(|c| c.is_ascii_digit())).unwrap_or("0");
+    Some(format!("{major}.{}", if minor.is_empty() { "0" } else { minor }))
+}
+
+#[cfg(test)]
+mod deployment_tests {
+    use super::major_minor;
+
+    #[test]
+    fn a_version_is_its_major_and_minor() {
+        assert_eq!(major_minor("15.8.3").as_deref(), Some("15.8"));
+        assert_eq!(major_minor("26.0").as_deref(), Some("26.0"));
+        assert_eq!(major_minor("26").as_deref(), Some("26.0"));
+        assert_eq!(major_minor(""), None);
+        assert_eq!(major_minor("Darwin"), None);
+    }
+}
