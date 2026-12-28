@@ -1,0 +1,61 @@
+;; Rust values as Clojure code holds them: a tuple is a vector, a byte
+;; array is Rust's bytes, an async method borrowing its value is awaited
+;; in its call, and a generic function takes the program's own Rust values.
+(ns main
+  (:rust [vals :as v]
+         [vals::Point]
+         [vals::Counter]))
+
+(defn tuples []
+  (let [[p l] (v/split 3 4)]
+    (println "tuple" (.x p) (.y p) (.text l)))
+  (let [[p n] (v/counted 5)]
+    (println "mixed" (.x p) n))
+  (let [[p l] (v/parsed "7, 8")]
+    (println "in a result" (.x p) (.text l)))
+  (println "err" (try (v/parsed "nope") (catch Exception e (ex-message e)))))
+
+(defn byte-arrays []
+  (println "bytes" (v/checksum (.getBytes "abc")) (v/owned-len (byte-array [1 2 3]))
+           (v/first-byte (byte-array [-1])) (v/checksum [1 2 3]))
+  ;; Written into the arrays given, as a Java method fills one.
+  (let [buf (byte-array 3)]
+    (v/fill buf 7)
+    (println "filled" (vec buf)))
+  (let [buf (byte-array 2)]
+    (v/fill buf 255)
+    (println "unsigned" (vec buf) (v/first-byte buf)))
+  (let [xs (double-array [1.0 2.5])]
+    (v/scale xs 2.0)
+    (println "scaled" (vec xs)))
+  (let [to (byte-array 4)]
+    (println "copied" (v/copy-into (.getBytes "hey") to) (vec to) (String. to 0 3)))
+  (println "refused" (try (v/byte -1) (catch Exception e (ex-message e)))
+           (try (v/scale (long-array [1]) 2.0) (catch Exception e (ex-message e)))))
+
+(defn async-methods []
+  (let [c (Counter/new)]
+    (println "async" @(.bump c 2) @(.bump c 3) @(.read c))
+    ;; A borrowing future's output is a tuple, its first item a type only
+    ;; that output holds.
+    (let [[ticket score] @(.take c)]
+      (println "taken" (.number ticket) score)))
+  (println "borrowing function" @(v/sum-of [1 2 3])))
+
+(defn sides
+  "A parameter's source is no call the compiler sees: its hint says it."
+  [zone]
+  (v/sides-of ^"vals::Zone" zone))
+
+(defn generic []
+  ;; A generic parameter takes a handle of the type the call it came from
+  ;; returns: the call itself, or a local bound to it.
+  (let [zone (.zone (Point/new 3 4))]
+    (println "generic" (v/sides-of (.zone (Point/new 1 2))) (v/sides-of zone)
+             (sides (.zone (Point/new 5 6))))))
+
+(defn -main [& _]
+  (tuples)
+  (byte-arrays)
+  (async-methods)
+  (generic))

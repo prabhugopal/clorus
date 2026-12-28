@@ -106,11 +106,134 @@ impl<T> FutureNo for Stage<T> {
     }
 }
 
+/// A tuple, as Clojure code holds a pair: a vector of its items, each
+/// converted by its own function (`returned_now!` passes `value_of!` for
+/// each), so a tuple of Rust values (`mpsc::channel`'s `(Sender,
+/// Receiver)`) is a vector of handles, destructured as `[tx rx]`. The
+/// functions past a tuple's length take [`NotATuple`], never called.
+pub trait TupleYes {
+    type Out;
+    type I0;
+    type I1;
+    type I2;
+    type I3;
+    type I4;
+    type I5;
+    #[allow(clippy::too_many_arguments)]
+    fn stage_tuple(
+        &self,
+        c0: Convert<Self::I0>,
+        c1: Convert<Self::I1>,
+        c2: Convert<Self::I2>,
+        c3: Convert<Self::I3>,
+        c4: Convert<Self::I4>,
+        c5: Convert<Self::I5>,
+    ) -> Result<Self::Out, Result<Owned, Error>>;
+}
+
+/// A vector of `items`, each converted, or the first error.
+fn vector_of(items: Vec<Result<Owned, Error>>) -> Result<Owned, Error> {
+    let items: Vec<Owned> = items.into_iter().collect::<Result<_, _>>()?;
+    let raws: Vec<RawValue> = items.into_iter().map(Owned::into_raw).collect();
+    // SAFETY: the runtime takes the items and makes a new vector, owned.
+    Ok(unsafe { Owned::from_raw((api().vector)(raws.as_ptr(), raws.len())) })
+}
+
+/// One `TupleYes` impl, for tuples of the `items` named: `params` names
+/// all six functions, `types` their item types (`NotATuple` past the end).
+macro_rules! tuple_stage {
+    ([$($name:ident),+] [$($index:tt $item:ident),+] [$p0:ident $p1:ident $p2:ident $p3:ident $p4:ident $p5:ident] [$t0:ty, $t1:ty, $t2:ty, $t3:ty, $t4:ty, $t5:ty]) => {
+        impl<$($name),+> TupleYes for &Stage<($($name,)+)> {
+            type Out = NotATuple;
+            type I0 = $t0;
+            type I1 = $t1;
+            type I2 = $t2;
+            type I3 = $t3;
+            type I4 = $t4;
+            type I5 = $t5;
+            fn stage_tuple(
+                &self,
+                $p0: Convert<$t0>,
+                $p1: Convert<$t1>,
+                $p2: Convert<$t2>,
+                $p3: Convert<$t3>,
+                $p4: Convert<$t4>,
+                $p5: Convert<$t5>,
+            ) -> Result<NotATuple, Result<Owned, Error>> {
+                let _ = ($p0, $p1, $p2, $p3, $p4, $p5);
+                let tuple = self.take();
+                Err(vector_of(vec![$($item(tuple.$index)),+]))
+            }
+        }
+    };
+}
+
+type N = NotATuple;
+tuple_stage!([A] [0 c0] [c0 c1 c2 c3 c4 c5] [A, N, N, N, N, N]);
+tuple_stage!([A, B] [0 c0, 1 c1] [c0 c1 c2 c3 c4 c5] [A, B, N, N, N, N]);
+tuple_stage!([A, B, C] [0 c0, 1 c1, 2 c2] [c0 c1 c2 c3 c4 c5] [A, B, C, N, N, N]);
+tuple_stage!([A, B, C, D] [0 c0, 1 c1, 2 c2, 3 c3] [c0 c1 c2 c3 c4 c5] [A, B, C, D, N, N]);
+tuple_stage!([A, B, C, D, E] [0 c0, 1 c1, 2 c2, 3 c3, 4 c4] [c0 c1 c2 c3 c4 c5] [A, B, C, D, E, N]);
+tuple_stage!([A, B, C, D, E, F] [0 c0, 1 c1, 2 c2, 3 c3, 4 c4, 5 c5] [c0 c1 c2 c3 c4 c5] [A, B, C, D, E, F]);
+
+/// What is not a tuple, passed on.
+pub trait TupleNo {
+    type Out;
+    type I0;
+    type I1;
+    type I2;
+    type I3;
+    type I4;
+    type I5;
+    #[allow(clippy::too_many_arguments)]
+    fn stage_tuple(
+        &self,
+        c0: Convert<Self::I0>,
+        c1: Convert<Self::I1>,
+        c2: Convert<Self::I2>,
+        c3: Convert<Self::I3>,
+        c4: Convert<Self::I4>,
+        c5: Convert<Self::I5>,
+    ) -> Result<Self::Out, Result<Owned, Error>>;
+}
+
+impl<T> TupleNo for Stage<T> {
+    type Out = T;
+    type I0 = N;
+    type I1 = N;
+    type I2 = N;
+    type I3 = N;
+    type I4 = N;
+    type I5 = N;
+    fn stage_tuple(&self, _: Convert<N>, _: Convert<N>, _: Convert<N>, _: Convert<N>, _: Convert<N>, _: Convert<N>) -> Result<T, Result<Owned, Error>> {
+        Ok(self.take())
+    }
+}
+
+/// The value a tuple stage passes on when it took the tuple: none is.
+pub enum NotATuple {}
+
+impl IntoClorus for NotATuple {
+    fn into_clorus(self) -> Result<Owned, Error> {
+        match self {}
+    }
+}
+
 /// The value a future stage passes on when it took the future: none is.
 pub enum NotAFuture {}
 
 impl IntoClorus for NotAFuture {
     fn into_clorus(self) -> Result<Owned, Error> {
+        match self {}
+    }
+}
+
+/// None to walk: what [`returned_in_call!`] walks when the value was a
+/// future, awaited instead.
+impl IntoIterator for NotAFuture {
+    type Item = NotAFuture;
+    type IntoIter = std::iter::Empty<NotAFuture>;
+    fn into_iter(self) -> Self::IntoIter {
         match self {}
     }
 }

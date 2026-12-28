@@ -13,7 +13,16 @@ parentheses. So:
 - **Data converts at the boundary.** A Rust number is a Clojure number, a
   `String` a string, a `Vec` a vector, a `HashMap` a map, a tuple a vector,
   `None` is nil. A function that takes a `&str` takes a Clorus string; one
-  that takes a `Vec<i64>` takes a vector, list or set of integers.
+  that takes a `Vec<i64>` takes a vector, list, set or array of integers.
+  A tuple of Rust values is a vector of handles, so `mpsc::channel`'s
+  `(Sender, Receiver)` destructures as `[tx rx]`.
+- **Bytes are byte arrays,** as Java's are to Clojure: a `&[u8]` or
+  `Vec<u8>` takes `(.getBytes s)` or `(byte-array ...)`, each byte keeping
+  its bits (Java's `-1` is Rust's `255`). A `&mut [u8]` (or `&mut [f64]`
+  given a `double-array`, and so on for each primitive array) writes into
+  the array it was given, as `InputStream.read(buf)` fills one:
+  `@(.read-exact socket buf)` leaves the bytes read in `buf`, and
+  `(String. buf)` is their text.
 - **Errors are exceptions.** An `Err` is an exception thrown, saying the
   error; so is a panic. Neither ever unwinds into Clorus.
 - **Other Rust values are handles,** and Clojure's own functions work on
@@ -180,6 +189,21 @@ Ownership: an adapter borrows its arguments and returns a value it owns, as
 the runtime's own functions do. A handle's object is dropped by the class
 that made it, in the library that made it.
 
+A primitive array reaches a bridge as its kind (`Kind::Array`), walked as
+any collection, and through `Api::array_data` as its elements, laid out as
+a Rust slice of them. A `&mut [T]` parameter is lent a copy of them, which
+is written back to the array when the call ends: never the array's own
+elements, so passing one array as two arguments makes two copies, never
+two `&mut` to one place.
+
+A tuple of Rust values, which `IntoClorus` cannot convert whole, becomes a
+vector of its items only in adapters of calls the bridge has seen return
+one (it names the value's type a tuple, and marks the call), and in those
+returning a value used during their call (a future awaited, items walked),
+which are few. The conversion costs `rustc` six more to check, so it is not
+in every adapter: a cold build of a large program would take a minute
+longer.
+
 ### The cache
 
 A bridge build's key is a hash of everything its library depends on: the
@@ -224,6 +248,22 @@ Its arity is the Rust function's, as `rustc` says it; a call with
 another number of arguments is Clojure's arity error. A generic function
 cannot be a value, since Clorus finds its argument types at a call: the
 error says to wrap it, as `#(rust/geo::shout %)`.
+
+A generic parameter given what another Rust call returned takes it as
+the type that call returns, a handle included, even when `rustc`'s list
+of the parameter's trait's types leaves the type out ("and 4 others"):
+`(TcpStream/connect addr)`, `addr` bound to `(.local-addr listener)`,
+passes the `SocketAddr` to `impl ToSocketAddrs`. The compiler tells the
+bridge where such a value came from: the call itself as the argument, a
+local bound to it, or it dereferenced (`@(TcpListener/bind ...)`). A
+value whose source it cannot see, such as a function's parameter, is
+passed as any value is; hint its type where it is a handle,
+`(v/sides-of ^"vals::Zone" zone)`. A hint names any Rust type: one Clorus
+converts to (`^"Vec<i64>"`), or a handle's, passed as a copy of its value
+(or the value itself, when it cannot be copied). A call settled before
+the call it is given the value of is settled again once that one is, as
+methods settle after functions; one no way passes is an error once every
+such call is settled.
 
 ### What an import calls: `:only` and `:rename`
 
@@ -439,21 +479,22 @@ settled:
   a method is a trait's that is not in scope, the bridge brings that trait
   into scope for the call, as `rustc` suggests.
 - **A value that borrows what the call was given or called on** cannot
-  outlive the call, so no handle can hold it. When it is an iterator
-  (`.iter` of a `Vec`, `str::chars`, `slice::Iter`, an `impl Iterator +
-  '_`), its items are walked during the call and returned as a list, each
-  item as any returned value is: `(.coords p)` is `(2.0)`, `(g/letters
-  "hey")` is `(h e y)`. The items are copied at the call, never read
-  later. A function's or a method's, alike; the bridge tries it when
-  `rustc` says the value borrows. Clojure's own functions on Rust values
-  keep their ways (`seq` of an iterator that cannot be copied moves it
-  into a lazy seq).
+  outlive the call, so no handle can hold it, and it is used during the
+  call. A future (an `async fn` method on `&self`) is awaited, the call
+  returning a future already done (see Async). An iterator (`.iter` of a
+  `Vec`, `str::chars`, `slice::Iter`, an `impl Iterator + '_`) has its
+  items walked and returned as a list, each item as any returned value is:
+  `(.coords p)` is `(2.0)`, `(g/letters "hey")` is `(h e y)`. The items are
+  copied at the call, never read later. A function's or a method's, alike;
+  the bridge tries it when `rustc` says the value borrows. Clojure's own
+  functions on Rust values keep their ways (`seq` of an iterator that
+  cannot be copied moves it into a lazy seq).
 - **What cannot be called** is said when it is called: a type without the
   method (or not taking that many arguments) is the runtime's "no method"
   error naming the type, and a method that is there but returns a value
-  borrowing what it was called on that is no iterator raises why ("…which
-  Clorus cannot hold, and it is no iterator whose items Clorus could copy
-  out").
+  borrowing what it was called on that is neither raises why ("…which
+  Clorus cannot hold, and it is neither a future Clorus could await during
+  the call nor an iterator whose items it could copy out").
 
 Generic method arguments are settled as a function's are. An error at one
 argument may hide another's (gpui's `open_window`, whose options must be
@@ -696,6 +737,14 @@ future, the way Clojure's Java interop gives a `CompletableFuture` to
   resolution of the project's crates (`Cargo.lock`).
 - **A future that is not `Send`** (one holding an `Rc`) runs to its end on
   the calling thread, and the call returns a future already done.
+- **A future that borrows** what it was called on or given, as an `async
+  fn` method on `&self` or `&mut self` does (tokio's `TcpListener::accept`,
+  `AsyncWriteExt::write_all`), cannot outlive the call, so it is awaited
+  during the call, the borrow held meanwhile, and the call returns a future
+  already done: `@(.accept listener)` is written as any async call's
+  `deref`, and blocks the calling thread until a connection comes, as
+  Java's `ServerSocket.accept` does. Run it in a `future` to go on
+  meanwhile.
 - **`future-cancel` stops the Rust work,** as Rust cancels: the future is
   dropped at once, waking it if it waits on a timer or a socket, so what
   it holds (a connection, a timer, tasks it owns) goes with it. `deref`

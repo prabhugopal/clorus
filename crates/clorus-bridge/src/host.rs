@@ -21,6 +21,15 @@ pub(crate) struct Resolved {
     /// For a function used as a value, how many arguments it takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) value_arity: Option<usize>,
+    /// The handle types its arguments' source calls returned when it was
+    /// probed (see `ways::sourced`): when they change, it is probed again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) sourced: Vec<String>,
+    /// Why no way passes its arguments, for a call given what another Rust
+    /// call returned, settled later: its adapter raises this, and if no way
+    /// passes them once every call is settled it is the program's error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) refused: Option<String>,
 }
 
 /// What a program calls Rust through, for the length of a session: the
@@ -205,7 +214,24 @@ impl BridgeHost {
     /// its closures that say what they return, also returning that.
     pub(crate) fn passing_for(&self, call: &clorus::RustCall, rejected: &Rejected, reified: &[String], data: bool) -> Passing {
         let returns = returns::ways(call, &rejected.wrapped, |returned| self.returned_exprs(returned));
-        Passing { returns, known: call.known.iter().cloned().collect(), ..rejected.passing(reified, data) }
+        // A method is passed the types found so far as it settles; an
+        // argument the code says another Rust call returned, that call's.
+        let likes = if call.is_method() { self.likes() } else { Vec::new() };
+        let likes_at = self.likes_at(call);
+        Passing { returns, likes, likes_at, known: call.known.iter().cloned().collect(), ..rejected.passing(reified, data) }
+    }
+
+    /// For each argument of `call` the code says another Rust call
+    /// returned, the types of handle that call returns, once settled.
+    pub(crate) fn likes_at(&self, call: &clorus::RustCall) -> BTreeMap<usize, Vec<String>> {
+        call.known
+            .iter()
+            .filter_map(|(at, kind)| {
+                let symbol = kind.strip_prefix(clorus::RETURNED_KIND)?;
+                let exprs = self.returned_exprs(&clorus::Returned::Call(symbol.to_string()));
+                (!exprs.is_empty()).then_some((*at, exprs))
+            })
+            .collect()
     }
 
     /// The ways an argument can be a reify of the program's (see
@@ -299,7 +325,7 @@ impl BridgeHost {
             match values::settle(call, said) {
                 Ok(arity) => {
                     let source = values::source(call, arity);
-                    let resolved = Resolved { source, open: Vec::new(), types: vec![Vec::new()], reified: ways.clone(), value_arity: Some(arity) };
+                    let resolved = Resolved { source, open: Vec::new(), types: vec![Vec::new()], reified: ways.clone(), value_arity: Some(arity), sourced: Vec::new(), refused: None };
                     self.resolved.insert(call.symbol.clone(), resolved);
                 }
                 Err(message) => {
@@ -396,10 +422,43 @@ impl BridgeHost {
             let bridge = self.build_functions()?;
             let before = lib_rs(&self.spec(), Uses::default()).0;
             self.settle_methods().map_err(|e| vec![e.into()])?;
-            if lib_rs(&self.spec(), Uses::default()).0 == before {
+            // A generic call given what another Rust call returned, probed
+            // before that call was settled: probed again with the types it
+            // returns (`connect` given what the method `local_addr` returned,
+            // which settles after the functions do).
+            let stale: Vec<String> = self
+                .resolved
+                .iter()
+                .filter(|(symbol, resolved)| self.calls.get(*symbol).is_some_and(|call| ways::sourced(&self.likes_at(call), &resolved.open) != resolved.sourced))
+                .map(|(symbol, _)| symbol.clone())
+                .collect();
+            for symbol in &stale {
+                self.resolved.remove(symbol);
+            }
+            if lib_rs(&self.spec(), Uses::default()).0 == before && stale.is_empty() {
                 break bridge;
             }
         };
+        // A call no way passes, with every call it is given the value of
+        // settled: the program's error.
+        let refused: Vec<clorus::RustCallError> = self
+            .resolved
+            .iter()
+            .filter(|(symbol, _)| self.called.contains(*symbol))
+            .filter_map(|(symbol, resolved)| {
+                Some(clorus::RustCallError { symbol: Some(symbol.clone()), message: resolved.refused.clone()? })
+            })
+            .collect();
+        if !refused.is_empty() {
+            for error in &refused {
+                if let Some(symbol) = &error.symbol {
+                    self.resolved.remove(symbol);
+                    self.calls.remove(symbol);
+                }
+            }
+            self.remember();
+            return Err(refused);
+        }
         self.remember();
         if self.built.as_ref().map(|b| &b.dynamic_lib) != Some(&bridge.dynamic_lib) {
             self.loaded.push(load(&bridge).map_err(|e| vec![e.into()])?);
@@ -482,11 +541,11 @@ impl BridgeHost {
                     });
                     continue;
                 }
-                // A value that borrows what the call is given (an iterator
-                // over a slice argument) is returned as its items, walked
-                // during the call, once.
-                if rejected.borrows() && !call.returns_items {
-                    self.calls.get_mut(symbol).expect("just found").returns_items = true;
+                // A value that borrows what the call is given is used during
+                // the call, once: a future awaited, an iterator's items
+                // walked.
+                if rejected.borrows() && !call.in_call {
+                    self.calls.get_mut(symbol).expect("just found").in_call = true;
                     continue;
                 }
                 // Generic arguments `rustc` rejects on a type go on its
@@ -514,7 +573,7 @@ impl BridgeHost {
                             item.at,
                             rejected.said
                         ),
-                        (None, None) if call.returns_items => borrowing_refusal(&call.path, true),
+                        (None, None) if call.in_call => borrowing_refusal(&call.path, true),
                         (None, None) => cannot_call(&call, &rejected.said, &self.calls),
                     };
                     ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message });
@@ -698,15 +757,21 @@ impl BridgeHost {
         let mut widened = Vec::new();
         for (call, rejected) in calls {
             let open = rejected.passed();
-            match dispatching_adapter(call, &open, &self.passing_for(call, rejected, &reified, data), &accepted) {
+            let passing = self.passing_for(call, rejected, &reified, data);
+            match dispatching_adapter(call, &open, &passing, &accepted) {
                 Some((source, types)) => {
-                    self.resolved.insert(call.symbol.clone(), Resolved { source, open, types, reified: reified.clone(), value_arity: None });
+                    let sourced = ways::sourced(&passing.likes_at, &open);
+                    let resolved = Resolved { source, open, types, reified: reified.clone(), value_arity: None, sourced, refused: None };
+                    self.resolved.insert(call.symbol.clone(), resolved);
                 }
-                None if !call.known.is_empty() => {
+                None if call.known.iter().any(|(_, kind)| !kind.starts_with(clorus::RETURNED_KIND)) => {
+                    // The kinds forgotten; which Rust call a value came from
+                    // is kept, as it widens the ways rather than narrowing them.
+                    let literal = |kind: &String| !kind.starts_with(clorus::RETURNED_KIND);
                     let mut call = call.clone();
-                    call.known.clear();
+                    call.known.retain(|(_, kind)| !literal(kind));
                     if let Some(kept) = self.calls.get_mut(&call.symbol) {
-                        kept.known.clear();
+                        kept.known.retain(|(_, kind)| !literal(kind));
                     }
                     widened.push((call, rejected.clone()));
                 }
@@ -720,6 +785,24 @@ impl BridgeHost {
                         .find_map(|name| rejected_probes.get(name).or_else(|| said.get(name)))
                         .unwrap_or(rejected);
                     let message = cannot_call(call, &why.said, &self.calls);
+                    // One given what another Rust call returned: refused for
+                    // now, probed again once that call is settled (`connect`
+                    // given what the method `local_addr` returns, settled
+                    // after functions are), an error if no way passes then.
+                    if call.known.iter().any(|(_, kind)| kind.starts_with(clorus::RETURNED_KIND)) {
+                        let sourced = ways::sourced(&passing.likes_at, &open);
+                        let resolved = Resolved {
+                            source: refusing_adapter(call, &message),
+                            open,
+                            types: Vec::new(),
+                            reified: reified.clone(),
+                            value_arity: None,
+                            sourced,
+                            refused: Some(message),
+                        };
+                        self.resolved.insert(call.symbol.clone(), resolved);
+                        continue;
+                    }
                     self.calls.remove(&call.symbol);
                     self.remember();
                     return Err(vec![clorus::RustCallError { symbol: Some(call.symbol.clone()), message }]);

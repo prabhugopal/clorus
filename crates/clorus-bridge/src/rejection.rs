@@ -8,29 +8,36 @@ use crate::*;
 pub(crate) const BORROWING: &[&str] = &["E0597", "E0716", "E0515", "E0521", "E0310", "E0759", "E0505"];
 
 /// How an adapter returns its call's value: kept (converted, or a handle),
-/// or, for a value that borrows what the call was given (an iterator over
-/// a slice), its items walked during the call (`returned_items!`).
+/// or, for a value that borrows what the call was given or called on, used
+/// during the call (`returned_in_call!`): a future awaited, an iterator's
+/// items walked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Returning {
     #[default]
     Kept,
-    Items,
+    #[serde(alias = "Items")]
+    InCall,
 }
 
 impl Returning {
-    /// The macro returning a value this way.
-    pub(crate) fn returned(self, value: &str) -> String {
+    /// The macro returning a value this way. A value kept is returned as
+    /// a vector of its items when `tuple` says the call returns a tuple
+    /// (see `clorus::RustCall::tuple`); one used in the call, always.
+    pub(crate) fn returned(self, value: &str, tuple: bool) -> String {
         match self {
+            Returning::Kept if tuple => format!("clorus_interop::returned!(tuple: {value})"),
             Returning::Kept => format!("clorus_interop::returned!({value})"),
-            Returning::Items => format!("clorus_interop::returned_items!({value})"),
+            Returning::InCall => format!("clorus_interop::returned_in_call!({value})"),
         }
     }
 }
 
 /// Why a call whose value borrows what it was given cannot be returned:
-/// `who` names the call, `walked` says whether its items were tried.
+/// `who` names the call, `walked` says whether it was tried used during
+/// the call.
 pub(crate) fn borrowing_refusal(who: &str, walked: bool) -> String {
-    let not_items = if walked { ", and it is no iterator whose items Clorus could copy out" } else { "" };
+    let not_items =
+        if walked { ", and it is neither a future Clorus could await during the call nor an iterator whose items it could copy out" } else { "" };
     format!("{who} returns a value that borrows what it is called on or given, which Clorus cannot hold{not_items}")
 }
 
@@ -183,6 +190,7 @@ impl Rejected {
             data,
             wrapped: self.wrapped.clone(),
             likes: Vec::new(),
+            likes_at: BTreeMap::new(),
             returns: BTreeMap::new(),
             known: BTreeMap::new(),
         }
@@ -354,16 +362,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_borrowing_value_is_returned_as_its_items_or_refused_saying_why() {
-        assert_eq!(Returning::Kept.returned("f(x)"), "clorus_interop::returned!(f(x))");
-        assert_eq!(Returning::Items.returned("f(x)"), "clorus_interop::returned_items!(f(x))");
+    fn a_borrowing_value_is_used_in_its_call_or_refused_saying_why() {
+        assert_eq!(Returning::Kept.returned("f(x)", false), "clorus_interop::returned!(f(x))");
+        assert_eq!(Returning::InCall.returned("f(x)", false), "clorus_interop::returned_in_call!(f(x))");
+        assert_eq!(Returning::Kept.returned("f(x)", true), "clorus_interop::returned!(tuple: f(x))");
+        assert_eq!(Returning::InCall.returned("f(x)", true), "clorus_interop::returned_in_call!(f(x))");
         let borrowing = Rejected { codes: ["E0597".to_string()].into(), ..Rejected::default() };
         let other = Rejected { codes: ["E0308".to_string()].into(), ..Rejected::default() };
         assert!(borrowing.borrows() && !other.borrows());
         assert_eq!(
             borrowing_refusal("Point.view", true),
             "Point.view returns a value that borrows what it is called on or given, which Clorus cannot hold, \
-             and it is no iterator whose items Clorus could copy out"
+             and it is neither a future Clorus could await during the call nor an iterator whose items it could copy out"
         );
         assert!(!borrowing_refusal("Point.view", false).contains("iterator"));
     }

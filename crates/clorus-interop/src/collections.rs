@@ -2,10 +2,57 @@
 
 use crate::*;
 
+/// A Rust type laid out as the elements of one kind of Java primitive
+/// array: what a `&mut [T]` parameter is lent from such an array.
+///
+/// # Safety
+/// `T` is laid out as `ELEMENT`'s elements are (see [`ArrayElement`]).
+pub unsafe trait ArrayItem: Copy + 'static {
+    const ELEMENT: ArrayElement;
+    /// How an error names the array: `a byte array`.
+    const ARRAY: &'static str;
+}
+
+macro_rules! array_items {
+    ($($t:ty => $element:ident $array:literal),*) => {$(
+        // SAFETY: as `ArrayElement` lays its elements out.
+        unsafe impl ArrayItem for $t {
+            const ELEMENT: ArrayElement = ArrayElement::$element;
+            const ARRAY: &'static str = $array;
+        }
+    )*};
+}
+// Rust's bytes are Java's, read unsigned: the bits are the same.
+array_items!(
+    bool => Boolean "a boolean array", i8 => Byte "a byte array", u8 => Byte "a byte array",
+    char => Char "a char array", i16 => Short "a short array", i32 => Int "an int array",
+    i64 => Long "a long array", f32 => Float "a float array", f64 => Double "a double array"
+);
+
+/// The elements of `value` when it is an array of `element`s, as a raw
+/// pointer and their number: valid while `value` is.
+pub(crate) fn array_data(value: Value<'_>, element: ArrayElement) -> Option<(*mut std::ffi::c_void, usize)> {
+    let mut len = 0;
+    // SAFETY: the runtime names an array's elements, or returns null.
+    let data = unsafe { (api().array_data)(value.raw, element as u32, &mut len) };
+    (!data.is_null()).then_some((data, len))
+}
+
+/// A byte array's bytes, borrowed with it; None for any other value.
+pub(crate) fn bytes_of<'a>(value: Value<'a>) -> Option<&'a [i8]> {
+    // SAFETY: i8s, as many as the array holds, live while `value` is.
+    array_data(value, ArrayElement::Byte).map(|(data, len)| unsafe { std::slice::from_raw_parts(data as *const i8, len) })
+}
+
 pub(crate) fn collect<'a, T: FromClorus<'a>>(value: Value<'a>, what: &str) -> Result<Vec<T>, Error> {
     match value.kind() {
-        Kind::Vector | Kind::Seq | Kind::Set | Kind::Nil => {}
+        Kind::Vector | Kind::Seq | Kind::Set | Kind::Array | Kind::Nil => {}
         _ => return Err(Error::expected(what, value)),
+    }
+    // A byte array's bytes, each converted as a byte (a `u8` keeps its
+    // bits), read while the array is borrowed.
+    if let Some(bytes) = bytes_of(value) {
+        return bytes.iter().map(|byte| T::from_byte(*byte)).collect();
     }
     let mut items = Vec::new();
     // Items are borrowed only during the walk: a converted item that
@@ -135,7 +182,7 @@ macro_rules! tuples {
         impl<'a, $($name: FromClorus<'a>),+> FromClorus<'a> for ($($name,)+) {
             fn from_clorus(value: Value<'a>) -> Result<Self, Error> {
                 const LEN: usize = [$(stringify!($name)),+].len();
-                if value.kind() != Kind::Vector && value.kind() != Kind::Seq {
+                if !matches!(value.kind(), Kind::Vector | Kind::Seq | Kind::Array) {
                     return Err(Error::expected(&format!("a vector of {LEN}"), value));
                 }
                 // Each item converted during the walk, which is as long as

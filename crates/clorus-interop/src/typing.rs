@@ -54,6 +54,14 @@ pub fn lent_type<T>(_slot: LentSlot<T>) -> T {
     unreachable!("names a type; never called")
 }
 
+/// What `future` gives when done, for code that is type-checked and never
+/// run: the value a future that borrows is awaited for during its call
+/// (`TcpListener::accept`'s), which borrows nothing when its output does
+/// not.
+pub fn output_of<F: std::future::Future>(_future: F) -> F::Output {
+    unreachable!("names a type; never called")
+}
+
 /// The value `f` returns, for code that is type-checked and never run.
 pub fn type_of<T>(_f: impl FnOnce() -> T) -> T {
     unreachable!("names a type; never called")

@@ -66,6 +66,27 @@
   ([] (__clorus_string_builder nil))
   ([init] (__clorus_string_builder init)))
 
+(defn new-String
+  "(String.), (String. s), (String. bytes), (String. chars) and the forms
+  taking where to start, how many and a charset, as Java's: the text s
+  is; the text the bytes of a byte array are, decoded as UTF-8 unless
+  charset names ISO-8859-1 or US-ASCII (bytes that are no text decode as
+  U+FFFD); the text of a char array's chars."
+  ([] "")
+  ([x]
+   (cond
+     (bytes? x) (__clorus_decode_bytes x 0 (alength x) nil)
+     (= (__clorus_array_kind x) "char") (apply str x)
+     :else (str x)))
+  ([bytes charset]
+   (__clorus_decode_bytes bytes 0 (alength bytes) charset))
+  ([x offset n]
+   (if (= (__clorus_array_kind x) "char")
+     (apply str (subvec (vec x) offset (+ offset n)))
+     (__clorus_decode_bytes x offset n nil)))
+  ([bytes offset n charset]
+   (__clorus_decode_bytes bytes offset n charset)))
+
 (defn new-StringReader
   "(StringReader. s): a reader of the string s."
   [s]

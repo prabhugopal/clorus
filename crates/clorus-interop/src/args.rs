@@ -2,6 +2,7 @@
 //! `&mut` for the length of a call.
 
 use crate::*;
+use crate::collections::array_data;
 
 /// An argument of a call, as an adapter converts it for its parameter.
 /// Made in the call's expression, it lives until the call has returned and
@@ -165,6 +166,42 @@ impl<'b, T: FromClorus<'b> + 'b> FromArg<'b> for &'b [T] {
     }
 }
 
+/// A `&mut [T]` parameter given a Java primitive array of `T`s
+/// (`read_exact` given a `byte-array`): a copy of its elements, written
+/// back to the array when the call ends, so the array holds what Rust
+/// wrote, as a Java method filling an array leaves it. A copy, never the
+/// array's own elements: two arguments that are the same array are two
+/// copies, not two `&mut` to one place.
+impl<'b, T: ArrayItem> FromArg<'b> for &'b mut [T] {
+    fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        let value = arg.value();
+        let Some((data, len)) = array_data(value, T::ELEMENT) else {
+            return Err(Error::expected(T::ARRAY, value));
+        };
+        // SAFETY: `len` `T`s (see `ArrayItem`), live for the call.
+        let items = unsafe { std::slice::from_raw_parts(data as *const T, len) }.to_vec();
+        Ok(arg.hold_mut(WrittenBack { array: arg.raw, items }, |back| back.items.as_mut_slice()))
+    }
+}
+
+/// A copy of an array's elements, written back to it when dropped.
+struct WrittenBack<T: ArrayItem> {
+    array: RawValue,
+    items: Vec<T>,
+}
+
+impl<T: ArrayItem> Drop for WrittenBack<T> {
+    fn drop(&mut self) {
+        // SAFETY: the array is the call's argument, live until the call
+        // ends, after this; its size never changes, so it holds as many.
+        let value = unsafe { Value::from_raw(self.array) };
+        if let Some((data, len)) = array_data(value, T::ELEMENT) {
+            let n = len.min(self.items.len());
+            unsafe { std::ptr::copy_nonoverlapping(self.items.as_ptr(), data as *mut T, n) };
+        }
+    }
+}
+
 /// A Rust value an owned conversion makes for a `&T` parameter given a
 /// Clorus value rather than a handle: `&String` given a string, `&Vec<i64>`
 /// given a vector.
@@ -239,6 +276,72 @@ pub fn cloned<T: Clone + 'static>(arg: &Arg) -> Result<T, Error> {
     arg_at::<&T>(arg).cloned()
 }
 
+/// The type a hinted argument is passed as (`(f ^"vals::Zone" z)`), for
+/// [`hinted!`]: a value converted to it where it is one Clorus converts to
+/// (`Vec<i64>`), else a copy of a handle's value of it, else that value
+/// taken from the handle, as an unhinted argument of that type would be.
+pub struct Hinted<T>(std::marker::PhantomData<fn() -> T>);
+
+impl<T> Hinted<T> {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Hinted(std::marker::PhantomData)
+    }
+}
+
+impl<T> Clone for Hinted<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Hinted<T> {}
+
+/// [`Hinted`]'s first way: a type Clorus converts to.
+pub trait HintConverted<'b, T> {
+    fn pass(self, arg: &'b Arg) -> Result<T, Error>;
+}
+
+impl<'b, T: FromArg<'b>> HintConverted<'b, T> for &&Hinted<T> {
+    fn pass(self, arg: &'b Arg) -> Result<T, Error> {
+        arg_at(arg)
+    }
+}
+
+/// [`Hinted`]'s second way: a copy of a handle's value.
+pub trait HintCopied<T> {
+    fn pass(self, arg: &Arg) -> Result<T, Error>;
+}
+
+impl<T: Clone + 'static> HintCopied<T> for &Hinted<T> {
+    fn pass(self, arg: &Arg) -> Result<T, Error> {
+        cloned(arg)
+    }
+}
+
+/// [`Hinted`]'s last way: a handle's value taken, using the handle up.
+pub trait HintTaken<T> {
+    fn pass(self, arg: &Arg) -> Result<T, Error>;
+}
+
+impl<T: 'static> HintTaken<T> for Hinted<T> {
+    fn pass(self, arg: &Arg) -> Result<T, Error> {
+        taken(arg)
+    }
+}
+
+/// An argument passed as the Rust type `$ty` the code hints, the first of
+/// [`Hinted`]'s ways that fits the type: chosen at compile time, by which
+/// traits `$ty` has (autoref dispatch, as in `returned!`).
+#[macro_export]
+macro_rules! hinted {
+    ($ty:ty, $arg:expr) => {{
+        #[allow(unused_imports)]
+        use $crate::{HintConverted as _, HintCopied as _, HintTaken as _};
+        (&&$crate::Hinted::<$ty>::new()).pass($arg)
+    }};
+}
+
 /// A copy of the value a handle holds, of the type `ty` returns (never
 /// run): a value of a type the program has passed where Rust takes any
 /// type it converts from (`impl Into<Fill>` given an `Rgba`).
@@ -254,15 +357,15 @@ pub unsafe fn holds_like<T: 'static>(raw: RawValue, _ty: impl FnOnce() -> T) -> 
     slot_of::<T>(unsafe { Value::from_raw(raw) }).is_some()
 }
 
-/// Whether `raw` is a collection (a vector, seq, set or nil) whose items
-/// are all of `kind`: which of a generic argument's `Vec` ways it takes.
-/// An empty one takes any.
+/// Whether `raw` is a collection (a vector, seq, set, array or nil) whose
+/// items are all of `kind`: which of a generic argument's `Vec` ways it
+/// takes. An empty one takes any.
 ///
 /// # Safety
 /// `raw` is a live value for the call.
 pub unsafe fn items_are(raw: RawValue, kind: Kind) -> bool {
     let value = unsafe { Value::from_raw(raw) };
-    if !matches!(value.kind(), Kind::Vector | Kind::Seq | Kind::Set | Kind::Nil) {
+    if !matches!(value.kind(), Kind::Vector | Kind::Seq | Kind::Set | Kind::Array | Kind::Nil) {
         return false;
     }
     // An item of another kind stops the walk. One that raises (a lazy seq

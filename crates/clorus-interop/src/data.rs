@@ -151,7 +151,7 @@ fn serialize<S: Serializer>(value: Value<'_>, serializer: S) -> Result<S::Ok, S:
             },
             None => serializer.serialize_f64(double(value).expect("a number")),
         },
-        Kind::Vector | Kind::Seq | Kind::Set => {
+        Kind::Vector | Kind::Seq | Kind::Set | Kind::Array => {
             let items = items(value).map_err(fail)?;
             let mut seq = serializer.serialize_seq(Some(items.len()))?;
             for item in &items {
@@ -598,7 +598,7 @@ impl<'de> Deserializer<'de> for Reading<'_> {
                 },
                 None => visitor.visit_f64(double(value).expect("a number")),
             },
-            Kind::Vector | Kind::Seq | Kind::Set => {
+            Kind::Vector | Kind::Seq | Kind::Set | Kind::Array => {
                 visitor.visit_seq(Items(items(value).map_err(fail)?.into_iter()))
             }
             Kind::Map => visitor.visit_map(Entries { entries: entries(value).map_err(fail)?.into_iter(), value: None }),

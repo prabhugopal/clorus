@@ -6,8 +6,8 @@ use crate::*;
 /// The call expression an adapter makes, arguments in `open` given `types`.
 pub(crate) fn call_expression<S: AsRef<str>>(call: &clorus::RustCall, open: &[usize], types: &[S]) -> String {
     let args = with_hints(call, open, arguments(&call.path, call.arity, open, types), false);
-    let returning = if call.returns_items { Returning::Items } else { Returning::Kept };
-    returning.returned(&settled_call(open, types, format!("{}({})", call.target(), args.join(", "))))
+    let returning = if call.in_call { Returning::InCall } else { Returning::Kept };
+    returning.returned(&settled_call(open, types, format!("{}({})", call.target(), args.join(", "))), call.tuple)
 }
 
 pub(crate) fn parameters(call: &clorus::RustCall) -> String {
@@ -66,6 +66,24 @@ pub(crate) fn dispatching_adapter(
         ),
         accepted_types,
     ))
+}
+
+/// An adapter for `call` that raises `message` when called: what a call
+/// no way passes is while the bridge may still find more of the program's
+/// types to pass it (see `Resolved::refused`), so the bridge builds.
+pub(crate) fn refusing_adapter(call: &clorus::RustCall, message: &str) -> String {
+    format!(
+        "/// `{path}`, called with {arity} argument{s}: no way passes its arguments yet.\n\
+         #[no_mangle]\n\
+         pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
+         {forward}clorus_interop::call(|| Err(clorus_interop::Error::new(clorus_interop::ErrorKind::IllegalArgument, {message:?})))\n}}\n",
+        forward = forwarding(call),
+        path = call.path,
+        arity = call.arity,
+        s = if call.arity == 1 { "" } else { "s" },
+        symbol = call.symbol,
+        params = parameters(call),
+    )
 }
 
 /// An arm of a dispatching adapter: the kinds of value its open arguments
@@ -199,7 +217,8 @@ pub(crate) fn typed_adapter_source(call: &clorus::RustCall, item: &interface::It
         "/// `{path}`, called with {arity} argument{s}, as `{at}` types it.\n\
          #[no_mangle]\n\
          pub unsafe extern \"C\" fn {symbol}({params}) -> clorus_interop::RawValue {{\n    \
-         {forward}clorus_interop::call(|| {{\n        #[allow(unused_imports)]\n        use {root}::*;\n        clorus_interop::returned!({expression})\n    }})\n}}\n",
+         {forward}clorus_interop::call(|| {{\n        #[allow(unused_imports)]\n        use {root}::*;\n        {returned}\n    }})\n}}\n",
+        returned = Returning::Kept.returned(&expression, call.tuple),
         forward = forwarding(call),
         path = call.path,
         arity = call.arity,

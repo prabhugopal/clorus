@@ -1,0 +1,66 @@
+;; tokio called as it is, with no wrapper crate: its async functions
+;; return Clorus futures, `deref` waits for them, and its values are
+;; handles Clojure code holds, destructures and passes back.
+(ns main
+  (:rust [tokio::time :as time]
+         [tokio::fs :as fs]
+         [tokio::sync::mpsc :as mpsc]
+         [tokio::net::TcpListener]
+         [tokio::net::TcpStream]
+         [tokio::io::AsyncReadExt]
+         [tokio::io::AsyncWriteExt]
+         [std::time::Duration]))
+
+(defn timers []
+  ;; Three sleeps at once take as long as one.
+  (let [start (System/currentTimeMillis)
+        sleeps (mapv (fn [_] (time/sleep (Duration/from-millis 200))) (range 3))]
+    (run! deref sleeps)
+    (println "three sleeps at once:" (< (- (System/currentTimeMillis) start) 500)))
+  ;; `deref` with a timeout, as on any Clojure future.
+  (println "timed out:" (deref (time/sleep (Duration/from-secs 5)) 50 :still-sleeping)))
+
+(defn files []
+  @(fs/write "tokio-demo.txt" "written by tokio")
+  (println "read back:" @(fs/read-to-string "tokio-demo.txt"))
+  @(fs/remove-file "tokio-demo.txt")
+  (println "a missing file:"
+           (try @(fs/read-to-string "tokio-demo.txt")
+                (catch Exception e (some? (ex-message e))))))
+
+(defn channel []
+  ;; A tuple is a vector: the sender and receiver destructure.
+  (let [[tx rx] (mpsc/channel 4 :types [String])
+        producer (future (doseq [word ["one" "two" "three"]] @(.send tx word)))]
+    @producer
+    (println "received:" (vec (repeatedly 3 #(deref (.recv rx)))))))
+
+(defn shout
+  "Reads one line from the socket and writes it back in capitals."
+  [socket]
+  (let [buf (byte-array 64)
+        n @(.read socket buf)]
+    @(.write-all socket (.getBytes (.toUpperCase (String. buf 0 n))))
+    @(.shutdown socket)))
+
+(defn echo []
+  (let [listener @(TcpListener/bind "127.0.0.1:0")
+        addr (.local-addr listener)
+        ;; The server answers three clients, each on its own thread; a
+        ;; method borrowing the listener is awaited in its call.
+        server (future (dotimes [_ 3]
+                         (let [[socket _] @(.accept listener)]
+                           (future (shout socket)))))
+        ask (fn [word]
+              (let [client @(TcpStream/connect addr)
+                    buf (byte-array 64)]
+                @(.write-all client (.getBytes word))
+                (String. buf 0 @(.read client buf))))]
+    (println "echo:" (mapv deref (mapv #(future (ask %)) ["ping" "hello" "tokio"])))
+    @server))
+
+(defn -main [& _]
+  (timers)
+  (files)
+  (channel)
+  (echo))

@@ -981,6 +981,24 @@ lock for locking.</pre>
 <pre class="docstring">(PushbackReader. r): a reader reading through the reader r, as
 clojure.edn/read and read take; closing it closes r.</pre>
 
+## `new-String`
+
+*Function*
+
+```clojure
+(new-String)
+(new-String x)
+(new-String bytes charset)
+(new-String x offset n)
+(new-String bytes offset n charset)
+```
+
+<pre class="docstring">(String.), (String. s), (String. bytes), (String. chars) and the forms
+taking where to start, how many and a charset, as Java's: the text s
+is; the text the bytes of a byte array are, decoded as UTF-8 unless
+charset names ISO-8859-1 or US-ASCII (bytes that are no text decode as
+U+FFFD); the text of a char array's chars.</pre>
+
 ## `new-StringBuilder`
 
 *Function*

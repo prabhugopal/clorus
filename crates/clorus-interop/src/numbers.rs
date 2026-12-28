@@ -48,7 +48,31 @@ macro_rules! integers {
         }
     )*};
 }
-integers!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, i128, u128);
+integers!(i8, i16, i32, i64, isize, u16, u32, u64, usize, i128, u128);
+
+/// A byte: as the integers are, but that a byte array's item keeps its
+/// bits (see [`FromClorus::from_byte`]).
+impl<'a> FromClorus<'a> for u8 {
+    fn from_clorus(value: Value<'a>) -> Result<Self, Error> {
+        match long_of(value) {
+            Some(n) => u8::try_from(n).map_err(|_| Error::new(ErrorKind::IllegalArgument, format!("{n} does not fit in u8"))),
+            None => match integer_text(value) {
+                Some(text) => Err(Error::new(ErrorKind::IllegalArgument, format!("{text} does not fit in u8"))),
+                None => Err(Error::expected("an integer (u8)", value)),
+            },
+        }
+    }
+
+    fn from_byte(byte: i8) -> Result<Self, Error> {
+        Ok(byte as u8)
+    }
+}
+
+impl IntoClorus for u8 {
+    fn into_clorus(self) -> Result<Owned, Error> {
+        owned(unsafe { (api().long)(self as i64) })
+    }
+}
 
 macro_rules! floats {
     ($($t:ty),*) => {$(

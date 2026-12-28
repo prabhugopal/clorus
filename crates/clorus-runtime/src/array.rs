@@ -176,6 +176,13 @@ impl Array {
         unsafe { &mut *self.elements.get() }
     }
 
+    /// Its elements and their number, when it holds those `element`
+    /// names (`clorus_interop::ArrayElement`'s discriminant, which is
+    /// `Kind`'s): what a bridge reads and writes them through.
+    pub(crate) fn data_of(&self, element: u32) -> Option<(*mut u8, usize)> {
+        (self.kind != Kind::Object as u8 && u32::from(self.kind) == element).then_some((self.data, self.len))
+    }
+
     pub(crate) fn kind(&self) -> Kind {
         match self.elements() {
             Elements::Boolean(_) => Kind::Boolean,
@@ -467,6 +474,54 @@ pub(crate) fn char_array(chars: Vec<char>) -> *mut Value {
 /// A byte array of `bytes`, as Java's (signed) bytes.
 pub(crate) fn byte_array(bytes: &[u8]) -> *mut Value {
     new_value(Array::with(Elements::Byte(bytes.iter().map(|b| *b as i8).collect()), None))
+}
+
+/// `(String. bytes offset length charset)`: the text `length` bytes of the
+/// byte array `bytes` from `offset` are, as Java's String constructor
+/// decodes them: as UTF-8 when `charset` is nil or names it, else as
+/// ISO-8859-1 or US-ASCII; bytes that are no text in it decode as U+FFFD,
+/// as Java's do. Another charset is an IO error, as Java's
+/// UnsupportedEncodingException is.
+///
+/// # Safety
+///
+/// Each argument is a live value, borrowed: see the [calling convention](crate#calling-convention).
+#[no_mangle]
+pub unsafe extern "C" fn clorus_decode_bytes(bytes: *mut Value, offset: *mut Value, length: *mut Value, charset: *mut Value) -> *mut Value {
+    let Some(all) = unsafe { array_of(bytes) }.and_then(|a| match a.elements() {
+        Elements::Byte(b) => Some(b),
+        _ => None,
+    }) else {
+        return crate::error::raise(crate::error::Kind::Cast, &format!("String. decodes a byte array, not {}", crate::error::described(bytes)));
+    };
+    let index = |v: *mut Value| -> Option<i64> {
+        (!v.is_null() && unsafe { crate::value::tag_of(v) } == ValueTag::Long).then(|| unsafe { crate::value::long_of(v) })
+    };
+    let (Some(offset), Some(length)) = (index(offset), index(length)) else {
+        return crate::error::raise(crate::error::Kind::Cast, "String.'s offset and length are integers");
+    };
+    if offset < 0 || length < 0 || offset + length > all.len() as i64 {
+        return crate::error::raise(
+            crate::error::Kind::Index,
+            &format!("String.: {length} bytes from {offset} are outside an array of {}", all.len()),
+        );
+    }
+    let bytes: Vec<u8> = all[offset as usize..(offset + length) as usize].iter().map(|b| *b as u8).collect();
+    let name = if charset.is_null() || unsafe { crate::value::tag_of(charset) } == ValueTag::Nil {
+        "UTF-8".to_string()
+    } else {
+        match unsafe { crate::string::str_of(charset) } {
+            Ok(name) => name,
+            Err(raised) => return raised,
+        }
+    };
+    let text: String = match name.to_ascii_uppercase().replace('_', "-").as_str() {
+        "UTF-8" | "UTF8" => String::from_utf8_lossy(&bytes).into_owned(),
+        "ISO-8859-1" | "ISO8859-1" | "LATIN1" => bytes.iter().map(|b| *b as char).collect(),
+        "US-ASCII" | "ASCII" => bytes.iter().map(|b| if b.is_ascii() { *b as char } else { '\u{fffd}' }).collect(),
+        _ => return crate::error::raise(crate::error::Kind::Io, &format!("String. knows no charset named {name}")),
+    };
+    Value::string(&text)
 }
 
 /// An array of `values` (owned), of objects of `element_class`.
@@ -904,6 +959,23 @@ impl ILookup for ArrayType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bridge_names_each_element_kind_as_the_runtime_does() {
+        use clorus_interop::ArrayElement as E;
+        for (kind, element) in [
+            (Kind::Boolean, E::Boolean),
+            (Kind::Byte, E::Byte),
+            (Kind::Char, E::Char),
+            (Kind::Short, E::Short),
+            (Kind::Int, E::Int),
+            (Kind::Long, E::Long),
+            (Kind::Float, E::Float),
+            (Kind::Double, E::Double),
+        ] {
+            assert_eq!(kind as u8 as u32, element as u32, "{kind:?}");
+        }
+    }
 
     #[test]
     fn primitive_arrays_store_unboxed_and_convert_as_java() {
