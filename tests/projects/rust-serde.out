@@ -1,11 +1,11 @@
    Compiling rust-serde v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (10 adapters)
-    Checking Rust calls generic in their arguments (7)
-   Compiling Rust bridge (10 adapters)
+   Compiling Rust bridge (11 adapters)
+    Checking Rust calls generic in their arguments (8)
+   Compiling Rust bridge (11 adapters)
     Checking Rust methods (11 on 12 types)
-   Compiling Rust bridge (12 adapters)
+   Compiling Rust bridge (13 adapters)
 json {"a":1,"b":[1,2.5,"x",null,true],"c":"active"}
 pretty [
   1,

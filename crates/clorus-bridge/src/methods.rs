@@ -116,6 +116,11 @@ struct Candidate {
     expr: String,
     /// What `rustc` calls the type: None until a witness has said.
     name: Option<Named>,
+    /// The call whose value it is, when it is one's (rather than a value
+    /// Rust lends a closure, or an item of a tuple): told it returns a
+    /// tuple, if its type is one (see `clorus::RustCall::tuple`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +146,11 @@ enum Settled {
         types: Vec<Vec<String>>,
         #[serde(default)]
         returning: Returning,
+        /// The handle types its arguments' source calls returned when it
+        /// was probed (see `ways::sourced`): when they change, it is probed
+        /// again.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sourced: Vec<String>,
     },
     /// The type has it, and Clorus cannot call it: why.
     Refused { message: String },
@@ -216,11 +226,18 @@ impl SettledWay {
 impl Methods {
     /// Each way `call` is settled on a type a handle names.
     fn settled_ways(&self, call: &clorus::RustCall) -> Vec<SettledWay> {
+        self.ways_returning(call, Returning::Kept)
+    }
+
+    /// Each way `call` is settled on a type a handle names, its value
+    /// returned as `returning` says.
+    fn ways_returning(&self, call: &clorus::RustCall, returning: Returning) -> Vec<SettledWay> {
         let mut ways = Vec::new();
         for (candidate, settled) in self.settled.get(&call.symbol).into_iter().flatten() {
-            // A value returned as its items is a Clorus list, never a
-            // value of the call's type.
-            let Settled::Entry { receiver, open, types: all_types, returning: Returning::Kept } = settled else { continue };
+            let Settled::Entry { receiver, open, types: all_types, returning: settled_returning, .. } = settled else { continue };
+            if *settled_returning != returning {
+                continue;
+            }
             if self.handle_name(*candidate).is_none() {
                 continue;
             }
@@ -260,16 +277,19 @@ impl Methods {
         methods: &[clorus::RustCall],
         lent: &[String],
     ) {
-        let mut exprs = lent.to_vec();
+        // Each with the call whose value it is.
+        let mut exprs: Vec<(String, Option<String>)> = lent.iter().map(|expr| (expr.clone(), None)).collect();
         for (call, open, all_types) in functions {
             for types in all_types {
                 let types: Vec<&str> = types.iter().map(String::as_str).collect();
-                // A value returned as its items is a Clorus list.
-                if !call.returns_items {
-                    exprs.push(settled_call(open, &types, format!("{}({})", call.target(), with_hints(call, open, typed_arguments(call.arity, open, &types), true).join(", "))));
+                // A value used during the call is a Clorus list or a future
+                // done, of no type of its own.
+                if !call.in_call {
+                    let expr = settled_call(open, &types, format!("{}({})", call.target(), with_hints(call, open, typed_arguments(call.arity, open, &types), true).join(", ")));
+                    exprs.push((expr, Some(call.symbol.clone())));
                 }
                 // And the values its closures are lent.
-                exprs.extend(lent_exprs(&call.target(), call.arity, open, &types));
+                exprs.extend(lent_exprs(&call.target(), call.arity, open, &types).into_iter().map(|expr| (expr, None)));
             }
         }
         let giving_data = |call: &clorus::RustCall| {
@@ -277,14 +297,21 @@ impl Methods {
         };
         for call in methods.iter().filter(|call| !giving_data(call)) {
             for way in self.settled_ways(call) {
-                exprs.push(way.scoped(way.value()));
+                exprs.push((way.scoped(way.value()), Some(call.symbol.clone())));
                 // And the values its closures are lent (`run`'s `&mut App`).
-                exprs.extend(lent_exprs(&way.target, call.arity, &way.open, &way.types).into_iter().map(|e| way.scoped(e)));
+                exprs.extend(lent_exprs(&way.target, call.arity, &way.open, &way.types).into_iter().map(|e| (way.scoped(e), None)));
+            }
+            // A value used during the call is a Clorus list or a future
+            // done: the output of a future (`accept`'s stream and address)
+            // borrows nothing, and its type is one Clorus holds. An
+            // iterator's is not a future's, and names no type.
+            for way in self.ways_returning(call, Returning::InCall) {
+                exprs.push((way.scoped(format!("clorus_interop::output_of({})", way.value())), None));
             }
         }
-        for expr in exprs {
+        for (expr, of) in exprs {
             if !self.candidates.iter().any(|c| c.expr == expr) {
-                self.candidates.push(Candidate { expr, name: None });
+                self.candidates.push(Candidate { expr, name: None, of });
             }
         }
     }
@@ -327,7 +354,7 @@ impl Methods {
                         type_name,
                         &format!("{}.{}: the value borrows from the call that lent it, and calling its methods from Clorus is not supported yet", type_name, call.path),
                     ),
-                    Settled::Entry { receiver, open, types, returning } => entry_source(
+                    Settled::Entry { receiver, open, types, returning, .. } => entry_source(
                         &name,
                         call,
                         type_name,
@@ -413,7 +440,7 @@ fn entry_source(
     };
     let invoke = |types: &[String]| {
         let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
-        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.on_slot(&label), call.path, args.join(", "))))
+        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.on_slot(&label), call.path, args.join(", "))), call.tuple)
     };
     let body = if open.is_empty() {
         invoke(&[] as &[String])
@@ -431,6 +458,7 @@ fn entry_source(
             data: uses_data(types),
             wrapped: wrapped_among(open, types),
             likes: likes_among(types),
+            likes_at: BTreeMap::new(),
             returns: returns::among(open, types),
             // Accepted types are the known kinds' already.
             known: BTreeMap::new(),
@@ -501,6 +529,30 @@ fn witness_source(name: &str, expr: &str) -> String {
     )
 }
 
+/// How many items a tuple type `rustc` names has (`(Sender<i64>,
+/// Receiver<i64>)`): None for a type that is no tuple, or one longer than
+/// `returned!` makes a vector of (six).
+fn tuple_items(type_name: &str) -> Option<usize> {
+    let inner = type_name.strip_prefix('(')?.strip_suffix(')')?;
+    // Commas outside any brackets part the items: `(HashMap<K, V>, u8)` has
+    // two.
+    let mut depth = 0i32;
+    let mut items = 1;
+    for c in inner.chars() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => items += 1,
+            _ => {}
+        }
+    }
+    // `(A,)` is one item.
+    if inner.trim_end().ends_with(',') {
+        items -= 1;
+    }
+    (depth == 0 && !inner.trim().is_empty() && items <= 6).then_some(items)
+}
+
 /// What a witness's error says the type is: none while `rustc` has some
 /// of it to infer (`Context<'_, _>`), which names no one type.
 fn named(found: Option<&str>) -> Named {
@@ -531,6 +583,18 @@ fn refusal(call: &clorus::RustCall, type_name: &str, said: &[&Rejected], walked:
 }
 
 impl BridgeHost {
+    /// The program's handle types, by an expression of each: each a way
+    /// of passing a handle to a generic parameter (see `ways::LIKE`), to a
+    /// function's as to a method's.
+    pub(crate) fn likes(&self) -> Vec<String> {
+        self.methods
+            .candidates
+            .iter()
+            .filter(|c| matches!(&c.name, Some(Named::Handle(name)) if !has_lifetimes(name)))
+            .map(|c| c.expr.clone())
+            .collect()
+    }
+
     /// Settle the program's methods on the types its values can have, by
     /// asking `rustc`, until no call reaches a type not settled yet.
     pub(super) fn settle_methods(&mut self) -> Result<(), String> {
@@ -559,6 +623,20 @@ impl BridgeHost {
         let mut announced = None;
         for _ in 0..MOST_ROUNDS * 3 {
             self.methods.add_candidates(&functions, &methods, &lent);
+            // A method given what another Rust call returned, probed before
+            // that call was settled: probed again with the types it returns.
+            let likes_at: BTreeMap<&str, BTreeMap<usize, Vec<String>>> =
+                methods.iter().map(|call| (call.symbol.as_str(), self.likes_at(call))).collect();
+            for (symbol, by_type) in self.methods.settled.iter_mut() {
+                let Some(now) = likes_at.get(symbol.as_str()) else { continue };
+                by_type.retain(|k, settled| {
+                    let stale = matches!(settled, Settled::Entry { sourced, open, .. } if *sourced != ways::sourced(now, open));
+                    if stale {
+                        present.insert((symbol.clone(), *k));
+                    }
+                    !stale
+                });
+            }
             let unnamed: Vec<usize> = (0..self.methods.candidates.len()).filter(|k| self.methods.candidates[*k].name.is_none()).collect();
             let unsettled: Vec<(&clorus::RustCall, usize)> = methods
                 .iter()
@@ -596,7 +674,7 @@ impl BridgeHost {
                 probes.insert(name.clone(), exists_source(&name, call, &self.methods.candidates[*k].expr, self.methods.traits_of(&call.symbol, *k)));
             }
             for (call, k) in &pending {
-                let returning = if walking.contains(&(call.symbol.clone(), *k)) { Returning::Items } else { Returning::Kept };
+                let returning = if walking.contains(&(call.symbol.clone(), *k)) { Returning::InCall } else { Returning::Kept };
                 for receiver in receivers(call) {
                     let name = format!("{}_t{k}_{}", call.symbol, receiver.tag());
                     let expr = &self.methods.candidates[*k].expr;
@@ -627,9 +705,9 @@ impl BridgeHost {
                 let said: Vec<Option<&Rejected>> =
                     receivers(call).iter().map(|r| rejected.get(&format!("{}_t{k}_{}", call.symbol, r.tag()))).collect();
                 let walked = walking.contains(&(call.symbol.clone(), k));
-                let returning = if walked { Returning::Items } else { Returning::Kept };
+                let returning = if walked { Returning::InCall } else { Returning::Kept };
                 let settled = if let Some(at) = said.iter().position(Option::is_none) {
-                    Settled::Entry { receiver: receivers(call)[at], open: Vec::new(), types: vec![Vec::new()], returning }
+                    Settled::Entry { receiver: receivers(call)[at], open: Vec::new(), types: vec![Vec::new()], returning, sourced: Vec::new() }
                 } else {
                     let said: Vec<&Rejected> = said.into_iter().flatten().collect();
                     // Its value borrows: probed next returning its items.
@@ -659,11 +737,35 @@ impl BridgeHost {
     }
 
     /// Name `unnamed` candidates by what their witnesses' errors say; a
-    /// type an earlier candidate is already is not one again.
+    /// type an earlier candidate is already is not one again. A tuple is
+    /// returned as a vector of its items: its items are candidates, it is
+    /// none.
     fn name_candidates(&mut self, unnamed: &[usize], rejected: &BTreeMap<String, Rejected>) {
         for k in unnamed {
             let found = rejected.get(&format!("clorus_witness_t{k}")).and_then(|r| r.found.as_deref());
             let mut name = named(found);
+            if let Named::Handle(type_name) = &name {
+                if let Some(items) = tuple_items(type_name) {
+                    let expr = self.methods.candidates[*k].expr.clone();
+                    for i in 0..items {
+                        let item = format!("(clorus_interop::returned_type!({expr})).{i}");
+                        if !self.methods.candidates.iter().any(|c| c.expr == item) {
+                            self.methods.candidates.push(Candidate { expr: item, name: None, of: None });
+                        }
+                    }
+                    // Its call returns its items as a vector: a generic
+                    // function's adapter, made when it was probed, is made
+                    // again; a method's is made from the call at each build.
+                    if let Some(call) = self.methods.candidates[*k].of.clone().and_then(|symbol| self.calls.get_mut(&symbol)) {
+                        if !call.tuple {
+                            call.tuple = true;
+                            let symbol = call.symbol.clone();
+                            self.resolved.remove(&symbol);
+                        }
+                    }
+                    name = Named::Not;
+                }
+            }
             if let Named::Handle(type_name) = &name {
                 let earlier = (0..*k).any(|j| self.methods.handle_name(j) == Some(type_name.as_str()));
                 if earlier {
@@ -688,26 +790,14 @@ impl BridgeHost {
     ) -> Result<(), String> {
         let reified = self.reified_ways();
         let data = Uses::in_target(&self.target).serde;
-        // The program's handle types, each a way of passing a handle.
-        let likes: Vec<String> = self
-            .methods
-            .candidates
-            .iter()
-            .filter(|c| matches!(&c.name, Some(Named::Handle(name)) if !has_lifetimes(name)))
-            .map(|c| c.expr.clone())
-            .collect();
         // How each method's arguments may be passed, by each way of passing
         // the value it is called on.
-        let passings: Vec<Vec<Passing>> = methods
-            .iter()
-            .map(|(call, _, said)| {
-                said.iter().map(|rejected| Passing { likes: likes.clone(), ..self.passing_for(call, rejected, &reified, data) }).collect()
-            })
-            .collect();
+        let passings: Vec<Vec<Passing>> =
+            methods.iter().map(|(call, _, said)| said.iter().map(|rejected| self.passing_for(call, rejected, &reified, data)).collect()).collect();
         let mut probes = BTreeMap::new();
         for ((call, k, said), passing) in methods.iter().zip(&passings) {
             let expr = &self.methods.candidates[*k].expr;
-            let returning = if walking.contains(&(call.symbol.clone(), *k)) { Returning::Items } else { Returning::Kept };
+            let returning = if walking.contains(&(call.symbol.clone(), *k)) { Returning::InCall } else { Returning::Kept };
             for ((receiver, rejected), passing) in receivers(call).iter().zip(said).zip(passing) {
                 let open = rejected.passed();
                 if open.is_empty() || rejected.open.len() > MOST_PROBED {
@@ -726,7 +816,7 @@ impl BridgeHost {
         for ((call, k, said), passing) in methods.iter().zip(&passings) {
             let type_name = self.methods.handle_name(*k).unwrap_or("?").to_string();
             let walked = walking.contains(&(call.symbol.clone(), *k));
-            let returning = if walked { Returning::Items } else { Returning::Kept };
+            let returning = if walked { Returning::InCall } else { Returning::Kept };
             let mut settled = None;
             // Whether a probe was refused for its value borrowing.
             let mut borrowed = false;
@@ -743,7 +833,8 @@ impl BridgeHost {
                 borrowed |= tried.iter().any(|(refusal, _)| refusal.is_some_and(Rejected::borrows));
                 let types: Vec<Vec<String>> = tried.iter().filter(|(refusal, _)| refusal.is_none()).map(|(_, types)| types.clone()).collect();
                 if !types.is_empty() {
-                    settled = Some(Settled::Entry { receiver: *receiver, open, types, returning });
+                    let sourced = ways::sourced(&passing.likes_at, &open);
+                    settled = Some(Settled::Entry { receiver: *receiver, open, types, returning, sourced });
                     break;
                 }
             }
@@ -846,5 +937,15 @@ mod tests {
             guarded.contains("crate::clorus_contract_refuses(clorus_interop::type_name_of(|| clorus_interop::returned_type!(geo::origin())), \"scale_by\")"),
             "{guarded}"
         );
+    }
+
+    #[test]
+    fn a_tuple_type_names_its_items() {
+        assert_eq!(tuple_items("(tokio::sync::mpsc::Sender<i64>, tokio::sync::mpsc::Receiver<i64>)"), Some(2));
+        assert_eq!(tuple_items("(HashMap<String, i64>, (u8, u8), [u8; 4])"), Some(3));
+        assert_eq!(tuple_items("(geo::Point,)"), Some(1));
+        assert_eq!(tuple_items("geo::Point"), None);
+        assert_eq!(tuple_items("()"), None);
+        assert_eq!(tuple_items("(A, B, C, D, E, F, G)"), None, "longer than returned! makes a vector of");
     }
 }

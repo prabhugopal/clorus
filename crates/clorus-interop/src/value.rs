@@ -194,6 +194,15 @@ impl Error {
 /// string's own text.
 pub trait FromClorus<'a>: Sized {
     fn from_clorus(value: Value<'a>) -> Result<Self, Error>;
+
+    /// An item of a byte array, a Java (signed) byte: the long it is, as
+    /// Clojure reads one (`(seq (byte-array [-1]))` is `(-1)`). `u8`
+    /// keeps its bits instead (`-1` is `255`), as Rust's bytes are.
+    fn from_byte(byte: i8) -> Result<Self, Error> {
+        // SAFETY: a new long, owned by `long` for the conversion.
+        let long = unsafe { Owned::from_raw((api().long)(byte as i64)) };
+        Self::from_clorus(unsafe { Value::from_raw(long.borrow().raw()) })
+    }
 }
 
 /// A Clorus value from a Rust value, as a function returning `Self` gives

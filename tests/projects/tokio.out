@@ -1,0 +1,39 @@
+   Compiling tokio-demo v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (7 adapters)
+    Checking Rust calls generic in their arguments (5)
+   Compiling Rust bridge (7 adapters)
+    Checking Rust methods (11 on 6 types)
+    Checking Rust methods (11 on 10 types)
+   Compiling Rust bridge (11 adapters)
+   Compiling Rust bridge (12 adapters)
+    Checking Rust methods (18 on 11 types)
+    Checking Rust methods (18 on 13 types)
+    Checking Rust methods (18 on 15 types)
+   Compiling Rust bridge (15 adapters)
+   Compiling Rust bridge (17 adapters)
+    Checking Rust calls generic in their arguments (2)
+   Compiling Rust bridge (17 adapters)
+    Checking Rust methods (20 on 17 types)
+    Checking Rust methods (20 on 19 types)
+    Checking Rust methods (20 on 20 types)
+    Checking Rust methods (20 on 25 types)
+   Compiling Rust bridge (23 adapters)
+    Checking Rust calls generic in their arguments (1)
+   Compiling Rust bridge (23 adapters)
+    Checking Rust methods (20 on 27 types)
+three sleeps at once: true
+timed out: :still-sleeping
+read back: written by tokio
+a missing file: true
+received: [one two three]
+echo: [PING HELLO TOKIO]
+exit 0
+three sleeps at once: true
+timed out: :still-sleeping
+read back: written by tokio
+a missing file: true
+received: [one two three]
+echo: [PING HELLO TOKIO]
+exit 0

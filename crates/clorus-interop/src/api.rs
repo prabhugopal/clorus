@@ -5,7 +5,7 @@ use crate::*;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 13;
+pub const ABI_VERSION: u32 = 14;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -37,6 +37,9 @@ pub enum Kind {
     OtherNumber = 14,
     /// Anything else: a function, an atom, a record...
     Other = 15,
+    /// An array, as Java's that Clojure uses (`byte-array`, `long-array`,
+    /// `into-array`): walked, as a collection, item by item.
+    Array = 16,
 }
 
 impl Kind {
@@ -57,6 +60,7 @@ impl Kind {
             12 => Kind::Exception,
             13 => Kind::Handle,
             14 => Kind::OtherNumber,
+            16 => Kind::Array,
             _ => Kind::Other,
         }
     }
@@ -205,6 +209,35 @@ pub struct Api {
     /// Run `job(data)` on the runtime's cached pool, where `future` and
     /// `send-off` run: an idle thread, or a new one when none is.
     pub run_detached: unsafe extern "C" fn(job: unsafe extern "C" fn(data: *mut c_void), data: *mut c_void),
+    /// A primitive array's elements, when it holds `element`s (an
+    /// [`ArrayElement`]), and through `len` how many: laid out as Rust lays
+    /// out a slice of them, live while the array is, never moving. An array
+    /// is not synchronized, as Java's is not: no one else may write it while
+    /// they are read. Null for any other value.
+    pub array_data: unsafe extern "C" fn(value: RawValue, element: u32, len: *mut usize) -> *mut c_void,
+}
+
+/// The element types of Java's primitive arrays, as [`Api::array_data`]
+/// names them: each laid out as the Rust type beside it.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayElement {
+    /// `bool`
+    Boolean = 0,
+    /// `i8`: Java's bytes are signed.
+    Byte = 1,
+    /// `char`
+    Char = 2,
+    /// `i16`
+    Short = 3,
+    /// `i32`
+    Int = 4,
+    /// `i64`
+    Long = 5,
+    /// `f32`
+    Float = 6,
+    /// `f64`
+    Double = 7,
 }
 
 /// Run `job` on the runtime's cached pool (see [`Api::run_detached`]), as

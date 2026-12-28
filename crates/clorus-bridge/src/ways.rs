@@ -18,6 +18,10 @@ pub(crate) struct Passing {
     pub(crate) wrapped: BTreeMap<usize, &'static str>,
     /// The program's handle types, by an expression of each (see `LIKE`).
     pub(crate) likes: Vec<String>,
+    /// For arguments the code says are what a Rust call returned, by
+    /// argument: the types of handle that call returns, as `likes` names
+    /// them (see `clorus::RETURNED_KIND`).
+    pub(crate) likes_at: BTreeMap<usize, Vec<String>>,
     /// For closures whose code says what they return, by argument: the
     /// ways of passing each returning that (see `returns`), tried before
     /// the others.
@@ -101,6 +105,14 @@ pub(crate) fn like_argument(ty: &str, arg: &str) -> Option<String> {
 /// Whether argument `i` is a handle of the type a `LIKE` way names.
 pub(crate) fn like_guard(ty: &str, i: usize) -> Option<String> {
     ty.strip_prefix(LIKE).map(|expr| format!("clorus_interop::holds_like(a{i}, || clorus_interop::returned_type!({expr}))"))
+}
+
+/// The handle types `likes_at` names for the arguments at `open`, those
+/// probed, in one list: what a call is probed with, so it is probed again
+/// when those change (see `BridgeHost::add`). A call none of whose given
+/// values is probed (`push` of a value of one type) never is.
+pub(crate) fn sourced(likes_at: &BTreeMap<usize, Vec<String>>, open: &[usize]) -> Vec<String> {
+    likes_at.iter().filter(|(i, _)| open.contains(i)).flat_map(|(_, likes)| likes.iter().cloned()).collect()
 }
 
 /// The `LIKE` ways among accepted types: the expressions they name.
@@ -401,7 +413,7 @@ pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'stat
 /// The ways argument `i` may be passed, in the order they are tried: as
 /// `passing` says, each with the kind of value it takes.
 pub(crate) fn ways_at(i: usize, passing: &Passing) -> Vec<(&'static str, String)> {
-    let Passing { copied, named, reified, data, wrapped, likes, returns, known } = passing;
+    let Passing { copied, named, reified, data, wrapped, likes, likes_at, returns, known } = passing;
     let data = *data;
     let mut ways: Vec<(&'static str, String)> = Vec::new();
     if copied.contains(&i) {
@@ -429,6 +441,9 @@ pub(crate) fn ways_at(i: usize, passing: &Passing) -> Vec<(&'static str, String)
         // A handle, as a copy of its value of its own type: each type
         // the program's values have.
         ways.extend(likes.iter().map(|expr| (COPIED.0, format!("{LIKE}{expr}"))));
+        // What the call the value came from returns, when it is a handle.
+        let sourced = likes_at.get(&i).into_iter().flatten().filter(|expr| !likes.contains(expr));
+        ways.extend(sourced.map(|expr| (COPIED.0, format!("{LIKE}{expr}"))));
         // A function whose code says what it returns, as a closure
         // returning that.
         ways.extend(returns.get(&i).into_iter().flatten().map(|ty| (CALLABLE.0, ty.clone())));
@@ -452,7 +467,9 @@ pub(crate) fn ways_at(i: usize, passing: &Passing) -> Vec<(&'static str, String)
             ways.extend(AS_DATA.iter().map(|ty| (ANY_KIND, ty.to_string())));
         }
     }
-    match known.get(&i) {
+    // What a Rust call returned may be any kind of value (one it converts
+    // to, or a handle): its ways are all kept.
+    match known.get(&i).filter(|kind| !kind.starts_with(clorus::RETURNED_KIND)) {
         Some(kind) => ways.into_iter().filter(|(way_kind, ty)| takes_kind(way_kind, ty, kind)).collect(),
         None => ways,
     }
@@ -570,7 +587,7 @@ pub(crate) fn with_hints(call: &clorus::RustCall, open: &[usize], mut args: Vec<
         args[*i - 1] = if typed {
             format!("clorus_interop::never::<{ty}>()")
         } else {
-            format!("clorus_interop::arg_at::<{ty}>(&{ARG_NEW}{i}, {i}, {:?}))?", call.path)
+            format!("clorus_interop::hinted!({ty}, &{ARG_NEW}{i}, {i}, {:?}))?", call.path)
         };
     }
     args
@@ -647,7 +664,7 @@ mod narrowing_tests {
         let mut zip = clorus::RustCall::function("std::iter::zip", 2);
         zip.hinted = vec![(1, "Vec<i64>".to_string())];
         let args = with_hints(&zip, &[2], arguments("std::iter::zip", 2, &[2], &["&str"]), false);
-        assert!(args[0].starts_with("clorus_interop::arg_at::<Vec<i64>>("), "{}", args[0]);
+        assert!(args[0].starts_with("clorus_interop::hinted!(Vec<i64>, "), "{}", args[0]);
         assert!(args[1].contains("arg_at::<&str>"), "{}", args[1]);
         let typed = with_hints(&zip, &[], typed_arguments(2, &[], &[] as &[&str]), true);
         assert_eq!(typed, vec!["clorus_interop::never::<Vec<i64>>()", "clorus_interop::never()"]);
@@ -744,5 +761,22 @@ mod narrowing_tests {
         }
         // Nothing ruled out: every combination.
         assert_eq!(unruled(&[1, 2], &passing, &BTreeSet::new()).len(), all.len());
+    }
+
+    #[test]
+    fn a_value_a_rust_call_returned_is_also_passed_as_that_calls_type() {
+        let addr = "tokio::net::TcpListener::local_addr(clorus_interop::never())".to_string();
+        let passing = Passing {
+            likes_at: BTreeMap::from([(1, vec![addr.clone()])]),
+            known: BTreeMap::from([(1, format!("{}clorus_rs_1", clorus::RETURNED_KIND))]),
+            ..Passing::default()
+        };
+        let like = format!("{LIKE}{addr}");
+        let first = ways_at(1, &passing);
+        assert!(first.iter().any(|(_, ty)| *ty == like), "argument 1 is passed as what local_addr returns");
+        assert!(first.iter().any(|(_, ty)| ty == "&str"), "and still as any value: it may have converted to one");
+        assert!(!ways_at(2, &passing).iter().any(|(_, ty)| *ty == like), "argument 2 came from no such call");
+        assert_eq!(sourced(&passing.likes_at, &[1]), vec![addr.clone()]);
+        assert!(sourced(&passing.likes_at, &[2]).is_empty(), "argument 1 is not probed: what it came from is not what the call is probed with");
     }
 }

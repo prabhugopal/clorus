@@ -59,11 +59,17 @@ pub struct RustCall {
     /// bridge settles when `rustc` rejects them on the type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub generics_on_function: bool,
-    /// Whether its value borrows what it is given (an iterator over a
-    /// slice argument), so its items are returned, walked during the call:
-    /// what the bridge settles when `rustc` says the value borrows.
+    /// Whether its value borrows what it is given, so it is used during
+    /// the call: a future awaited, an iterator's items walked (see
+    /// `clorus_interop::returned_in_call!`). What the bridge settles when
+    /// `rustc` says the value borrows.
+    #[serde(default, alias = "returns_items", skip_serializing_if = "std::ops::Not::not")]
+    pub in_call: bool,
+    /// Whether its value is a tuple, returned as a vector of its items
+    /// (see `clorus_interop::returned!`'s `tuple:`). What the bridge settles
+    /// when it names the value's type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub returns_items: bool,
+    pub tuple: bool,
     /// For a function written in Rust in the program (`rust/defn`), its
     /// item: the bridge holds it in the module `path` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,6 +139,12 @@ impl ClosureReturn {
 /// `Collected:Long`, a collection of integers; `Collected:`, an empty one.
 pub const COLLECTED_KIND: &str = "Collected:";
 
+/// What marks an argument in `known` as the value a Rust call returned,
+/// by the call's adapter: `Returned:clorus_rs_…`. It may be a handle of
+/// the type that call returns, so a generic parameter is passed one of
+/// those besides the ways of any value (see `CodeGen::value_source`).
+pub const RETURNED_KIND: &str = "Returned:";
+
 /// A kind of value that is not a collection, as the runtime names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scalar {
@@ -144,12 +156,15 @@ pub(super) enum Scalar {
 
 /// The kind of value an expression is whenever its code runs, where the
 /// compiler can tell: a scalar, or a vector or set whose items are all of
-/// one scalar kind (`None`: an empty one). Its text is as `RustCall::known`
-/// holds it: `Long`, `Collected:Long`, `Collected:`.
+/// one scalar kind (`None`: an empty one); or what a Rust call returned,
+/// by its place in `CodeGen::returned_calls`. Its text is as
+/// `RustCall::known` holds it (see `CodeGen::known_text`): `Long`,
+/// `Collected:Long`, `Collected:`, `Returned:clorus_rs_…`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Known {
     Scalar(Scalar),
     Collected(Option<Scalar>),
+    Returned(usize),
 }
 
 impl std::fmt::Display for Scalar {
@@ -163,15 +178,6 @@ impl std::fmt::Display for Scalar {
     }
 }
 
-impl std::fmt::Display for Known {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Known::Scalar(kind) => write!(f, "{kind}"),
-            Known::Collected(None) => f.write_str(COLLECTED_KIND),
-            Known::Collected(Some(kind)) => write!(f, "{COLLECTED_KIND}{kind}"),
-        }
-    }
-}
 
 impl From<Prim> for Scalar {
     fn from(prim: Prim) -> Self {
@@ -217,7 +223,7 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Bool(_) => Some(Scalar::Bool),
             Expr::Symbol(_) => match self.known_kind(expr)? {
                 Known::Scalar(kind) => Some(kind),
-                Known::Collected(_) => None,
+                Known::Collected(_) | Known::Returned(_) => None,
             },
             Expr::Hinted { .. } | Expr::Vector(_) | Expr::Set(_) => None,
             _ => match self.ty(expr) {
@@ -227,10 +233,66 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
+    /// `known` as `RustCall::known` holds it.
+    fn known_text(&self, known: Known) -> String {
+        match known {
+            Known::Scalar(kind) => kind.to_string(),
+            Known::Collected(None) => COLLECTED_KIND.to_string(),
+            Known::Collected(Some(kind)) => format!("{COLLECTED_KIND}{kind}"),
+            Known::Returned(at) => format!("{RETURNED_KIND}{}", self.returned_calls[at]),
+        }
+    }
+
     /// What `known_kind` tells of each of `args`, by position from 1, for
-    /// `RustCall::knowing`.
-    pub(super) fn known_kinds(&self, args: &[Expr]) -> Vec<(usize, String)> {
-        args.iter().enumerate().filter_map(|(at, arg)| Some((at + 1, self.known_kind(arg)?.to_string()))).collect()
+    /// `RustCall::knowing`; else, with `sources`, the Rust call its value
+    /// is, when it is one (see `value_source`). After `args` are compiled,
+    /// so their own Rust calls are.
+    ///
+    /// A method is told no sources: its generic arguments are passed as
+    /// every handle type already, so one would add no way of passing them,
+    /// only a call to settle again for each (`push` of what each of two
+    /// calls returned).
+    pub(super) fn known_kinds(&self, args: &[Expr], sources: bool) -> Result<Vec<(usize, String)>, String> {
+        let mut known = Vec::new();
+        for (at, arg) in args.iter().enumerate() {
+            if let Some(kind) = self.known_kind(arg).filter(|kind| sources || !matches!(kind, Known::Returned(_))) {
+                known.push((at + 1, self.known_text(kind)));
+            } else if !sources {
+                continue;
+            } else if let Some(symbol) = self.value_source(arg)? {
+                known.push((at + 1, format!("{RETURNED_KIND}{symbol}")));
+            }
+        }
+        Ok(known)
+    }
+
+    /// The adapter of the Rust call whose value `expr` is, once compiled:
+    /// the call itself, a local bound to it, or it dereferenced (an async
+    /// call's value). None for anything else.
+    pub(super) fn value_source(&self, expr: &Expr) -> Result<Option<String>, String> {
+        Ok(match expr {
+            Expr::Symbol(name) => match self.variables.get(name).and_then(|local| local.known) {
+                Some(Known::Returned(at)) => Some(self.returned_calls[at].clone()),
+                _ => None,
+            },
+            Expr::Deref { expr } => self.value_source(expr)?,
+            _ => match self.returned_in(expr, &mut Vec::new())? {
+                Some(Returned::Call(symbol)) => Some(symbol),
+                _ => None,
+            },
+        })
+    }
+
+    /// `Known::Returned` of the Rust call `symbol`.
+    pub(super) fn returned_known(&mut self, symbol: String) -> Known {
+        let at = match self.returned_calls.iter().position(|s| *s == symbol) {
+            Some(at) => at,
+            None => {
+                self.returned_calls.push(symbol);
+                self.returned_calls.len() - 1
+            }
+        };
+        Known::Returned(at)
     }
 }
 
@@ -348,7 +410,8 @@ impl RustCall {
             hinted: Vec::new(),
             known: Vec::new(),
             generics_on_function: false,
-            returns_items: false,
+            in_call: false,
+            tuple: false,
             source: None,
             reified: Vec::new(),
             hints: Vec::new(),
@@ -417,7 +480,8 @@ impl RustCall {
             hinted: Vec::new(),
             known: Vec::new(),
             generics_on_function: false,
-            returns_items: false,
+            in_call: false,
+            tuple: false,
             source: None,
             reified: Vec::new(),
             hints: Vec::new(),
@@ -453,7 +517,8 @@ impl RustCall {
             hinted: Vec::new(),
             known: Vec::new(),
             generics_on_function: false,
-            returns_items: false,
+            in_call: false,
+            tuple: false,
             source: None,
             reified: methods,
             hints,
@@ -492,7 +557,8 @@ impl RustCall {
                 hinted: Vec::new(),
                 known: Vec::new(),
                 generics_on_function: false,
-                returns_items: false,
+                in_call: false,
+            tuple: false,
                 source: None,
                 reified: Vec::new(),
             hints: Vec::new(),
@@ -700,10 +766,10 @@ impl<'ctx> CodeGen<'ctx> {
         let (runtime_name, _) = Self::runtime_primitive("__clorus_method_call").ok_or("__clorus_method_call is no runtime primitive")?;
         let function = self.module.get_function(runtime_name).ok_or_else(|| format!("{runtime_name} not declared"))?;
         let pos = self.call_position();
-        let known = self.known_kinds(arguments);
         let mark = self.temporaries.len();
         let target = self.compile_argument(target)?;
         let list = self.compile_argument(list)?;
+        let known = self.known_kinds(arguments, false)?;
         let call = finished(RustCall::method(name, arguments.len()), arguments, self.closure_returns(arguments)?, known);
         self.record_rust_call(&call, pos, node);
         let own = call.method.clone().unwrap_or_else(|| name.to_string());
@@ -883,9 +949,9 @@ impl<'ctx> CodeGen<'ctx> {
         let node = call_node(args);
         let (args, types) = self.rust_generic_arguments(path, args)?;
         let pos = self.call_position();
-        let known = self.known_kinds(args);
         let mark = self.temporaries.len();
         let values = self.compile_arguments(args)?;
+        let known = self.known_kinds(args, true)?;
         let call = finished(RustCall::generic(path, args.len(), &types), args, self.closure_returns(args)?, known);
         self.record_rust_call(&call, pos, node);
         self.call_adapter(&call, mark, &values)
@@ -1215,6 +1281,40 @@ mod tests {
         assert_eq!(known("geo::c"), kinds(&[(1, "Long"), (2, "Double"), (3, "Bool")]));
         assert_eq!(known("geo::d"), kinds(&[]));
         assert_eq!(known("geo::e"), kinds(&[]));
+    }
+
+    /// An argument that is what a Rust call returned (the call itself, a
+    /// local bound to it, or it dereferenced) is known as that call's value,
+    /// by the call's adapter, in a closure capturing the local too; a
+    /// parameter, or a local bound to anything else, is not.
+    #[test]
+    fn a_call_passing_what_a_rust_call_returned_knows_which_call() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(
+            &mut codegen,
+            "(defn f [x]
+               (let [addr (rust/geo::addr x) later (rust/geo::later x) y (str x)]
+                 [(rust/geo::a addr) (rust/geo::b @later) (rust/geo::c (rust/geo::addr x)) (rust/geo::d x y)
+                  (let [again addr] (rust/geo::e again))
+                  (fn [] (rust/geo::g addr))
+                  (let [s \"a\"] (fn [] (rust/geo::h s)))
+                  (__clorus_method_call x \"push\" [addr])]))",
+        )
+        .unwrap();
+        let calls = codegen.rust_calls();
+        let symbol = |path: &str| calls.iter().find(|c| c.path == path).map(|c| c.symbol.clone()).expect(path);
+        let known = |path: &str| -> Vec<(usize, String)> { calls.iter().find(|c| c.path == path).map(|c| c.known.clone()).expect(path) };
+        let returned = |path: &str| vec![(1, format!("{RETURNED_KIND}{}", symbol(path)))];
+        assert_eq!(known("geo::a"), returned("geo::addr"));
+        assert_eq!(known("geo::b"), returned("geo::later"));
+        assert_eq!(known("geo::c"), returned("geo::addr"));
+        assert_eq!(known("geo::d"), Vec::new());
+        assert_eq!(known("geo::e"), returned("geo::addr"));
+        assert_eq!(known("geo::g"), returned("geo::addr"), "a closure's capture is the local it captures");
+        assert_eq!(known("geo::h"), vec![(1, "String".to_string())]);
+        assert_eq!(known("push"), Vec::new(), "a method passes every handle type: a source would add nothing");
     }
 
     /// A call records which of its functions do not say what they return,

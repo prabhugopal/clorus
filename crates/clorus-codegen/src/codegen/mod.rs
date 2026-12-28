@@ -16,7 +16,7 @@ mod patterns;
 mod primitives;
 mod quotes;
 mod rust_bridge;
-pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, COLLECTED_KIND, RETURNING_MARK};
+pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, COLLECTED_KIND, RETURNED_KIND, RETURNING_MARK};
 mod symbols;
 #[cfg(test)]
 mod tests;
@@ -113,6 +113,9 @@ pub struct CodeGen<'ctx> {
     /// that call's value returns is the call as it was compiled, never one
     /// derived again from its form (see `RustCall::returning`).
     rust_calls_by_node: HashMap<usize, String>,
+    /// The adapters of the Rust calls whose values locals are bound to, by
+    /// `Known::Returned`'s place.
+    returned_calls: Vec<String>,
     /// The adapters of the reifies of the program's types implementing
     /// Rust traits, by the type's name (`Hello`): what a closure returning
     /// such a value returns (see `RustCall::returning`).
@@ -239,6 +242,7 @@ impl<'ctx> CodeGen<'ctx> {
             rust_calls_new: Vec::new(),
             rust_call_sites: HashMap::new(),
             rust_calls_by_node: HashMap::new(),
+            returned_calls: Vec::new(),
             rust_trait_types: HashMap::new(),
             rust_bridge: None,
             namespace: NamespaceContext::default_namespace(),
@@ -736,6 +740,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_stderr_writer", "clorus_stderr_writer", 0),
         ("__clorus_string_writer", "clorus_string_writer", 0),
         ("__clorus_string_builder", "clorus_string_builder", 1),
+        ("__clorus_decode_bytes", "clorus_decode_bytes", 4),
         ("__clorus_parse_long", "clorus_parse_long", 1),
         ("__clorus_parse_boolean", "clorus_parse_boolean", 1),
         ("__clorus_read_string", "clorus_read_string", 2),
@@ -2308,6 +2313,12 @@ impl<'ctx> CodeGen<'ctx> {
                                 local.array = Some(element);
                             }
                         }
+                        // A local bound to what a Rust call returned is known
+                        // to be its value (see `CodeGen::value_source`).
+                        let known = match (known, pattern) {
+                            (None, Pattern::Symbol(_)) => self.value_source(value_expr)?.map(|symbol| self.returned_known(symbol)),
+                            _ => known,
+                        };
                         if let (Some(known), Pattern::Symbol(name)) = (known, pattern) {
                             if let Some(local) = self.variables.get_mut(name) {
                                 local.known = Some(known);

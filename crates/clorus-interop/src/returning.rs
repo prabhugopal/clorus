@@ -17,56 +17,92 @@
 /// output returned as [`returned_now!`] returns a value once it is ready:
 /// one that is `Send + 'static` runs on the [`Executor`], the call
 /// returning at once; another runs to its end on the calling thread.
+///
+/// `returned!(tuple: value)` returns a tuple as a vector of its items,
+/// each returned as a value is (`mpsc::channel`'s sender and receiver):
+/// for a call the bridge knows returns one, as the stage costs `rustc`
+/// six conversions to check wherever it is.
 #[macro_export]
 macro_rules! returned {
-    ($value:expr) => {
+    (@ $shape:ident, $value:expr) => {
         match $value {
             value => {
                 #[allow(unused_imports)]
                 use $crate::dispatch::{FutureLocal as _, FutureNo as _, FutureSend as _};
-                match (&&&$crate::dispatch::Stage::new(value)).stage_future(|output| $crate::returned_now!(output)) {
-                    Ok(value) => $crate::returned_now!(value),
+                match (&&&$crate::dispatch::Stage::new(value)).stage_future(|output| $crate::returned_now!(@ $shape, output)) {
+                    Ok(value) => $crate::returned_now!(@ $shape, value),
                     Err(future) => Ok(future),
                 }
             }
         }
     };
+    (tuple: $value:expr) => {
+        $crate::returned!(@ tuple, $value)
+    };
+    ($value:expr) => {
+        $crate::returned!(@ plain, $value)
+    };
 }
 
 /// How an adapter returns a value that borrows what its call was given or
-/// called on (`slice::Iter<'_, f64>`, `str::Chars<'_>`), which no handle can
-/// hold past the call: its items, walked while the borrow lasts, as a list,
-/// each item returned as [`returned!`] returns a value. The bridge uses it
-/// for a call whose value `rustc` says borrows, when the value is one Rust
-/// can iterate (`IntoIterator`); the items are copied at the call, never
-/// read later.
+/// called on, which no handle can hold past the call, used while the borrow
+/// lasts:
+/// - a future (an `async fn` method on `&self`: `TcpListener::accept`),
+///   awaited during the call and returned as a Clorus future already done,
+///   its output returned as [`returned!`] returns a value;
+/// - anything else Rust can iterate (`slice::Iter<'_, f64>`,
+///   `str::Chars<'_>`), returned as its items, as a list, each item returned
+///   as [`returned!`] returns one: copied at the call, never read later.
+///
+/// The bridge uses it for a call whose value `rustc` says borrows. Which of
+/// the two a value is, is the type's (autoref dispatch, as in
+/// [`returned!`]): a future's lifetime cannot choose, as `rustc` chooses an
+/// impl before it checks lifetimes, so a borrowing `Send` future would
+/// otherwise be taken for one to spawn.
+///
+/// A tuple (a future's output, an item) is returned as a vector of its
+/// items, as [`returned!`] returns one it is told is a tuple: these
+/// adapters are few, and their items' types are not all ones the bridge
+/// can name (a map's `(&K, &V)`).
 #[macro_export]
-macro_rules! returned_items {
-    ($value:expr) => {
+macro_rules! returned_in_call {
+    (@ $shape:ident, $value:expr) => {
         match $value {
             value => {
-                let mut items: ::std::vec::Vec<$crate::RawValue> = ::std::vec::Vec::new();
-                for item in value {
-                    let item: ::std::result::Result<$crate::Owned, $crate::Error> = (move || $crate::returned_now!(item))();
-                    match item {
-                        Ok(item) => items.push(item.into_raw()),
-                        Err(error) => {
-                            for raw in items {
-                                // SAFETY: each made above, owned here.
-                                drop(unsafe { $crate::Owned::from_raw(raw) });
+                #[allow(unused_imports)]
+                use $crate::dispatch::{FutureLocal as _, FutureNo as _};
+                // `&&`: a future's impl (on `&Stage`) is found before the
+                // one for any value (on `Stage`).
+                match (&&$crate::dispatch::Stage::new(value)).stage_future(|output| $crate::returned_now!(@ $shape, output)) {
+                    Err(done) => Ok(done),
+                    Ok(value) => {
+                        let mut items: ::std::vec::Vec<$crate::RawValue> = ::std::vec::Vec::new();
+                        for item in value {
+                            let item: ::std::result::Result<$crate::Owned, $crate::Error> = (move || $crate::returned_now!(@ $shape, item))();
+                            match item {
+                                Ok(item) => items.push(item.into_raw()),
+                                Err(error) => {
+                                    for raw in items {
+                                        // SAFETY: each made above, owned here.
+                                        drop(unsafe { $crate::Owned::from_raw(raw) });
+                                    }
+                                    return Err(error);
+                                }
                             }
-                            return Err(error);
                         }
+                        $crate::list_of(items)
                     }
                 }
-                $crate::list_of(items)
             }
         }
+    };
+    ($value:expr) => {
+        $crate::returned_in_call!(@ tuple, $value)
     };
 }
 
 /// A list of `items`, each owned and taken by the list: what
-/// [`returned_items!`] returns.
+/// [`returned_in_call!`] returns.
 pub fn list_of(items: Vec<crate::RawValue>) -> Result<crate::Owned, crate::Error> {
     // SAFETY: the runtime takes the items and makes a new list.
     crate::owned(unsafe { (crate::api().list)(items.as_ptr(), items.len()) })
@@ -76,7 +112,7 @@ pub fn list_of(items: Vec<crate::RawValue>) -> Result<crate::Owned, crate::Error
 #[macro_export]
 #[doc(hidden)]
 macro_rules! returned_now {
-    ($value:expr) => {
+    (@ $shape:ident, $value:expr) => {
         match $value {
             value => {
                 #[allow(unused_imports)]
@@ -84,7 +120,7 @@ macro_rules! returned_now {
                     CompareNo as _, CompareYes as _, DebugNo as _, DebugYes as _, DisplayNo as _,
                     DisplayYes as _, EqNo as _, EqYes as _, HashNo as _, HashYes as _, OptionNo as _,
                     OptionYes as _, OwnedNo as _, OwnedYes as _, ResultNo as _, ResultYes as _, StepNo as _,
-                    StepYes as _, StreamNo as _, StreamYes as _, ViaBound as _,
+                    StepYes as _, StreamNo as _, StreamYes as _, TupleNo as _, TupleYes as _, ViaBound as _,
                     ViaInto as _, ViaShared as _, ViaSharedSync as _,
                 };
                 // A stream, as a value Clorus walks as a seq.
@@ -117,8 +153,36 @@ macro_rules! returned_now {
                         return Err($crate::Error::returned(message, $crate::value_of!(error)?));
                     }
                 };
+                // A tuple, as a vector of its items, each a value.
+                let value = $crate::tuple_stage!($shape, value);
                 $crate::value_of!(value)
             }
+        }
+    };
+    ($value:expr) => {
+        $crate::returned_now!(@ plain, $value)
+    };
+}
+
+/// [`returned_now!`]'s tuple stage: `tuple`, a tuple returned as a vector
+/// of its items, each a value; `plain`, none, the value left as it is.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! tuple_stage {
+    (plain, $value:ident) => {
+        $value
+    };
+    (tuple, $value:ident) => {
+        match (&&$crate::dispatch::Stage::new($value)).stage_tuple(
+            |item| $crate::value_of!(item),
+            |item| $crate::value_of!(item),
+            |item| $crate::value_of!(item),
+            |item| $crate::value_of!(item),
+            |item| $crate::value_of!(item),
+            |item| $crate::value_of!(item),
+        ) {
+            Ok(value) => value,
+            Err(vector) => return vector,
         }
     };
 }

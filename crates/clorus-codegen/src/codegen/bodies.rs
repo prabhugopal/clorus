@@ -426,8 +426,9 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Bind each name in `names` to its value in the closure environment
-    /// `env`, an array of captured values in that order.
-    pub(super) fn bind_captures(&mut self, env: PointerValue<'ctx>, names: &[String]) {
+    /// `env`, an array of captured values in that order, each known to be
+    /// what `known` says the local it captures is (see `captured_kinds`).
+    pub(super) fn bind_captures(&mut self, env: PointerValue<'ctx>, names: &[String], known: &[Option<super::rust_bridge::Known>]) {
         let ptr = self.context.ptr_type(AddressSpace::default());
         for (i, name) in names.iter().enumerate() {
             let offset = self.context.i64_type().const_int(i as u64, false);
@@ -435,8 +436,22 @@ impl<'ctx> CodeGen<'ctx> {
             let value = self.builder.build_load(ptr, element, &format!("load_{name}")).unwrap();
             let slot = self.create_entry_block_alloca(name);
             self.builder.build_store(slot, value).unwrap();
-            self.variables.insert(name.clone(), Local::object(slot));
+            self.variables.insert(name.clone(), Local { known: known.get(i).copied().flatten(), ..Local::object(slot) });
         }
+    }
+
+    /// What is known of each local in `names` where a closure captures it
+    /// (see `Local::known`): a local is never bound again, so the closure's
+    /// copy is that kind too; a primitive one is captured boxed, a value of
+    /// its kind.
+    pub(super) fn captured_kinds(&self, names: &[String]) -> Vec<Option<super::rust_bridge::Known>> {
+        names
+            .iter()
+            .map(|name| {
+                let local = self.variables.get(name)?;
+                local.known.or_else(|| local.prim.map(|prim| super::rust_bridge::Known::Scalar(prim.into())))
+            })
+            .collect()
     }
 
     /// The closure environment of the locals `names`, in that order: an
@@ -513,9 +528,10 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn compile_closure(&mut self, arities: &[Arity<'_>]) -> Result<PointerValue<'ctx>, String> {
         let compiled = self.declare_arities("lambda", arities)?;
         let captured = self.closure_captures(arities, &[]);
+        let known = self.captured_kinds(&captured);
         for (arity, compiled) in arities.iter().zip(&compiled) {
             self.compile_function_body(compiled.function, *arity, |this, env| {
-                this.bind_captures(env, &captured);
+                this.bind_captures(env, &captured, &known);
                 Ok(Vec::new())
             })?;
         }
@@ -600,11 +616,12 @@ impl<'ctx> CodeGen<'ctx> {
         let names: Vec<String> = bindings.iter().map(|(name, _)| name.clone()).collect();
         let all_arities: Vec<Arity<'_>> = member_arities.iter().flatten().copied().collect();
         let captured = self.closure_captures(&all_arities, &names);
+        let known = self.captured_kinds(&captured);
 
         for (arities, member) in member_arities.iter().zip(&members) {
             for (arity, compiled) in arities.iter().zip(&member.arities) {
                 self.compile_function_body(compiled.function, *arity, |this, env| {
-                    this.bind_captures(env, &captured);
+                    this.bind_captures(env, &captured, &known);
                     this.bind_letfn_members(&members, env, captured.len())
                 })?;
             }

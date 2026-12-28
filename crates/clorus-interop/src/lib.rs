@@ -53,6 +53,7 @@ mod optional;
 
 #[macro_use]
 mod collections;
+pub use collections::ArrayItem;
 
 #[macro_use]
 mod handles;

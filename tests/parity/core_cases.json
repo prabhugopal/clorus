@@ -207,5 +207,20 @@
   {"name": "jvm-stringbuilder-1", "expr": "(str (doto (StringBuilder.) (.append \"ab\") (.insert 0 \"x\") (.reverse)))"},
   {"name": "jvm-file-name", "expr": "(str (.getName (java.io.File. \"a/b.txt\")))"},
   {"name": "jvm-file-1", "expr": "(str (java.io.File. \"a\" \"b\"))"},
-  {"name": "jvm-illegalargumentexception-1", "expr": "(ex-message (IllegalArgumentException. \"bad\"))"}
+  {"name": "jvm-illegalargumentexception-1", "expr": "(ex-message (IllegalArgumentException. \"bad\"))"},
+  {"name": "jvm-new-string-empty", "expr": "(String.)"},
+  {"name": "jvm-new-string-string", "expr": "(String. \"abc\")"},
+  {"name": "jvm-new-string-bytes", "expr": "(String. (.getBytes \"héllo\"))"},
+  {"name": "jvm-new-string-bytes-utf8", "expr": "(String. (.getBytes \"héllo\") \"UTF-8\")"},
+  {"name": "jvm-new-string-latin1", "expr": "(String. (byte-array [104 -23]) \"ISO-8859-1\")"},
+  {"name": "jvm-new-string-ascii", "expr": "(String. (byte-array [104 -23]) \"US-ASCII\")"},
+  {"name": "jvm-new-string-malformed", "expr": "(String. (byte-array [104 -1 105]))"},
+  {"name": "jvm-new-string-range", "expr": "(String. (.getBytes \"hello\") 1 3)"},
+  {"name": "jvm-new-string-range-charset", "expr": "(String. (.getBytes \"hello\") 1 3 \"UTF-8\")"},
+  {"name": "jvm-new-string-chars", "expr": "(String. (char-array \"hey\"))"},
+  {"name": "jvm-new-string-chars-range", "expr": "(String. (char-array \"hello\") 1 3)"},
+  {"name": "jvm-new-string-builder", "expr": "(String. (StringBuilder. \"sb\"))"},
+  {"name": "jvm-new-string-no-bytes", "expr": "(count (String. (byte-array 0)))"},
+  {"name": "jvm-new-string-out-of-range", "expr": "(try (String. (.getBytes \"hello\") 3 9) (catch Exception _ :threw))"},
+  {"name": "jvm-new-string-unknown-charset", "expr": "(try (String. (.getBytes \"hi\") \"NOPE\") (catch Exception _ :threw))"}
 ]

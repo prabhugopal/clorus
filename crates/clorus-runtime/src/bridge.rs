@@ -70,6 +70,7 @@ unsafe extern "C" fn kind(v: RawValue) -> u32 {
         ValueTag::Exception => Kind::Exception,
         ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => Kind::OtherNumber,
         ValueTag::Host if unsafe { foreign_of(v) }.is_some() => Kind::Handle,
+        ValueTag::Array => Kind::Array,
         tag if tag.is_seq() => Kind::Seq,
         _ => Kind::Other,
     };
@@ -389,7 +390,18 @@ static API: Api = Api {
     newest,
     report,
     run_detached,
+    array_data,
 };
+
+unsafe extern "C" fn array_data(v: RawValue, element: u32, len: *mut usize) -> *mut c_void {
+    match unsafe { crate::array::array_of(val(v)) }.and_then(|array| array.data_of(element)) {
+        Some((data, n)) => {
+            unsafe { *len = n };
+            data as *mut c_void
+        }
+        None => std::ptr::null_mut(),
+    }
+}
 
 unsafe extern "C" fn run_detached(job: unsafe extern "C" fn(*mut c_void), data: *mut c_void) {
     struct Job(unsafe extern "C" fn(*mut c_void), *mut c_void);
@@ -1236,5 +1248,68 @@ mod tests {
         let cell = clorus_interop::value_of!(std::cell::Cell::new(1u8)).unwrap();
         assert!(!a_second_reader_waits::<Tally>(&tally), "a Sync value is read by two threads at once");
         assert!(a_second_reader_waits::<std::cell::Cell<u8>>(&cell), "a Cell is read by one thread at a time");
+    }
+
+    /// A Java byte array is Rust's bytes: each keeps its bits as a `u8`
+    /// (`-1` is `255`) and is the long it is as any other integer, while a
+    /// long that does not fit in a `u8` is still refused as one.
+    #[test]
+    fn a_byte_array_is_rusts_bytes_by_their_bits() {
+        installed();
+        let bytes = unsafe { Owned::from_raw(raw(crate::array::byte_array(&[1, 255, 128]))) };
+        assert_eq!(back::<Vec<u8>>(&bytes), vec![1, 255, 128]);
+        assert_eq!(back::<Vec<i64>>(&bytes), vec![1, -1, -128]);
+        let minus_one = (-1i64).into_clorus().unwrap();
+        assert!(u8::from_clorus(minus_one.borrow()).is_err(), "a long of -1 is no u8");
+        // Only a byte array's bytes: a long array is no Rust bytes.
+        let kind = unsafe { Owned::from_raw(raw(Value::string("long"))) };
+        let longs = unsafe { Owned::from_raw(raw(crate::array::clorus_array_new(val(kind.borrow().raw()), Value::long(2)))) };
+        assert_eq!(back::<Vec<i64>>(&longs), vec![0, 0]);
+        assert!(Vec::<u8>::from_clorus(longs.borrow()).is_ok(), "a long array's zeros are bytes");
+    }
+
+    /// A `&mut [T]` parameter writes into the array it was given, once the
+    /// call ends, as a Java method filling an array does.
+    #[test]
+    fn rust_writing_a_slice_writes_the_array_given() {
+        installed();
+        let bytes = unsafe { Owned::from_raw(raw(crate::array::byte_array(&[0, 0, 0]))) };
+        {
+            let arg = unsafe { clorus_interop::Arg::new(bytes.borrow().raw(), 1, "fill") };
+            let slice: &mut [u8] = clorus_interop::arg_at(&arg).expect("a byte array lends &mut [u8]");
+            slice.copy_from_slice(&[7, 255, 9]);
+        }
+        assert_eq!(back::<Vec<i64>>(&bytes), vec![7, -1, 9]);
+        let refused = {
+            let arg = unsafe { clorus_interop::Arg::new(bytes.borrow().raw(), 1, "scale") };
+            match clorus_interop::arg_at::<&mut [f64]>(&arg) {
+                Err(clorus_interop::Error::New { message, .. }) => message,
+                _ => String::new(),
+            }
+        };
+        assert!(refused.contains("a double array"), "a byte array is no &mut [f64]: {refused}");
+    }
+
+    /// A tuple a call is known to return is a vector of its items, each as
+    /// a value is: one of Rust values a vector of handles. Not known to be
+    /// one, it is a value, as the stage is checked only where it is needed.
+    #[test]
+    fn a_tuple_is_a_vector_of_its_items() {
+        installed();
+        #[derive(Debug)]
+        struct Sender(#[allow(dead_code)] u8);
+        let pair = (|| clorus_interop::returned!(tuple: (Sender(1), 2i64)))().unwrap();
+        assert_eq!(unsafe { tag_of(val(pair.borrow().raw())) }, ValueTag::Vector);
+        assert!(printed(&pair).starts_with("[#object[") && printed(&pair).contains("\"Sender(1)\""), "{}", printed(&pair));
+        assert!(printed(&pair).ends_with(" 2]"), "{}", printed(&pair));
+        let ok: Result<(i64, String), String> = Ok((1, "a".to_string()));
+        let in_result = (|| clorus_interop::returned!(tuple: ok))().unwrap();
+        assert_eq!(printed(&in_result), "[1 \"a\"]");
+        let kept = (|| clorus_interop::returned!((Sender(1), 2i64)))().unwrap();
+        assert_eq!(unsafe { tag_of(val(kept.borrow().raw())) }, ValueTag::Host);
+        // A value used in its call: a tuple always, an item of one as well.
+        let items = [(1i64, 2i64), (3, 4)];
+        let walked = (|| clorus_interop::returned_in_call!(items.iter().copied()))().unwrap();
+        assert_eq!(printed(&walked), "([1 2] [3 4])");
     }
 }
