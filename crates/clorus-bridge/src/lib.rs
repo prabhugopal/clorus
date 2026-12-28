@@ -141,6 +141,46 @@ mod tests {
         assert_eq!(said.codes, BTreeSet::from(["E0599".to_string()]));
         assert!(said.said.contains("perhaps you want to import it"), "{}", said.said);
     }
+    /// A string given where Rust takes a `&'static str`: `rustc`'s E0716
+    /// at the argument, which is passed interned, not a borrow of the
+    /// call's value refusing it.
+    #[test]
+    fn an_argument_that_must_be_static_is_passed_interned() {
+        let lib_rs = "    v.debug_bounds(clorus_interop::arg_at(&clorus_interop::Arg::new(a1, 1, \"debug_bounds\"))?)\n";
+        let at = lib_rs.find("clorus_interop::Arg::new").unwrap();
+        let diagnostic = serde_json::json!({
+            "reason": "compiler-message",
+            "message": {
+                "level": "error",
+                "message": "temporary value dropped while borrowed",
+                "code": { "code": "E0716" },
+                "spans": [
+                    { "file_name": "src/lib.rs", "is_primary": true, "line_start": 1, "byte_start": at, "label": "creates a temporary value which is freed while still in use", "text": [] },
+                    { "file_name": "src/lib.rs", "is_primary": false, "line_start": 1, "byte_start": 4, "label": "argument requires that borrow lasts for `'static`", "text": [] }
+                ],
+                "children": [
+                    { "level": "note", "message": "requirement that the value outlives `'static` introduced here", "spans": [] }
+                ]
+            }
+        });
+        let lines = vec![(1, 1, "debug_t9_Lent".to_string())];
+        let said = &rejected(&diagnostic.to_string(), "", lib_rs, &lines).adapters["debug_t9_Lent"];
+        assert_eq!(said.statics, BTreeSet::from([1]));
+        assert!(!said.borrows(), "the call's value borrows nothing");
+        assert_eq!(said.passed(), vec![1]);
+        let ways = ways_at(1, &said.passing(&[], false));
+        assert_eq!(ways, vec![(PASSED_AS[0].0, STATIC_STR.to_string())], "a string, interned");
+        let args = arguments("debug_bounds", 1, &[1], &[STATIC_STR]);
+        assert!(args[0].starts_with("clorus_interop::interned("), "{}", args[0]);
+        // A value Clorus would hold that borrows the argument (`evens`'
+        // iterator): `clorus_interop`'s code requires `'static`, not the
+        // call. It borrows, and is no `&'static str`.
+        let mut held = diagnostic.clone();
+        held["message"]["spans"][1]["file_name"] = serde_json::json!("/clorus/crates/clorus-interop/src/returning.rs");
+        let said = &rejected(&held.to_string(), "", lib_rs, &lines).adapters["debug_t9_Lent"];
+        assert!(said.statics.is_empty() && said.borrows(), "{said:?}");
+    }
+
     #[test]
     fn a_function_is_passed_as_a_closure_of_the_shape_rust_takes() {
         // Its parameters' and return types are the bound's; or it returns

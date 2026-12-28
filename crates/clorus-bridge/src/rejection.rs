@@ -56,6 +56,10 @@ pub struct Rejected {
     /// The arguments (from 1) whose parameter is a type Clorus does not
     /// convert to (a `Point` by value): a handle's value is passed, copied.
     pub copied: BTreeSet<usize>,
+    /// The arguments whose parameter is a `&'static str` (gpui's
+    /// `debug_bounds`), which a Clorus string, lent for the call, is not:
+    /// it is passed interned (see `clorus_interop::interned`).
+    pub statics: BTreeSet<usize>,
     /// Its errors' codes (`E0599`).
     pub codes: BTreeSet<String>,
     /// The type `rustc` found where it expected another, when it said so:
@@ -72,6 +76,10 @@ pub struct Rejected {
     /// a trait not in scope, which the type implements.
     pub imports: Vec<String>,
 }
+
+/// The code an error at an argument that must be a `&'static str` is kept
+/// as (see `Rejected::statics`): not a borrow of the call's value.
+pub(crate) const STATIC_ARGUMENT: &str = "static-argument";
 
 /// The code a probe that is not Rust is rejected with (see
 /// `building::check`): an error of its own, which rules its way out.
@@ -152,7 +160,9 @@ impl Rejected {
     /// The arguments a probe settles: those whose type `rustc` could not
     /// tell, and those passed as copies.
     pub fn passed(&self) -> Vec<usize> {
-        self.open.union(&self.copied).copied().collect()
+        let mut passed: BTreeSet<usize> = self.open.union(&self.copied).copied().collect();
+        passed.extend(&self.statics);
+        passed.into_iter().collect()
     }
 
     /// It with the arguments `refusals` (of probes settling it) say more of:
@@ -164,6 +174,7 @@ impl Rejected {
         for refusal in refusals {
             wider.open.extend(refusal.open.iter().filter(|i| !self.copied.contains(i)));
             wider.copied.extend(refusal.copied.iter().filter(|i| !self.open.contains(i)));
+            wider.statics.extend(&refusal.statics);
             for (i, wrapper) in &refusal.wrapped {
                 wider.wrapped.entry(*i).or_insert(wrapper);
             }
@@ -185,6 +196,7 @@ impl Rejected {
     pub(crate) fn passing(&self, reified: &[String], data: bool) -> Passing {
         Passing {
             copied: self.copies(),
+            statics: self.statics.clone(),
             named: named_types(&self.said),
             reified: reified.to_vec(),
             data,
@@ -278,7 +290,9 @@ pub(crate) fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, 
         let argument = primary.and_then(|span| {
             let start = span["byte_start"].as_u64()? as usize;
             let text = lib_rs.get(start..)?;
-            let rest = text.strip_prefix("clorus_interop::arg_at")?;
+            // Or its `Arg` itself, a temporary an error says is dropped
+            // while borrowed (`&'static str`'s).
+            let rest = text.strip_prefix("clorus_interop::arg_at").or_else(|| text.starts_with(ARG_NEW).then_some(text))?;
             let line = rest.lines().next()?;
             let at = line.find(ARG_NEW)? + ARG_NEW.len();
             let digits: String = line[at..].chars().take_while(char::is_ascii_digit).collect();
@@ -317,7 +331,25 @@ pub(crate) fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, 
                 if let (Some(argument), Some(ty), true) = (argument, pointer, code.as_deref() == Some("E0277")) {
                     entry.pointers.insert(argument, ty.to_string());
                 }
+                // An argument that must live for the program, as a
+                // `&'static str` must: a string lent for the call does not.
+                // The Rust call written in the adapter requires it, not
+                // Clorus holding what the call returns (`evens`' iterator,
+                // which borrows the vector: its requirement is in
+                // `clorus_interop`'s code, a value that borrows).
+                let needs_static = code.as_deref().is_some_and(|c| c == "E0716" || c == "E0597")
+                    && diagnostic["spans"].as_array().into_iter().flatten().any(|span| {
+                        span["file_name"] == "src/lib.rs"
+                            && span["label"].as_str().is_some_and(|l| l.contains("borrow lasts for `'static`"))
+                    });
                 match (argument, unconvertible) {
+                    (Some(argument), _) if needs_static => {
+                        entry.statics.insert(argument);
+                        // No borrowing of the call's value, which `codes`
+                        // would say: its own code, which nothing rules out.
+                        entry.codes.insert(STATIC_ARGUMENT.to_string());
+                        continue;
+                    }
                     (Some(argument), true) => {
                         entry.copied.insert(argument);
                     }

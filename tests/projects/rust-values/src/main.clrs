@@ -23,6 +23,12 @@
     (println "tagged" tag (.x p) (.y p)))
   (println "untagged" (try (v/tagged "nope") (catch Exception e (ex-message e)))))
 
+(defn constants []
+  ;; A path to a constant is its value: a number is Clojure's, a Rust value
+  ;; keeps its methods and is passed back as itself.
+  (println "constants" v/ORIGIN-X (.x Point/UNIT) (.y Point/UNIT)
+           (mapv #(.x %) (.steps Point/UNIT 2))))
+
 (defn byte-arrays []
   (println "bytes" (v/checksum (.getBytes "abc")) (v/owned-len (byte-array [1 2 3]))
            (v/first-byte (byte-array [-1])) (v/checksum [1 2 3]))
@@ -65,6 +71,7 @@
 (defn -main [& _]
   (tuples)
   (borrowing)
+  (constants)
   (byte-arrays)
   (async-methods)
   (generic))

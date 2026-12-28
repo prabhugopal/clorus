@@ -11,7 +11,15 @@ pub struct Point {
 
 pub struct Label(String);
 
+/// A constant of a crate's: what Clorus uses as a value, as Clojure's
+/// `Math/PI`.
+pub const ORIGIN_X: i64 = 0;
+
 impl Point {
+    /// An associated constant, of a type of the crate's own: a value whose
+    /// methods Clorus calls, as gpui's `FontWeight::BOLD`.
+    pub const UNIT: Point = Point { x: 1, y: 1 };
+
     pub fn new(x: i64, y: i64) -> Point {
         Point { x, y }
     }

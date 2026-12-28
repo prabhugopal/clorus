@@ -285,6 +285,12 @@ impl<T> Want<T> {
     pub(crate) fn value(&self) -> Owned {
         self.0.take().expect("a wanted value is taken once")
     }
+
+    /// A value of the type wanted, for code type-checked and never run:
+    /// what ties `T` to the type a closure returns (see [`called!`]).
+    pub fn never(&self) -> T {
+        unreachable!("names a type; never called")
+    }
 }
 
 /// A [`Want`] of a type Clorus converts.
@@ -295,6 +301,25 @@ pub trait WantConverted<T> {
 impl<T: FromCallback> WantConverted<T> for &&Want<T> {
     fn want(&self) -> Result<T, Error> {
         T::from_callback(self.value())
+    }
+}
+
+/// What a closure's body gives where Rust's bound wants a future: nothing
+/// of the future's type, so a closure built so does not compile and one
+/// returning a future is built instead (see `callback_future`). A Clorus
+/// function's value is no Rust future: code awaiting Rust gives a Clorus
+/// future, which `callback_future` awaits.
+pub enum NotAFuture {}
+
+/// A [`Want`] of a future (see [`NotAFuture`]): refused, where [`called!`]
+/// makes a closure's value.
+pub trait WantFuture<T> {
+    fn want(&self) -> Result<NotAFuture, Error>;
+}
+
+impl<T: std::future::Future> WantFuture<T> for &&&Want<T> {
+    fn want(&self) -> Result<NotAFuture, Error> {
+        unreachable!("a closure wanting a future does not compile")
     }
 }
 
@@ -446,12 +471,26 @@ impl<T: for<'a> FromClorus<'a>> FromCallback for Vec<T> {
 
 /// A closure's body: call the Clorus function `f` with the closure's
 /// arguments, each as a Clorus value (converted, or a handle), and give
-/// back its value as the closure returns it.
+/// back its value as the closure returns it, the type Rust's bound fixes:
+/// one Clorus converts to, or a Rust value of it a handle holds, copied
+/// when it can be, else taken (see [`Want`]), as gpui's `hover` takes a
+/// closure given a `StyleRefinement` and returning one. Not a future: such
+/// a closure does not compile (see [`NotAFuture`]).
 #[macro_export]
 macro_rules! called {
     ($f:expr $(, $arg:expr)* $(,)?) => {{
+        #[allow(unused_imports)]
+        use $crate::{WantConverted as _, WantCopied as _, WantFuture as _, WantTaken as _};
         let _lease = $crate::Lease::open();
-        $f.call_back(&[$($crate::callback_arg($crate::arg_of!($arg))),*])
+        let function = &$f;
+        let want = $crate::Want::new(function.value_of(&[$($crate::callback_arg($crate::arg_of!($arg))),*]));
+        // What the closure returns is what is wanted: known here, from
+        // its bound, so the way of making it is chosen below.
+        #[allow(unreachable_code)]
+        if false {
+            return want.never();
+        }
+        function.taken((&&&&want).want())
     }};
 }
 

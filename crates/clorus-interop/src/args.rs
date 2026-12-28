@@ -258,6 +258,23 @@ pub fn arg_at<'b, T: FromArg<'b>>(arg: &'b Arg) -> Result<T, Error> {
     T::from_arg(arg).map_err(|error| arg.named(error))
 }
 
+/// An argument for a parameter taking a `&'static str` (gpui's
+/// `debug_bounds`, a Rust program's literal): the string, interned. One
+/// copy of each distinct string lives as long as the program, as Clojure
+/// keeps one of each keyword: what is kept grows with the strings passed,
+/// not with the calls passing them.
+pub fn interned(arg: &Arg) -> Result<&'static str, Error> {
+    static INTERNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> = std::sync::OnceLock::new();
+    let text: &str = arg_at(arg)?;
+    let mut interned = INTERNED.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(kept) = interned.get(text) {
+        return Ok(kept);
+    }
+    let kept: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    interned.insert(kept);
+    Ok(kept)
+}
+
 /// An argument for a parameter taking a `T` by value, given a handle of a
 /// `T` that cannot be copied: the value itself, as a method taking `self`
 /// takes it, so the handle holds it no more and using it again says so.
@@ -342,11 +359,28 @@ macro_rules! hinted {
     }};
 }
 
-/// A copy of the value a handle holds, of the type `ty` returns (never
-/// run): a value of a type the program has passed where Rust takes any
-/// type it converts from (`impl Into<Fill>` given an `Rgba`).
-pub fn cloned_like<T: Clone + 'static>(arg: &Arg, _ty: impl FnOnce() -> T) -> Result<T, Error> {
-    cloned::<T>(arg)
+/// The value a handle holds, of the type `ty` returns (never run), for a
+/// type the program has passed where Rust takes any type it converts from
+/// (`impl Into<Fill>` given an `Rgba`, `impl IntoElement` given a `Div`):
+/// passed as [`passed_like!`] says.
+pub fn hint_like<T>(_ty: impl FnOnce() -> T) -> Hinted<T> {
+    Hinted::new()
+}
+
+/// A handle's value passed where Rust takes any type it converts from, of
+/// the type `$ty` returns: a copy of it, as a Clojure value is never
+/// consumed, when its type can be copied (an `Rgba`); else the value
+/// itself, taken from the handle, as Rust moves a value it cannot copy (a
+/// gpui `Div` given to `child`, as calling `flex` on one takes it): using
+/// the handle again then says so. Chosen at compile time, as in
+/// [`hinted!`].
+#[macro_export]
+macro_rules! passed_like {
+    ($arg:expr, $ty:expr) => {{
+        #[allow(unused_imports)]
+        use $crate::{HintCopied as _, HintTaken as _};
+        (&$crate::hint_like($ty)).pass($arg)
+    }};
 }
 
 /// Whether `raw` is a handle of the type `ty` returns (never run).

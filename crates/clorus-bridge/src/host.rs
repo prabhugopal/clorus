@@ -21,6 +21,9 @@ pub(crate) struct Resolved {
     /// For a function used as a value, how many arguments it takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) value_arity: Option<usize>,
+    /// Whether it is a path to a constant used as a value (see `values`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) constant: bool,
     /// The handle types its arguments' source calls returned when it was
     /// probed (see `ways::sourced`): when they change, it is probed again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -321,11 +324,14 @@ impl BridgeHost {
         let mut errors = Vec::new();
         for call in &unsettled {
             let (name, _) = values::probe_source(call);
-            let said = said.get(&name).map(|r| r.said.as_str()).unwrap_or_default();
-            match values::settle(call, said) {
-                Ok(arity) => {
-                    let source = values::source(call, arity);
-                    let resolved = Resolved { source, open: Vec::new(), types: vec![Vec::new()], reified: ways.clone(), value_arity: Some(arity), sourced: Vec::new(), refused: None };
+            let rejected = said.get(&name).cloned().unwrap_or_default();
+            match values::settle(call, &rejected) {
+                Ok(valued) => {
+                    let (source, value_arity, constant) = match valued {
+                        values::Valued::Function(arity) => (values::source(call, arity), Some(arity), false),
+                        values::Valued::Constant => (values::constant_source(call), None, true),
+                    };
+                    let resolved = Resolved { source, open: Vec::new(), types: vec![Vec::new()], reified: ways.clone(), value_arity, constant, sourced: Vec::new(), refused: None };
                     self.resolved.insert(call.symbol.clone(), resolved);
                 }
                 Err(message) => {
@@ -401,7 +407,10 @@ impl BridgeHost {
             self.called.insert(call.symbol.clone());
             // Kept as settled (where its generic arguments go), with what
             // the program's code says of it now.
-            self.calls.entry(call.symbol.clone()).or_insert_with(|| call.clone()).untold = call.untold.clone();
+            let known = self.calls.entry(call.symbol.clone()).or_insert_with(|| call.clone());
+            known.untold = call.untold.clone();
+            // In as many places as the program now makes it.
+            known.sites = known.sites.max(call.sites);
         }
         if self.functions().next().is_none() {
             // Nothing to build, and nothing written: a program that calls
@@ -665,10 +674,20 @@ impl BridgeHost {
         spec
     }
 
+    /// The expressions of the constants the program uses as values: what
+    /// names their types, as a call's value names its type.
+    pub(crate) fn constant_exprs(&self) -> Vec<String> {
+        self.functions()
+            .filter(|call| self.resolved.get(&call.symbol).is_some_and(|r| r.constant))
+            .map(|call| values::constant_expr(&call))
+            .collect()
+    }
+
     /// Each function call, with the types its open arguments are passed as
     /// in each way it is called: what names the types it returns.
     pub(crate) fn function_calls(&self) -> Vec<FunctionCall> {
         self.functions()
+            .filter(|call| !self.resolved.get(&call.symbol).is_some_and(|r| r.constant))
             .map(|call| match (self.resolved.get(&call.symbol), self.typed(&call.symbol).and_then(|item| item.params.clone())) {
                 // A function used as a value returns what a call of it does.
                 (Some(Resolved { value_arity: Some(arity), .. }), _) => (clorus::RustCall::function(&call.path, *arity), Vec::new(), vec![Vec::new()]),
@@ -761,7 +780,7 @@ impl BridgeHost {
             match dispatching_adapter(call, &open, &passing, &accepted) {
                 Some((source, types)) => {
                     let sourced = ways::sourced(&passing.likes_at, &open);
-                    let resolved = Resolved { source, open, types, reified: reified.clone(), value_arity: None, sourced, refused: None };
+                    let resolved = Resolved { source, open, types, reified: reified.clone(), value_arity: None, constant: false, sourced, refused: None };
                     self.resolved.insert(call.symbol.clone(), resolved);
                 }
                 None if call.known.iter().any(|(_, kind)| !kind.starts_with(clorus::RETURNED_KIND)) => {
@@ -797,6 +816,7 @@ impl BridgeHost {
                             types: Vec::new(),
                             reified: reified.clone(),
                             value_arity: None,
+                            constant: false,
                             sourced,
                             refused: Some(message),
                         };

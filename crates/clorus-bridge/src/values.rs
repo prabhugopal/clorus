@@ -11,6 +11,11 @@
 //!
 //! A generic function cannot be a value: the types of its arguments are
 //! known at a call, from the arguments, which a value has none of.
+//!
+//! A path to a constant (`FontWeight::BOLD`, `f64::consts::PI`) is its
+//! value, as Clojure's `Math/PI` is a static field's: `rustc` names a type
+//! that is no function's, and the adapter returns the constant, as any
+//! returned value is, its type one whose methods the program can call.
 
 use super::*;
 
@@ -25,12 +30,29 @@ pub(super) fn probe_source(call: &clorus::RustCall) -> (String, String) {
     (name, source)
 }
 
-/// How many arguments the function `call` names takes, from what `rustc`
-/// said of the probe: an error for a function that is generic, or that is
-/// not a function `rustc` knows.
-pub(super) fn settle(call: &clorus::RustCall, said: &str) -> Result<usize, String> {
+/// What a path used as a value is.
+#[derive(Debug, PartialEq)]
+pub(super) enum Valued {
+    /// A function taking this many arguments.
+    Function(usize),
+    /// A constant.
+    Constant,
+}
+
+/// What the path `call` names is, from what `rustc` said of the probe: a
+/// function (how many arguments it takes) or a constant, or an error for a
+/// function that is generic, or a path `rustc` does not know.
+pub(super) fn settle(call: &clorus::RustCall, rejected: &Rejected) -> Result<Valued, String> {
+    let said = rejected.said.as_str();
     if let Some((params, _)) = interface::signature(said) {
-        return Ok(params.len());
+        return Ok(Valued::Function(params.len()));
+    }
+    // The probe's only error is its own, `()` expected where a type that
+    // is no function's was found: a constant's (a function's is a `fn
+    // item`, which names no type to be found).
+    let only_mismatch = rejected.codes.len() == 1 && rejected.codes.contains("E0308");
+    if only_mismatch && rejected.found.as_deref().is_some_and(|found| !uninferred(found)) {
+        return Ok(Valued::Constant);
     }
     if !interface::generic_parameters(said).is_empty() || said.contains("found fn item") {
         return Err(format!(
@@ -40,12 +62,34 @@ pub(super) fn settle(call: &clorus::RustCall, said: &str) -> Result<usize, Strin
             qualified(&call.path)
         ));
     }
+    // rustc's first line of its first error (`cannot find value `nope` in
+    // crate `geo``).
     let why = said
         .lines()
-        .find_map(|line| line.trim_start().strip_prefix("error").map(|rest| rest.trim_start_matches(|c: char| c != ':')))
-        .map(|rest| rest.trim_start_matches(':').trim().to_string())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
         .unwrap_or_else(|| "rustc says it is not a function".to_string());
     Err(format!("{} cannot be a value: {why}", call.path))
+}
+
+/// The adapter of `call`, a path to a constant: its value, returned as any
+/// call's is.
+pub(super) fn constant_source(call: &clorus::RustCall) -> String {
+    format!(
+        "/// `{path}`, a constant, as a value.\n\
+         #[no_mangle]\n\
+         pub unsafe extern \"C\" fn {symbol}() -> clorus_interop::RawValue {{\n    \
+         clorus_interop::call(|| clorus_interop::returned!(::{path}))\n}}\n",
+        path = call.path,
+        symbol = call.symbol,
+    )
+}
+
+/// The expression of the constant `call` names, as a candidate type of the
+/// program's values (see `methods`).
+pub(super) fn constant_expr(call: &clorus::RustCall) -> String {
+    format!("::{}", call.path)
 }
 
 /// The adapter of `call`, the function at its path as a Clorus function of
@@ -86,8 +130,13 @@ fn qualified(path: &str) -> String {
 mod tests {
     use super::*;
 
-    fn said(found: &str) -> String {
-        format!("error[E0308]: mismatched types\n  = note: expected unit type `()`\n          found fn item `{found}`\n")
+    /// What `rustc` says of a probe whose path is the function `found`.
+    fn said(found: &str) -> Rejected {
+        Rejected {
+            said: format!("mismatched types\n  note: expected unit type `()`\n          found fn item `{found}`"),
+            codes: BTreeSet::from(["E0308".to_string()]),
+            ..Rejected::default()
+        }
     }
 
     #[test]
@@ -95,12 +144,37 @@ mod tests {
         let call = clorus::RustCall::value("geo::sleep_ms");
         let (name, probe) = probe_source(&call);
         assert!(probe.contains(&format!("mod {name}")) && probe.contains("let _: () = ::geo::sleep_ms;"), "{probe}");
-        assert_eq!(settle(&call, &said("fn(u64) -> u64 {geo::sleep_ms}")), Ok(1));
-        assert_eq!(settle(&call, &said("fn() -> Point {Point::origin}")), Ok(0));
+        assert_eq!(settle(&call, &said("fn(u64) -> u64 {geo::sleep_ms}")), Ok(Valued::Function(1)));
+        assert_eq!(settle(&call, &said("fn() -> Point {Point::origin}")), Ok(Valued::Function(0)));
         let generic = settle(&call, &said("fn(_) -> String {geo::shout::<_>}")).unwrap_err();
         assert!(generic.contains("is generic") && generic.contains("#(rust/geo::sleep-ms %)"), "{generic}");
-        let missing = settle(&call, "error[E0425]: cannot find value `nope` in crate `geo`\n").unwrap_err();
-        assert_eq!(missing, "geo::sleep_ms cannot be a value: cannot find value `nope` in crate `geo`");
+        let missing = Rejected {
+            said: "cannot find value `nope` in crate `geo`".to_string(),
+            codes: BTreeSet::from(["E0425".to_string()]),
+            ..Rejected::default()
+        };
+        assert_eq!(settle(&call, &missing).unwrap_err(), "geo::sleep_ms cannot be a value: cannot find value `nope` in crate `geo`");
+    }
+
+    #[test]
+    fn a_path_to_a_constant_is_its_value() {
+        let call = clorus::RustCall::value("gpui::FontWeight::BOLD");
+        let constant = Rejected {
+            said: "mismatched types".to_string(),
+            codes: BTreeSet::from(["E0308".to_string()]),
+            found: Some("FontWeight".to_string()),
+            ..Rejected::default()
+        };
+        assert_eq!(settle(&call, &constant), Ok(Valued::Constant));
+        // Nor one whose type is left to infer.
+        let open = Rejected { found: Some("Vec<_>".to_string()), ..constant.clone() };
+        assert!(settle(&call, &open).is_err());
+        let source = constant_source(&call);
+        assert!(source.contains(&format!("pub unsafe extern \"C\" fn {}() -> clorus_interop::RawValue", call.symbol)), "{source}");
+        assert!(source.contains("clorus_interop::returned!(::gpui::FontWeight::BOLD)"), "{source}");
+        assert_eq!(constant_expr(&call), "::gpui::FontWeight::BOLD");
+        // A function is never taken for one.
+        assert_eq!(settle(&call, &said("fn(u64) -> u64 {geo::sleep_ms}")), Ok(Valued::Function(1)));
     }
 
     #[test]
