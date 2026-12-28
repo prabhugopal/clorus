@@ -67,23 +67,32 @@ fn cannot_settle(call: &clorus::RustCall, message: String, calls: &BTreeMap<Stri
     }
 }
 
+/// What `call`'s method is called on, given a reference to the value:
+/// through `clorus_interop::receiver!`, so a stream value keeps its
+/// stream's methods; one of Clojure's functions (`seq`'s step, `count`)
+/// is the value's own, on the value itself.
+fn through(call: &clorus::RustCall, reference: String) -> String {
+    if call.is_clojure_function() { reference } else { format!("clorus_interop::receiver!({reference})") }
+}
+
 impl Receiver {
-    /// The receiver, from the handle's slot `receiver`, for the method
+    /// The receiver, from the handle's slot `receiver`, for `call`'s method
     /// `label` (what a value it takes names as having taken it).
-    fn on_slot(self, label: &str) -> String {
+    fn on_slot(self, call: &clorus::RustCall, label: &str) -> String {
         match self {
-            Receiver::Shared => "(&*receiver.read()?)".to_string(),
-            Receiver::Exclusive => "(&mut *receiver.write()?)".to_string(),
+            Receiver::Shared => through(call, "(&*receiver.read()?)".to_string()),
+            Receiver::Exclusive => through(call, "(&mut *receiver.write()?)".to_string()),
             Receiver::Copied => "(*receiver.read()?).clone()".to_string(),
             Receiver::Taken => format!("receiver.take(clorus_interop::Taker::Receiver {{ method: {label:?} }})?"),
         }
     }
 
-    /// The receiver, from `of`, a value of its type that is never made.
-    fn typed(self, of: &str) -> String {
+    /// The receiver of `call`'s method, from `of`, a value of its type that
+    /// is never made.
+    fn typed(self, call: &clorus::RustCall, of: &str) -> String {
         match self {
-            Receiver::Shared => format!("(&{of})"),
-            Receiver::Exclusive => format!("(&mut {of})"),
+            Receiver::Shared => through(call, format!("(&{of})")),
+            Receiver::Exclusive => through(call, format!("(&mut {of})")),
             Receiver::Copied | Receiver::Taken => of.to_string(),
         }
     }
@@ -241,7 +250,7 @@ impl Methods {
             if self.handle_name(*candidate).is_none() {
                 continue;
             }
-            let of = receiver.typed(&returned_of(&self.candidates[*candidate].expr));
+            let of = receiver.typed(call, &returned_of(&self.candidates[*candidate].expr));
             // A method of a trait is typed with the trait in scope.
             let uses: String = self.traits_of(&call.symbol, *candidate).iter().map(|t| format!("#[allow(unused_imports)] use {t} as _; ")).collect();
             for types in all_types {
@@ -440,7 +449,7 @@ fn entry_source(
     };
     let invoke = |types: &[String]| {
         let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
-        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.on_slot(&label), call.path, args.join(", "))), call.tuple)
+        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.on_slot(call, &label), call.path, args.join(", "))), call.tuple)
     };
     let body = if open.is_empty() {
         invoke(&[] as &[String])
@@ -491,9 +500,14 @@ fn in_scope(traits: &[String]) -> String {
     traits.iter().map(|t| format!("#[allow(unused_imports)]\n        use {t} as _;\n        ")).collect()
 }
 
-/// Whether `rustc` names a type with lifetimes (`Context<'_, V>`).
+/// Whether `rustc` names a type with lifetimes (`Context<'_, V>`): a value
+/// that borrows. `'static` borrows nothing (`impl Stream<Item = Greeter> +
+/// Send + 'static`), so is none.
 fn has_lifetimes(type_name: &str) -> bool {
-    type_name.contains('\'')
+    type_name.split('\'').skip(1).any(|after| {
+        let lifetime: String = after.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        lifetime != "static"
+    })
 }
 
 /// An entry raising why a method that is there cannot be called.
@@ -515,7 +529,16 @@ fn exists_source(name: &str, call: &clorus::RustCall, expr: &str, traits: &[Stri
         "#[allow(unreachable_code, unused)]\nfn {name}() {{\n    \
          {in_scope}let _ = {of}.{method}({args});\n}}\n",
         in_scope = in_scope(traits),
-        of = returned_of(expr),
+        // A method is called through `receiver!`, so a stream value has
+        // its stream's methods too. Only "no such method" (`ABSENT`) says a
+        // method is absent: one taking `self`, which a reference cannot
+        // give, is there, and is probed as its ways of taking the value
+        // are. One of Clojure's functions is the value's own, called on it.
+        of = if call.is_clojure_function() {
+            returned_of(expr)
+        } else {
+            through(call, format!("&mut {}", returned_of(expr)))
+        },
         method = call.path,
         args = args.join(", "),
     )
@@ -887,6 +910,16 @@ impl BridgeHost {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_a_lifetime_that_borrows_is_one() {
+        assert!(has_lifetimes("Context<'_, V>"));
+        assert!(has_lifetimes("Ref<'a, T>"));
+        assert!(!has_lifetimes("Streamed<impl Stream<Item = Greeter> + Send + 'static>"));
+        assert!(has_lifetimes("Pair<&'static str, Iter<'a, u8>>"), "one that borrows among them");
+        assert!(!has_lifetimes("Vec<i64>"));
+    }
+
     use super::*;
 
     #[test]
@@ -909,8 +942,18 @@ mod tests {
     fn whether_a_type_has_a_call_is_one_line_letting_rust_borrow_as_it_needs() {
         let call = clorus::RustCall::method("dist", 1);
         let source = exists_source("p", &call, "geo::Point::new(clorus_interop::never())", &[]);
-        assert!(source.contains("returned_type!(geo::Point::new(clorus_interop::never()))).dist(clorus_interop::never());"), "{source}");
-        assert!(!source.contains("receiver"), "{source}");
+        // Through `receiver!`, so a stream value has its stream's methods.
+        assert!(
+            source.contains("clorus_interop::receiver!(&mut clorus_interop::type_of(|| clorus_interop::returned_type!(geo::Point::new(clorus_interop::never())))).dist(clorus_interop::never());"),
+            "{source}"
+        );
+        assert!(!source.contains("receiver."), "no value is locked: {source}");
+        // One of Clojure's functions is the value's own: `seq`'s step is
+        // the stream value's, not its stream's.
+        let functions = clorus::RustCall::clojure_functions();
+        let next = functions.iter().find(|c| c.method.as_deref() == Some(clorus_interop::clojure::NEXT)).expect("seq's step");
+        let step = exists_source("p", next, "geo::Point::new(clorus_interop::never())", &[]);
+        assert!(!step.contains("receiver!"), "{step}");
     }
 
     #[test]
@@ -927,7 +970,7 @@ mod tests {
     fn an_entry_passes_the_value_as_its_receiver_says() {
         let call = clorus::RustCall::method("scale-by", 1);
         let source = entry_source("e", &call, "Point", "geo::origin()", Receiver::Exclusive, (&[], &[]), Returning::Kept, false, &[]);
-        assert!(source.contains("(&mut *receiver.write()?).scale_by("), "{source}");
+        assert!(source.contains("clorus_interop::receiver!((&mut *receiver.write()?)).scale_by("), "{source}");
         assert!(source.contains("let a1 = *args.add(0);"), "{source}");
         assert!(source.contains("clorus_interop::Arg::new(a1, 1, \"Point.scale_by\")"), "{source}");
         assert!(!source.contains("clorus_contract_refuses"), "{source}");

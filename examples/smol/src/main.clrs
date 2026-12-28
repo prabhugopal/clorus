@@ -1,0 +1,73 @@
+;; smol called as it is, with no wrapper crate: the same Clojure code as
+;; the tokio demo's, on another async runtime. Its futures are Clorus
+;; futures, `deref` waits for them, and its values are handles.
+(ns main
+  (:rust [smol::Timer]
+         [smol::fs :as fs]
+         [smol::channel :as channel]
+         [smol::net::TcpListener]
+         [smol::net::TcpStream]
+         [smol::io::AsyncReadExt]
+         [smol::io::AsyncWriteExt]
+         [smol :as smol]
+         [std::time::Duration]))
+
+(defn timers []
+  ;; Three timers at once take as long as one.
+  (let [start (System/currentTimeMillis)
+        timers (mapv (fn [_] (Timer/after (Duration/from-millis 200))) (range 3))]
+    (run! deref timers)
+    (println "three timers at once:" (< (- (System/currentTimeMillis) start) 500)))
+  (println "timed out:" (deref (Timer/after (Duration/from-secs 5)) 50 :still-waiting)))
+
+(defn files []
+  @(fs/write "smol-demo.txt" "written by smol")
+  (println "read back:" @(fs/read-to-string "smol-demo.txt"))
+  @(fs/remove-file "smol-demo.txt")
+  (println "a missing file:"
+           (try @(fs/read-to-string "smol-demo.txt")
+                (catch Exception e (some? (ex-message e))))))
+
+(defn channels []
+  ;; A tuple is a vector: the sender and receiver destructure.
+  (let [[tx rx] (channel/bounded 4 :types [String])
+        producer (future (doseq [word ["one" "two" "three" "four"]] @(.send tx word))
+                         (.close tx))]
+    @producer
+    ;; The receiver is a Rust Stream, so Clorus walks it as a seq, and it
+    ;; keeps its own Rust methods: recv, len, is-empty.
+    (println "waiting:" (.len rx) "recv:" @(.recv rx))
+    (println "the rest, as a seq:" (vec (seq rx)) "empty:" (.is-empty rx))))
+
+(defn blocking []
+  ;; A Clojure function run on smol's thread pool for blocking work.
+  (println "unblocked:" @(smol/unblock (fn [] (reduce + (range 1000))))))
+
+(defn shout
+  "Reads what a client sent and writes it back in capitals."
+  [socket]
+  (let [buf (byte-array 64)
+        n @(.read socket buf)]
+    @(.write-all socket (.getBytes (.toUpperCase (String. buf 0 n))))
+    @(.close socket)))
+
+(defn echo []
+  (let [listener @(TcpListener/bind "127.0.0.1:0")
+        addr (.local-addr listener)
+        server (future (dotimes [_ 3]
+                         (let [[socket _] @(.accept listener)]
+                           (future (shout socket)))))
+        ask (fn [word]
+              (let [client @(TcpStream/connect addr)
+                    buf (byte-array 64)]
+                @(.write-all client (.getBytes word))
+                (String. buf 0 @(.read client buf))))]
+    (println "echo:" (mapv deref (mapv #(future (ask %)) ["ping" "hello" "smol"])))
+    @server))
+
+(defn -main [& _]
+  (timers)
+  (files)
+  (channels)
+  (blocking)
+  (echo))

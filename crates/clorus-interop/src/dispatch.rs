@@ -52,6 +52,46 @@ impl<T> Stage<T> {
     }
 }
 
+/// What a method is called on: the value itself ([`ReceiverAny`]), or for
+/// a stream value its stream ([`ReceiverStream`]), so a stream keeps the
+/// methods of the Rust value it is (`recv` of a channel's receiver). See
+/// [`crate::receiver!`].
+pub trait ReceiverAny {
+    type Out;
+    fn receiver(&self) -> Self::Out;
+}
+
+// On `Stage`, found after `ReceiverStream`'s impls on `&Stage` (both
+// called on `&&Stage`).
+impl<T> ReceiverAny for Stage<T> {
+    type Out = T;
+    fn receiver(&self) -> T {
+        self.take()
+    }
+}
+
+/// A stream value's methods: its own (`next`, `close`), then its stream's.
+pub trait ReceiverStream {
+    type Out;
+    fn receiver(&self) -> Self::Out;
+}
+
+#[cfg(feature = "streams")]
+impl<'a, S> ReceiverStream for &Stage<&'a crate::streams::Streamed<S>> {
+    type Out = crate::streams::StreamMethods<'a, S>;
+    fn receiver(&self) -> Self::Out {
+        crate::streams::StreamMethods::new(self.take())
+    }
+}
+
+#[cfg(feature = "streams")]
+impl<'a, S> ReceiverStream for &Stage<&'a mut crate::streams::Streamed<S>> {
+    type Out = crate::streams::StreamMethods<'a, S>;
+    fn receiver(&self) -> Self::Out {
+        crate::streams::StreamMethods::new(self.take())
+    }
+}
+
 /// How [`returned!`] returns a future's output once it is ready.
 pub type Convert<T> = fn(T) -> Result<Owned, Error>;
 

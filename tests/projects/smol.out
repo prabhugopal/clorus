@@ -1,0 +1,46 @@
+   Compiling smol-demo v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (7 adapters)
+    Checking Rust calls generic in their arguments (5)
+   Compiling Rust bridge (7 adapters)
+    Checking Rust methods (11 on 6 types)
+    Checking Rust methods (11 on 13 types)
+   Compiling Rust bridge (13 adapters)
+   Compiling Rust bridge (15 adapters)
+    Checking Rust calls generic in their arguments (1)
+   Compiling Rust bridge (15 adapters)
+    Checking Rust methods (20 on 15 types)
+    Checking Rust methods (20 on 17 types)
+    Checking Rust methods (20 on 26 types)
+    Checking Rust methods (20 on 28 types)
+   Compiling Rust bridge (27 adapters)
+   Compiling Rust bridge (29 adapters)
+    Checking Rust calls generic in their arguments (2)
+   Compiling Rust bridge (29 adapters)
+    Checking Rust methods (22 on 30 types)
+    Checking Rust methods (22 on 32 types)
+    Checking Rust methods (22 on 33 types)
+    Checking Rust methods (22 on 38 types)
+   Compiling Rust bridge (35 adapters)
+    Checking Rust calls generic in their arguments (1)
+   Compiling Rust bridge (35 adapters)
+    Checking Rust methods (22 on 40 types)
+three timers at once: true
+timed out: :still-waiting
+read back: written by smol
+a missing file: true
+waiting: 4 recv: one
+the rest, as a seq: [two three four] empty: true
+unblocked: 499500
+echo: [PING HELLO SMOL]
+exit 0
+three timers at once: true
+timed out: :still-waiting
+read back: written by smol
+a missing file: true
+waiting: 4 recv: one
+the rest, as a seq: [two three four] empty: true
+unblocked: 499500
+echo: [PING HELLO SMOL]
+exit 0
