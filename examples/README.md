@@ -8,6 +8,7 @@ executable. The test suite runs each one (`tests/projects/`), but
 |---|---|
 | [`rust-interop`](rust-interop) | Calling a Rust crate of the project's own: functions, methods, `Option` and `Result`, `rust/try`, `:only`/`:rename`, inline Rust |
 | [`async-demo`](async-demo) | Async Rust on smol called as it is: `async fn`s return Clorus futures, run at once; a stream of Rust values whose items keep their methods; one Rust value changed from many threads |
+| [`serde`](serde) | serde's format crates called as they are, with no wrapper crate: Clorus data to JSON, TOML and RON and back, a round trip through each, and their parse errors |
 | [`smol`](smol) | smol called as it is: the same Clojure code as the tokio demo on another runtime, plus `unblock` running a Clojure function on smol's thread pool, and a channel's receiver used both through its own methods (`.recv`, `.len`) and as a seq |
 | [`tokio`](tokio) | tokio called as it is, with no wrapper crate: timers, files, an `mpsc` channel destructured as `[tx rx]`, and a TCP server answering three clients, its bytes read into byte arrays |
 | [`channels`](channels) | core.async: go blocks, `alts!`, a transducing pipeline |

@@ -1,0 +1,67 @@
+   Compiling serde-demo v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (9 adapters)
+    Checking Rust calls generic in their arguments (9)
+   Compiling Rust bridge (9 adapters)
+    Checking Rust methods (11 on 11 types)
+json: {"name":"clorus","version":"0.1.0","server":{"host":"127.0.0.1","port":8080,"tls":false},"features":["jit","aot","interop"]}
+pretty:
+{
+  "host": "127.0.0.1",
+  "port": 8080,
+  "tls": false
+}
+parsed: {"id" 7, "tags" ["a" "b"], "owner" nil} id + 1: 8
+toml:
+name = "clorus"
+version = "0.1.0"
+features = ["jit", "aot", "interop"]
+
+[server]
+host = "127.0.0.1"
+port = 8080
+tls = false
+toml port: 8080
+ron: {"host":"127.0.0.1","port":8080,"tls":false}
+ron back: {"host" "0.0.0.0", "port" 9090}
+same through json and toml: true
+bad json: expected value at line 1 column 7
+bad toml: TOML parse error at line 1, column 8
+  |
+1 | [server
+  |        ^
+invalid table header
+expected `.`, `]`
+
+exit 0
+json: {"name":"clorus","version":"0.1.0","server":{"host":"127.0.0.1","port":8080,"tls":false},"features":["jit","aot","interop"]}
+pretty:
+{
+  "host": "127.0.0.1",
+  "port": 8080,
+  "tls": false
+}
+parsed: {"id" 7, "tags" ["a" "b"], "owner" nil} id + 1: 8
+toml:
+name = "clorus"
+version = "0.1.0"
+features = ["jit", "aot", "interop"]
+
+[server]
+host = "127.0.0.1"
+port = 8080
+tls = false
+toml port: 8080
+ron: {"host":"127.0.0.1","port":8080,"tls":false}
+ron back: {"host" "0.0.0.0", "port" 9090}
+same through json and toml: true
+bad json: expected value at line 1 column 7
+bad toml: TOML parse error at line 1, column 8
+  |
+1 | [server
+  |        ^
+invalid table header
+expected `.`, `]`
+
+exit 0
