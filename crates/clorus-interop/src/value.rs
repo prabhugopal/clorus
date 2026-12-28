@@ -160,8 +160,8 @@ pub enum Error {
     New { kind: ErrorKind, message: String },
     /// An exception Clorus raised (realizing a lazy seq, say), to rethrow.
     Raised(Owned),
-    /// An `Err` a Rust call returned: an exception saying its `Display`,
-    /// whose data holds the error as a Clorus value, under `:rust/error`
+    /// An `Err` a Rust call returned: an exception saying what the error
+    /// says (its `Display`, else its `Debug`), whose data holds the error as a Clorus value, under `:rust/error`
     /// (as `rust/try` gives it).
     Returned { message: String, error: Owned },
 }

@@ -62,6 +62,13 @@ pub fn output_of<F: std::future::Future>(_future: F) -> F::Output {
     unreachable!("names a type; never called")
 }
 
+/// An item of `items`, for code that is type-checked and never run: what a
+/// value that borrows is walked as during its call gives (`find_iter`'s
+/// `Match`), which borrows nothing when its type does not.
+pub fn item_of<I: IntoIterator>(_items: I) -> I::Item {
+    unreachable!("names a type; never called")
+}
+
 /// The value `f` returns, for code that is type-checked and never run.
 pub fn type_of<T>(_f: impl FnOnce() -> T) -> T {
     unreachable!("names a type; never called")

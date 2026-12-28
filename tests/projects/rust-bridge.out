@@ -25,12 +25,12 @@
     Checking Rust calls generic in their arguments (49)
     Checking Rust calls generic in their arguments (2)
    Compiling Rust bridge (105 adapters)
-    Checking Rust methods (44 on 90 types)
-    Checking Rust methods (44 on 172 types)
-    Checking Rust methods (44 on 187 types)
-    Checking Rust methods (44 on 196 types)
+    Checking Rust methods (44 on 96 types)
+    Checking Rust methods (44 on 182 types)
     Checking Rust methods (44 on 199 types)
-    Checking Rust methods (44 on 203 types)
+    Checking Rust methods (44 on 208 types)
+    Checking Rust methods (44 on 211 types)
+    Checking Rust methods (44 on 215 types)
    Compiling Rust bridge (207 adapters)
 traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
@@ -195,8 +195,8 @@ exit 1
     Finished parsing in Ns
      Running `src/main.clrs`
    Compiling Rust bridge (208 adapters)
-    Checking Rust methods (44 on 204 types)
-    Checking Rust methods (44 on 205 types)
+    Checking Rust methods (44 on 216 types)
+    Checking Rust methods (44 on 217 types)
    Compiling Rust bridge (209 adapters)
     Checking Rust functions used as values (1)
 error: geo::shout is generic, so it cannot be a value: Clorus finds its argument types at a call; call it in a function, as #(rust/geo::shout %)

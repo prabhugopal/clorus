@@ -50,9 +50,12 @@ macro_rules! returned {
 /// - a future (an `async fn` method on `&self`: `TcpListener::accept`),
 ///   awaited during the call and returned as a Clorus future already done,
 ///   its output returned as [`returned!`] returns a value;
-/// - anything else Rust can iterate (`slice::Iter<'_, f64>`,
-///   `str::Chars<'_>`), returned as its items, as a list, each item returned
-///   as [`returned!`] returns one: copied at the call, never read later.
+/// - a `Result` or an `Option` (`Result<(Vec<&str>, Rules), E>`), unwrapped
+///   as [`returned!`] unwraps one, though Rust can iterate it, then:
+/// - anything Rust can iterate (`slice::Iter<'_, f64>`, `str::Chars<'_>`),
+///   returned as its items, as a list, each item returned as [`returned!`]
+///   returns one: copied at the call, never read later;
+/// - anything else (`&T` of a `Some`) as [`returned!`] returns a value.
 ///
 /// The bridge uses it for a call whose value `rustc` says borrows. Which of
 /// the two a value is, is the type's (autoref dispatch, as in
@@ -76,13 +79,37 @@ macro_rules! returned_in_call {
                 match (&&$crate::dispatch::Stage::new(value)).stage_future(|output| $crate::returned_now!(@ $shape, output)) {
                     Err(done) => Ok(done),
                     Ok(value) => {
-                        let mut items: ::std::vec::Vec<$crate::RawValue> = ::std::vec::Vec::new();
-                        for item in value {
+                        #[allow(unused_imports)]
+                        use $crate::dispatch::{
+                            ItemsNo as _, ItemsYes as _, OptionNo as _, OptionYes as _, ResultNo as _, ResultYes as _,
+                            TupleNo as _, TupleYes as _,
+                        };
+                        // A `Result` or `Option` is unwrapped as
+                        // `returned!` unwraps one, though Rust can iterate
+                        // it, and a tuple is a vector of its items.
+                        let value = match (&$crate::dispatch::Stage::new(value)).stage_result() {
+                            Ok(value) => value,
+                            Err(error) => {
+                                let message = $crate::error_message!(&error);
+                                return Err($crate::Error::returned(message, $crate::value_of!(error)?));
+                            }
+                        };
+                        let value = match (&$crate::dispatch::Stage::new(value)).stage_option() {
+                            Some(value) => value,
+                            None => return $crate::IntoClorus::into_clorus(()),
+                        };
+                        let value = $crate::tuple_stage!($shape, value);
+                        let items = match (&$crate::dispatch::Stage::new(value)).stage_items() {
+                            Ok(value) => return $crate::value_of!(value),
+                            Err(items) => items,
+                        };
+                        let mut list: ::std::vec::Vec<$crate::RawValue> = ::std::vec::Vec::new();
+                        for item in items {
                             let item: ::std::result::Result<$crate::Owned, $crate::Error> = (move || $crate::returned_now!(@ $shape, item))();
                             match item {
-                                Ok(item) => items.push(item.into_raw()),
+                                Ok(item) => list.push(item.into_raw()),
                                 Err(error) => {
-                                    for raw in items {
+                                    for raw in list {
                                         // SAFETY: each made above, owned here.
                                         drop(unsafe { $crate::Owned::from_raw(raw) });
                                     }
@@ -90,7 +117,7 @@ macro_rules! returned_in_call {
                                 }
                             }
                         }
-                        $crate::list_of(items)
+                        $crate::list_of(list)
                     }
                 }
             }
@@ -137,7 +164,7 @@ macro_rules! returned_now {
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_result() {
                     Ok(value) => value,
                     Err(error) => {
-                        let message = error.to_string();
+                        let message = $crate::error_message!(&error);
                         return Err($crate::Error::returned(message, $crate::value_of!(error)?));
                     }
                 };
@@ -149,7 +176,7 @@ macro_rules! returned_now {
                 let value = match (&$crate::dispatch::Stage::new(value)).stage_result() {
                     Ok(value) => value,
                     Err(error) => {
-                        let message = error.to_string();
+                        let message = $crate::error_message!(&error);
                         return Err($crate::Error::returned(message, $crate::value_of!(error)?));
                     }
                 };
@@ -312,5 +339,18 @@ macro_rules! receiver {
         #[allow(unused_imports)]
         use $crate::dispatch::{ReceiverAny as _, ReceiverStream as _};
         (&&$crate::dispatch::Stage::new($receiver)).receiver()
+    }};
+}
+
+/// What an error says, for the exception raised for it: its `Display`,
+/// else its `Debug`, else its type's name. Every `Result` a call returns is
+/// unwrapped, whatever its error (`Vec<pest::error::Error<R>>`).
+#[macro_export]
+#[doc(hidden)]
+macro_rules! error_message {
+    ($error:expr) => {{
+        #[allow(unused_imports)]
+        use $crate::dispatch::{DescribeDebug as _, DescribeDisplay as _, DescribeName as _};
+        (&&&$crate::dispatch::Describe($error)).describe()
     }};
 }

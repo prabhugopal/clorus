@@ -1312,4 +1312,50 @@ mod tests {
         let walked = (|| clorus_interop::returned_in_call!(items.iter().copied()))().unwrap();
         assert_eq!(printed(&walked), "([1 2] [3 4])");
     }
+
+    /// What an `Err` a call returned says.
+    fn said(error: clorus_interop::Error) -> String {
+        match error {
+            clorus_interop::Error::Returned { message, .. } => message,
+            _ => panic!("not an Err a call returned"),
+        }
+    }
+
+    /// Every `Result` is unwrapped, whatever its error: one with no
+    /// `Display` (`Vec<E>`) is said by its `Debug`, one with neither by its
+    /// type's name.
+    #[test]
+    fn a_result_is_unwrapped_whatever_its_error() {
+        installed();
+        #[derive(Debug)]
+        struct Problem(#[allow(dead_code)] u8);
+        struct Silent;
+        let ok: Result<i64, Vec<Problem>> = Ok(5);
+        assert_eq!(printed(&(|| clorus_interop::returned!(ok))().unwrap()), "5");
+        let err: Result<i64, Vec<Problem>> = Err(vec![Problem(1), Problem(2)]);
+        let thrown = said((|| clorus_interop::returned!(err))().expect_err("an Err throws"));
+        assert_eq!(thrown, "[Problem(1), Problem(2)]");
+        let silent: Result<i64, Silent> = Err(Silent);
+        let thrown = said((|| clorus_interop::returned!(silent))().expect_err("an Err throws"));
+        assert!(thrown.starts_with("an error of type ") && thrown.ends_with("Silent"), "{thrown}");
+    }
+
+    /// A value used in its call is unwrapped as any value is before it is
+    /// walked: a `Result` or `Option` is no list of one, though Rust can
+    /// iterate it.
+    #[test]
+    fn a_value_used_in_its_call_is_unwrapped_before_it_is_walked() {
+        installed();
+        let names = ["a".to_string(), "b".to_string()];
+        let borrowed: Result<(Vec<&str>, i64), Vec<String>> = Ok((names.iter().map(|n| n.as_str()).collect(), 2));
+        assert_eq!(printed(&(|| clorus_interop::returned_in_call!(borrowed))().unwrap()), "[[\"a\" \"b\"] 2]");
+        let failed: Result<(Vec<&str>, i64), Vec<String>> = Err(vec!["bad".to_string()]);
+        let thrown = said((|| clorus_interop::returned_in_call!(failed))().expect_err("an Err throws"));
+        assert_eq!(thrown, "[\"bad\"]");
+        let n = 7i64;
+        assert_eq!(printed(&(|| clorus_interop::returned_in_call!(Some(&n)))().unwrap()), "7");
+        assert_eq!(printed(&(|| clorus_interop::returned_in_call!(None::<&i64>))().unwrap()), "nil");
+        let items = [1i64, 2];
+        assert_eq!(printed(&(|| clorus_interop::returned_in_call!(items.iter()))().unwrap()), "(1 2)");
+    }
 }

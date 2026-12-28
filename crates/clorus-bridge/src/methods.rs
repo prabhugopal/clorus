@@ -130,6 +130,32 @@ struct Candidate {
     /// tuple, if its type is one (see `clorus::RustCall::tuple`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     of: Option<String>,
+    /// Whether it is a value a call uses during the call, or an item of
+    /// one's tuple.
+    #[serde(default, skip_serializing_if = "InCall::is_no")]
+    in_call: InCall,
+}
+
+/// A candidate from a call that uses its value during the call (see
+/// `clorus_interop::returned_in_call!`), whose value borrows: only what
+/// borrows nothing in it is a type of the program's values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+enum InCall {
+    /// From no such call.
+    #[default]
+    No,
+    /// The value itself: never one, though its tuple's items may be
+    /// (`parse_and_optimize`'s `Ok`, names that borrow and rules that do
+    /// not).
+    Value,
+    /// An item of its tuple: one when its type has no lifetimes.
+    Item,
+}
+
+impl InCall {
+    fn is_no(&self) -> bool {
+        *self == InCall::No
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -288,13 +314,14 @@ impl Methods {
     ) {
         // Each with the call whose value it is.
         let mut exprs: Vec<(String, Option<String>)> = lent.iter().map(|expr| (expr.clone(), None)).collect();
+        let mut in_call: Vec<Candidate> = Vec::new();
         for (call, open, all_types) in functions {
             for types in all_types {
                 let types: Vec<&str> = types.iter().map(String::as_str).collect();
-                // A value used during the call is a Clorus list or a future
-                // done, of no type of its own.
-                if !call.in_call {
-                    let expr = settled_call(open, &types, format!("{}({})", call.target(), with_hints(call, open, typed_arguments(call.arity, open, &types), true).join(", ")));
+                let expr = settled_call(open, &types, format!("{}({})", call.target(), with_hints(call, open, typed_arguments(call.arity, open, &types), true).join(", ")));
+                if call.in_call {
+                    in_call.extend(in_call_exprs(&expr));
+                } else {
                     exprs.push((expr, Some(call.symbol.clone())));
                 }
                 // And the values its closures are lent.
@@ -310,17 +337,14 @@ impl Methods {
                 // And the values its closures are lent (`run`'s `&mut App`).
                 exprs.extend(lent_exprs(&way.target, call.arity, &way.open, &way.types).into_iter().map(|e| (way.scoped(e), None)));
             }
-            // A value used during the call is a Clorus list or a future
-            // done: the output of a future (`accept`'s stream and address)
-            // borrows nothing, and its type is one Clorus holds. An
-            // iterator's is not a future's, and names no type.
             for way in self.ways_returning(call, Returning::InCall) {
-                exprs.push((way.scoped(format!("clorus_interop::output_of({})", way.value())), None));
+                in_call.extend(in_call_exprs(&way.value()).into_iter().map(|c| Candidate { expr: way.scoped(c.expr), ..c }));
             }
         }
-        for (expr, of) in exprs {
-            if !self.candidates.iter().any(|c| c.expr == expr) {
-                self.candidates.push(Candidate { expr, name: None, of });
+        let whole = exprs.into_iter().map(|(expr, of)| Candidate { expr, name: None, of, in_call: InCall::No });
+        for candidate in whole.chain(in_call) {
+            if !self.candidates.iter().any(|c| c.expr == candidate.expr) {
+                self.candidates.push(candidate);
             }
         }
     }
@@ -492,6 +516,27 @@ fn entry_source(
         how = receiver.describe(),
         in_scope = in_scope(traits),
     )
+}
+
+/// The values a call used during the call gives (see
+/// `clorus_interop::returned_in_call!`), as candidates, so they keep their
+/// methods as any value does: the output of a future (`accept`'s stream and
+/// address), which borrows nothing; the items of the value's tuple
+/// (`parse_and_optimize`'s rules, in its `Ok`), the value itself borrowing;
+/// and the items it is walked as (`find_iter`'s `Match`), each a type when
+/// it borrows nothing. Tied to no call: such a call's tuple is always a
+/// vector. Each that a value is not (an iterator's output) names no type.
+fn in_call_exprs(value: &str) -> [Candidate; 3] {
+    [
+        Candidate { expr: format!("clorus_interop::output_of({value})"), name: None, of: None, in_call: InCall::No },
+        Candidate { expr: value.to_string(), name: None, of: None, in_call: InCall::Value },
+        Candidate {
+            expr: format!("clorus_interop::item_of(clorus_interop::returned_type!({value}))"),
+            name: None,
+            of: None,
+            in_call: InCall::Item,
+        },
+    ]
 }
 
 /// The imports a method of `traits` needs, at the start of a function
@@ -770,10 +815,14 @@ impl BridgeHost {
             if let Named::Handle(type_name) = &name {
                 if let Some(items) = tuple_items(type_name) {
                     let expr = self.methods.candidates[*k].expr.clone();
+                    let in_call = match self.methods.candidates[*k].in_call {
+                        InCall::No => InCall::No,
+                        InCall::Value | InCall::Item => InCall::Item,
+                    };
                     for i in 0..items {
                         let item = format!("(clorus_interop::returned_type!({expr})).{i}");
                         if !self.methods.candidates.iter().any(|c| c.expr == item) {
-                            self.methods.candidates.push(Candidate { expr: item, name: None, of: None });
+                            self.methods.candidates.push(Candidate { expr: item, name: None, of: None, in_call });
                         }
                     }
                     // Its call returns its items as a vector: a generic
@@ -789,6 +838,11 @@ impl BridgeHost {
                     name = Named::Not;
                 }
             }
+            name = match (self.methods.candidates[*k].in_call, name) {
+                (InCall::Value, _) => Named::Not,
+                (InCall::Item, Named::Handle(type_name)) if has_lifetimes(&type_name) => Named::Not,
+                (_, name) => name,
+            };
             if let Named::Handle(type_name) = &name {
                 let earlier = (0..*k).any(|j| self.methods.handle_name(j) == Some(type_name.as_str()));
                 if earlier {
@@ -910,6 +964,18 @@ impl BridgeHost {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_value_used_in_its_call_gives_its_output_its_tuple_and_its_items() {
+        let [output, value, item] = in_call_exprs("ac.find_iter(text)");
+        assert_eq!(output.expr, "clorus_interop::output_of(ac.find_iter(text))");
+        assert_eq!(output.in_call, InCall::No, "a future's output borrows nothing");
+        assert_eq!(value.expr, "ac.find_iter(text)");
+        assert_eq!(value.in_call, InCall::Value, "only its tuple's items are types");
+        assert_eq!(item.expr, "clorus_interop::item_of(clorus_interop::returned_type!(ac.find_iter(text)))");
+        assert_eq!(item.in_call, InCall::Item, "a type when it borrows nothing");
+    }
+
 
     #[test]
     fn only_a_lifetime_that_borrows_is_one() {

@@ -24,6 +24,12 @@ impl Point {
     pub fn zone(&self) -> Zone {
         Zone(self.x + self.y)
     }
+    /// `n` points from this one, one step right each: an iterator that
+    /// borrows what it is called on, of items that borrow nothing, as
+    /// aho-corasick's `find_iter` gives `Match`es.
+    pub fn steps(&self, n: i64) -> impl Iterator<Item = Point> + '_ {
+        (1..=n).map(move |i| Point::new(self.x + i, self.y))
+    }
 }
 
 impl Label {
@@ -40,6 +46,15 @@ pub fn split(x: i64, y: i64) -> (Point, Label) {
 /// A tuple of a Rust value and a number.
 pub fn counted(x: i64) -> (Point, i64) {
     (Point::new(x, 0), x * 10)
+}
+
+/// A name and a point, `"home:3,4"`: a `Result` whose tuple borrows the
+/// text given (the name) and holds a Rust value that does not, as pest's
+/// `parse_and_optimize` gives its rules.
+pub fn tagged(text: &str) -> Result<(&str, Point), String> {
+    let (name, point) = text.split_once(':').ok_or_else(|| format!("no tag in {text:?}"))?;
+    let (p, _) = parsed(point)?;
+    Ok((name, p))
 }
 
 /// A tuple in a `Result`, as `accept` returns one.

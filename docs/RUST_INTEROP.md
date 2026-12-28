@@ -230,8 +230,9 @@ Each kind of call (path and number of arguments) has one adapter. Its
 arguments are converted to whatever types the Rust function takes, as
 `rustc` infers them from its signature; a parameter `&T` is passed a
 handle of a `T` by reference. What the function returns is unwrapped by
-stages: an `Err` is raised as an exception saying its `Display`, `None` is
-nil, and what they hold is converted (`IntoClorus`) when it has a Clojure
+stages: an `Err` is raised as an exception saying its `Display` (or its
+`Debug`, for an error without one, such as pest's `Vec` of errors), `None`
+is nil, and what they hold is converted (`IntoClorus`) when it has a Clojure
 meaning, or else returned as a handle.
 
 A Rust function is also a value, as Clojure's `str/join` is: mapped,
@@ -486,7 +487,12 @@ settled:
   items walked and returned as a list, each item as any returned value is:
   `(.coords p)` is `(2.0)`, `(g/letters "hey")` is `(h e y)`. The items are
   copied at the call, never read later. A function's or a method's, alike;
-  the bridge tries it when `rustc` says the value borrows. Clojure's own
+  the bridge tries it when `rustc` says the value borrows. A `Result` or
+  `Option` is unwrapped first, as any call's is, though Rust can iterate
+  one. What it holds that borrows nothing is an ordinary value, with its
+  own methods: `pest_meta::parse_and_optimize` borrows the grammar, yet
+  `(let [[builtins rules] (meta/parse-and-optimize grammar)] ...)` gives a
+  vector of names and the rules as a Rust `Vec` to pass on. Clojure's own
   functions on Rust values keep their ways (`seq` of an iterator that
   cannot be copied moves it into a lazy seq).
 - **What cannot be called** is said when it is called: a type without the

@@ -1,0 +1,41 @@
+   Compiling pest-demo v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (1 adapters)
+    Checking Rust methods (11 on 1 types)
+    Checking Rust methods (11 on 4 types)
+   Compiling Rust bridge (3 adapters)
+   Compiling Rust bridge (5 adapters)
+    Checking Rust calls generic in their arguments (1)
+   Compiling Rust bridge (5 adapters)
+    Checking Rust methods (11 on 8 types)
+    Checking Rust methods (11 on 10 types)
+    Checking Rust methods (11 on 12 types)
+    Checking Rust methods (11 on 15 types)
+   Compiling Rust bridge (13 adapters)
+pest builtins used: [ASCII_DIGIT EOI SOI]
+rules in the tree: [calc expr term num add_op mul_op EOI]
+numbers: [1 22 3]
+1 + 22 * 3 = 67
+100 / 7 - 2 * 3 = 8
+42 = 42
+bad input:  --> 1:5
+  |
+1 | 1 + * 2
+  |     ^---
+  |
+  = expected "num"
+exit 0
+pest builtins used: [ASCII_DIGIT EOI SOI]
+rules in the tree: [calc expr term num add_op mul_op EOI]
+numbers: [1 22 3]
+1 + 22 * 3 = 67
+100 / 7 - 2 * 3 = 8
+42 = 42
+bad input:  --> 1:5
+  |
+1 | 1 + * 2
+  |     ^---
+  |
+  = expected "num"
+exit 0

@@ -1,23 +1,26 @@
    Compiling rust-values v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (16 adapters)
+   Compiling Rust bridge (17 adapters)
     Checking Rust calls generic in their arguments (1)
-   Compiling Rust bridge (16 adapters)
-    Checking Rust methods (20 on 13 types)
-    Checking Rust methods (20 on 19 types)
-    Checking Rust methods (20 on 22 types)
-    Checking Rust methods (20 on 26 types)
-    Checking Rust methods (20 on 28 types)
-    Checking Rust methods (20 on 29 types)
-   Compiling Rust bridge (24 adapters)
+   Compiling Rust bridge (17 adapters)
+    Checking Rust methods (21 on 19 types)
+    Checking Rust methods (21 on 27 types)
+    Checking Rust methods (21 on 30 types)
+    Checking Rust methods (21 on 43 types)
+    Checking Rust methods (21 on 47 types)
+    Checking Rust methods (21 on 48 types)
+   Compiling Rust bridge (26 adapters)
     Checking Rust calls generic in their arguments (1)
-   Compiling Rust bridge (24 adapters)
-    Checking Rust methods (20 on 30 types)
+   Compiling Rust bridge (26 adapters)
+    Checking Rust methods (21 on 49 types)
 tuple 3 4 3,4
 mixed 5 50
 in a result 7 7,8
 err no comma in "nope"
+steps [2 3 4]
+tagged home 3 4
+untagged no tag in "nope"
 bytes 294 3 255 6
 filled [7 7 7]
 unsigned [-1 -1] 255
@@ -36,6 +39,9 @@ tuple 3 4 3,4
 mixed 5 50
 in a result 7 7,8
 err no comma in "nope"
+steps [2 3 4]
+tagged home 3 4
+untagged no tag in "nope"
 bytes 294 3 255 6
 filled [7 7 7]
 unsigned [-1 -1] 255
@@ -51,6 +57,9 @@ tuple 3 4 3,4
 mixed 5 50
 in a result 7 7,8
 err no comma in "nope"
+steps [2 3 4]
+tagged home 3 4
+untagged no tag in "nope"
 bytes 294 3 255 6
 filled [7 7 7]
 unsigned [-1 -1] 255
