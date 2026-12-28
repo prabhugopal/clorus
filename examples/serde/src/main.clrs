@@ -1,0 +1,42 @@
+;; serde's format crates called as they are, with no wrapper crate: Clorus
+;; data goes where Rust takes `T: Serialize`, and comes back where Rust
+;; returns a `T: Deserialize` the caller chooses.
+(ns main
+  (:rust [serde-json :as json]
+         [toml :as toml]
+         [ron :as ron]))
+
+(def config
+  {:name "clorus"
+   :version "0.1.0"
+   :server {:host "127.0.0.1" :port 8080 :tls false}
+   :features ["jit" "aot" "interop"]})
+
+(defn -main [& _]
+  ;; Clorus data to JSON: keywords are their names, nil is null.
+  (println "json:" (json/to-string config))
+  (println "pretty:")
+  (println (json/to-string-pretty (:server config)))
+
+  ;; JSON back to Clorus data, with string keys as clojure.data.json gives.
+  (let [parsed (json/from-str "{\"id\": 7, \"tags\": [\"a\", \"b\"], \"owner\": null}")]
+    (println "parsed:" (pr-str parsed) "id + 1:" (inc (get parsed "id"))))
+
+  ;; The same data as TOML, and read back.
+  (let [text (toml/to-string config)]
+    (println "toml:")
+    (print text)
+    (println "toml port:" (get-in (toml/from-str text) ["server" "port"])))
+
+  ;; And as RON, Rust's own notation.
+  (println "ron:" (ron/to-string (:server config)))
+  (println "ron back:" (pr-str (ron/from-str "(host: \"0.0.0.0\", port: 9090)")))
+
+  ;; A round trip through every format gives the data back.
+  (let [via-json (json/from-str (json/to-string config))
+        via-toml (toml/from-str (toml/to-string config))]
+    (println "same through json and toml:" (= via-json via-toml)))
+
+  ;; Bad input throws, saying where and why.
+  (println "bad json:" (try (json/from-str "{\"a\": }") (catch Exception e (ex-message e))))
+  (println "bad toml:" (try (toml/from-str "[server\nport = 80") (catch Exception e (ex-message e)))))
