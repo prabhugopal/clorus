@@ -1,6 +1,7 @@
 use futures_core::Stream;
+use std::cell::OnceCell;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 pub struct Streamed<S> {
@@ -47,6 +48,62 @@ impl<S: Stream> Streamed<S> {
         // Outside the lock: dropping the stream may run code of its own.
         drop(stream);
         waiting.into_iter().for_each(Waker::wake);
+    }
+}
+
+/// A stream value as a method is called on it: its own methods (`next`,
+/// `close`), and through it its stream's (`recv` of a channel's receiver),
+/// the stream locked from the first such call until the view goes, at the
+/// end of the call. A stream closed has no methods of its own left.
+pub struct StreamMethods<'a, S> {
+    streamed: &'a Streamed<S>,
+    held: OnceCell<MutexGuard<'a, State<S>>>,
+}
+
+impl<'a, S> StreamMethods<'a, S> {
+    pub fn new(streamed: &'a Streamed<S>) -> Self {
+        StreamMethods { streamed, held: OnceCell::new() }
+    }
+
+    fn held(&self) -> &MutexGuard<'a, State<S>> {
+        self.held.get_or_init(|| self.streamed.state.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl<S: Stream> StreamMethods<'_, S> {
+    /// [`Streamed::next`].
+    pub fn next(&self) -> impl std::future::Future<Output = Option<S::Item>> + Send + 'static
+    where
+        S: Send + 'static,
+        S::Item: Send,
+    {
+        self.streamed.next()
+    }
+
+    /// [`Streamed::close`]: the stream dropped, as `with-open` does.
+    pub fn close(&self) {
+        self.streamed.close()
+    }
+}
+
+impl<S> std::ops::Deref for StreamMethods<'_, S> {
+    type Target = S;
+    fn deref(&self) -> &S {
+        match self.held().stream.as_ref() {
+            Some(stream) => stream,
+            None => panic!("the stream was closed, and what it was is gone"),
+        }
+    }
+}
+
+impl<S: Unpin> std::ops::DerefMut for StreamMethods<'_, S> {
+    fn deref_mut(&mut self) -> &mut S {
+        self.held();
+        let held = self.held.get_mut().expect("held above");
+        match held.stream.as_mut() {
+            Some(stream) => Pin::get_mut(stream.as_mut()),
+            None => panic!("the stream was closed, and what it was is gone"),
+        }
     }
 }
 
@@ -129,14 +186,14 @@ mod tests {
 
     /// A stream of `items`, ready at once.
     fn ready_stream<const N: usize>(items: [i64; N]) -> impl Stream<Item = i64> + Unpin {
-        struct Ready(std::vec::IntoIter<i64>);
-        impl Stream for Ready {
+        struct Ready<const N: usize>(std::array::IntoIter<i64, N>);
+        impl<const N: usize> Stream for Ready<N> {
             type Item = i64;
             fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<i64>> {
                 Poll::Ready(self.0.next())
             }
         }
-        Ready(items.to_vec().into_iter())
+        Ready(items.into_iter())
     }
 
 }

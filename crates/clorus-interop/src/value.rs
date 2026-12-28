@@ -7,6 +7,16 @@ use crate::*;
 #[derive(Debug)]
 pub struct Owned(RawValue);
 
+// SAFETY: a Clorus value may be used and released from any thread, as
+// Clojure's are: its count is atomic, and what is mutable in it (an atom,
+// a volatile, an array) is as safe to share as Clojure's. A Rust value it
+// holds as a handle is reached only on a thread its class allows (a value
+// not `Send` on its own, see `Lease`), and dropped there (`owner_drops`).
+// So a Rust closure may return one where its result must be `Send`
+// (`smol::unblock`'s), as `Function` and `Reified` hold one.
+unsafe impl Send for Owned {}
+unsafe impl Sync for Owned {}
+
 impl Owned {
     /// Take ownership of `raw`.
     ///

@@ -779,6 +779,25 @@ ahead and a slow reader slows the stream.
 (with-open [s (ws/messages url)] ...)               ; .close drops the stream
 ```
 
+- **It keeps its own Rust methods.** A value has the same methods
+  however it reaches Clorus: returned directly, through a future, or as a
+  stream. A channel's receiver is a stream and still has `recv` and `len`:
+
+  ```clojure
+  (let [[tx rx] (channel/bounded 4)]
+    @(.recv rx)        ; its own method
+    (vec (seq rx)))    ; walked as a stream
+  ```
+
+  Each item is an owned value with its own methods too. It stays usable
+  after the stream is closed:
+
+  ```clojure
+  (with-open [s (demo/greeters ["Ada" "Alan"])]
+    (doseq [person (take 2 (seq s))]
+      (println @(.greet person))))
+  ```
+
 - **The stream is a value, like a reader:** each `seq` of it goes on from
   where the last stopped, as `line-seq` of a reader does. Read it from one
   place at a time.

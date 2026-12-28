@@ -172,14 +172,16 @@ macro_rules! tuple_stage {
     (plain, $value:ident) => {
         $value
     };
+    // Each item as a value is returned (a stream a stream value, `None`
+    // nil), as the bridge names an item's type (`returned_type!`).
     (tuple, $value:ident) => {
         match (&&$crate::dispatch::Stage::new($value)).stage_tuple(
-            |item| $crate::value_of!(item),
-            |item| $crate::value_of!(item),
-            |item| $crate::value_of!(item),
-            |item| $crate::value_of!(item),
-            |item| $crate::value_of!(item),
-            |item| $crate::value_of!(item),
+            |item| (move || $crate::returned_now!(@ plain, item))(),
+            |item| (move || $crate::returned_now!(@ plain, item))(),
+            |item| (move || $crate::returned_now!(@ plain, item))(),
+            |item| (move || $crate::returned_now!(@ plain, item))(),
+            |item| (move || $crate::returned_now!(@ plain, item))(),
+            |item| (move || $crate::returned_now!(@ plain, item))(),
         ) {
             Ok(value) => value,
             Err(vector) => return vector,
@@ -296,5 +298,19 @@ macro_rules! returned_witness {
         #[allow(unused_imports)]
         use $crate::dispatch::{ViaBound as _, ViaInto as _, ViaShared as _, ViaSharedSync as _};
         (&&&$crate::dispatch::Ret::new($crate::returned_type!($value))).witness()
+    }};
+}
+
+/// What a method adapter calls a method on, given a reference to the value
+/// it was called on: the value, or for a stream value a view of it with its
+/// own methods (`next`, `close`) and, through it, its stream's (`recv`):
+/// a Rust value keeps its methods however it reached Clorus.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! receiver {
+    ($receiver:expr) => {{
+        #[allow(unused_imports)]
+        use $crate::dispatch::{ReceiverAny as _, ReceiverStream as _};
+        (&&$crate::dispatch::Stage::new($receiver)).receiver()
     }};
 }

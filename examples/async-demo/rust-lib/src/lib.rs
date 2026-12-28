@@ -53,6 +53,12 @@ impl Greeter {
     }
 }
 
+/// A stream of greeters, one per name: each item is an owned `Greeter`,
+/// with the methods a `Greeter` returned directly has.
+pub fn greeters(names: Vec<String>) -> impl smol::stream::Stream<Item = Greeter> + Send + 'static {
+    smol::stream::iter(names.into_iter().map(Greeter::new))
+}
+
 /// A total Clorus threads add to at once: `&mut self` borrows it for each
 /// call.
 #[derive(Debug, Default)]

@@ -46,6 +46,17 @@
            (try @(demo/checked-double -1)
                 (catch Exception e (ex-message (ex-cause e)))))
   (println "method" @(.greet (Greeter/new "clorus")))
+
+  ;; A stream's items keep their methods: take limits what is read, and
+  ;; each Greeter still greets, asynchronously.
+  (with-open [s (demo/greeters ["Prabhu" "Yugan" "Aadhira"])]
+    (doseq [person (take 2 (seq s))]
+      (println @(.greet person))))
+  ;; An item owns its value: it greets after its stream is closed, whether
+  ;; read as the seq's first or as (.next s).
+  (let [first-of (with-open [s (demo/greeters ["first"])] (first (seq s)))
+        next-of (with-open [s (demo/greeters ["next"])] @(.next s))]
+    (println "after close:" @(.greet first-of) "/" @(.greet next-of)))
   (cancelled demo/guarded-sleep demo/dropped)
 
   ;; One Rust value, changed by &mut self from 8 threads, 1000 times each.
