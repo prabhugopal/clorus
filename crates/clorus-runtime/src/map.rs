@@ -29,7 +29,7 @@ const MASK: u64 = 0x1F;
 /// keys whose hashes are equal past them share a collision bucket.
 const MAX_LEVELS: u32 = 7;
 /// The most entries an array map holds, as Clojure's `PersistentArrayMap`.
-const ARRAY_MAP_LIMIT: usize = 8;
+pub(crate) const ARRAY_MAP_LIMIT: usize = 8;
 
 #[inline]
 fn level_index(hash: u64, level: u32) -> usize {
@@ -545,10 +545,12 @@ impl TypeInfo {
     /// when it is not one. Keywords are interned, so this compares
     /// pointers.
     pub(crate) fn field_index(&self, key: *mut Value) -> Option<usize> {
-        let keys = self.field_keys.get_or_init(|| {
-            self.fields.iter().map(|f| crate::keyword::intern_keyword(f) as usize).collect()
-        });
-        keys.iter().position(|&k| k == key as usize)
+        self.field_keywords().iter().position(|&k| k == key as usize)
+    }
+
+    /// Its fields' keywords, in declared order, interned once.
+    pub(crate) fn field_keywords(&self) -> &[usize] {
+        self.field_keys.get_or_init(|| self.fields.iter().map(|f| crate::keyword::intern_keyword(f) as usize).collect())
     }
 
     /// `val` as the field `key` holds it: converted, owned, when `key` is a
@@ -641,7 +643,7 @@ impl ClorusHashMap {
         Self::trie_map(null_mut(), 0, None, true)
     }
 
-    fn array_map(array: Vec<(*mut Value, *mut Value)>, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
+    pub(crate) fn array_map(array: Vec<(*mut Value, *mut Value)>, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
         Box::into_raw(Box::new(ClorusHashMap {
             refcount: AtomicU64::new(1),
             count: array.len() as u64,

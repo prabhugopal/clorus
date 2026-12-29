@@ -29,7 +29,7 @@
 
   ;; defn, defmacro and protocol methods record their parameter lists.
   (assert-eq "defn arglists" (:arglists (meta #'sum)) '([] [x & more]))
-  (assert-eq "core arglists" (:arglists (meta #'map)) '([f] [f coll] [f coll1 coll2] [f coll1 coll2 & colls]))
+  (assert-eq "core arglists" (:arglists (meta #'map)) '([f] [f coll] [f c1 c2] [f c1 c2 c3] [f c1 c2 c3 & colls]))
   (assert-eq "macro arglists" (:arglists (meta #'unless)) '([test & body]))
   (assert-eq "destructuring arglists" (:arglists (meta (defn pick [{:keys [a]} [b & _]] [a b]))) '([{:keys [a]} [b & _]]))
   (assert-eq "stated arglists" (:arglists (meta (defn stated {:arglists '([n])} [x] x))) '([n]))

@@ -1081,6 +1081,12 @@ pub unsafe extern "C" fn clorus_define_type(
     };
     let map = ClorusHashMap::empty_typed(Some(Arc::new(info)));
     let prototype = Value::from_ptr(ValueTag::HashMap, map as *mut u8);
+    // A record or type is a class, which lives as long as the program: so
+    // compiled code can read the var holding it without retaining it (see
+    // `clorus_record_double`). A reify's is made where it is evaluated.
+    if kind != TypeKind::Reify {
+        unsafe { crate::value::make_permanent(prototype) };
+    }
     // As a class, for class?, supers and bases: its direct parents are
     // what it implements.
     let mut bases = vec!["Object"];
@@ -1157,6 +1163,138 @@ pub unsafe extern "C" fn clorus_new_instance(prototype: *mut Value, fields: *mut
         Ok(map) => Value::from_ptr(ValueTag::HashMap, map as *mut u8),
         Err(e) => e,
     }
+}
+
+/// `(->R a b ...)`: a new instance of the record or type whose prototype
+/// is `values[0]`, its fields `values[1..]` in declared order (borrowed).
+/// Built directly: the type's field keywords, interned once, and the values
+/// as they are, without the map `clorus_new_instance` takes. A primitive
+/// field refuses a value of another type with the error Clojure's
+/// constructor gives; `->R`'s hinted parameters have converted what they
+/// can.
+///
+/// # Safety
+///
+/// `values` points to `count` live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
+#[no_mangle]
+pub unsafe extern "C" fn clorus_new_record(values: *const *mut Value, count: u32) -> *mut Value {
+    let values = if values.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(values, count as usize) } };
+    let Some((&prototype, fields)) = values.split_first() else {
+        return crate::error::raise(crate::error::Kind::IllegalArgument, "new instance: not a type");
+    };
+    let Some(info) = (unsafe { type_info(prototype) }) else {
+        return crate::error::raise(crate::error::Kind::IllegalArgument, "new instance: not a type");
+    };
+    if fields.len() != info.fields.len() || fields.len() > crate::map::ARRAY_MAP_LIMIT {
+        // A type of more fields than an array map holds is a hashed map:
+        // built as `map->R` builds one.
+        let keys = info.field_keywords();
+        let mut entries = Vec::with_capacity(fields.len() * 2);
+        for (&key, &val) in keys.iter().zip(fields) {
+            entries.push(key as *mut Value);
+            entries.push(val);
+        }
+        let map = unsafe { crate::collections::clorus_map_of(entries.as_ptr(), fields.len() as u32) };
+        if unsafe { crate::value::clorus_is_exception(map) } {
+            return map;
+        }
+        let instance = unsafe { clorus_new_instance(prototype, map) };
+        unsafe { clorus_release(map) };
+        return instance;
+    }
+    for (index, &val) in fields.iter().enumerate() {
+        let class = match info.field_types.get(index) {
+            Some(FieldType::Double) if !unsafe { is_tag(val, ValueTag::Double) } => "java.lang.Double",
+            Some(FieldType::Long) if !unsafe { is_tag(val, ValueTag::Long) } => "java.lang.Long",
+            _ => continue,
+        };
+        return cast_error(if val.is_null() { Value::nil() } else { val }, class);
+    }
+    let entries = info
+        .field_keywords()
+        .iter()
+        .zip(fields)
+        .map(|(&key, &val)| {
+            let key = key as *mut Value;
+            unsafe { crate::value::clorus_retain(key) };
+            let val = if val.is_null() {
+                Value::nil()
+            } else {
+                unsafe { crate::value::clorus_retain(val) };
+                val
+            };
+            (key, val)
+        })
+        .collect();
+    let proto_map = unsafe { (*prototype).as_ptr() } as *mut ClorusHashMap;
+    let map = ClorusHashMap::array_map(entries, unsafe { (*proto_map).type_info() }.cloned());
+    Value::from_ptr(ValueTag::HashMap, map as *mut u8)
+}
+
+/// The field at `index` of `val`, when `val` is an instance of the record
+/// or type whose prototype the var `var` holds (both borrowed).
+unsafe fn record_field(val: *mut Value, var: *mut Value, index: u32) -> Option<*mut Value> {
+    let info = unsafe { type_info(val) }?;
+    let same = unsafe { crate::var::with_root(var, |prototype| type_info(prototype).is_some_and(|t| std::ptr::eq(info, t))) };
+    if !same {
+        return None;
+    }
+    let map = unsafe { &*((*val).as_ptr() as *const ClorusHashMap) };
+    let key = *info.field_keywords().get(index as usize)? as *mut Value;
+    // A record's map keeps its fields first, in order, until it is too
+    // big for an array map.
+    map.entry_at(index as usize, key).or_else(|| map.lookup(key).ok().flatten())
+}
+
+/// The `^double` field at `index` of `val`, stored in `out`, when `val` is
+/// an instance of the type whose prototype the var `var` holds: 1 then, else 0
+/// (and the caller raises `clorus_record_cast_error`). Compiled code reads
+/// a field of a value it knows the type of this way (see the compiler's
+/// `records`). Borrows its arguments.
+///
+/// # Safety
+///
+/// `val` and `var` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention); `out` is valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_record_double(val: *mut Value, var: *mut Value, index: u32, out: *mut f64) -> i32 {
+    match unsafe { record_field(val, var, index) } {
+        Some(field) if unsafe { is_tag(field, ValueTag::Double) } => {
+            unsafe { *out = (*field).as_double() };
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// The `^long` field at `index` of `val`, as `clorus_record_double`.
+///
+/// # Safety
+///
+/// As `clorus_record_double`.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_record_long(val: *mut Value, var: *mut Value, index: u32, out: *mut i64) -> i32 {
+    match unsafe { record_field(val, var, index) } {
+        Some(field) if unsafe { is_tag(field, ValueTag::Long) } => {
+            unsafe { *out = crate::value::long_of(field) };
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// The error for `val`, read as an instance of the type whose prototype the
+/// var `var` holds when it is not one: Clojure's for a wrong type hint.
+///
+/// # Safety
+///
+/// `val` and `var` are live values, borrowed: see the [calling
+/// convention](crate#calling-convention).
+#[no_mangle]
+pub unsafe extern "C" fn clorus_record_cast_error(val: *mut Value, var: *mut Value) -> *mut Value {
+    let name = unsafe { crate::var::with_root(var, |prototype| type_info(prototype).map(|info| info.name.clone())) };
+    cast_error(if val.is_null() { Value::nil() } else { val }, name.as_deref().unwrap_or("a record"))
 }
 
 #[cfg(test)]

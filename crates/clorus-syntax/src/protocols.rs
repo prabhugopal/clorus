@@ -386,6 +386,9 @@ fn by_metadata(key: &Expr, args: Vec<Expr>, dispatched: Expr) -> Expr {
 
 /// The runtime's field read: a record's or type's field, by keyword.
 const FIELD: &str = "__clorus_field";
+/// `(__clorus_new_record prototype field-values...)`: an instance built
+/// from its fields in declared order (see `clorus_new_record`).
+pub const NEW_RECORD: &str = "__clorus_new_record";
 
 /// A record's or type's fields, with their type hints, in order.
 #[derive(Clone, Copy)]
@@ -661,9 +664,10 @@ pub fn define_type(
             name: format!("->{name}"),
             params: params.iter().cloned().map(Pattern::Symbol).collect(),
             rest_param: None,
-            body: Box::new(new_instance(Expr::Map(
-                field_keywords().into_iter().zip(params.iter().cloned().map(Expr::Symbol)).collect(),
-            ))),
+            body: Box::new(call(
+                NEW_RECORD,
+                std::iter::once(prototype.clone()).chain(params.iter().cloned().map(Expr::Symbol)).collect(),
+            )),
             metadata: Some(factory_metadata(
                 &format!("([{}])", fields.join(" ")),
                 &format!("A new {name} of the given field values, in the order its fields are declared."),

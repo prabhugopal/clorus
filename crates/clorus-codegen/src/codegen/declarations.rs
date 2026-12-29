@@ -27,6 +27,8 @@ impl<'ctx> CodeGen<'ctx> {
             "clorus_set_of",
             "clorus_map_of",
             "clorus_list_of",
+            // (prototype then fields, count) -> a record or type instance
+            "clorus_new_record",
         ] {
             let ptr = self.context.ptr_type(AddressSpace::default());
             let count = self.context.i32_type();
@@ -94,6 +96,16 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_bool_to_value_fn("clorus_value_boolean");
         self.declare_no_arg_value_fn("clorus_long_overflow");
         self.declare_no_arg_value_fn("clorus_divide_by_zero");
+        // A primitive field of a record or type, read raw (see records):
+        // (value, prototype, index, out) -> whether value is an instance.
+        {
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let i32_type = self.context.i32_type();
+            let reader = i32_type.fn_type(&[ptr.into(), ptr.into(), i32_type.into(), ptr.into()], false);
+            self.module.add_function("clorus_record_double", reader, None);
+            self.module.add_function("clorus_record_long", reader, None);
+            self.module.add_function("clorus_record_cast_error", ptr.fn_type(&[ptr.into(), ptr.into()], false), None);
+        }
         // The errors compiled array access raises (see primitives).
         {
             let ptr = self.context.ptr_type(AddressSpace::default());

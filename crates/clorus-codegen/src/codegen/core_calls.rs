@@ -48,6 +48,9 @@ impl<'ctx> CodeGen<'ctx> {
         if func == clorus_syntax::protocols::RUST_REIFIED {
             return self.compile_rust_reified(args);
         }
+        if func == clorus_syntax::protocols::NEW_RECORD {
+            return self.compile_collection("clorus_new_record", args.iter(), args.len());
+        }
         if func == clorus_syntax::parser::DEFONCE_VALUE {
             return self.compile_defonce_value(args);
         }

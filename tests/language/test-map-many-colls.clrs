@@ -1,0 +1,46 @@
+;; map and mapv of two, three and more collections, as Clojure 1.12 has
+;; them: up to the shortest, f called on the items at the same position in
+;; each, in order; map lazy, mapv eager. Every expected value is what
+;; Clojure printed for the same expression, and this file runs unchanged on
+;; Clojure.
+(ns tests.language.test-map-many-colls)
+
+(def cases
+  [["two, up to the shortest" #(map + [1 2 3] [10 20])]
+   ["three" #(map + [1 2 3] [10 20 30] [100 200 300])]
+   ["four" #(map vector [1 2] [3 4] [5 6] [7 8])]
+   ["four, up to the shortest" #(map vector [1 2] [3 4] [5 6] [7])]
+   ["an empty one" #(map + [] [1])]
+   ["mapv two" #(mapv + [1 2 3] [10 20])]
+   ["mapv three of each kind" #(mapv + [1 2 3] '(10 20 30) (range 100 1000 100))]
+   ["mapv four" #(mapv vector [1 2] [3 4] [5 6] [7 8 9])]
+   ["infinite" #(take 3 (map + (range) (range)))]
+   ["mapv nil" #(mapv + nil [1])]
+   ["a string" #(map list "ab" [1 2 3])]
+   ["mapv calls in order"
+    #(let [log (atom [])] (mapv (fn [a b] (swap! log conj [a b]) (+ a b)) [1 2] [3 4]) @log)]
+   ["lazy" #(realized? (map + [1] [2]))]
+   ["long" #(reduce + (map * (range 100000) (range 100000)))]])
+
+(def expected
+  {"two, up to the shortest" "(11 22)"
+   "three" "(111 222 333)"
+   "four" "([1 3 5 7] [2 4 6 8])"
+   "four, up to the shortest" "([1 3 5 7])"
+   "an empty one" "()"
+   "mapv two" "[11 22]"
+   "mapv three of each kind" "[111 222 333]"
+   "mapv four" "[[1 3 5 7] [2 4 6 8]]"
+   "infinite" "(0 2 4)"
+   "mapv nil" "[]"
+   "a string" "((\\a 1) (\\b 2))"
+   "mapv calls in order" "[[1 3] [2 4]]"
+   "lazy" "false"
+   "long" "333328333350000"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (pr-str (f))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

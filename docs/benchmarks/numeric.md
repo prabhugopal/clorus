@@ -71,3 +71,18 @@ nbody, mandelbrot and fannkuch are within the 3× bar. What's left:
 - **vec3-records:** unchanged: records are the next step. A record whose
   fields are only read where it's bound should not be built at all; one
   that is built should hold its `^double` fields unboxed, without a map.
+
+## Records, phase 1
+
+After building records directly and reading hinted fields raw, and giving
+`map`/`mapv` Clojure's arities for two and three collections
+(`docs/design/RECORDS.md`):
+
+| Benchmark | Clorus (JIT) | Clorus (built) | Rust | Clojure | Built / Rust |
+|---|---:|---:|---:|---:|---:|
+| vec3-records | 2,005 ms | 2,007 ms | 11 ms | 270 ms | 186× |
+
+10.9× faster than before. Most of the gain came from `mapv` of two
+collections, which took about 9 µs per item. The rest is allocation: each
+record still boxes its `^double` fields and allocates its map, which the
+next phase of `RECORDS.md` removes.

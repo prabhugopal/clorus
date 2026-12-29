@@ -1,0 +1,79 @@
+;; Reading the fields of a value hinted as a record or type (^R), and of
+;; one built by ->R, which compiled code does without looking each field up
+;; by its keyword (see docs/design/RECORDS.md). The results are Clojure's
+;; for the same code: a field holds what the constructor or assoc stored, a
+;; value of another type fails as a wrong hint does, and nil fails as nil.
+;; Every expected value is what Clojure 1.12 printed for the same
+;; expression, and this file runs unchanged on Clojure.
+(ns tests.language.test-record-hinted-fields)
+
+(defrecord V3 [^double x ^double y ^double z])
+(defrecord Cell [^long n ^double w label])
+(defrecord Wide [^double a ^double b ^double c ^double d ^double e
+                 ^double f ^double g ^double h ^double i ^long j])
+(deftype Pair [^double l ^long r])
+(defrecord Other [^double x])
+
+(defn norm2 ^double [^V3 v] (+ (* (.-x v) (.-x v)) (+ (* (.-y v) (.-y v)) (* (.-z v) (.-z v)))))
+(defn cell-sum ^double [^Cell c] (+ (.-n c) (.-w c)))
+(defn wide-sum ^double [^Wide v] (+ (.-a v) (+ (.-i v) (.-j v))))
+(defn pair-sum ^double [^Pair p] (+ (.-l p) (.-r p)))
+(defn local-sum ^double [x]
+  (let [^V3 v x] (+ (.-x v) (.-z v))))
+(defn built-sum ^double [^double a]
+  (let [v (->V3 a 2.0 3.0)] (+ (.-x v) (.-y v))))
+(defn loop-sum ^double [^long n]
+  (loop [i 0 v (->V3 0.0 1.0 0.0)]
+    (if (< i n) (recur (inc i) (->V3 (+ (.-x v) (.-y v)) (.-y v) 0.0)) (.-x v))))
+
+(def cases
+  [["hinted parameter" #(norm2 (->V3 1 2 3))]
+   ["long and double fields" #(cell-sum (->Cell 2 0.5 "c"))]
+   ["more fields than an array map" #(wide-sum (->Wide 1 2 3 4 5 6 7 8 9 10))]
+   ["deftype fields" #(pair-sum (Pair. 1.5 2))]
+   ["hinted local" #(local-sum (->V3 1 2 3))]
+   ["built in a let" #(built-sum 5.0)]
+   ["built in a loop" #(loop-sum 4)]
+   ["field assoc replaced" #(norm2 (assoc (->V3 1 2 3) :x 4))]
+   ["record with extra keys" #(norm2 (assoc (->V3 1 2 3) :w "extra"))]
+   ["map->record" #(norm2 (map->V3 {:x 1.0 :y 0.0 :z 0.0}))]
+   ["another record" #(norm2 (->Other 1.0))]
+   ["a map" #(norm2 {:x 1.0 :y 2.0 :z 3.0})]
+   ["a number" #(norm2 4)]
+   ["nil" #(norm2 nil)]
+   ["field dissoc'd" #(norm2 (dissoc (->V3 1 2 3) :x))]])
+
+(def expected
+  {"hinted parameter" "14.0"
+   "long and double fields" "2.5"
+   "more fields than an array map" "20.0"
+   "deftype fields" "3.5"
+   "hinted local" "4.0"
+   "built in a let" "7.0"
+   "built in a loop" "4.0"
+   "field assoc replaced" "29.0"
+   "record with extra keys" "14.0"
+   "map->record" "1.0"
+   "another record" "ERR :cast"
+   "a map" "ERR :cast"
+   "a number" "ERR :cast"
+   "nil" "ERR :nil"
+   "field dissoc'd" "ERR :cast"})
+
+;; A case's result as Clojure and Clorus agree on it: the value, printed;
+;; an ex-info's message; or for any other error its kind, as the class
+;; Clojure throws for it (see docs/design/ERRORS.md).
+(defn outcome [f]
+  (try (pr-str (f))
+    (catch clojure.lang.ExceptionInfo e (str "ERR " (ex-message e)))
+    (catch ClassCastException _ "ERR :cast")
+    (catch NullPointerException _ "ERR :nil")
+    (catch IllegalArgumentException _ "ERR :illegal-argument")
+    (catch Throwable e (str "ERR " (ex-message e)))))
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (outcome f)]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

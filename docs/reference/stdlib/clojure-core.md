@@ -3696,8 +3696,9 @@ default elements; with more dimensions, an array of such arrays.</pre>
 ```clojure
 (map f)
 (map f coll)
-(map f coll1 coll2)
-(map f coll1 coll2 & colls)
+(map f c1 c2)
+(map f c1 c2 c3)
+(map f c1 c2 c3 & colls)
 ```
 
 <pre class="docstring">A lazy seq of f applied to each item of coll, or, with more collections,
@@ -3774,8 +3775,9 @@ the result is all of them in turn. With no collection, a transducer.</pre>
 
 ```clojure
 (mapv f coll)
-(mapv f coll1 coll2)
-(mapv f coll1 coll2 & colls)
+(mapv f c1 c2)
+(mapv f c1 c2 c3)
+(mapv f c1 c2 c3 & colls)
 ```
 
 <pre class="docstring">As map, but eager and into a vector.</pre>
