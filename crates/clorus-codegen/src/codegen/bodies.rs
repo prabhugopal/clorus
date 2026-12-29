@@ -490,7 +490,10 @@ impl<'ctx> CodeGen<'ctx> {
                     self.hold_temporary(boxed);
                     boxed.into()
                 }
-                None => self.builder.build_load(ptr, local.slot, name).unwrap(),
+                None => {
+                    self.materialize(name)?;
+                    self.builder.build_load(ptr, local.slot, name).unwrap()
+                }
             };
             let indices = [i32_type.const_zero(), i32_type.const_int(i as u64, false)];
             let element = unsafe { self.builder.build_gep(array_type, array, &indices, &format!("env_{name}")) }.unwrap();
@@ -945,11 +948,14 @@ impl<'ctx> CodeGen<'ctx> {
         // Release what this iteration owns: the locals of the `let`s being
         // left, and the target's current values.
         let ptr = self.context.ptr_type(AddressSpace::default());
-        let left: Vec<PointerValue<'ctx>> = self.owned_locals[target.owned_depth..]
-            .iter()
-            .map(|slot| self.builder.build_load(ptr, *slot, "recur_local").unwrap().into_pointer_value())
-            .collect();
-        self.release_all(&left)?;
+        for &slot in &self.owned_locals[target.owned_depth..] {
+            let value = self.builder.build_load(ptr, slot, "recur_local").unwrap().into_pointer_value();
+            if self.unbuilt_slots.contains(&slot) {
+                self.release_if_built(value);
+            } else {
+                self.release_value(value)?;
+            }
+        }
         let current = self.current_values(target.slots.as_deref(), &Self::object_values(&target.phi_nodes, &target.prims));
         self.release_all(&current)?;
 

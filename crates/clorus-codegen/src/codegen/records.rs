@@ -253,7 +253,9 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Bind `name` to the virtual record `(->R args...)` (`init`) of the
     /// type `id`: each argument compiled, in order, to its field's slot.
-    pub(super) fn bind_virtual_record(&mut self, name: &str, id: usize, init: &Expr) -> Result<(), String> {
+    /// Its value's slot, returned for the `let` to release, holds null
+    /// until something needs the record itself (see `materialize`).
+    pub(super) fn bind_virtual_record(&mut self, name: &str, id: usize, init: &Expr) -> Result<PointerValue<'ctx>, String> {
         let init = match init {
             Expr::Hinted { expr, .. } => expr,
             init => init,
@@ -270,9 +272,47 @@ impl<'ctx> CodeGen<'ctx> {
         }
         self.virtual_fields.push(slots);
         let fields = self.virtual_fields.len() - 1;
-        // Its value's slot is never read: nothing uses the record itself.
-        let unused = self.prim_slot(Prim::Long, name);
-        self.variables.insert(name.to_string(), Local { record: Some(id), fields: Some(fields), ..Local::object(unused) });
+        let slot = self.unbuilt_slot(name);
+        self.variables.insert(name.to_string(), Local { record: Some(id), fields: Some(fields), ..Local::object(slot) });
+        Ok(slot)
+    }
+
+    /// The value's slot of a virtual record, null: it is not built.
+    pub(super) fn unbuilt_slot(&mut self, name: &str) -> PointerValue<'ctx> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let slot = self.entry_alloca(ptr, name);
+        self.builder.build_store(slot, ptr.const_null()).unwrap();
+        self.unbuilt_slots.insert(slot);
+        slot
+    }
+
+    /// Where the local `name` is a virtual record and something needs the
+    /// record itself, not its fields (a use as a value, a closure or `go`
+    /// block capturing it, a call of it, `set!`): build it from its fields
+    /// into its value's slot, once, which whoever bound it releases. Its
+    /// fields stay as they were (a record is immutable), so field reads
+    /// keep reading them. Nothing for any other local.
+    pub(super) fn materialize(&mut self, name: &str) -> Result<(), String> {
+        let Some(local) = self.variables.get(name).copied() else { return Ok(()) };
+        let (Some(fields), Some(id)) = (local.fields, local.record) else { return Ok(()) };
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("no function")?;
+        let build = self.context.append_basic_block(function, "materialize");
+        let done = self.context.append_basic_block(function, "materialized");
+        let current = self.builder.build_load(ptr, local.slot, name).unwrap().into_pointer_value();
+        let unbuilt = self.builder.build_is_null(current, "unbuilt").unwrap();
+        self.builder.build_conditional_branch(unbuilt, build, done).unwrap();
+        self.builder.position_at_end(build);
+        let prims = self.record_types[id].prims.clone();
+        let mut values = Vec::with_capacity(prims.len());
+        for (slot, prim) in self.virtual_fields[fields].clone().into_iter().zip(prims) {
+            let prim = prim.ok_or("a virtual record's fields are primitive")?;
+            values.push(self.builder.build_load(self.prim_type(prim), slot, "virtual_field").unwrap());
+        }
+        let record = self.record_of_fields(id, &values)?;
+        self.builder.build_store(local.slot, record).unwrap();
+        self.builder.build_unconditional_branch(done).unwrap();
+        self.builder.position_at_end(done);
         Ok(())
     }
 

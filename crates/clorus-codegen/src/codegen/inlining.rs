@@ -453,8 +453,10 @@ impl<'ctx> CodeGen<'ctx> {
                         slots.push(slot);
                     }
                     self.virtual_fields.push(slots);
-                    let unused = self.prim_slot(Prim::Long, name);
-                    Local { record: Some(*id), fields: Some(self.virtual_fields.len() - 1), ..Local::object(unused) }
+                    // An inlined body only reads its fields, so this is
+                    // never built.
+                    let unbuilt = self.unbuilt_slot(name);
+                    Local { record: Some(*id), fields: Some(self.virtual_fields.len() - 1), ..Local::object(unbuilt) }
                 }
                 Arg::Object(value) => {
                     let slot = self.entry_alloca(ptr, name);

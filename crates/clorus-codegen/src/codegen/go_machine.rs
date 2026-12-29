@@ -381,7 +381,10 @@ impl<'ctx> CodeGen<'ctx> {
                     boxed.push(value);
                     initial.push(value);
                 }
-                None => initial.push(self.go_load(local.slot)),
+                None => {
+                    self.materialize(name)?;
+                    initial.push(self.go_load(local.slot));
+                }
             }
         }
         initial.resize(plan.slots, nil);

@@ -2,7 +2,8 @@
 ;; docs/design/RECORDS.md, virtual records); any other use builds it. Each
 ;; case gives what Clojure 1.12 gives for the same expression, whichever
 ;; way it is compiled, and this file runs unchanged on Clojure.
-(ns tests.language.test-virtual-records)
+(ns tests.language.test-virtual-records
+  (:require [clojure.core.async :refer [chan go <! <!! >!!]]))
 
 (defrecord V3 [^double x ^double y ^double z])
 (defrecord Pt [^long a ^long b])
@@ -45,7 +46,15 @@
    ["in a try" #(let [v (->V3 1 2 3)] (try (.-z v) (catch Exception _ :caught)))]
    ["a field that throws in its argument"
     #(try (let [v (->V3 1 (throw (ex-info "arg" {})) 3)] (.-x v)) (catch Exception e (ex-message e)))]
-   ["a recursive record" #(let [v (->V3 1 2 3)] (.-x (->V3 (.-z v) 0 0)))]])
+   ["a recursive record" #(let [v (->V3 1 2 3)] (.-x (->V3 (.-z v) 0 0)))]
+   ;; A go block captures what it reads: the record is built for it.
+   ["read in a go block" #(let [v (->V3 1 2 3)] (<!! (go (+ (.-x v) (.-z v)))))]
+   ["read in a go block after parking"
+    #(let [c (chan 1) v (->V3 4 5 6)]
+       (>!! c 2)
+       (<!! (go (let [n (<! c)] (* n (.-y v))))))]
+   ["read before and in a go block"
+    #(let [v (->V3 1 2 3)] [(.-x v) (<!! (go (.-y v))) (.-z v)])]])
 
 (def expected
   {"only fields read" "14.0"
@@ -66,7 +75,10 @@
    "record? of it: built" "true"
    "in a try" "3.0"
    "a field that throws in its argument" "\"arg\""
-   "a recursive record" "3.0"})
+   "a recursive record" "3.0"
+   "read in a go block" "4.0"
+   "read in a go block after parking" "10.0"
+   "read before and in a go block" "[1.0 2.0 3.0]"})
 
 (defn -main [& _]
   (doseq [[label f] cases]

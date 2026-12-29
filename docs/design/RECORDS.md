@@ -235,8 +235,18 @@ records (below) address.
   program sees cannot change. 1M temporary records: 46 ms before, 1.3 ms
   after (Clojure 1.4 ms). `tests/language/test-virtual-records.clrs`
   checks both paths against Clojure; a codegen test checks the record is
-  not built. Still to do: a `loop` whose accumulator is a record, built
-  only where the loop ends.
+  not built.
+
+  The analysis only decides where this pays. What keeps it correct is
+  that a virtual record still has a value's slot, null until something
+  needs the record itself: a use as a value, a closure or `go` block
+  capturing it (a `go` block is an ordinary call to the analysis, so its
+  field reads count as field reads), a call of it, `set!`. That builds it
+  from its fields, once, into the slot, which the `let` releases; the
+  release is tested for null in place, so where nothing builds the record
+  it folds away. Field reads keep reading the fields, which a record's
+  never change. Still to do: a `loop` whose accumulator is a record,
+  built only where the loop ends.
 - **Functions that build records, inlined** (done): `(v+ v (v* g dt))`,
   where `v+` and `v*` each return `(->V3 ...)` of arithmetic on their
   parameters' fields, computes `v*`'s result as three doubles and gives
