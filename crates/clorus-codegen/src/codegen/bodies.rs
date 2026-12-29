@@ -23,7 +23,7 @@ use inkwell::basic_block::BasicBlock;
 use inkwell::values::{BasicValueEnum, FunctionValue, PhiValue, PointerValue};
 use inkwell::AddressSpace;
 
-use super::{CodeGen, Local, LoopContext, Prim, Ty};
+use super::{CodeGen, Local, LoopContext, Prim, Ty, Want};
 
 /// The compiler state that belongs to the function being compiled. Entering
 /// a nested function saves it and starts afresh; leaving restores it.
@@ -313,6 +313,7 @@ impl<'ctx> CodeGen<'ctx> {
                 if let Some(local) = self.variables.get_mut(name) {
                     local.array = Some(element);
                 }
+                self.bind_array_view(name);
             }
         }
         let current = Self::object_values(&phi_nodes, &prims);
@@ -692,7 +693,15 @@ impl<'ctx> CodeGen<'ctx> {
     /// `(loop [bindings] body)`. Initial values bind in order, each seeing
     /// the ones before it, as in `let`; the loop owns them, and `recur`
     /// replaces them.
-    pub(super) fn compile_loop(&mut self, bindings: &[(Pattern, Box<Expr>)], body: &Expr) -> Result<PointerValue<'ctx>, String> {
+    /// `(loop [bindings] body)`, its value as `want` asks: an object, a raw
+    /// value of a primitive type, or nothing (run for its effects, so no
+    /// value is made where it ends). None when nothing is.
+    pub(super) fn compile_loop(
+        &mut self,
+        bindings: &[(Pattern, Box<Expr>)],
+        body: &Expr,
+        want: Want,
+    ) -> Result<Option<BasicValueEnum<'ctx>>, String> {
         self.check_local_hints(bindings)?;
         let ptr = self.context.ptr_type(AddressSpace::default());
         let function = self
@@ -787,24 +796,31 @@ impl<'ctx> CodeGen<'ctx> {
             function_params: None,
             slots: slots.clone(),
         });
-        let compiled = self.compile_expr(body);
+        let compiled = match want {
+            Want::Object => self.compile_expr(body).map(|value| Some(value.into())),
+            Want::Prim(prim) => self.compile_prim(body, prim).map(Some),
+            Want::Nothing => self.compile_discarded(body).map(|()| None),
+        };
         self.forget_last_uses(&last_reads);
         self.exception_handlers.pop();
         self.loop_context = saved_loop;
 
         // The result is owned before the bindings it may read are released,
         // and whether it borrows is decided in the body's scope.
-        let mut incoming = Vec::new();
+        let mut exits: Vec<(Option<BasicValueEnum<'ctx>>, BasicBlock<'ctx>)> = Vec::new();
         let exited = compiled.and_then(|result| {
             if self.builder.get_insert_block().unwrap().get_terminator().is_none() {
-                self.retain_if_bare_symbol_alias(body, result)?;
+                if let (Want::Object, Some(result)) = (want, result) {
+                    self.retain_if_bare_symbol_alias(body, result.into_pointer_value())?;
+                }
                 let current = self.current_values(slots.as_deref(), &current);
                 self.release_all(&current)?;
-                incoming.push((result, self.builder.get_insert_block().unwrap()));
+                exits.push((result, self.builder.get_insert_block().unwrap()));
                 self.builder.build_unconditional_branch(loop_end).unwrap();
             }
             Ok(())
         });
+        let mut incoming = Vec::new();
         self.variables = saved_variables;
         exited?;
         self.emit_unwind(unwind, loop_end, &mut incoming, |this| {
@@ -824,15 +840,31 @@ impl<'ctx> CodeGen<'ctx> {
         }
 
         self.builder.position_at_end(loop_end);
-        if incoming.is_empty() {
-            // Every path recurs or raises: the loop has no value.
-            return self.nil_value();
+        // Only `main`, which has no primitive code, yields an exception
+        // as a value.
+        if want != Want::Object && !incoming.is_empty() {
+            return Err("an exception cannot be the value of a loop compiled unboxed".to_string());
         }
-        let phi = self.builder.build_phi(ptr, "loop_result").unwrap();
-        for (value, block) in &incoming {
+        let ty: inkwell::types::BasicTypeEnum<'ctx> = match want {
+            Want::Nothing => return Ok(None),
+            Want::Object => ptr.into(),
+            Want::Prim(prim) => self.prim_type(prim),
+        };
+        let mut values: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> =
+            exits.into_iter().filter_map(|(value, block)| value.map(|value| (value, block))).collect();
+        values.extend(incoming.into_iter().map(|(value, block)| (value.into(), block)));
+        if values.is_empty() {
+            // Every path recurs or raises: the loop has no value.
+            return match want {
+                Want::Prim(prim) => Ok(Some(self.prim_type(prim).const_zero())),
+                _ => self.nil_value().map(|nil| Some(nil.into())),
+            };
+        }
+        let phi = self.builder.build_phi(ty, "loop_result").unwrap();
+        for (value, block) in &values {
             phi.add_incoming(&[(value, *block)]);
         }
-        Ok(phi.as_basic_value().into_pointer_value())
+        Ok(Some(phi.as_basic_value()))
     }
 
     /// `(recur args)`: jump back to the innermost loop or function with new

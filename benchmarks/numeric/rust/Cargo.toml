@@ -1,0 +1,12 @@
+[package]
+name = "numeric-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Not a member of the Clorus workspace: built on its own by
+# scripts/bench/numeric.sh.
+[workspace]
+
+[profile.release]
+opt-level = 3

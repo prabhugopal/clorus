@@ -93,6 +93,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.declare_value_to_i32_fn("clorus_is_truthy");
         self.declare_bool_to_value_fn("clorus_value_boolean");
         self.declare_no_arg_value_fn("clorus_long_overflow");
+        self.declare_no_arg_value_fn("clorus_divide_by_zero");
         // The errors compiled array access raises (see primitives).
         {
             let ptr = self.context.ptr_type(AddressSpace::default());
@@ -100,6 +101,19 @@ impl<'ctx> CodeGen<'ctx> {
             self.module.add_function("clorus_array_cast_error", ptr.fn_type(&[ptr.into(), i64_type.into()], false), None);
             self.module.add_function("clorus_array_index_error", ptr.fn_type(&[i64_type.into(), i64_type.into()], false), None);
             self.declare_no_arg_value_fn("clorus_array_store_error");
+        }
+        // Math on doubles held unboxed (see primitives).
+        {
+            let f64_type = self.context.f64_type();
+            let i32_type = self.context.i32_type();
+            let i64_type = self.context.i64_type();
+            self.module.add_function("clorus_math1_raw", f64_type.fn_type(&[i32_type.into(), f64_type.into()], false), None);
+            self.module.add_function(
+                "clorus_math2_raw",
+                f64_type.fn_type(&[i32_type.into(), f64_type.into(), f64_type.into()], false),
+                None,
+            );
+            self.module.add_function("clorus_math_round_raw", i64_type.fn_type(&[f64_type.into()], false), None);
         }
 
         // Opaque pointer boxing/unboxing (for FFI pointers like window handles)
@@ -587,11 +601,17 @@ impl<'ctx> CodeGen<'ctx> {
         self.module.add_function(name, fn_type, None);
     }
 
-    /// Declare a function that takes bool and returns Value*
+    /// Declare a function that takes bool and returns Value*. The `i1` is
+    /// passed `zeroext`, as C passes a `bool` and Rust reads one: without
+    /// it, the bits above the low one are undefined, and LLVM may pass a
+    /// whole register (`(odd? 6)` as `trunc 6 to i1`) that Rust reads as
+    /// true.
     pub(super) fn declare_bool_to_value_fn(&mut self, name: &str) {
         let i8_ptr_type = self.context.ptr_type(AddressSpace::default());
         let fn_type = i8_ptr_type.fn_type(&[self.context.bool_type().into()], false);
-        self.module.add_function(name, fn_type, None);
+        let function = self.module.add_function(name, fn_type, None);
+        let zeroext = self.context.create_enum_attribute(inkwell::attributes::Attribute::get_named_enum_kind_id("zeroext"), 0);
+        function.add_attribute(inkwell::attributes::AttributeLoc::Param(0), zeroext);
     }
 
     /// Declare a function that takes Value* and returns i8* pointer

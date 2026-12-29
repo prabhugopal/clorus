@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use inkwell::attributes::AttributeLoc;
 use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::{FunctionValue, GlobalValue};
@@ -23,10 +24,24 @@ pub(super) trait Linkable<'ctx>: Copy {
 impl<'ctx> Linkable<'ctx> for FunctionValue<'ctx> {
     fn in_module(self, module: &Module<'ctx>) -> Self {
         let name = self.get_name().to_str().expect("LLVM symbol names are UTF-8");
-        module
-            .get_function(name)
-            .unwrap_or_else(|| module.add_function(name, self.get_type(), None))
+        module.get_function(name).unwrap_or_else(|| declare_like(module, self))
     }
+}
+
+/// A declaration in `module` of `function`'s symbol, with its type and its
+/// attributes: those of the parameters and return value are part of how it
+/// is called (an `i1` passed `zeroext`, as Rust reads a `bool`), so every
+/// module that calls it must declare them.
+pub(super) fn declare_like<'ctx>(module: &Module<'ctx>, function: FunctionValue<'ctx>) -> FunctionValue<'ctx> {
+    let name = function.get_name().to_str().expect("LLVM symbol names are UTF-8");
+    let declared = module.add_function(name, function.get_type(), None);
+    let params = (0..function.count_params()).map(AttributeLoc::Param);
+    for loc in params.chain([AttributeLoc::Return, AttributeLoc::Function]) {
+        for attribute in function.attributes(loc) {
+            declared.add_attribute(loc, attribute);
+        }
+    }
+    declared
 }
 
 impl<'ctx> Linkable<'ctx> for GlobalValue<'ctx> {

@@ -242,3 +242,86 @@
             err
         );
     }
+
+
+    /// The runtime functions `function` calls, in its blocks that can run
+    /// (the entry and those branched to: code after a `recur` is never
+    /// reached, and LLVM deletes it).
+    fn runtime_calls(function: FunctionValue<'_>) -> std::collections::BTreeSet<String> {
+        let mut called = std::collections::BTreeSet::new();
+        let entry = function.get_first_basic_block();
+        for block in function.get_basic_block_iter() {
+            if Some(block) != entry && block.get_first_use().is_none() {
+                continue;
+            }
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != inkwell::values::InstructionOpcode::Call {
+                    continue;
+                }
+                let operands = instruction.get_num_operands();
+                let callee = instruction.get_operand(operands - 1).and_then(|operand| operand.left());
+                if let Some(inkwell::values::BasicValueEnum::PointerValue(callee)) = callee {
+                    let name = callee.get_name().to_string_lossy().into_owned();
+                    if name.starts_with("clorus_") {
+                        called.insert(name);
+                    }
+                }
+            }
+        }
+        called
+    }
+
+    /// A numeric inner loop over primitive arrays (a matrix multiply's) runs
+    /// without the runtime: no boxing, no nil for an unused value, no
+    /// release. Only its error paths call it.
+    #[test]
+    fn test_matmul_inner_loop_calls_no_runtime() {
+        // Core's macros are not loaded here: `if` and `do`, not `when`.
+        let source = "(defn mm [^doubles a ^doubles b ^doubles c ^long n]
+                        (loop [i 0]
+                          (if (< i n)
+                            (do (loop [k 0]
+                                  (if (< k n)
+                                    (do (let [aik (aget a (+ (* i n) k))]
+                                          (loop [j 0]
+                                            (if (< j n)
+                                              (do (let [ij (+ (* i n) j)]
+                                                    (aset c ij (+ (aget c ij) (* aik (aget b (+ (* k n) j))))))
+                                                  (if (even? j) (aset c 0 (aget c 0)) (aset c 0 (+ 0.0 (aget c 0))))
+                                                  (recur (inc j)))
+                                              nil)))
+                                        (recur (inc k)))
+                                    nil))
+                                (recur (inc i)))
+                            nil))
+                        (aget c 0))";
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "matmul");
+        let expressions = clorus_syntax::parse_and_expand(source).unwrap();
+        codegen.wrap_in_function(&expressions[0], "entry").unwrap();
+        codegen.module.verify().unwrap();
+        let raw = codegen
+            .module
+            .get_functions()
+            .find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with("mm__raw"))
+            .expect("mm has a raw entry point");
+        let errors_only = |name: &String| {
+            name.ends_with("_error")
+                || ["clorus_trace", "clorus_long_overflow", "clorus_divide_by_zero", "clorus_stack_check"].contains(&name.as_str())
+        };
+        let called = runtime_calls(raw);
+        let other: Vec<_> = called.iter().filter(|name| !errors_only(name)).collect();
+        // The function's value, a double, is boxed once where it returns.
+        assert_eq!(other, ["clorus_value_double"], "{raw}");
+    }
+
+    /// A runtime function declared again in the next module keeps its
+    /// parameter attributes: the `zeroext` a `bool` is passed with.
+    #[test]
+    fn test_declarations_keep_attributes_across_modules() {
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "first");
+        let _first = codegen.take_module("second");
+        let ir = codegen.module.print_to_string().to_string();
+        assert!(ir.contains("declare ptr @clorus_value_boolean(i1 zeroext)"), "{ir}");
+    }

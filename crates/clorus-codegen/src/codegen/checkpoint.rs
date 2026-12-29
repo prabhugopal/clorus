@@ -60,7 +60,7 @@ impl<'ctx> CodeGen<'ctx> {
         for function in failed.get_functions() {
             let symbol = symbol_name(function.get_name());
             if function.count_basic_blocks() == 0 || checkpoint.declared.contains(&symbol) {
-                self.module.add_function(&symbol, function.get_type(), None);
+                super::symbols::declare_like(&self.module, function);
             }
         }
         drop(failed);

@@ -23,13 +23,13 @@ mod tests;
 
 use clorus_syntax::pos::Pos;
 use clorus_syntax::{Expr, Pattern};
-use primitives::{Local, Prim, Ty};
+use primitives::{Local, Prim, Ty, Want};
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::values::{
-    BasicMetadataValueEnum, BasicValue, FloatValue, FunctionValue, GlobalValue, PhiValue, PointerValue,
+    BasicMetadataValueEnum, BasicValue, BasicValueEnum, FloatValue, FunctionValue, GlobalValue, PhiValue, PointerValue,
 };
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
@@ -97,6 +97,10 @@ pub struct CodeGen<'ctx> {
     /// The raw entries of hinted functions, by the registered name of the
     /// function (or arity) they belong to.
     raw_signatures: HashMap<String, primitives::RawSignature>,
+    /// The values of `^:const` vars, by mangled name, where they are known
+    /// when compiling (see `CodeGen::constant`): as in Clojure, a reference
+    /// to one is compiled as its value.
+    constants: HashMap<String, Expr>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -237,6 +241,7 @@ impl<'ctx> CodeGen<'ctx> {
             functions: Symbols::default(),
             function_signatures: HashMap::new(),
             raw_signatures: HashMap::new(),
+            constants: HashMap::new(),
             function_call_frames: Symbols::default(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
@@ -1158,11 +1163,31 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Run `expr` for its effects: its value, unused, is released.
     pub(super) fn compile_discarded(&mut self, expr: &Expr) -> Result<(), String> {
-        // A primitive value nothing uses is not boxed.
-        if matches!(expr, Expr::Call { .. }) && self.prims_enabled() {
-            if let Ty::Prim(prim) = self.ty(expr) {
-                self.compile_prim(expr, prim)?;
-                return Ok(());
+        // A literal nothing uses does nothing.
+        if matches!(
+            expr,
+            Expr::Nil | Expr::Bool(_) | Expr::Long(_) | Expr::Double(_) | Expr::Char(_) | Expr::String(_) | Expr::Keyword(_)
+        ) {
+            return Ok(());
+        }
+        if self.prims_enabled() {
+            // A primitive value nothing uses is not boxed.
+            if matches!(expr, Expr::Call { .. }) {
+                if let Ty::Prim(prim) = self.ty(expr) {
+                    self.compile_prim(expr, prim)?;
+                    return Ok(());
+                }
+            }
+            // Nor is the value a `let`, `loop`, `if` or `do` ends with:
+            // those forms run with their value unused where it is made.
+            match expr {
+                Expr::Let { bindings, body } => return self.compile_let(bindings, body, Want::Nothing).map(|_| ()),
+                Expr::Loop { bindings, body } => return self.compile_loop(bindings, body, Want::Nothing).map(|_| ()),
+                Expr::Do { exprs } => return exprs.iter().try_for_each(|expr| self.compile_discarded(expr)),
+                Expr::If { condition, then_branch, else_branch } => {
+                    return self.compile_discarded_if(condition, then_branch, else_branch);
+                }
+                _ => {}
             }
         }
         let value = self.compile_expr(expr)?;
@@ -1170,6 +1195,177 @@ impl<'ctx> CodeGen<'ctx> {
         if reachable && !self.borrows(expr) {
             self.release_value(value)?;
         }
+        Ok(())
+    }
+
+    /// `(let [bindings] body)`, its value as `want` asks: an object, a raw
+    /// value of a primitive type (the body compiled unboxed, never boxed),
+    /// or nothing (the body run for its effects). None when nothing is.
+    fn compile_let(
+        &mut self,
+        bindings: &[(Pattern, Box<Expr>)],
+        body: &Expr,
+        want: Want,
+    ) -> Result<Option<BasicValueEnum<'ctx>>, String> {
+        self.check_local_hints(bindings)?;
+        let saved_vars = self.variables.clone();
+        let release_fn = self
+            .module
+            .get_function("clorus_release")
+            .ok_or("clorus_release not declared")?;
+        let value_ptr_type = self.context.ptr_type(AddressSpace::default());
+
+        // Each binding's locals get an unwind handler, pushed once
+        // they are bound. A raise anywhere later lands in the
+        // innermost one, which releases that binding's locals and
+        // passes the exception outward to the next, so exactly the
+        // locals bound so far are released.
+        // The scope owns each binding's value; `recur` out of the
+        // body releases them too (see `owned_locals`).
+        let owned_depth = self.owned_locals.len();
+        let mut local_vars = Vec::new();
+        let mut unwinds = Vec::new();
+        let mut last_reads = Vec::new();
+        for (k, (pattern, value_expr)) in bindings.iter().enumerate() {
+            // A local bound to a number holds it unboxed.
+            let prim = if self.prims_enabled() {
+                self.let_local_prim(pattern, value_expr, bindings, body, &mut Vec::new())
+            } else {
+                None
+            };
+            if let (Some(prim), Pattern::Symbol(name)) = (prim, pattern) {
+                let raw = self.compile_for_local(value_expr, prim)?;
+                let slot = self.prim_slot(prim, name);
+                self.builder.build_store(slot, raw).unwrap();
+                self.variables.insert(name.clone(), Local::unboxed(slot, prim));
+            } else {
+                let array = if self.prims_enabled() { self.array_type(value_expr, &Vec::new()) } else { None };
+                let known = match pattern {
+                    Pattern::Symbol(_) => self.known_kind(value_expr),
+                    _ => None,
+                };
+                let value = self.compile_expr(value_expr)?;
+                self.retain_if_bare_symbol_alias(value_expr, value)?;
+                let pattern_bindings = self.destructure_pattern(pattern, value)?;
+                for (name, slot) in &pattern_bindings {
+                    last_reads.extend(self.record_let_last_uses(name, *slot, &bindings[k + 1..], body));
+                }
+                self.owned_locals.extend(pattern_bindings.iter().map(|(_, slot)| *slot));
+                local_vars.extend(pattern_bindings);
+                // A local bound to an array of longs or doubles is
+                // known to be one (see `Local`).
+                if let (Some(element), Pattern::Symbol(name)) = (array, pattern) {
+                    if let Some(local) = self.variables.get_mut(name) {
+                        local.array = Some(element);
+                    }
+                    self.bind_array_view(name);
+                }
+                // A local bound to what a Rust call returned is known
+                // to be its value (see `CodeGen::value_source`).
+                let known = match (known, pattern) {
+                    (None, Pattern::Symbol(_)) => self.value_source(value_expr)?.map(|symbol| self.returned_known(symbol)),
+                    _ => known,
+                };
+                if let (Some(known), Pattern::Symbol(name)) = (known, pattern) {
+                    if let Some(local) = self.variables.get_mut(name) {
+                        local.known = Some(known);
+                    }
+                }
+            }
+            let unwind = self.push_exception_handler("let_unwind");
+            unwinds.push((unwind, local_vars.len()));
+        }
+
+        let body_result = match want {
+            Want::Object => self.compile_expr(body).map(|value| Some(value.into())),
+            Want::Prim(prim) => self.compile_prim(body, prim).map(Some),
+            Want::Nothing => self.compile_discarded(body).map(|()| None),
+        };
+        self.forget_last_uses(&last_reads);
+        for _ in &unwinds {
+            self.exception_handlers.pop();
+        }
+        self.owned_locals.truncate(owned_depth);
+        let result = body_result?;
+        // A body that ends every path (a `recur` compiled unboxed) leaves
+        // nothing to release here: the recur released the locals.
+        let ended = self.terminated();
+
+        // The result is owned before the locals it may read are
+        // released, and whether it borrows is decided in the body's
+        // scope.
+        if let (false, Want::Object, Some(result)) = (ended, want, result) {
+            self.retain_if_bare_symbol_alias(body, result.into_pointer_value())?;
+        }
+        if !ended {
+            self.release_locals(release_fn, value_ptr_type, &local_vars);
+        }
+        self.variables = saved_vars;
+
+        let normal_end = self.builder.get_insert_block().unwrap();
+        let function = normal_end.get_parent().expect("let outside a function");
+        let merge_bb = self.context.append_basic_block(function, "let_merge");
+        let mut incoming: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> = Vec::new();
+        if !ended {
+            self.builder.build_unconditional_branch(merge_bb).unwrap();
+            incoming.extend(result.map(|result| (result, normal_end)));
+        }
+        let mut unwound = Vec::new();
+
+        // Unwind blocks, innermost first, each releasing the locals
+        // bound by then. Functions with no exception exit (only
+        // `main`) yield the exception as the let's value instead.
+        for (unwind, bound) in unwinds.into_iter().rev() {
+            let locals = local_vars[..bound].to_vec();
+            self.emit_unwind(unwind, merge_bb, &mut unwound, |this| {
+                this.release_locals(release_fn, value_ptr_type, &locals)
+            });
+        }
+
+        self.builder.position_at_end(merge_bb);
+        // Only `main`, which has no primitive code, yields an exception
+        // as a value.
+        if !matches!(want, Want::Object) && !unwound.is_empty() {
+            return Err("an exception cannot be the value of a let compiled unboxed".to_string());
+        }
+        incoming.extend(unwound.into_iter().map(|(value, block)| (BasicValueEnum::from(value), block)));
+        let phi_type = match want {
+            Want::Object => value_ptr_type.into(),
+            Want::Prim(prim) => self.prim_type(prim),
+            Want::Nothing => return Ok(None),
+        };
+        if incoming.is_empty() {
+            // Every path recurs or raises: the let has no value, and what
+            // follows is never reached.
+            return match want {
+                Want::Prim(_) => Ok(Some(phi_type.const_zero())),
+                _ => self.nil_value().map(|nil| Some(nil.into())),
+            };
+        }
+        let phi = self.builder.build_phi(phi_type, "let_result").unwrap();
+        for (value, block) in &incoming {
+            phi.add_incoming(&[(value, *block)]);
+        }
+        Ok(Some(phi.as_basic_value()))
+    }
+
+    /// `(if condition then else)` run for its effects: the branch taken runs
+    /// with its value unused.
+    fn compile_discarded_if(&mut self, condition: &Expr, then_branch: &Expr, else_branch: &Expr) -> Result<(), String> {
+        let test = self.compile_condition(condition)?;
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("if outside a function")?;
+        let then_block = self.context.append_basic_block(function, "then_unused");
+        let else_block = self.context.append_basic_block(function, "else_unused");
+        let merge = self.context.append_basic_block(function, "if_unused_end");
+        self.builder.build_conditional_branch(test, then_block, else_block).unwrap();
+        for (block, branch) in [(then_block, then_branch), (else_block, else_branch)] {
+            self.builder.position_at_end(block);
+            self.compile_discarded(branch)?;
+            if self.builder.get_insert_block().and_then(|b| b.get_terminator()).is_none() {
+                self.builder.build_unconditional_branch(merge).unwrap();
+            }
+        }
+        self.builder.position_at_end(merge);
         Ok(())
     }
 
@@ -1375,6 +1571,11 @@ impl<'ctx> CodeGen<'ctx> {
         // As in Clojure, `recur` may not jump out of a form that must run
         // code on the way out (see `compile_recur`).
         let barrier = usize::from(matches!(expr, Expr::Try { .. } | Expr::Binding { .. }));
+        if let Expr::Symbol(name) = expr {
+            if let Some(value) = self.constant(name).cloned() {
+                return self.compile_expr(&value);
+            }
+        }
         // An operator over primitives, or a primitive local, as an object:
         // computed unboxed, boxed once.
         if matches!(expr, Expr::Symbol(_) | Expr::Call { .. }) && self.prims_enabled() {
@@ -2261,111 +2462,8 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Set(elements) => self.compile_collection("clorus_set_of", elements.iter(), elements.len()),
 
             Expr::Let { bindings, body } => {
-                self.check_local_hints(bindings)?;
-                let saved_vars = self.variables.clone();
-                let release_fn = self
-                    .module
-                    .get_function("clorus_release")
-                    .ok_or("clorus_release not declared")?;
-                let value_ptr_type = self.context.ptr_type(AddressSpace::default());
-
-                // Each binding's locals get an unwind handler, pushed once
-                // they are bound. A raise anywhere later lands in the
-                // innermost one, which releases that binding's locals and
-                // passes the exception outward to the next, so exactly the
-                // locals bound so far are released.
-                // The scope owns each binding's value; `recur` out of the
-                // body releases them too (see `owned_locals`).
-                let owned_depth = self.owned_locals.len();
-                let mut local_vars = Vec::new();
-                let mut unwinds = Vec::new();
-                let mut last_reads = Vec::new();
-                for (k, (pattern, value_expr)) in bindings.iter().enumerate() {
-                    // A local bound to a number holds it unboxed.
-                    let prim = if self.prims_enabled() {
-                        self.let_local_prim(pattern, value_expr, bindings, body, &mut Vec::new())
-                    } else {
-                        None
-                    };
-                    if let (Some(prim), Pattern::Symbol(name)) = (prim, pattern) {
-                        let raw = self.compile_for_local(value_expr, prim)?;
-                        let slot = self.prim_slot(prim, name);
-                        self.builder.build_store(slot, raw).unwrap();
-                        self.variables.insert(name.clone(), Local::unboxed(slot, prim));
-                    } else {
-                        let array = if self.prims_enabled() { self.array_type(value_expr, &Vec::new()) } else { None };
-                        let known = match pattern {
-                            Pattern::Symbol(_) => self.known_kind(value_expr),
-                            _ => None,
-                        };
-                        let value = self.compile_expr(value_expr)?;
-                        self.retain_if_bare_symbol_alias(value_expr, value)?;
-                        let pattern_bindings = self.destructure_pattern(pattern, value)?;
-                        for (name, slot) in &pattern_bindings {
-                            last_reads.extend(self.record_let_last_uses(name, *slot, &bindings[k + 1..], body));
-                        }
-                        self.owned_locals.extend(pattern_bindings.iter().map(|(_, slot)| *slot));
-                        local_vars.extend(pattern_bindings);
-                        // A local bound to an array of longs or doubles is
-                        // known to be one (see `Local`).
-                        if let (Some(element), Pattern::Symbol(name)) = (array, pattern) {
-                            if let Some(local) = self.variables.get_mut(name) {
-                                local.array = Some(element);
-                            }
-                        }
-                        // A local bound to what a Rust call returned is known
-                        // to be its value (see `CodeGen::value_source`).
-                        let known = match (known, pattern) {
-                            (None, Pattern::Symbol(_)) => self.value_source(value_expr)?.map(|symbol| self.returned_known(symbol)),
-                            _ => known,
-                        };
-                        if let (Some(known), Pattern::Symbol(name)) = (known, pattern) {
-                            if let Some(local) = self.variables.get_mut(name) {
-                                local.known = Some(known);
-                            }
-                        }
-                    }
-                    let unwind = self.push_exception_handler("let_unwind");
-                    unwinds.push((unwind, local_vars.len()));
-                }
-
-                let body_result = self.compile_expr(body);
-                self.forget_last_uses(&last_reads);
-                for _ in &unwinds {
-                    self.exception_handlers.pop();
-                }
-                self.owned_locals.truncate(owned_depth);
-                let result = body_result?;
-
-                // The result is owned before the locals it may read are
-                // released, and whether it borrows is decided in the body's
-                // scope.
-                self.retain_if_bare_symbol_alias(body, result)?;
-                self.release_locals(release_fn, value_ptr_type, &local_vars);
-                self.variables = saved_vars;
-
-                let normal_end = self.builder.get_insert_block().unwrap();
-                let function = normal_end.get_parent().expect("let outside a function");
-                let merge_bb = self.context.append_basic_block(function, "let_merge");
-                self.builder.build_unconditional_branch(merge_bb).unwrap();
-                let mut incoming = vec![(result, normal_end)];
-
-                // Unwind blocks, innermost first, each releasing the locals
-                // bound by then. Functions with no exception exit (only
-                // `main`) yield the exception as the let's value instead.
-                for (unwind, bound) in unwinds.into_iter().rev() {
-                    let locals = local_vars[..bound].to_vec();
-                    self.emit_unwind(unwind, merge_bb, &mut incoming, |this| {
-                        this.release_locals(release_fn, value_ptr_type, &locals)
-                    });
-                }
-
-                self.builder.position_at_end(merge_bb);
-                let phi = self.builder.build_phi(value_ptr_type, "let_result").unwrap();
-                for (value, block) in &incoming {
-                    phi.add_incoming(&[(value, *block)]);
-                }
-                Ok(phi.as_basic_value().into_pointer_value())
+                let value = self.compile_let(bindings, body, Want::Object)?.ok_or("a let made no value")?;
+                Ok(value.into_pointer_value())
             }
 
             Expr::Binding { bindings, body } => {
@@ -2465,6 +2563,7 @@ impl<'ctx> CodeGen<'ctx> {
                     let none = self.context.ptr_type(AddressSpace::default()).const_null();
                     return self.define_var(name, none, metadata);
                 };
+                self.record_constant(&mangled_name, value, metadata);
                 let val = self.compile_expr(value)?;
                 let var = self.define_var(name, val, metadata)?;
                 self.release_value(val)?;
@@ -2518,7 +2617,10 @@ impl<'ctx> CodeGen<'ctx> {
                 self.compile_expr(last)
             }
 
-            Expr::Loop { bindings, body } => self.compile_loop(bindings, body),
+            Expr::Loop { bindings, body } => {
+                let value = self.compile_loop(bindings, body, Want::Object)?.ok_or("a loop made no value")?;
+                Ok(value.into_pointer_value())
+            }
 
             Expr::Recur { args } => self.compile_recur(args),
 
@@ -3249,7 +3351,7 @@ impl<'ctx> CodeGen<'ctx> {
             if function.count_basic_blocks() > 0 {
                 self.finished_symbols.insert(symbol.to_string());
             } else if self.module.get_function(symbol).is_none() {
-                self.module.add_function(symbol, function.get_type(), None);
+                symbols::declare_like(&self.module, function);
             }
         }
         for global in finished.get_globals() {

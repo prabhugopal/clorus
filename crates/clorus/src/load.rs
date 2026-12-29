@@ -20,8 +20,10 @@ use inkwell::OptimizationLevel;
 /// it: the cheap ones that clean up what the compiler emits (locals kept
 /// in registers, redundant loads and boxing folded away, branches
 /// simplified). With the generated code cached (see `object_cache`) they
-/// cost only when a module's code is new.
-const OPTIMIZATIONS: &str = "function(sroa,early-cse,instcombine,simplifycfg)";
+/// cost only when a module's code is new. `instcombine` stops after one
+/// round, as in LLVM's own pipelines: checking that one was enough aborts
+/// the process when it was not.
+const OPTIMIZATIONS: &str = "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg)";
 
 /// How hard the JIT works at generating machine code.
 const CODE_GENERATION: OptimizationLevel = OptimizationLevel::Less;
