@@ -42,6 +42,12 @@ impl<'ctx> CodeGen<'ctx> {
                 return result;
             }
         }
+        // A field of a virtual record, which has no value to read it from.
+        if func == "__clorus_field" && args.first().is_some_and(|target| self.virtual_slots(target).is_some()) {
+            let (_, _, prim) = self.record_field(args, &super::primitives::Scope::new()).ok_or("not a known record field")?;
+            let raw = self.compile_record_field(args)?;
+            return self.box_prim(raw, prim);
+        }
         if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
             return self.compile_runtime_primitive(func, runtime_name, arity, args);
         }

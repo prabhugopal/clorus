@@ -109,6 +109,9 @@ pub struct CodeGen<'ctx> {
     /// The same ids, by the mangled names of the vars holding their
     /// prototypes.
     record_prototypes: HashMap<String, usize>,
+    /// The fields' slots of each virtual record compiled (see `records`),
+    /// in the order they were made; a local's `fields` indexes it.
+    virtual_fields: Vec<Vec<PointerValue<'ctx>>>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -253,6 +256,7 @@ impl<'ctx> CodeGen<'ctx> {
             record_types: Vec::new(),
             record_names: HashMap::new(),
             record_prototypes: HashMap::new(),
+            virtual_fields: Vec::new(),
             function_call_frames: Symbols::default(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
@@ -1239,6 +1243,15 @@ impl<'ctx> CodeGen<'ctx> {
         let mut unwinds = Vec::new();
         let mut last_reads = Vec::new();
         for (k, (pattern, value_expr)) in bindings.iter().enumerate() {
+            // A record only its fields are read from is never built.
+            if let Pattern::Symbol(name) = pattern {
+                if let Some(id) = self.virtual_record(name, value_expr, &bindings[k + 1..], body) {
+                    self.bind_virtual_record(name, id, value_expr)?;
+                    let unwind = self.push_exception_handler("let_unwind");
+                    unwinds.push((unwind, local_vars.len()));
+                    continue;
+                }
+            }
             // A local bound to a number holds it unboxed.
             let prim = if self.prims_enabled() {
                 self.let_local_prim(pattern, value_expr, bindings, body, &mut Vec::new())

@@ -4,11 +4,11 @@
 //! field's raw value, not a lookup by keyword and a box. See
 //! `docs/design/RECORDS.md`.
 
-use clorus_syntax::Expr;
+use clorus_syntax::{Expr, Pattern};
 use inkwell::values::{BasicValueEnum, PointerValue};
 use inkwell::{AddressSpace, IntPredicate};
 
-use super::primitives::{Scope, Ty};
+use super::primitives::{Local, Scope, Ty};
 use super::{CodeGen, Prim};
 
 /// A `defrecord` or `deftype` compiled in this session.
@@ -23,6 +23,8 @@ pub(super) struct RecordType {
     /// A `defrecord`'s, whose instances have their own layout (the
     /// runtime's `record`); a `deftype`'s are maps.
     pub is_record: bool,
+    /// Its constructor `->T`, mangled.
+    pub constructor: String,
 }
 
 impl<'ctx> CodeGen<'ctx> {
@@ -57,9 +59,16 @@ impl<'ctx> CodeGen<'ctx> {
         let is_record = matches!(&args[0], Expr::Keyword(k) if k == "record");
         let id = self.record_types.len();
         let namespace = self.namespace.current.clone();
-        self.record_types.push(RecordType { prototype: format!("{namespace}/{prototype}"), fields, prims, is_record });
+        let constructor = Self::mangle_symbol(&namespace, &format!("->{name}"));
+        self.record_types.push(RecordType {
+            prototype: format!("{namespace}/{prototype}"),
+            fields,
+            prims,
+            is_record,
+            constructor: constructor.clone(),
+        });
         self.record_names.insert(Self::mangle_symbol(&namespace, &name), id);
-        self.record_names.insert(Self::mangle_symbol(&namespace, &format!("->{name}")), id);
+        self.record_names.insert(constructor, id);
         self.record_prototypes.insert(Self::mangle_symbol(&namespace, prototype), id);
     }
 
@@ -194,6 +203,81 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
+    /// The record type `(let [name init] ...)` binds a virtual record of:
+    /// one never built, its fields locals instead, as the JVM's escape
+    /// analysis removes an object that does not leave its method. That is
+    /// when `init` calls the constructor `->R` of a `defrecord` whose fields
+    /// are all `^double` or `^long`, with a number each field takes, and the
+    /// rest of the `let` (`later` bindings and `body`) uses `name` only as
+    /// `(.-field name)` of one of its fields. Any other use (passing it,
+    /// returning it, `(:x name)`, a closure, a binding of the same name)
+    /// needs the record, so it is built.
+    pub(super) fn virtual_record(&self, name: &str, init: &Expr, later: &[(Pattern, Box<Expr>)], body: &Expr) -> Option<usize> {
+        if !self.prims_enabled() {
+            return None;
+        }
+        let init = match init {
+            Expr::Hinted { expr, .. } => expr,
+            init => init,
+        };
+        let Expr::Call { func, args, .. } = init else { return None };
+        if self.variables.contains_key(func) {
+            return None;
+        }
+        let constructor = self.global_name(func);
+        let id = *self.record_names.get(&constructor)?;
+        let record = &self.record_types[id];
+        let takes = |prim: &Option<Prim>, arg: &Expr| match prim {
+            Some(Prim::Double) => self.ty(arg).number().is_some(),
+            Some(prim) => self.ty(arg) == Ty::Prim(*prim),
+            None => false,
+        };
+        let fits = record.is_record
+            && record.constructor == constructor
+            && record.fields.len() == args.len()
+            && record.prims.iter().zip(args).all(|(prim, arg)| takes(prim, arg));
+        let only_fields = |expr: &Expr| only_fields_read(name, &record.fields, expr);
+        (fits && later.iter().all(|(_, init)| only_fields(init)) && only_fields(body)).then_some(id)
+    }
+
+    /// Bind `name` to the virtual record `(->R args...)` (`init`) of the
+    /// type `id`: each argument compiled, in order, to its field's slot.
+    pub(super) fn bind_virtual_record(&mut self, name: &str, id: usize, init: &Expr) -> Result<(), String> {
+        let init = match init {
+            Expr::Hinted { expr, .. } => expr,
+            init => init,
+        };
+        let Expr::Call { args, .. } = init else { return Err("a virtual record is a constructor's call".into()) };
+        let mut slots = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            let prim = self.record_types[id].prims[index].ok_or("a virtual record's fields are primitive")?;
+            let raw = self.compile_number(arg, prim)?;
+            let field = &self.record_types[id].fields[index];
+            let slot = self.prim_slot(prim, &format!("{name}.{field}"));
+            self.builder.build_store(slot, raw).unwrap();
+            slots.push(slot);
+        }
+        self.virtual_fields.push(slots);
+        let fields = self.virtual_fields.len() - 1;
+        // Its value's slot is never read: nothing uses the record itself.
+        let unused = self.prim_slot(Prim::Long, name);
+        self.variables.insert(name.to_string(), Local { record: Some(id), fields: Some(fields), ..Local::object(unused) });
+        Ok(())
+    }
+
+    /// The fields' slots of the virtual record `target` is a local of.
+    pub(super) fn virtual_slots(&self, target: &Expr) -> Option<usize> {
+        let name = match target {
+            Expr::Symbol(name) => name,
+            Expr::Hinted { expr, .. } => match expr.as_ref() {
+                Expr::Symbol(name) => name,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.variables.get(name).and_then(|local| local.fields)
+    }
+
     /// `(.-field x)` (`__clorus_field`) of a primitive field of a type `x`
     /// is known to be: the type, the field's position and its type.
     pub(super) fn record_field(&self, args: &[Expr], scope: &Scope) -> Option<(usize, usize, Prim)> {
@@ -209,6 +293,10 @@ impl<'ctx> CodeGen<'ctx> {
     /// hint gives in Clojure), then the field's value.
     pub(super) fn compile_record_field(&mut self, args: &[Expr]) -> Result<BasicValueEnum<'ctx>, String> {
         let (id, index, prim) = self.record_field(args, &Scope::new()).ok_or("not a known record field")?;
+        if let Some(fields) = self.virtual_slots(&args[0]) {
+            let slot = self.virtual_fields[fields][index];
+            return Ok(self.builder.build_load(self.prim_type(prim), slot, "virtual_field").unwrap());
+        }
         let mark = self.temporaries.len();
         let target = self.compile_argument(&args[0])?;
         let raw_type = self.prim_type(prim);
@@ -293,5 +381,48 @@ impl<'ctx> CodeGen<'ctx> {
         let failed = self.builder.build_int_compare(IntPredicate::EQ, found, i32_type.const_zero(), "not_instance").unwrap();
         self.raise_when_with(failed, "clorus_record_cast_error", &[target.into(), type_value.into()])?;
         Ok(self.builder.build_load(raw_type, out, "field_value").unwrap())
+    }
+}
+
+/// Whether `expr` uses the local `name` only as `(.-field name)` of one of
+/// `fields`: a virtual record's whole use (see `CodeGen::virtual_record`).
+fn only_fields_read(name: &str, fields: &[String], expr: &Expr) -> bool {
+    let is_name = |target: &Expr| match target {
+        Expr::Symbol(s) => s == name,
+        Expr::Hinted { expr, .. } => matches!(expr.as_ref(), Expr::Symbol(s) if s == name),
+        _ => false,
+    };
+    match expr {
+        Expr::Symbol(s) => s != name,
+        Expr::Call { func, args, .. } if func == "__clorus_field" => match args.as_slice() {
+            [target, Expr::Keyword(field)] if is_name(target) => fields.contains(field),
+            _ => args.iter().all(|arg| only_fields_read(name, fields, arg)),
+        },
+        Expr::Call { func, .. } if func == name => false,
+        Expr::SetBang { target, .. } if target == name => false,
+        // A closure would capture it; a binding of the same name (or a
+        // pattern that may bind it) shadows it: either way, not followed.
+        Expr::Fn { .. }
+        | Expr::FnMulti { .. }
+        | Expr::Letfn { .. }
+        | Expr::Defn { .. }
+        | Expr::DefnMulti { .. }
+        | Expr::Try { .. } => !mentions(name, expr),
+        Expr::Let { bindings, .. } | Expr::Loop { bindings, .. }
+            if bindings.iter().any(|(pattern, _)| !matches!(pattern, Pattern::Symbol(s) if s != name)) =>
+        {
+            !mentions(name, expr)
+        }
+        _ => expr.children().into_iter().all(|child| only_fields_read(name, fields, child)),
+    }
+}
+
+/// Whether `expr` mentions the name `name` anywhere.
+fn mentions(name: &str, expr: &Expr) -> bool {
+    match expr {
+        Expr::Symbol(s) => s == name,
+        Expr::Call { func, .. } if func == name => true,
+        Expr::SetBang { target, .. } if target == name => true,
+        _ => expr.children().into_iter().any(|child| mentions(name, child)),
     }
 }

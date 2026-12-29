@@ -1,0 +1,76 @@
+;; A record bound by let whose fields are only read is never built (see
+;; docs/design/RECORDS.md, virtual records); any other use builds it. Each
+;; case gives what Clojure 1.12 gives for the same expression, whichever
+;; way it is compiled, and this file runs unchanged on Clojure.
+(ns tests.language.test-virtual-records)
+
+(defrecord V3 [^double x ^double y ^double z])
+(defrecord Pt [^long a ^long b])
+(defrecord Tagged [label ^double w])
+
+(defn norm2 ^double [^double a ^double b ^double c]
+  (let [v (->V3 a b c)]
+    (+ (* (.-x v) (.-x v)) (* (.-y v) (.-y v)) (* (.-z v) (.-z v)))))
+
+(defn sum-temps ^double [^long n]
+  (loop [i 0 s 0.0]
+    (if (< i n)
+      (let [^V3 v (->V3 (double i) 1.0 2.0)]
+        (recur (inc i) (+ s (.-x v) (.-y v) (.-z v))))
+      s)))
+
+(def log (atom []))
+(defn note [x] (swap! log conj x) x)
+
+(def cases
+  [["only fields read" #(norm2 1.0 2.0 3.0)]
+   ["in a loop" #(sum-temps 1000)]
+   ["long fields" #(let [p (->Pt 3 4)] (* (.-a p) (.-b p)))]
+   ["long arguments to double fields" #(let [v (->V3 1 2 3)] (+ (.-x v) (.-z v)))]
+   ["a field boxed" #(let [v (->V3 1.5 0 0)] (str (.-x v)))]
+   ["a field in a vector" #(let [v (->V3 1 2 3)] [(.-x v) (.-y v)])]
+   ["nested lets" #(let [v (->V3 1 2 3)] (let [w (->V3 (.-x v) 10 20)] (+ (.-y w) (.-x v))))]
+   ["a field never read" #(let [v (->V3 1 2 3)] :done)]
+   ["arguments in order"
+    #(do (reset! log [])
+         (let [v (->V3 (note 1.0) (note 2.0) (note 3.0))] (.-y v))
+         @log)]
+   ["passed on: built" #(let [v (->V3 1 2 3)] v)]
+   ["compared: built" #(let [v (->V3 1 2 3)] (= v (->V3 1.0 2.0 3.0)))]
+   ["a keyword lookup: built" #(let [v (->V3 1 2 3)] (:y v))]
+   ["in a closure: built" #(let [v (->V3 1 2 3) f (fn [] (.-x v))] (f))]
+   ["shadowed: built" #(let [v (->V3 1 2 3) a (.-x v) v [a]] v)]
+   ["an object field: built" #(let [t (->Tagged "w" 2)] (.-w t))]
+   ["record? of it: built" #(let [v (->V3 1 2 3)] (record? v))]
+   ["in a try" #(let [v (->V3 1 2 3)] (try (.-z v) (catch Exception _ :caught)))]
+   ["a field that throws in its argument"
+    #(try (let [v (->V3 1 (throw (ex-info "arg" {})) 3)] (.-x v)) (catch Exception e (ex-message e)))]
+   ["a recursive record" #(let [v (->V3 1 2 3)] (.-x (->V3 (.-z v) 0 0)))]])
+
+(def expected
+  {"only fields read" "14.0"
+   "in a loop" "502500.0"
+   "long fields" "12"
+   "long arguments to double fields" "4.0"
+   "a field boxed" "\"1.5\""
+   "a field in a vector" "[1.0 2.0]"
+   "nested lets" "11.0"
+   "a field never read" ":done"
+   "arguments in order" "[1.0 2.0 3.0]"
+   "passed on: built" "#tests.language.test_virtual_records.V3{:x 1.0, :y 2.0, :z 3.0}"
+   "compared: built" "true"
+   "a keyword lookup: built" "2.0"
+   "in a closure: built" "1.0"
+   "shadowed: built" "[1.0]"
+   "an object field: built" "2.0"
+   "record? of it: built" "true"
+   "in a try" "3.0"
+   "a field that throws in its argument" "\"arg\""
+   "a recursive record" "3.0"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (pr-str (f))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

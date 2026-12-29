@@ -315,6 +315,63 @@
         assert_eq!(other, ["clorus_value_double"], "{raw}");
     }
 
+    /// The functions `function` calls, by name: the runtime's and compiled
+    /// code's alike.
+    fn all_calls(function: FunctionValue<'_>) -> std::collections::BTreeSet<String> {
+        let mut called = std::collections::BTreeSet::new();
+        for block in function.get_basic_block_iter() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != inkwell::values::InstructionOpcode::Call {
+                    continue;
+                }
+                let operands = instruction.get_num_operands();
+                let callee = instruction.get_operand(operands - 1).and_then(|operand| operand.left());
+                if let Some(inkwell::values::BasicValueEnum::PointerValue(callee)) = callee {
+                    called.insert(callee.get_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        called
+    }
+
+    /// A record bound by `let` whose fields are only read is never built:
+    /// its fields are locals. One that is passed on is built.
+    #[test]
+    fn test_virtual_record_is_never_built() {
+        // Core is not loaded here: stand-ins for what `defrecord` calls,
+        // enough to compile it (nothing here runs).
+        let source = "(defn symbol [x] x)
+                      (defn str [a b] a)
+                      (defn name [x] x)
+                      (defrecord V3 [^double x ^double y ^double z])
+                      (defn norm2 ^double [^double a ^double b ^double c]
+                        (let [v (->V3 a b c)]
+                          (+ (* (.-x v) (.-x v)) (+ (* (.-y v) (.-y v)) (* (.-z v) (.-z v))))))
+                      (defn kept [^double a]
+                        (let [v (->V3 a 0.0 0.0)]
+                          v))";
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "virtual");
+        let expressions = clorus_syntax::parse_and_expand(source).unwrap();
+        for (i, expression) in expressions.iter().enumerate() {
+            codegen.wrap_in_function(expression, &format!("entry{i}")).unwrap();
+        }
+        codegen.module.verify().unwrap();
+        let function = |suffix: &str| {
+            codegen
+                .module
+                .get_functions()
+                .find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with(suffix))
+                .unwrap_or_else(|| panic!("no function {suffix}"))
+        };
+        let builds = |called: &std::collections::BTreeSet<String>| called.iter().any(|name| name.contains(">V3") || name.contains("record"));
+        let norm2 = function("norm2__raw");
+        let called = all_calls(norm2);
+        assert!(!builds(&called), "norm2 builds a record: {called:?}\n{norm2}");
+        let kept = all_calls(function("kept__raw"));
+        assert!(builds(&kept), "kept builds no record: {kept:?}");
+    }
+
     /// A runtime function declared again in the next module keeps its
     /// parameter attributes: the `zeroext` a `bool` is passed with.
     #[test]

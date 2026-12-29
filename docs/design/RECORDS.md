@@ -224,9 +224,21 @@ records (below) address.
   as its fields in registers, built only where the callee lets it escape,
   so `identical?` still answers as Clojure's does. Never for `deftype`s
   with mutable fields.
-- **Virtual records**: a record bound in a `let` or `loop` whose fields
-  are only read is never built; its fields are locals (PyPy's virtual
-  objects, decided at compile time).
+- **Virtual records** (done for `let`): a record bound by `let` whose
+  fields are only read is never built; its fields are locals (PyPy's
+  virtual objects, the JVM's scalar replacement, decided at compile time).
+  It applies when the `let` binds `(->R args...)` of a `defrecord` whose
+  fields are all `^double` or `^long`, each argument a number its field
+  takes, and the rest of the `let` uses the name only as `(.-field name)`.
+  Any other use (passed on, returned, `(:x v)`, `=`, captured by a
+  closure, the name bound again) builds the record as before, so what a
+  program sees cannot change. 1M temporary records: 46 ms before, 1.3 ms
+  after (Clojure 1.4 ms). `tests/language/test-virtual-records.clrs`
+  checks both paths against Clojure; a codegen test checks the record is
+  not built. Still to do: a `loop` whose accumulator is a record, built
+  only where the loop ends; and records passed between small hinted
+  functions (as `vec3-records` does), by inlining them or passing their
+  fields.
 
 ## What must not change
 

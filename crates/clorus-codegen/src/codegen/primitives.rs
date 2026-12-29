@@ -96,15 +96,18 @@ pub(super) struct Local<'ctx> {
     /// For an array local, its cast done once where it is bound.
     pub view: Option<ArrayView<'ctx>>,
     pub known: Option<super::rust_bridge::Known>,
+    /// For a virtual record (see `records`), never built: the index of its
+    /// fields' slots in `CodeGen::virtual_fields`.
+    pub fields: Option<usize>,
 }
 
 impl<'ctx> Local<'ctx> {
     pub(super) fn object(slot: PointerValue<'ctx>) -> Self {
-        Local { slot, prim: None, array: None, record: None, view: None, known: None }
+        Local { slot, prim: None, array: None, record: None, view: None, known: None, fields: None }
     }
 
     pub(super) fn unboxed(slot: PointerValue<'ctx>, prim: Prim) -> Self {
-        Local { slot, prim: Some(prim), array: None, record: None, view: None, known: None }
+        Local { slot, prim: Some(prim), array: None, record: None, view: None, known: None, fields: None }
     }
 }
 
