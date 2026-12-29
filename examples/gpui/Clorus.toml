@@ -1,0 +1,12 @@
+[package]
+name = "gpui-demo"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
+
+# gpui from Zed, pinned. `test-support` gives the headless context the
+# `--headless` mode drives (see src/main.clrs).
+[rust-dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "c545fb67d0ce13e335bff76f7c08986000333f2c", features = ["test-support"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "c545fb67d0ce13e335bff76f7c08986000333f2c", features = ["font-kit"] }

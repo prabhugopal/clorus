@@ -878,6 +878,24 @@ impl BridgeHost {
                         !missing
                     });
                 }
+                // And the calls whose closures return what those do, whole:
+                // the type they return may be another now, whatever types
+                // were found since.
+                let settling: BTreeSet<String> = again.keys().map(|(symbol, _)| symbol.clone()).collect();
+                let dependents = returns::dependents(self.calls.values().filter(|call| call.is_method()), &settling);
+                again.retain(|(symbol, _), _| !dependents.contains(symbol));
+                for symbol in dependents {
+                    if let Some(by_type) = self.methods.settled.get_mut(&symbol) {
+                        by_type.retain(|k, settled| {
+                            let redo = !matches!(settled, Settled::Absent);
+                            if redo {
+                                present.insert((symbol.clone(), *k));
+                                missed = true;
+                            }
+                            !redo
+                        });
+                    }
+                }
                 self.methods.again.extend(again);
                 if !missed {
                     break;
