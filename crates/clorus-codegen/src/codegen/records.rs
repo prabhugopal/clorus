@@ -5,7 +5,7 @@
 //! `docs/design/RECORDS.md`.
 
 use clorus_syntax::{Expr, Pattern};
-use inkwell::values::{BasicValueEnum, PointerValue};
+use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use inkwell::{AddressSpace, IntPredicate};
 
 use super::primitives::{Local, Scope, Ty};
@@ -139,47 +139,58 @@ impl<'ctx> CodeGen<'ctx> {
             return self.compile_collection("clorus_new_record", args.iter(), args.len());
         };
         let i64_type = self.context.i64_type();
-        let count = args.len() - 1;
-        let slots = self.entry_alloca(i64_type.array_type(count as u32), "record_slots");
         let mark = self.temporaries.len();
+        let mut bits = Vec::with_capacity(args.len() - 1);
         for (index, arg) in args[1..].iter().enumerate() {
-            let bits = match self.record_types[id].prims[index] {
+            bits.push(match self.record_types[id].prims[index] {
                 Some(prim) => {
                     let raw = self.compile_number(arg, prim)?;
-                    match prim {
-                        Prim::Double => self.builder.build_bit_cast(raw, i64_type, "field_bits").unwrap().into_int_value(),
-                        _ => raw.into_int_value(),
-                    }
+                    self.field_bits(raw, prim)
                 }
                 None => {
                     let value = self.compile_argument(arg)?;
                     self.builder.build_ptr_to_int(value, i64_type, "field_bits").unwrap()
                 }
-            };
+            });
+        }
+        let record = self.build_record(id, &bits)?;
+        self.release_arguments(mark)?;
+        Ok(record)
+    }
+
+    /// A field's raw value of the primitive type `prim` as the bits its slot
+    /// holds.
+    pub(super) fn field_bits(&self, raw: BasicValueEnum<'ctx>, prim: Prim) -> IntValue<'ctx> {
+        match prim {
+            Prim::Double => self.builder.build_bit_cast(raw, self.context.i64_type(), "field_bits").unwrap().into_int_value(),
+            _ => raw.into_int_value(),
+        }
+    }
+
+    /// A new record of the type `id`, its fields' slots `bits` (an object
+    /// field's value borrowed): `clorus_record_from_slots`.
+    pub(super) fn build_record(&mut self, id: usize, bits: &[IntValue<'ctx>]) -> Result<PointerValue<'ctx>, String> {
+        let i64_type = self.context.i64_type();
+        let array = i64_type.array_type(bits.len() as u32);
+        let slots = self.entry_alloca(array, "record_slots");
+        for (index, field) in bits.iter().enumerate() {
             let at = unsafe {
-                self.builder.build_gep(
-                    i64_type.array_type(count as u32),
-                    slots,
-                    &[i64_type.const_zero(), i64_type.const_int(index as u64, false)],
-                    "record_slot",
-                )
+                self.builder.build_gep(array, slots, &[i64_type.const_zero(), i64_type.const_int(index as u64, false)], "record_slot")
             }
             .unwrap();
-            self.builder.build_store(at, bits).unwrap();
+            self.builder.build_store(at, *field).unwrap();
         }
         let info = self.record_info(id)?;
         let build = self.module.get_function("clorus_record_from_slots").ok_or("clorus_record_from_slots not declared")?;
-        let count = self.context.i32_type().const_int(count as u64, false);
-        let record = self
+        let count = self.context.i32_type().const_int(bits.len() as u64, false);
+        Ok(self
             .builder
             .build_call(build, &[info.into(), slots.into(), count.into()], "record")
             .unwrap()
             .try_as_basic_value()
             .left()
             .ok_or("clorus_record_from_slots returns no value")?
-            .into_pointer_value();
-        self.release_arguments(mark)?;
-        Ok(record)
+            .into_pointer_value())
     }
 
     /// The type a `^tag` hint names, when it is one compiled here.

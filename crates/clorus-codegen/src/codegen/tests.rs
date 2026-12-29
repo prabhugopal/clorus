@@ -372,6 +372,67 @@
         assert!(builds(&kept), "kept builds no record: {kept:?}");
     }
 
+    /// `(v+ v (v* g dt))`, both functions inlined: on the path where neither
+    /// var was replaced, the only record built is the result; `v*`'s stays
+    /// its fields. The paths where a var was replaced call through it.
+    #[test]
+    fn test_inlined_calls_build_no_intermediate_record() {
+        // Core is not loaded here: stand-ins for what `defrecord` calls.
+        let source = "(defn symbol [x] x)
+                      (defn str [a b] a)
+                      (defn name [x] x)
+                      (defrecord V3 [^double x ^double y ^double z])
+                      (defn v+ [^V3 a ^V3 b] (->V3 (+ (.-x a) (.-x b)) (+ (.-y a) (.-y b)) (+ (.-z a) (.-z b))))
+                      (defn v* [^V3 a ^double s] (->V3 (* (.-x a) s) (* (.-y a) s) (* (.-z a) s)))
+                      (defn step [v g dt] (v+ v (v* g dt)))";
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "inlined");
+        let expressions = clorus_syntax::parse_and_expand(source).unwrap();
+        for (i, expression) in expressions.iter().enumerate() {
+            codegen.wrap_in_function(expression, &format!("entry{i}")).unwrap();
+        }
+        codegen.module.verify().unwrap();
+        let step = codegen
+            .module
+            .get_functions()
+            .find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with("user_step"))
+            .expect("step is compiled");
+        // The blocks reached when every var check finds its var unchanged.
+        let mut reached = std::collections::HashSet::new();
+        let mut todo = vec![step.get_first_basic_block().unwrap()];
+        while let Some(block) = todo.pop() {
+            if !reached.insert(block) {
+                continue;
+            }
+            let Some(end) = block.get_terminator() else { continue };
+            let successors: Vec<_> = (0..end.get_num_operands()).filter_map(|i| end.get_operand(i).and_then(|o| o.right())).collect();
+            let unchanged_check = end.get_num_operands() == 3
+                && end.get_operand(0).and_then(|o| o.left()).is_some_and(|c| c.get_name().to_string_lossy().starts_with("is_direct"));
+            if unchanged_check {
+                // `br %is_direct, %inline_direct, %inline_through_var`.
+                todo.extend(successors.iter().filter(|b| b.get_name().to_string_lossy().starts_with("inline_direct")));
+            } else {
+                todo.extend(successors);
+            }
+        }
+        let built = |name: &str| {
+            reached
+                .iter()
+                .flat_map(|block| block.get_instructions())
+                .filter(|i| i.get_opcode() == inkwell::values::InstructionOpcode::Call)
+                .filter(|i| {
+                    let callee = i.get_operand(i.get_num_operands() - 1).and_then(|o| o.left());
+                    matches!(callee, Some(inkwell::values::BasicValueEnum::PointerValue(c)) if c.get_name().to_string_lossy() == name)
+                })
+                .count()
+        };
+        assert_eq!(built("clorus_record_from_slots"), 1, "{step}");
+        assert_eq!(built("clorus_function_call"), 0, "the unchanged path calls no var: {step}");
+        // A replaced var is called through.
+        let all = all_calls(step);
+        assert!(all.contains("clorus_function_call"), "{all:?}");
+    }
+
     /// A runtime function declared again in the next module keeps its
     /// parameter attributes: the `zeroext` a `bool` is passed with.
     #[test]

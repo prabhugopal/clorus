@@ -16,6 +16,7 @@ mod patterns;
 mod primitives;
 mod quotes;
 mod records;
+mod inlining;
 mod rust_bridge;
 pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, COLLECTED_KIND, RETURNED_KIND, RETURNING_MARK};
 mod symbols;
@@ -112,6 +113,9 @@ pub struct CodeGen<'ctx> {
     /// The fields' slots of each virtual record compiled (see `records`),
     /// in the order they were made; a local's `fields` indexes it.
     virtual_fields: Vec<Vec<PointerValue<'ctx>>>,
+    /// The functions that build records and can be inlined (see
+    /// `inlining`), by their vars' mangled names.
+    record_fns: HashMap<String, inlining::RecordFn>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -257,6 +261,7 @@ impl<'ctx> CodeGen<'ctx> {
             record_names: HashMap::new(),
             record_prototypes: HashMap::new(),
             virtual_fields: Vec::new(),
+            record_fns: HashMap::new(),
             function_call_frames: Symbols::default(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
@@ -2949,6 +2954,14 @@ impl<'ctx> CodeGen<'ctx> {
                 }
                 if core == Some("mod") {
                     return self.compile_mod(args);
+                }
+
+                // A function that builds a record, inlined where the records
+                // it is passed need not be built.
+                if core.is_none() {
+                    if let Some(result) = self.compile_inlined_record_call(func, args)? {
+                        return Ok(result);
+                    }
                 }
 
                 // Check if this is a qualified call (namespace/function or alias/function)

@@ -1,0 +1,83 @@
+;; Functions that build records, inlined where the records passed between
+;; them need not be built (docs/design/RECORDS.md): (v+ v (v* g dt)) keeps
+;; v*'s result as its fields while both vars hold the functions compiled
+;; here. Replacing either (with-redefs) must give what Clojure gives: the
+;; replacement called with a real record, or whatever a replacement
+;; returned passed on unchecked, checked only where a field is read. Every
+;; expected value is what Clojure 1.12 printed, and this file runs
+;; unchanged on Clojure. A replacement of v* keeps its ^double parameter:
+;; Clojure calls a function with a primitive parameter through its
+;; primitive interface, which a replacement without one lacks.
+(ns tests.language.test-inlined-records)
+
+(defrecord V3 [^double x ^double y ^double z])
+
+(defn v+ [^V3 a ^V3 b] (->V3 (+ (.-x a) (.-x b)) (+ (.-y a) (.-y b)) (+ (.-z a) (.-z b))))
+(defn v* [^V3 a ^double s] (->V3 (* (.-x a) s) (* (.-y a) s) (* (.-z a) s)))
+
+(defn step [v g dt] (v+ v (v* g dt)))
+(defn step-made [v] (v+ v (->V3 1 2 3)))
+(defn twice [v g] (v+ (v* v 2.0) (v* g 3.0)))
+
+(def log (atom []))
+(defn note [x] (swap! log conj x) x)
+
+(def v (->V3 1.0 2.0 3.0))
+(def g (->V3 0.0 -9.8 0.0))
+
+(def cases
+  [["both original" #(step v g 0.5)]
+   ["a constructor's record passed" #(step-made v)]
+   ["two inlined arguments" #(twice v g)]
+   ["arguments in order, once each"
+    #(do (reset! log [])
+         (v+ (note v) (v* (note g) (note 0.5)))
+         @log)]
+   ["v+ replaced: called with a real record"
+    #(with-redefs [v+ (fn [a b] [(record? b) (instance? V3 b) b])]
+       (step v g 0.5))]
+   ["v* replaced, returning a V3"
+    #(with-redefs [v* (fn [a ^double s] (->V3 s s s))]
+       (step v g 0.5))]
+   ["v* replaced, returning a map: the field read fails"
+    #(with-redefs [v* (fn [a ^double s] {:x 1.0 :y 2.0 :z 3.0})]
+       (try (step v g 0.5) (catch ClassCastException _ :cast)))]
+   ["both replaced: v* returns no V3, v+ ignores it"
+    #(with-redefs [v* (fn [a ^double s] :not-a-record)
+                   v+ (fn [a b] [:ignored (:x a)])]
+       (step v g 0.5))]
+   ["both replaced: v* called once"
+    #(let [calls (atom 0)]
+       (with-redefs [v* (fn [a ^double s] (swap! calls inc) :made)
+                     v+ (fn [a b] b)]
+         [(step v g 0.5) @calls]))]
+   ["v+ replaced: v* called once"
+    #(let [calls (atom 0)]
+       (with-redefs [v+ (fn [a b] (swap! calls inc) (.-y ^V3 b))]
+         [(step v g 0.5) @calls]))]
+   ["replaced, then restored" #(do (with-redefs [v+ (fn [a b] :replaced)] (step v g 0.5)) (step v g 0.5))]
+   ["a number for a ^double parameter" #(step v g 2)]
+   ["nil for a record: the field read fails"
+    #(try (step nil g 0.5) (catch Exception _ :failed))]])
+
+(def expected
+  {"both original" "#tests.language.test_inlined_records.V3{:x 1.0, :y -2.9000000000000004, :z 3.0}"
+   "a constructor's record passed" "#tests.language.test_inlined_records.V3{:x 2.0, :y 4.0, :z 6.0}"
+   "two inlined arguments" "#tests.language.test_inlined_records.V3{:x 2.0, :y -25.400000000000002, :z 6.0}"
+   "arguments in order, once each" "[#tests.language.test_inlined_records.V3{:x 1.0, :y 2.0, :z 3.0} #tests.language.test_inlined_records.V3{:x 0.0, :y -9.8, :z 0.0} 0.5]"
+   "v+ replaced: called with a real record" "[true true #tests.language.test_inlined_records.V3{:x 0.0, :y -4.9, :z 0.0}]"
+   "v* replaced, returning a V3" "#tests.language.test_inlined_records.V3{:x 1.5, :y 2.5, :z 3.5}"
+   "v* replaced, returning a map: the field read fails" ":cast"
+   "both replaced: v* returns no V3, v+ ignores it" "[:ignored 1.0]"
+   "both replaced: v* called once" "[:made 1]"
+   "v+ replaced: v* called once" "[-4.9 1]"
+   "replaced, then restored" "#tests.language.test_inlined_records.V3{:x 1.0, :y -2.9000000000000004, :z 3.0}"
+   "a number for a ^double parameter" "#tests.language.test_inlined_records.V3{:x 1.0, :y -17.6, :z 3.0}"
+   "nil for a record: the field read fails" ":failed"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (pr-str (f))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))
