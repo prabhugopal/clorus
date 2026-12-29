@@ -4,6 +4,8 @@ import starlight from '@astrojs/starlight';
 import starlightSidebarTopics from 'starlight-sidebar-topics';
 import { repo, topics } from './pages.mjs';
 
+const base = (process.env.DOCS_BASE ?? '/').replace(/\/?$/, '/');
+
 export default defineConfig({
   // Where the site is published: for GitHub Pages, the workflow sets these
   // (DOCS_SITE=https://prabhugopal.github.io DOCS_BASE=/clorus).
@@ -13,6 +15,10 @@ export default defineConfig({
     starlight({
       title: 'Clorus',
       description: 'Clojure, compiled to native code, with Rust crates as its host library.',
+      // From docs/logo, copied by scripts/sync.mjs.
+      logo: { src: './src/assets/clorus.svg' },
+      favicon: '/favicon.svg',
+      head: [{ tag: 'link', attrs: { rel: 'icon', href: `${base}favicon.ico`, sizes: 'any' } }],
       customCss: [
         '@fontsource/ibm-plex-sans/400.css',
         '@fontsource/ibm-plex-sans/600.css',

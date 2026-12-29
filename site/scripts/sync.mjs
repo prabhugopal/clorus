@@ -5,7 +5,7 @@
 // GitHub. A link to a file that does not exist fails the sync, so a broken
 // link in docs/ is found here.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, posix } from 'node:path';
 import { heading, pages, repo, root } from '../pages.mjs';
 
@@ -91,6 +91,9 @@ function body(source) {
       titled = true;
       continue;
     }
+    // Above the title, HTML (the README's logo) is GitHub's: the site
+    // shows the logo itself.
+    if (!titled && (/^\s*</.test(line) || !line.trim())) continue;
     if (titled && kept.every((l) => !l.trim()) && /^\s*\[!\[/.test(line)) continue;
     kept.push(relink(line, source));
   }
@@ -157,6 +160,16 @@ for (const p of pages) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, frontmatter({ title, description, editUrl }) + text + '\n');
 }
+
+// The logo, from docs/logo: the mark for the header and the home page,
+// the icons for browsers' tabs.
+const logo = join(root, 'docs/logo');
+const assets = new URL('../src/assets/', import.meta.url).pathname;
+const pub = new URL('../public/', import.meta.url).pathname;
+mkdirSync(assets, { recursive: true });
+mkdirSync(pub, { recursive: true });
+copyFileSync(join(logo, 'clorus.svg'), join(assets, 'clorus.svg'));
+for (const icon of ['favicon.svg', 'favicon.ico']) copyFileSync(join(logo, icon), join(pub, icon));
 
 if (broken.length) {
   console.error(`Links to files that do not exist:\n  ${broken.join('\n  ')}`);
