@@ -87,6 +87,7 @@ impl<'ctx> CodeGen<'ctx> {
         if local.slot != slot || local.prim.is_some() {
             return None;
         }
+        self.materialize(name).ok()?;
         let ptr = self.context.ptr_type(AddressSpace::default());
         let value = self.builder.build_load(ptr, slot, &format!("{name}_moved")).unwrap().into_pointer_value();
         self.builder.build_store(slot, ptr.const_null()).unwrap();

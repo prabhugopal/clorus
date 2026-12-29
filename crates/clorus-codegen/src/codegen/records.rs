@@ -4,11 +4,11 @@
 //! field's raw value, not a lookup by keyword and a box. See
 //! `docs/design/RECORDS.md`.
 
-use clorus_syntax::Expr;
-use inkwell::values::{BasicValueEnum, PointerValue};
+use clorus_syntax::{Expr, Pattern};
+use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use inkwell::{AddressSpace, IntPredicate};
 
-use super::primitives::{Scope, Ty};
+use super::primitives::{Local, Scope, Ty};
 use super::{CodeGen, Prim};
 
 /// A `defrecord` or `deftype` compiled in this session.
@@ -23,6 +23,8 @@ pub(super) struct RecordType {
     /// A `defrecord`'s, whose instances have their own layout (the
     /// runtime's `record`); a `deftype`'s are maps.
     pub is_record: bool,
+    /// Its constructor `->T`, mangled.
+    pub constructor: String,
 }
 
 impl<'ctx> CodeGen<'ctx> {
@@ -57,9 +59,16 @@ impl<'ctx> CodeGen<'ctx> {
         let is_record = matches!(&args[0], Expr::Keyword(k) if k == "record");
         let id = self.record_types.len();
         let namespace = self.namespace.current.clone();
-        self.record_types.push(RecordType { prototype: format!("{namespace}/{prototype}"), fields, prims, is_record });
+        let constructor = Self::mangle_symbol(&namespace, &format!("->{name}"));
+        self.record_types.push(RecordType {
+            prototype: format!("{namespace}/{prototype}"),
+            fields,
+            prims,
+            is_record,
+            constructor: constructor.clone(),
+        });
         self.record_names.insert(Self::mangle_symbol(&namespace, &name), id);
-        self.record_names.insert(Self::mangle_symbol(&namespace, &format!("->{name}")), id);
+        self.record_names.insert(constructor, id);
         self.record_prototypes.insert(Self::mangle_symbol(&namespace, prototype), id);
     }
 
@@ -130,47 +139,58 @@ impl<'ctx> CodeGen<'ctx> {
             return self.compile_collection("clorus_new_record", args.iter(), args.len());
         };
         let i64_type = self.context.i64_type();
-        let count = args.len() - 1;
-        let slots = self.entry_alloca(i64_type.array_type(count as u32), "record_slots");
         let mark = self.temporaries.len();
+        let mut bits = Vec::with_capacity(args.len() - 1);
         for (index, arg) in args[1..].iter().enumerate() {
-            let bits = match self.record_types[id].prims[index] {
+            bits.push(match self.record_types[id].prims[index] {
                 Some(prim) => {
                     let raw = self.compile_number(arg, prim)?;
-                    match prim {
-                        Prim::Double => self.builder.build_bit_cast(raw, i64_type, "field_bits").unwrap().into_int_value(),
-                        _ => raw.into_int_value(),
-                    }
+                    self.field_bits(raw, prim)
                 }
                 None => {
                     let value = self.compile_argument(arg)?;
                     self.builder.build_ptr_to_int(value, i64_type, "field_bits").unwrap()
                 }
-            };
+            });
+        }
+        let record = self.build_record(id, &bits)?;
+        self.release_arguments(mark)?;
+        Ok(record)
+    }
+
+    /// A field's raw value of the primitive type `prim` as the bits its slot
+    /// holds.
+    pub(super) fn field_bits(&self, raw: BasicValueEnum<'ctx>, prim: Prim) -> IntValue<'ctx> {
+        match prim {
+            Prim::Double => self.builder.build_bit_cast(raw, self.context.i64_type(), "field_bits").unwrap().into_int_value(),
+            _ => raw.into_int_value(),
+        }
+    }
+
+    /// A new record of the type `id`, its fields' slots `bits` (an object
+    /// field's value borrowed): `clorus_record_from_slots`.
+    pub(super) fn build_record(&mut self, id: usize, bits: &[IntValue<'ctx>]) -> Result<PointerValue<'ctx>, String> {
+        let i64_type = self.context.i64_type();
+        let array = i64_type.array_type(bits.len() as u32);
+        let slots = self.entry_alloca(array, "record_slots");
+        for (index, field) in bits.iter().enumerate() {
             let at = unsafe {
-                self.builder.build_gep(
-                    i64_type.array_type(count as u32),
-                    slots,
-                    &[i64_type.const_zero(), i64_type.const_int(index as u64, false)],
-                    "record_slot",
-                )
+                self.builder.build_gep(array, slots, &[i64_type.const_zero(), i64_type.const_int(index as u64, false)], "record_slot")
             }
             .unwrap();
-            self.builder.build_store(at, bits).unwrap();
+            self.builder.build_store(at, *field).unwrap();
         }
         let info = self.record_info(id)?;
         let build = self.module.get_function("clorus_record_from_slots").ok_or("clorus_record_from_slots not declared")?;
-        let count = self.context.i32_type().const_int(count as u64, false);
-        let record = self
+        let count = self.context.i32_type().const_int(bits.len() as u64, false);
+        Ok(self
             .builder
             .build_call(build, &[info.into(), slots.into(), count.into()], "record")
             .unwrap()
             .try_as_basic_value()
             .left()
             .ok_or("clorus_record_from_slots returns no value")?
-            .into_pointer_value();
-        self.release_arguments(mark)?;
-        Ok(record)
+            .into_pointer_value())
     }
 
     /// The type a `^tag` hint names, when it is one compiled here.
@@ -194,6 +214,121 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
+    /// The record type `(let [name init] ...)` binds a virtual record of:
+    /// one never built, its fields locals instead, as the JVM's escape
+    /// analysis removes an object that does not leave its method. That is
+    /// when `init` calls the constructor `->R` of a `defrecord` whose fields
+    /// are all `^double` or `^long`, with a number each field takes, and the
+    /// rest of the `let` (`later` bindings and `body`) uses `name` only as
+    /// `(.-field name)` of one of its fields. Any other use (passing it,
+    /// returning it, `(:x name)`, a closure, a binding of the same name)
+    /// needs the record, so it is built.
+    pub(super) fn virtual_record(&self, name: &str, init: &Expr, later: &[(Pattern, Box<Expr>)], body: &Expr) -> Option<usize> {
+        if !self.prims_enabled() {
+            return None;
+        }
+        let init = match init {
+            Expr::Hinted { expr, .. } => expr,
+            init => init,
+        };
+        let Expr::Call { func, args, .. } = init else { return None };
+        if self.variables.contains_key(func) {
+            return None;
+        }
+        let constructor = self.global_name(func);
+        let id = *self.record_names.get(&constructor)?;
+        let record = &self.record_types[id];
+        let takes = |prim: &Option<Prim>, arg: &Expr| match prim {
+            Some(Prim::Double) => self.ty(arg).number().is_some(),
+            Some(prim) => self.ty(arg) == Ty::Prim(*prim),
+            None => false,
+        };
+        let fits = record.is_record
+            && record.constructor == constructor
+            && record.fields.len() == args.len()
+            && record.prims.iter().zip(args).all(|(prim, arg)| takes(prim, arg));
+        let only_fields = |expr: &Expr| only_fields_read(name, &record.fields, expr);
+        (fits && later.iter().all(|(_, init)| only_fields(init)) && only_fields(body)).then_some(id)
+    }
+
+    /// Bind `name` to the virtual record `(->R args...)` (`init`) of the
+    /// type `id`: each argument compiled, in order, to its field's slot.
+    /// Its value's slot, returned for the `let` to release, holds null
+    /// until something needs the record itself (see `materialize`).
+    pub(super) fn bind_virtual_record(&mut self, name: &str, id: usize, init: &Expr) -> Result<PointerValue<'ctx>, String> {
+        let init = match init {
+            Expr::Hinted { expr, .. } => expr,
+            init => init,
+        };
+        let Expr::Call { args, .. } = init else { return Err("a virtual record is a constructor's call".into()) };
+        let mut slots = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            let prim = self.record_types[id].prims[index].ok_or("a virtual record's fields are primitive")?;
+            let raw = self.compile_number(arg, prim)?;
+            let field = &self.record_types[id].fields[index];
+            let slot = self.prim_slot(prim, &format!("{name}.{field}"));
+            self.builder.build_store(slot, raw).unwrap();
+            slots.push(slot);
+        }
+        self.virtual_fields.push(slots);
+        let fields = self.virtual_fields.len() - 1;
+        let slot = self.unbuilt_slot(name);
+        self.variables.insert(name.to_string(), Local { record: Some(id), fields: Some(fields), ..Local::object(slot) });
+        Ok(slot)
+    }
+
+    /// The value's slot of a virtual record, null: it is not built.
+    pub(super) fn unbuilt_slot(&mut self, name: &str) -> PointerValue<'ctx> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let slot = self.entry_alloca(ptr, name);
+        self.builder.build_store(slot, ptr.const_null()).unwrap();
+        self.unbuilt_slots.insert(slot);
+        slot
+    }
+
+    /// Where the local `name` is a virtual record and something needs the
+    /// record itself, not its fields (a use as a value, a closure or `go`
+    /// block capturing it, a call of it, `set!`): build it from its fields
+    /// into its value's slot, once, which whoever bound it releases. Its
+    /// fields stay as they were (a record is immutable), so field reads
+    /// keep reading them. Nothing for any other local.
+    pub(super) fn materialize(&mut self, name: &str) -> Result<(), String> {
+        let Some(local) = self.variables.get(name).copied() else { return Ok(()) };
+        let (Some(fields), Some(id)) = (local.fields, local.record) else { return Ok(()) };
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("no function")?;
+        let build = self.context.append_basic_block(function, "materialize");
+        let done = self.context.append_basic_block(function, "materialized");
+        let current = self.builder.build_load(ptr, local.slot, name).unwrap().into_pointer_value();
+        let unbuilt = self.builder.build_is_null(current, "unbuilt").unwrap();
+        self.builder.build_conditional_branch(unbuilt, build, done).unwrap();
+        self.builder.position_at_end(build);
+        let prims = self.record_types[id].prims.clone();
+        let mut values = Vec::with_capacity(prims.len());
+        for (slot, prim) in self.virtual_fields[fields].clone().into_iter().zip(prims) {
+            let prim = prim.ok_or("a virtual record's fields are primitive")?;
+            values.push(self.builder.build_load(self.prim_type(prim), slot, "virtual_field").unwrap());
+        }
+        let record = self.record_of_fields(id, &values)?;
+        self.builder.build_store(local.slot, record).unwrap();
+        self.builder.build_unconditional_branch(done).unwrap();
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
+    /// The fields' slots of the virtual record `target` is a local of.
+    pub(super) fn virtual_slots(&self, target: &Expr) -> Option<usize> {
+        let name = match target {
+            Expr::Symbol(name) => name,
+            Expr::Hinted { expr, .. } => match expr.as_ref() {
+                Expr::Symbol(name) => name,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.variables.get(name).and_then(|local| local.fields)
+    }
+
     /// `(.-field x)` (`__clorus_field`) of a primitive field of a type `x`
     /// is known to be: the type, the field's position and its type.
     pub(super) fn record_field(&self, args: &[Expr], scope: &Scope) -> Option<(usize, usize, Prim)> {
@@ -209,6 +344,10 @@ impl<'ctx> CodeGen<'ctx> {
     /// hint gives in Clojure), then the field's value.
     pub(super) fn compile_record_field(&mut self, args: &[Expr]) -> Result<BasicValueEnum<'ctx>, String> {
         let (id, index, prim) = self.record_field(args, &Scope::new()).ok_or("not a known record field")?;
+        if let Some(fields) = self.virtual_slots(&args[0]) {
+            let slot = self.virtual_fields[fields][index];
+            return Ok(self.builder.build_load(self.prim_type(prim), slot, "virtual_field").unwrap());
+        }
         let mark = self.temporaries.len();
         let target = self.compile_argument(&args[0])?;
         let raw_type = self.prim_type(prim);
@@ -293,5 +432,48 @@ impl<'ctx> CodeGen<'ctx> {
         let failed = self.builder.build_int_compare(IntPredicate::EQ, found, i32_type.const_zero(), "not_instance").unwrap();
         self.raise_when_with(failed, "clorus_record_cast_error", &[target.into(), type_value.into()])?;
         Ok(self.builder.build_load(raw_type, out, "field_value").unwrap())
+    }
+}
+
+/// Whether `expr` uses the local `name` only as `(.-field name)` of one of
+/// `fields`: a virtual record's whole use (see `CodeGen::virtual_record`).
+fn only_fields_read(name: &str, fields: &[String], expr: &Expr) -> bool {
+    let is_name = |target: &Expr| match target {
+        Expr::Symbol(s) => s == name,
+        Expr::Hinted { expr, .. } => matches!(expr.as_ref(), Expr::Symbol(s) if s == name),
+        _ => false,
+    };
+    match expr {
+        Expr::Symbol(s) => s != name,
+        Expr::Call { func, args, .. } if func == "__clorus_field" => match args.as_slice() {
+            [target, Expr::Keyword(field)] if is_name(target) => fields.contains(field),
+            _ => args.iter().all(|arg| only_fields_read(name, fields, arg)),
+        },
+        Expr::Call { func, .. } if func == name => false,
+        Expr::SetBang { target, .. } if target == name => false,
+        // A closure would capture it; a binding of the same name (or a
+        // pattern that may bind it) shadows it: either way, not followed.
+        Expr::Fn { .. }
+        | Expr::FnMulti { .. }
+        | Expr::Letfn { .. }
+        | Expr::Defn { .. }
+        | Expr::DefnMulti { .. }
+        | Expr::Try { .. } => !mentions(name, expr),
+        Expr::Let { bindings, .. } | Expr::Loop { bindings, .. }
+            if bindings.iter().any(|(pattern, _)| !matches!(pattern, Pattern::Symbol(s) if s != name)) =>
+        {
+            !mentions(name, expr)
+        }
+        _ => expr.children().into_iter().all(|child| only_fields_read(name, fields, child)),
+    }
+}
+
+/// Whether `expr` mentions the name `name` anywhere.
+fn mentions(name: &str, expr: &Expr) -> bool {
+    match expr {
+        Expr::Symbol(s) => s == name,
+        Expr::Call { func, .. } if func == name => true,
+        Expr::SetBang { target, .. } if target == name => true,
+        _ => expr.children().into_iter().any(|child| mentions(name, child)),
     }
 }

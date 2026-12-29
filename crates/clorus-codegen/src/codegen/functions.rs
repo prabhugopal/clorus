@@ -144,6 +144,7 @@ impl<'ctx> CodeGen<'ctx> {
             .insert(mangled_name.clone(), (params.len(), rest_param.is_some()));
         let arity = Arity { params, rest_param: rest_param.as_ref(), body, hints };
         self.declare_raw_entry(&mangled_name, arity);
+        self.note_record_function(&mangled_name, params, rest_param, body, hints);
         let call_frame = self.create_call_frame_adapter(function, params.len(), rest_param.is_some())?;
         self.function_call_frames
             .insert(mangled_name.clone(), call_frame);

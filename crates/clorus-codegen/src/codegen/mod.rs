@@ -16,6 +16,7 @@ mod patterns;
 mod primitives;
 mod quotes;
 mod records;
+mod inlining;
 mod rust_bridge;
 pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, COLLECTED_KIND, RETURNED_KIND, RETURNING_MARK};
 mod symbols;
@@ -109,6 +110,15 @@ pub struct CodeGen<'ctx> {
     /// The same ids, by the mangled names of the vars holding their
     /// prototypes.
     record_prototypes: HashMap<String, usize>,
+    /// The fields' slots of each virtual record compiled (see `records`),
+    /// in the order they were made; a local's `fields` indexes it.
+    virtual_fields: Vec<Vec<PointerValue<'ctx>>>,
+    /// The functions that build records and can be inlined (see
+    /// `inlining`), by their vars' mangled names.
+    record_fns: HashMap<String, inlining::RecordFn>,
+    /// The value slots of virtual records (see `records`): null unless
+    /// something built the record, so released only when not null.
+    unbuilt_slots: std::collections::HashSet<PointerValue<'ctx>>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -253,6 +263,9 @@ impl<'ctx> CodeGen<'ctx> {
             record_types: Vec::new(),
             record_names: HashMap::new(),
             record_prototypes: HashMap::new(),
+            virtual_fields: Vec::new(),
+            record_fns: HashMap::new(),
+            unbuilt_slots: std::collections::HashSet::new(),
             function_call_frames: Symbols::default(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
@@ -1239,6 +1252,17 @@ impl<'ctx> CodeGen<'ctx> {
         let mut unwinds = Vec::new();
         let mut last_reads = Vec::new();
         for (k, (pattern, value_expr)) in bindings.iter().enumerate() {
+            // A record only its fields are read from is never built.
+            if let Pattern::Symbol(name) = pattern {
+                if let Some(id) = self.virtual_record(name, value_expr, &bindings[k + 1..], body) {
+                    let slot = self.bind_virtual_record(name, id, value_expr)?;
+                    self.owned_locals.push(slot);
+                    local_vars.push((name.clone(), slot));
+                    let unwind = self.push_exception_handler("let_unwind");
+                    unwinds.push((unwind, local_vars.len()));
+                    continue;
+                }
+            }
             // A local bound to a number holds it unboxed.
             let prim = if self.prims_enabled() {
                 self.let_local_prim(pattern, value_expr, bindings, body, &mut Vec::new())
@@ -1682,6 +1706,10 @@ impl<'ctx> CodeGen<'ctx> {
                 .build_load(value_ptr_type, *slot, &format!("{name}_cleanup"))
                 .unwrap()
                 .into_pointer_value();
+            if self.unbuilt_slots.contains(slot) {
+                self.release_if_built(value);
+                continue;
+            }
             self.builder
                 .build_call(release_fn, &[value.into()], &format!("release_{name}"))
                 .unwrap();
@@ -1887,6 +1915,9 @@ impl<'ctx> CodeGen<'ctx> {
             return self.compile_function_value_call(mark, callee, args, "dynamic_call");
         }
 
+        if func_var.is_some() {
+            self.materialize(func)?;
+        }
         if let Some(var_ptr) = func_var.map(|local| local.slot) {
             // The local's value, borrowed: the local outlives the call. A
             // var held in a local is called through (`clorus_function_call`
@@ -1949,6 +1980,7 @@ impl<'ctx> CodeGen<'ctx> {
                         let raw = self.compile_prim(expr, prim)?;
                         return self.box_prim(raw, prim);
                     }
+                    self.materialize(name)?;
                     let value_ptr_type = self.context.ptr_type(AddressSpace::default());
                     let val = self.builder.build_load(value_ptr_type, local.slot, name).unwrap();
                     let val_ptr = val.into_pointer_value();
@@ -2172,6 +2204,7 @@ impl<'ctx> CodeGen<'ctx> {
                 // Local assignment path (including binding-expanded locals).
                 if let Some(local) = self.variables.get(target).copied() {
                     // A local `set!` assigns is never unboxed (see `let_local_prim`).
+                    self.materialize(target)?;
                     let slot = local.slot;
                     let old = self
                         .builder
@@ -2938,6 +2971,14 @@ impl<'ctx> CodeGen<'ctx> {
                     return self.compile_mod(args);
                 }
 
+                // A function that builds a record, inlined where the records
+                // it is passed need not be built.
+                if core.is_none() {
+                    if let Some(result) = self.compile_inlined_record_call(func, args)? {
+                        return Ok(result);
+                    }
+                }
+
                 // Check if this is a qualified call (namespace/function or alias/function)
                 if Self::is_qualified_name(func) {
                     let parts: Vec<&str> = func.split('/').collect();
@@ -3416,6 +3457,21 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Release a value this code owns.
+    /// Release a virtual record's value (see `unbuilt_slots`), tested for
+    /// null here, so where it is never built the release folds away.
+    pub(super) fn release_if_built(&self, value: PointerValue<'ctx>) {
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).expect("a local is released in a function");
+        let release = self.context.append_basic_block(function, "release_built");
+        let done = self.context.append_basic_block(function, "released_built");
+        let unbuilt = self.builder.build_is_null(value, "unbuilt").unwrap();
+        self.builder.build_conditional_branch(unbuilt, done, release).unwrap();
+        self.builder.position_at_end(release);
+        let release_fn = self.module.get_function("clorus_release").expect("clorus_release is declared");
+        self.builder.build_call(release_fn, &[value.into()], "release").unwrap();
+        self.builder.build_unconditional_branch(done).unwrap();
+        self.builder.position_at_end(done);
+    }
+
     pub(super) fn release_value(&self, value: PointerValue<'ctx>) -> Result<(), String> {
         let release = self.module.get_function("clorus_release").ok_or("clorus_release not declared")?;
         self.builder.build_call(release, &[value.into()], "release").unwrap();

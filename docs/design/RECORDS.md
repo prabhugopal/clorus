@@ -224,9 +224,66 @@ records (below) address.
   as its fields in registers, built only where the callee lets it escape,
   so `identical?` still answers as Clojure's does. Never for `deftype`s
   with mutable fields.
-- **Virtual records**: a record bound in a `let` or `loop` whose fields
-  are only read is never built; its fields are locals (PyPy's virtual
-  objects, decided at compile time).
+- **Virtual records** (done for `let`): a record bound by `let` whose
+  fields are only read is never built; its fields are locals (PyPy's
+  virtual objects, the JVM's scalar replacement, decided at compile time).
+  It applies when the `let` binds `(->R args...)` of a `defrecord` whose
+  fields are all `^double` or `^long`, each argument a number its field
+  takes, and the rest of the `let` uses the name only as `(.-field name)`.
+  Any other use (passed on, returned, `(:x v)`, `=`, captured by a
+  closure, the name bound again) builds the record as before, so what a
+  program sees cannot change. 1M temporary records: 46 ms before, 1.3 ms
+  after (Clojure 1.4 ms). `tests/language/test-virtual-records.clrs`
+  checks both paths against Clojure; a codegen test checks the record is
+  not built.
+
+  The analysis only decides where this pays. What keeps it correct is
+  that a virtual record still has a value's slot, null until something
+  needs the record itself: a use as a value, a closure or `go` block
+  capturing it (a `go` block is an ordinary call to the analysis, so its
+  field reads count as field reads), a call of it, `set!`. That builds it
+  from its fields, once, into the slot, which the `let` releases; the
+  release is tested for null in place, so where nothing builds the record
+  it folds away. Field reads keep reading the fields, which a record's
+  never change. Still to do: a `loop` whose accumulator is a record,
+  built only where the loop ends.
+- **Functions that build records, inlined** (done): `(v+ v (v* g dt))`,
+  where `v+` and `v*` each return `(->V3 ...)` of arithmetic on their
+  parameters' fields, computes `v*`'s result as three doubles and gives
+  them to `v+` directly (`crates/clorus-codegen/src/codegen/inlining.rs`).
+  A function qualifies with one fixed arity, no return hint, parameters
+  `^long`, `^double` or `^R` (a record whose fields are all primitive),
+  and a body of at most 48 expressions that is `(->R ...)` of numbers,
+  those parameters, their fields and the operators the compiler inlines;
+  it is inlined only where a record it is passed is made by a constructor
+  or another such call, in the namespace it was defined in, two calls
+  deep at most.
+
+  A call keeps the meaning of a call through a var. Its arguments are
+  evaluated in order, then its var's direct-call flag is tested, each
+  call's separately (as for any direct call). The four cases of
+  `(v+ v (v* g dt))`:
+
+  | `v*` | `v+` | What runs |
+  |---|---|---|
+  | unchanged | unchanged | both inline; `v*`'s record stays three doubles |
+  | unchanged | replaced | `v*`'s record built once, from its fields, and passed to the replacement |
+  | replaced | unchanged | whatever the replacement returned, checked where `v+` reads a field |
+  | replaced | replaced | both called through their vars |
+
+  The paths are compiled apart: what follows a call whose var was
+  unchanged sees the record as fields, never merged into a value first.
+  A `^V3` hint is therefore never a type check at a call: a replacement
+  `v*` returning something else, given to a replacement `v+` that ignores
+  it, works, as in Clojure. `tests/language/test-inlined-records.clrs`
+  checks the four cases against Clojure 1.12; a codegen test checks that
+  the path where neither var changed builds only the result.
+
+  One difference from Clojure: an error raised inside an inlined body
+  (reading a field of what a replacement returned) names the caller in
+  its trace, not the inlined function. Passing a record's fields in a
+  call, rather than inlining it, waits until the compiler can prove the
+  argument is already a record, so no error comes earlier than Clojure's.
 
 ## What must not change
 
