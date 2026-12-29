@@ -44,6 +44,9 @@ unsafe fn string_of(val: *mut Value) -> Option<&'static str> {
 /// The type of a record, `deftype` or `reify` instance, borrowed for as
 /// long as `val` is held.
 pub(crate) unsafe fn type_info(val: *mut Value) -> Option<&'static TypeInfo> {
+    if unsafe { crate::record::is_record(val) } {
+        return Some(unsafe { crate::record::of(val) }.info());
+    }
     if val.is_null() || unsafe { crate::value::tag_of(val) } != ValueTag::HashMap {
         return None;
     }
@@ -101,6 +104,7 @@ pub(crate) unsafe fn class_head(val: *mut Value) -> Head {
     }
     let class = match unsafe { crate::value::tag_of(val) } {
         ValueTag::Nil => return Head::Fixed(&["nil"]),
+        ValueTag::Record => interned(unsafe { crate::record::of(val) }.info().name.clone()),
         ValueTag::Long => (unsafe { crate::value::header_of(val) }).narrow().map_or("Long", crate::value::Narrow::class),
         ValueTag::BigInt => "BigInt",
         ValueTag::Ratio => "Ratio",
@@ -307,6 +311,17 @@ pub unsafe extern "C" fn clorus_cast_error(val: *mut Value, target: *mut Value) 
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mut Value {
+    if unsafe { crate::record::is_record(val) } {
+        if let Some(at) = (!field.is_null()).then(|| unsafe { crate::record::of(val) }.info().field_index(field)).flatten() {
+            return unsafe { crate::record::of(val).field(at) };
+        }
+        let name = unsafe { crate::string::value_to_print_string(field) };
+        let name = name.trim_start_matches(':');
+        if let Some(at) = unsafe { crate::record::of(val) }.info().fields.iter().position(|f| f == name) {
+            return unsafe { crate::record::of(val).field(at) };
+        }
+        return crate::error::raise(crate::error::Kind::IllegalArgument, &format!("no field {name} in {}", crate::error::described(val)));
+    }
     // A keyword names a declared field by its position: the record's or
     // type's map keeps its fields first, in order.
     if let (Some(info), false) = (unsafe { type_info(val) }, field.is_null()) {
@@ -1079,7 +1094,11 @@ pub unsafe extern "C" fn clorus_define_type(
         methods: owned(methods),
         invoke: owned(invoke),
     };
-    let map = ClorusHashMap::empty_typed(Some(Arc::new(info)));
+    let info = Arc::new(info);
+    if kind == TypeKind::Record {
+        crate::record::keep_type(&info);
+    }
+    let map = ClorusHashMap::empty_typed(Some(info));
     let prototype = Value::from_ptr(ValueTag::HashMap, map as *mut u8);
     // A record or type is a class, which lives as long as the program: so
     // compiled code can read the var holding it without retaining it (see
@@ -1186,6 +1205,10 @@ pub unsafe extern "C" fn clorus_new_record(values: *const *mut Value, count: u32
     let Some(info) = (unsafe { type_info(prototype) }) else {
         return crate::error::raise(crate::error::Kind::IllegalArgument, "new instance: not a type");
     };
+    // A record, in its own layout: its type is kept for the program's life.
+    if info.kind == TypeKind::Record && fields.len() == info.fields.len() {
+        return unsafe { crate::record::build(info, fields) };
+    }
     if fields.len() != info.fields.len() || fields.len() > crate::map::ARRAY_MAP_LIMIT {
         // A type of more fields than an array map holds is a hashed map:
         // built as `map->R` builds one.
@@ -1233,18 +1256,27 @@ pub unsafe extern "C" fn clorus_new_record(values: *const *mut Value, count: u32
 }
 
 /// The field at `index` of `val`, when `val` is an instance of the record
-/// or type whose prototype the var `var` holds (both borrowed).
-unsafe fn record_field(val: *mut Value, var: *mut Value, index: u32) -> Option<*mut Value> {
+/// or type whose prototype the var `var` holds (both borrowed): borrowed,
+/// or as its raw bits for a record in its own layout.
+enum Field {
+    Value(*mut Value),
+    Bits(u64),
+}
+
+unsafe fn record_field(val: *mut Value, var: *mut Value, index: u32) -> Option<Field> {
     let info = unsafe { type_info(val) }?;
     let same = unsafe { crate::var::with_root(var, |prototype| type_info(prototype).is_some_and(|t| std::ptr::eq(info, t))) };
     if !same {
         return None;
     }
+    if unsafe { crate::record::is_record(val) } {
+        return unsafe { crate::record::of(val) }.bits(index as usize).map(Field::Bits);
+    }
     let map = unsafe { &*((*val).as_ptr() as *const ClorusHashMap) };
     let key = *info.field_keywords().get(index as usize)? as *mut Value;
     // A record's map keeps its fields first, in order, until it is too
     // big for an array map.
-    map.entry_at(index as usize, key).or_else(|| map.lookup(key).ok().flatten())
+    map.entry_at(index as usize, key).or_else(|| map.lookup(key).ok().flatten()).map(Field::Value)
 }
 
 /// The `^double` field at `index` of `val`, stored in `out`, when `val` is
@@ -1260,7 +1292,11 @@ unsafe fn record_field(val: *mut Value, var: *mut Value, index: u32) -> Option<*
 #[no_mangle]
 pub unsafe extern "C" fn clorus_record_double(val: *mut Value, var: *mut Value, index: u32, out: *mut f64) -> i32 {
     match unsafe { record_field(val, var, index) } {
-        Some(field) if unsafe { is_tag(field, ValueTag::Double) } => {
+        Some(Field::Bits(bits)) if unsafe { type_info(val) }.and_then(|t| t.field_types.get(index as usize)) == Some(&FieldType::Double) => {
+            unsafe { *out = f64::from_bits(bits) };
+            1
+        }
+        Some(Field::Value(field)) if unsafe { is_tag(field, ValueTag::Double) } => {
             unsafe { *out = (*field).as_double() };
             1
         }
@@ -1276,7 +1312,11 @@ pub unsafe extern "C" fn clorus_record_double(val: *mut Value, var: *mut Value, 
 #[no_mangle]
 pub unsafe extern "C" fn clorus_record_long(val: *mut Value, var: *mut Value, index: u32, out: *mut i64) -> i32 {
     match unsafe { record_field(val, var, index) } {
-        Some(field) if unsafe { is_tag(field, ValueTag::Long) } => {
+        Some(Field::Bits(bits)) if unsafe { type_info(val) }.and_then(|t| t.field_types.get(index as usize)) == Some(&FieldType::Long) => {
+            unsafe { *out = bits as i64 };
+            1
+        }
+        Some(Field::Value(field)) if unsafe { is_tag(field, ValueTag::Long) } => {
             unsafe { *out = crate::value::long_of(field) };
             1
         }

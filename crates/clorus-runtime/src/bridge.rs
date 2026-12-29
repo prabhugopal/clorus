@@ -65,7 +65,7 @@ unsafe extern "C" fn kind(v: RawValue) -> u32 {
         ValueTag::Keyword => Kind::Keyword,
         ValueTag::Symbol => Kind::Symbol,
         ValueTag::Vector => Kind::Vector,
-        ValueTag::HashMap => Kind::Map,
+        ValueTag::HashMap | ValueTag::Record => Kind::Map,
         ValueTag::HashSet => Kind::Set,
         ValueTag::Exception => Kind::Exception,
         ValueTag::BigInt | ValueTag::Ratio | ValueTag::Decimal => Kind::OtherNumber,
@@ -254,6 +254,17 @@ unsafe extern "C" fn each_item(coll: RawValue, context: *mut c_void, f: ItemFn) 
 
 unsafe extern "C" fn each_entry(m: RawValue, context: *mut c_void, f: EntryFn) -> RawValue {
     let m = val(m);
+    // A record in its own layout, as its map form.
+    if unsafe { crate::record::is_record(m) } {
+        return match unsafe { crate::record::map_form(m) } {
+            Ok(form) => {
+                let result = unsafe { each_entry(raw(form), context, f) };
+                unsafe { crate::value::clorus_release(form) };
+                result
+            }
+            Err(e) => raw(e),
+        };
+    }
     if m.is_null() || unsafe { tag_of(m) } != ValueTag::HashMap {
         return raw(crate::error::raise(crate::error::Kind::Cast, &format!("expected a map, got {}", crate::error::described(m))));
     }

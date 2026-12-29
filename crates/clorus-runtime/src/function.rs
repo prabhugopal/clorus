@@ -82,6 +82,7 @@ pub(crate) fn is_ifn(value: *mut Value) -> bool {
     match unsafe { crate::value::tag_of(value) } {
         ValueTag::Function | ValueTag::MultiArityFunction | ValueTag::Var => true,
         ValueTag::HashMap => unsafe { crate::protocols::type_info(value) }.is_none_or(|info| !info.invoke.is_null()),
+        ValueTag::Record => !unsafe { crate::record::of(value) }.info().invoke.is_null(),
         ValueTag::HashSet | ValueTag::Vector | ValueTag::Keyword | ValueTag::Symbol | ValueTag::Transient => true,
         _ => false,
     }
@@ -147,7 +148,7 @@ unsafe fn invoke_value(
         call_error(crate::error::Kind::Arity, format!("Wrong number of args ({arg_count}) passed to: {what}"))
     };
     Some(match tag {
-        ValueTag::HashMap if unsafe { crate::protocols::type_info(target) }.is_some() => {
+        ValueTag::HashMap | ValueTag::Record if unsafe { crate::protocols::type_info(target) }.is_some() => {
             // An instance of a type: callable only through its `invoke`,
             // which takes the instance first.
             let info = unsafe { crate::protocols::type_info(target) }?;

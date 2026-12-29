@@ -52,7 +52,7 @@ pub fn tag_name(tag: ValueTag) -> &'static str {
         ValueTag::Symbol => "symbol",
         ValueTag::List => "list",
         ValueTag::Vector => "vector",
-        ValueTag::HashMap => "map",
+        ValueTag::HashMap | ValueTag::Record => "map",
         ValueTag::HashSet => "set",
         ValueTag::Function => "function",
         ValueTag::MultiArityFunction => "function",
@@ -108,7 +108,7 @@ pub(crate) fn value_meta_set(val: *mut Value, meta: *mut Value) {
     }
     let store = match unsafe { (!meta.is_null()).then(|| tag_of(meta)) } {
         None | Some(ValueTag::Nil) => false,
-        Some(ValueTag::HashMap) => true,
+        Some(ValueTag::HashMap | ValueTag::Record) => true,
         Some(_) => return,
     };
     if store {
@@ -217,6 +217,9 @@ pub enum ValueTag {
     /// A seq implemented in Rust, of a kind of its own (Clojure's Repeat,
     /// Iterate, Cycle; see crate::native_seq).
     NativeSeq = 42,
+    /// A `defrecord`'s instance: its type and fields in one block, a
+    /// primitive field raw (see crate::record).
+    Record = 43,
 }
 
 impl ValueTag {
@@ -1359,12 +1362,17 @@ pub unsafe extern "C" fn clorus_value_meta(val: *mut Value) -> *mut Value {
 /// collections keep theirs through an update. A result of another kind
 /// (a seq's conj is a list) keeps none. Takes `result`; returns it, or the
 /// value that replaces it.
+/// A record is a map, in either form, as far as metadata carries.
+fn map_kind(tag: ValueTag) -> ValueTag {
+    if tag == ValueTag::Record { ValueTag::HashMap } else { tag }
+}
+
 pub(crate) fn keeping_meta(from: *mut Value, result: *mut Value) -> *mut Value {
     let carries = !from.is_null()
         && !result.is_null()
         && result != from
         && unsafe { header_of(from) }.has_metadata()
-        && unsafe { tag_of(result) } == unsafe { tag_of(from) };
+        && map_kind(unsafe { tag_of(result) }) == map_kind(unsafe { tag_of(from) });
     if !carries {
         return result;
     }
@@ -1653,6 +1661,10 @@ unsafe fn deallocate_value(val: *mut Value) {
             if !ptr.is_null() {
                 unsafe { crate::map::release_map(ptr) };
             }
+            unsafe { free_box(val) };
+        }
+        ValueTag::Record => {
+            unsafe { crate::record::free((*val).as_ptr() as *mut crate::record::Record) };
             unsafe { free_box(val) };
         }
         ValueTag::HashSet => {
@@ -1947,6 +1959,9 @@ pub unsafe extern "C" fn clorus_is_map(val: *mut Value) -> bool {
         return false;
     }
     unsafe {
+        if header_of(val).tag() == ValueTag::Record {
+            return true;
+        }
         if header_of(val).tag() != ValueTag::HashMap {
             return false;
         }
@@ -2208,6 +2223,11 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
         let left_tag = unsafe { header_of(left) }.tag();
         let right_tag = unsafe { header_of(right) }.tag();
 
+        // A record in its own layout equals its map form.
+        if left_tag == ValueTag::Record || right_tag == ValueTag::Record {
+            return unsafe { crate::record::equals(left, right) };
+        }
+
         // Different kinds are not equal. As Clojure, that includes a long
         // and a double ((= 1 1.0) is false; `==` compares numerically).
         if left_tag != right_tag {
@@ -2273,6 +2293,7 @@ pub unsafe extern "C" fn clorus_equals(left: *mut Value, right: *mut Value) -> b
             | ValueTag::Range
             | ValueTag::ChunkedCons
             | ValueTag::NativeSeq => unsafe { sequential_equals(left, right) },
+            ValueTag::Record => unsafe { crate::record::equals(left, right) },
             ValueTag::HashMap => {
                 let left_ptr = unsafe { (*left).as_ptr() } as *mut crate::map::ClorusHashMap;
                 let right_ptr = unsafe { (*right).as_ptr() } as *mut crate::map::ClorusHashMap;

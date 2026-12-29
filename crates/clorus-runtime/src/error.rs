@@ -433,6 +433,7 @@ pub(crate) fn described(val: *mut Value) -> String {
             | ValueTag::List
             | ValueTag::Vector
             | ValueTag::HashMap
+            | ValueTag::Record
             | ValueTag::HashSet
             | ValueTag::SeqNode
             | ValueTag::VectorSeq

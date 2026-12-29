@@ -373,6 +373,19 @@ impl Printer {
             | ValueTag::NativeSeq => {
                 unsafe { self.sequential(val, "(", ")") }
             }
+            // A record in its own layout prints as its map form, without
+            // the metadata printed before it.
+            ValueTag::Record => match unsafe { crate::record::map_form(val) } {
+                Ok(form) => {
+                    let text = unsafe { self.plain(form) };
+                    unsafe { clorus_release(form) };
+                    text
+                }
+                Err(e) => {
+                    self.thrown = Some(e);
+                    String::new()
+                }
+            },
             // An exception, as `catch` binds it, prints as Clojure prints one,
             // #error {...}: what it says, not how Clorus keeps it.
             ValueTag::HashMap if crate::error::is_exception_payload(val) => {

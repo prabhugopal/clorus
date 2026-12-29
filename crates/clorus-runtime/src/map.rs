@@ -999,6 +999,9 @@ pub unsafe extern "C" fn clorus_map_assoc(
     key: *mut Value,
     val: *mut Value,
 ) -> *mut Value {
+    if unsafe { crate::record::is_record(map_val) } {
+        return unsafe { crate::record::assoc(map_val, key, val) }.unwrap_or_else(|e| e);
+    }
     let target_map = if map_val.is_null()
         || unsafe { crate::value::header_of(map_val) }.tag() != crate::value::ValueTag::HashMap
         || unsafe { (*map_val).as_ptr() }.is_null()
@@ -1035,6 +1038,12 @@ pub unsafe extern "C" fn clorus_map_get(map_val: *mut Value, key: *mut Value) ->
         return Value::nil();
     }
 
+    if unsafe { crate::record::is_record(map_val) } {
+        return match unsafe { crate::record::get(map_val, key) } {
+            Ok(found) => found.unwrap_or_else(Value::nil),
+            Err(e) => e,
+        };
+    }
     unsafe {
         if crate::value::header_of(map_val).tag() != crate::value::ValueTag::HashMap {
             return Value::nil();
@@ -1057,6 +1066,9 @@ pub unsafe extern "C" fn clorus_map_count(map_val: *mut Value) -> u64 {
         return 0;
     }
 
+    if unsafe { crate::record::is_record(map_val) } {
+        return unsafe { crate::interfaces::count(map_val) }.unwrap_or(0) as u64;
+    }
     unsafe {
         if crate::value::header_of(map_val).tag() != crate::value::ValueTag::HashMap {
             return 0;

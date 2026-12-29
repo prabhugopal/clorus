@@ -12,6 +12,9 @@ use crate::collections::{clorus_contains, clorus_get, clorus_nth};
 /// convention](crate#calling-convention).
 #[no_mangle]
 pub unsafe extern "C" fn clorus_map_dissoc(map_val: *mut Value, key: *mut Value) -> *mut Value {
+    if unsafe { crate::record::is_record(map_val) } {
+        return unsafe { crate::record::dissoc(map_val, key) }.unwrap_or_else(|e| e);
+    }
     if map_val.is_null() {
         return crate::map::clorus_map_empty();
     }

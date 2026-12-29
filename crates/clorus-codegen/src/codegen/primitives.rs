@@ -71,7 +71,7 @@ impl Ty {
     }
 
     /// The numeric primitive, if this is one.
-    fn number(self) -> Option<Prim> {
+    pub(super) fn number(self) -> Option<Prim> {
         match self {
             Ty::Prim(p @ (Prim::Long | Prim::Double)) => Some(p),
             _ => None,
@@ -639,7 +639,7 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Compile `expr`, a number, as a value of the numeric type `target`.
-    fn compile_number(&mut self, expr: &Expr, target: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+    pub(super) fn compile_number(&mut self, expr: &Expr, target: Prim) -> Result<BasicValueEnum<'ctx>, String> {
         let own = self.ty(expr).number().ok_or("not a primitive number")?;
         let value = self.compile_prim(expr, own)?;
         Ok(match (own, target) {
@@ -1580,7 +1580,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// A load of memory that never changes once it is reachable (an array's
     /// header), so LLVM may move it out of a loop that stores elsewhere.
-    fn invariant_load(&self, ty: BasicTypeEnum<'ctx>, at: PointerValue<'ctx>, name: &str) -> BasicValueEnum<'ctx> {
+    pub(super) fn invariant_load(&self, ty: BasicTypeEnum<'ctx>, at: PointerValue<'ctx>, name: &str) -> BasicValueEnum<'ctx> {
         let value = self.builder.build_load(ty, at, name).unwrap();
         if let Some(load) = value.as_instruction_value() {
             let kind = self.context.get_kind_id("invariant.load");

@@ -89,18 +89,128 @@ primitive field, the entry array, the map and its value (all freed again
 later); a field read is a call of about 10 ns. That is Phase 2's to
 remove.
 
-## Phase 2, if measured worthwhile: primitive fields stored raw
+## Phase 2: a record of its own layout (done)
 
-A record keeps its `^double` and `^long` fields as raw 8-byte values in a
-fixed block after its header, in declared order: one allocation for the
-whole record, and a hinted read is a load at a known offset that LLVM can
-keep in a register. Map operations then need a map to borrow from: the
-record builds one the first time something asks for it (`get` by a
-keyword in generic code, `seq`, `=`, `hash`, printing) and keeps it, as
-`OnceLock`, for the record's life. Code that knows the type never builds
-it; code that does not pays once per record what it pays today.
+Profiling `vec3-records` after phase 1 (8 s of the built executable, by
+where the time is spent):
+
+| Work | Share |
+|---|---:|
+| Releasing and freeing (a record's map, its entries, its boxed doubles) | 41% |
+| Building records (entry array, boxed fields, the map) | 17% |
+| The system allocator | 13% |
+| Walking vectors as seqs in `mapv` | 11% |
+| Field reads (instance check, the type's var) | 10% |
+| Closure and function calls | 5% |
+
+So the record itself has to get smaller: one allocation, no boxed fields.
+
+### The layout
+
+A `defrecord`'s instance is a value of its own tag, `Record`, whose data
+is one block:
+
+```rust
+#[repr(C)]
+struct Record {
+    info: *const TypeInfo,  // its type, which lives as long as the program
+    extra: *mut Value,      // null, or a map of the keys assoc added
+    len: u32,               // its declared fields
+    fields: [u64; len],     // a ^double or ^long field's bits; else a value, owned
+}
+```
+
+Building one is two allocations: the value's box, from the value heap,
+and the block. Freeing it releases its object fields and `extra`, and
+frees the block. The type's `TypeInfo` is kept for the program's life
+when the record is defined (a class lives as long as the program), so a
+record holds a plain pointer to it, with no count to change.
+
+`deftype` instances, `reify` objects and records built by `map->R` keep
+the map representation for now; every operation below accepts both.
+
+### What it does itself, and what it hands to the map form
+
+A record's *map form* is the phase 1 representation of the same record:
+a map carrying its type, its fields first, then its extra keys. The two
+are equal, hash alike and print alike. A record does these itself, the
+operations hot code uses:
+
+- build (`->R`), free, count. Where the compiler knows the record's type
+  and each primitive field's value is a number, `->R` passes the fields
+  raw (`clorus_record_from_slots`), none of them boxed; otherwise the
+  runtime converts and checks them (`clorus_new_record`);
+- read a field: hinted (`(.-x v)`, compiled inline: a tag check, a type
+  check, a load) or by keyword (`(:x v)`, `get`, destructuring);
+- `assoc` of a field (a new record) or of another key (into `extra`);
+- `contains?`, and `with-meta` (a copy sharing its field values);
+- `=` of two records of one type: field by field (a `^double` field
+  compares as `==` does, so `##NaN` fields are unequal and `0.0` equals
+  `-0.0`, as in Clojure), then their extra keys;
+- `dissoc`: of a field, its map form's (a plain map, as Clojure's); of
+  another key, or one it lacks, a new record.
+
+Everything else (`seq`, `=` against a map, `hash`, printing, `conj`,
+`reduce-kv`, `keys`, protocols' type checks, passing it to Rust as a map)
+works on its map form: made, used and released, which costs what every
+record cost before. The runtime's map entry points accept a `Record` by
+making its map form, so no caller needs to know about it.
+
+### Where the runtime checks for maps
+
+There are ~55 tag checks in the runtime. Each is one of:
+
+- **A record's own handling:** `type_of` (its `ValueType`), `type_info`
+  (protocols, `instance?`, `record?`, `class`), printing, hashing,
+  equality, invoking (records are not functions), `map?`, the bridge's
+  kind of value.
+- **Plain maps only:** options, metadata, bindings, trace payloads, the
+  reader's options. These reject a record as they do today.
+- **Making plain maps:** unaffected.
+
+`tests/language` and the parity suite already check what must not change
+(below); `tests/language/test-record-layout.clrs` (49 cases, each checked
+on Clojure 1.12) mixes the two forms: `=` and `hash` of a record against
+its map form, `assoc`/`dissoc` chains, `merge`, `into`, `reduce-kv`,
+`seq` order, metadata, protocols, more than eight fields, records as map
+keys and set members.
+
+### A hinted field read, compiled
+
+`(.-x v)` of a `^double` field of a `v` known to be a `V3` is a check that
+`v` is a boxed value tagged `Record`, whose type is the `V3` this code was
+compiled against, then a load of the field at its fixed offset
+(`RECORD_FIELDS_OFFSET + 8 * index`). The type is looked up once, through
+the var holding `V3`'s prototype, and kept in a global of its own. Any
+other value (a record kept as a map, another type, `nil`) takes the
+runtime's path, which reads the field or raises the cast error a wrong
+hint gives in Clojure. A `V3` defined again is another type, as a class
+redefined is in Clojure: code compiled before reads its instances through
+the runtime.
+
+### Measured
+
+The built executable, median of five runs; the JVM is Clojure 1.12:
+
+| | Phase 1 | Phase 2 | Clojure |
+|---|---:|---:|---:|
+| `vec3-records` | 2,007 ms | 912 ms | 301 ms |
+| Three field reads, 10M | 309 ms | 56 ms | 10 ms |
+| Building 1M records kept | 415 ms | 171 ms | 42 ms |
+| 1M temporary records | 335 ms | 92 ms | 1.4 ms |
+| 1M `v+`/`v*` calls | 645 ms | 185 ms | 18 ms |
+
+What remains is allocating and freeing (two allocations a record, one of
+them from the system allocator), `mapv` walking vectors as seqs, and the
+calls through closures; the JVM removes temporaries altogether. Those are
+the next steps (below).
 
 ## Later, separately
+
+- **Allocating small values faster**: a record's block, and other small
+  blocks, from per-thread free lists in the runtime, as the value heap
+  already is, not from the system allocator.
+- **`mapv` over vectors** without a seq object for each element.
 
 - **Records passed by value** between hinted functions: a `^R` argument
   as its fields in registers, built only where the callee lets it escape,

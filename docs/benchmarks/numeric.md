@@ -86,3 +86,18 @@ After building records directly and reading hinted fields raw, and giving
 collections, which took about 9 µs per item. The rest is allocation: each
 record still boxes its `^double` fields and allocates its map, which the
 next phase of `RECORDS.md` removes.
+
+## Records, phase 2
+
+After giving `defrecord` instances their own layout, their primitive
+fields raw, building them from raw fields and reading hinted fields
+inline (`docs/design/RECORDS.md`):
+
+| Benchmark | Clorus (JIT) | Clorus (built) | Rust | Clojure | Built / Rust |
+|---|---:|---:|---:|---:|---:|
+| vec3-records | 903 ms | 912 ms | 11 ms | 301 ms | 81× |
+
+2.2× faster than phase 1, 24× faster than before the records work. Still
+3× slower than Clojure: allocating and freeing each record, `mapv`
+walking vectors as seqs, and closure calls remain, and the JVM removes
+temporary records altogether.
