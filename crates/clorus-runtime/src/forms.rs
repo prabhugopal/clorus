@@ -183,7 +183,7 @@ pub unsafe fn from_value(value: *mut Value) -> Result<Form, String> {
             ),
             ValueTag::Vector => Form::Vector(elements(value)?),
             ValueTag::HashSet => Form::Set(elements(value)?),
-            ValueTag::HashMap => Form::Map(
+            ValueTag::HashMap | ValueTag::Record => Form::Map(
                 elements(value)?
                     .into_iter()
                     .map(|entry| match entry {

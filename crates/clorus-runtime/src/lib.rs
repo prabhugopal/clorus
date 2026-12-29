@@ -33,6 +33,7 @@ pub mod native_seq;
 pub mod dispatch_cache;
 pub mod vector;
 pub mod map;
+pub mod record;
 pub mod set;
 pub mod atom;
 pub mod keyword;

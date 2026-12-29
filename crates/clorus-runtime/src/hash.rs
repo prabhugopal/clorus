@@ -132,6 +132,8 @@ pub(crate) fn hasheq(val: *mut Value) -> i32 {
     {
         match unsafe { crate::value::header_of(val) }.tag() {
             ValueTag::Nil => 0,
+            // As its map form, to which it is equal.
+            ValueTag::Record => unsafe { crate::record::with_map_form(val, |form| Ok(hasheq(form))) }.unwrap_or(0),
             // `Boolean.hashCode`.
             ValueTag::Bool => {
                 if unsafe { (*val).as_bool() } {
@@ -227,6 +229,7 @@ pub(crate) unsafe fn java_hash(val: *mut Value) -> crate::interfaces::Raises<i32
     };
     Ok(match unsafe { crate::value::header_of(val) }.tag() {
         ValueTag::Nil => 0,
+        ValueTag::Record => return unsafe { crate::record::with_map_form(val, |form| java_hash(form)) },
         ValueTag::Bool => {
             if unsafe { (*val).as_bool() } {
                 1231

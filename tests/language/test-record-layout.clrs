@@ -1,0 +1,127 @@
+;; A record behaves as Clojure's records do, whichever form it is kept in:
+;; ->R builds one in its own layout (its fields raw), map->R and some
+;; updates give one kept as a map (see docs/design/RECORDS.md). Each case
+;; mixes the two and the map operations on them. Every expected value is
+;; what Clojure 1.12 printed for the same expression, and this file runs
+;; unchanged on Clojure.
+(ns tests.language.test-record-layout)
+
+(defprotocol Area (area [s]))
+(defrecord P [^double x ^double y])
+(defrecord Named [label ^long n]
+  Area
+  (area [_] (* 2 n)))
+(defrecord Wide [a b c d e f g h i j])
+(extend-type P Area (area [p] (* (:x p) (:y p))))
+
+(def p (->P 1 2))
+(def q (map->P {:x 1.0 :y 2.0}))
+
+(def cases
+  [["equal across forms" #(= p q)]
+   ["hash across forms" #(= (hash p) (hash q))]
+   ["not a plain map" #(= p {:x 1.0 :y 2.0})]
+   ["a plain map is not it" #(= {:x 1.0 :y 2.0} p)]
+   ["another record type" #(= (->P 1 2) (->Named "a" 1))]
+   ["NaN field" #(= (->P ##NaN 1) (->P ##NaN 1))]
+   ["zero signs" #(= (->P 0.0 1) (->P -0.0 1))]
+   ["print" #(pr-str p)]
+   ["str of a field" #(str (:x p))]
+   ["count" #(count p)]
+   ["seq" #(seq p)]
+   ["keys and vals" #(vector (keys p) (vals p))]
+   ["get with default" #(vector (get p :x) (get p :z :none) (get p :y 0))]
+   ["not a function" #(try (p :x) :called (catch Exception _ :not-a-function))]
+   ["contains" #(vector (contains? p :x) (contains? p :z))]
+   ["find" #(find p :y)]
+   ["destructure" #(let [{:keys [x y]} p] (+ x y))]
+   ["assoc a field" #(assoc p :x 5)]
+   ["assoc another key" #(assoc p :z "z")]
+   ["assoc then get" #(:z (assoc p :z "z"))]
+   ["assoc then count" #(count (assoc p :z "z" :w 1))]
+   ["assoc a field a string" #(try (assoc p :x "s") (catch ClassCastException _ :cast))]
+   ["dissoc a field" #(dissoc p :x)]
+   ["dissoc an extra key" #(dissoc (assoc p :z 1) :z)]
+   ["dissoc a missing key" #(identical? p (dissoc p :nope))]
+   ["record after dissoc" #(record? (dissoc (assoc p :z 1) :z))]
+   ["conj an entry" #(conj p [:y 7])]
+   ["merge" #(merge p {:x 3.0 :k 1})]
+   ["into" #(into {} p)]
+   ["reduce-kv" #(reduce-kv (fn [acc k v] (conj acc [k v])) [] p)]
+   ["update" #(update p :x inc)]
+   ["select-keys" #(select-keys p [:x])]
+   ["record? map? instance?" #(vector (record? p) (map? p) (instance? P p) (instance? P q))]
+   ["protocol extended" #(area p)]
+   ["protocol inline" #(area (->Named "a" 4))]
+   ["object and long fields" #(->Named "a" 3)]
+   ["nil field" #(:label (->Named nil 1))]
+   ["more than eight fields" #(->Wide 1 2 3 4 5 6 7 8 9 10)]
+   ["more than eight, assoc" #(:j (assoc (->Wide 1 2 3 4 5 6 7 8 9 10) :j :ten))]
+   ["as a map key" #(get {p :found} q)]
+   ["in a set" #(contains? #{q} p)]
+   ["metadata" #(meta (with-meta p {:m 1}))]
+   ["metadata through assoc" #(meta (assoc (with-meta p {:m 1}) :x 2))]
+   ["equal with metadata" #(= p (with-meta p {:m 1}))]
+   ["empty" #(try (empty p) (catch UnsupportedOperationException _ :unsupported))]
+   ["frequencies" #(frequencies [p q (->P 2 1)])]
+   ["sort-by a field" #(mapv :x (sort-by :x [(->P 3 0) (->P 1 0) (->P 2 0)]))]
+   ["nested" #(get-in (->Named (->P 1 2) 1) [:label :y])]
+   ["assoc-in" #(assoc-in (->Named (->P 1 2) 1) [:label :x] 9.0)]])
+
+(def expected
+  {"equal across forms" "true"
+   "hash across forms" "true"
+   "not a plain map" "false"
+   "a plain map is not it" "false"
+   "another record type" "false"
+   "NaN field" "false"
+   "zero signs" "true"
+   "print" "\"#tests.language.test_record_layout.P{:x 1.0, :y 2.0}\""
+   "str of a field" "\"1.0\""
+   "count" "2"
+   "seq" "([:x 1.0] [:y 2.0])"
+   "keys and vals" "[(:x :y) (1.0 2.0)]"
+   "get with default" "[1.0 :none 2.0]"
+   "not a function" ":not-a-function"
+   "contains" "[true false]"
+   "find" "[:y 2.0]"
+   "destructure" "3.0"
+   "assoc a field" "#tests.language.test_record_layout.P{:x 5.0, :y 2.0}"
+   "assoc another key" "#tests.language.test_record_layout.P{:x 1.0, :y 2.0, :z \"z\"}"
+   "assoc then get" "\"z\""
+   "assoc then count" "4"
+   "assoc a field a string" ":cast"
+   "dissoc a field" "{:y 2.0}"
+   "dissoc an extra key" "#tests.language.test_record_layout.P{:x 1.0, :y 2.0}"
+   "dissoc a missing key" "false"
+   "record after dissoc" "true"
+   "conj an entry" "#tests.language.test_record_layout.P{:x 1.0, :y 7.0}"
+   "merge" "#tests.language.test_record_layout.P{:x 3.0, :y 2.0, :k 1}"
+   "into" "{:x 1.0, :y 2.0}"
+   "reduce-kv" "[[:x 1.0] [:y 2.0]]"
+   "update" "#tests.language.test_record_layout.P{:x 2.0, :y 2.0}"
+   "select-keys" "{:x 1.0}"
+   "record? map? instance?" "[true true true true]"
+   "protocol extended" "2.0"
+   "protocol inline" "8"
+   "object and long fields" "#tests.language.test_record_layout.Named{:label \"a\", :n 3}"
+   "nil field" "nil"
+   "more than eight fields" "#tests.language.test_record_layout.Wide{:a 1, :b 2, :c 3, :d 4, :e 5, :f 6, :g 7, :h 8, :i 9, :j 10}"
+   "more than eight, assoc" ":ten"
+   "as a map key" ":found"
+   "in a set" "true"
+   "metadata" "{:m 1}"
+   "metadata through assoc" "{:m 1}"
+   "equal with metadata" "true"
+   "empty" ":unsupported"
+   "frequencies" "{#tests.language.test_record_layout.P{:x 1.0, :y 2.0} 2, #tests.language.test_record_layout.P{:x 2.0, :y 1.0} 1}"
+   "sort-by a field" "[1.0 2.0 3.0]"
+   "nested" "2.0"
+   "assoc-in" "#tests.language.test_record_layout.Named{:label #tests.language.test_record_layout.P{:x 9.0, :y 2.0}, :n 1}"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (pr-str (f))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

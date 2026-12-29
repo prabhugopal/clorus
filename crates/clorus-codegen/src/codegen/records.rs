@@ -5,9 +5,10 @@
 //! `docs/design/RECORDS.md`.
 
 use clorus_syntax::Expr;
-use inkwell::values::BasicValueEnum;
+use inkwell::values::{BasicValueEnum, PointerValue};
+use inkwell::{AddressSpace, IntPredicate};
 
-use super::primitives::Scope;
+use super::primitives::{Scope, Ty};
 use super::{CodeGen, Prim};
 
 /// A `defrecord` or `deftype` compiled in this session.
@@ -19,6 +20,9 @@ pub(super) struct RecordType {
     pub fields: Vec<String>,
     /// Each field's primitive type, when hinted `^double` or `^long`.
     pub prims: Vec<Option<Prim>>,
+    /// A `defrecord`'s, whose instances have their own layout (the
+    /// runtime's `record`); a `deftype`'s are maps.
+    pub is_record: bool,
 }
 
 impl<'ctx> CodeGen<'ctx> {
@@ -50,11 +54,123 @@ impl<'ctx> CodeGen<'ctx> {
                 _ => None,
             })
             .collect();
+        let is_record = matches!(&args[0], Expr::Keyword(k) if k == "record");
         let id = self.record_types.len();
         let namespace = self.namespace.current.clone();
-        self.record_types.push(RecordType { prototype: format!("{namespace}/{prototype}"), fields, prims });
+        self.record_types.push(RecordType { prototype: format!("{namespace}/{prototype}"), fields, prims, is_record });
         self.record_names.insert(Self::mangle_symbol(&namespace, &name), id);
         self.record_names.insert(Self::mangle_symbol(&namespace, &format!("->{name}")), id);
+        self.record_prototypes.insert(Self::mangle_symbol(&namespace, prototype), id);
+    }
+
+    /// The var holding the prototype of the type `id`, borrowed.
+    fn prototype_var(&mut self, id: usize) -> PointerValue<'ctx> {
+        let prototype = self.global_name(&self.record_types[id].prototype.clone());
+        let global = self.global_slot(&prototype);
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        self.builder.build_load(ptr, global.as_pointer_value(), "type_var").unwrap().into_pointer_value()
+    }
+
+    /// The runtime's type of the record type `id` (its `TypeInfo`), as code
+    /// compiled for this definition of it checks instances against: looked
+    /// up once, then kept in a global of its own. A later definition of the
+    /// record is another type, as a class redefined is in Clojure.
+    fn record_info(&mut self, id: usize) -> Result<PointerValue<'ctx>, String> {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let name = format!("{}#record-info{id}", self.global_name(&self.record_types[id].prototype.clone()));
+        let cache = self.global_slot(&name);
+        let cached = self.builder.build_load(ptr, cache.as_pointer_value(), "record_info").unwrap().into_pointer_value();
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("no function")?;
+        let start = self.builder.get_insert_block().ok_or("no block")?;
+        let fill = self.context.append_basic_block(function, "record_info_fill");
+        let have = self.context.append_basic_block(function, "record_info_have");
+        let missing = self.builder.build_is_null(cached, "record_info_missing").unwrap();
+        self.builder.build_conditional_branch(missing, fill, have).unwrap();
+        self.builder.position_at_end(fill);
+        let var = self.prototype_var(id);
+        let lookup = self.module.get_function("clorus_record_info").ok_or("clorus_record_info not declared")?;
+        let found = self
+            .builder
+            .build_call(lookup, &[var.into()], "record_info_found")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or("clorus_record_info returns no value")?
+            .into_pointer_value();
+        self.builder.build_store(cache.as_pointer_value(), found).unwrap();
+        let fill_end = self.builder.get_insert_block().ok_or("no block")?;
+        self.builder.build_unconditional_branch(have).unwrap();
+        self.builder.position_at_end(have);
+        let info = self.builder.build_phi(ptr, "record_info").unwrap();
+        info.add_incoming(&[(&cached, start), (&found, fill_end)]);
+        Ok(info.as_basic_value().into_pointer_value())
+    }
+
+    /// `(__clorus_new_record prototype fields...)`: for a record whose type
+    /// is known here and whose primitive fields' values are primitive, its
+    /// fields passed raw (`clorus_record_from_slots`), none of them boxed;
+    /// otherwise the runtime converts and checks them (`clorus_new_record`).
+    pub(super) fn compile_new_record(&mut self, args: &[Expr]) -> Result<PointerValue<'ctx>, String> {
+        let raw = match args.first() {
+            Some(Expr::Symbol(prototype)) if self.prims_enabled() => {
+                self.record_prototypes.get(&self.global_name(prototype)).copied().filter(|&id| {
+                    let record = &self.record_types[id];
+                    record.is_record
+                        && record.fields.len() + 1 == args.len()
+                        && record.prims.iter().zip(&args[1..]).all(|(prim, arg)| match prim {
+                            Some(Prim::Double) => self.ty(arg).number().is_some(),
+                            Some(prim) => self.ty(arg) == Ty::Prim(*prim),
+                            None => true,
+                        })
+                })
+            }
+            _ => None,
+        };
+        let Some(id) = raw else {
+            return self.compile_collection("clorus_new_record", args.iter(), args.len());
+        };
+        let i64_type = self.context.i64_type();
+        let count = args.len() - 1;
+        let slots = self.entry_alloca(i64_type.array_type(count as u32), "record_slots");
+        let mark = self.temporaries.len();
+        for (index, arg) in args[1..].iter().enumerate() {
+            let bits = match self.record_types[id].prims[index] {
+                Some(prim) => {
+                    let raw = self.compile_number(arg, prim)?;
+                    match prim {
+                        Prim::Double => self.builder.build_bit_cast(raw, i64_type, "field_bits").unwrap().into_int_value(),
+                        _ => raw.into_int_value(),
+                    }
+                }
+                None => {
+                    let value = self.compile_argument(arg)?;
+                    self.builder.build_ptr_to_int(value, i64_type, "field_bits").unwrap()
+                }
+            };
+            let at = unsafe {
+                self.builder.build_gep(
+                    i64_type.array_type(count as u32),
+                    slots,
+                    &[i64_type.const_zero(), i64_type.const_int(index as u64, false)],
+                    "record_slot",
+                )
+            }
+            .unwrap();
+            self.builder.build_store(at, bits).unwrap();
+        }
+        let var = self.prototype_var(id);
+        let build = self.module.get_function("clorus_record_from_slots").ok_or("clorus_record_from_slots not declared")?;
+        let count = self.context.i32_type().const_int(count as u64, false);
+        let record = self
+            .builder
+            .build_call(build, &[var.into(), slots.into(), count.into()], "record")
+            .unwrap()
+            .try_as_basic_value()
+            .left()
+            .ok_or("clorus_record_from_slots returns no value")?
+            .into_pointer_value();
+        self.release_arguments(mark)?;
+        Ok(record)
     }
 
     /// The type a `^tag` hint names, when it is one compiled here.
@@ -93,14 +209,70 @@ impl<'ctx> CodeGen<'ctx> {
     /// hint gives in Clojure), then the field's value.
     pub(super) fn compile_record_field(&mut self, args: &[Expr]) -> Result<BasicValueEnum<'ctx>, String> {
         let (id, index, prim) = self.record_field(args, &Scope::new()).ok_or("not a known record field")?;
-        // The var holding its prototype, borrowed: the runtime reads its
-        // root, a value that is never freed.
-        let prototype = self.global_name(&self.record_types[id].prototype.clone());
-        let global = self.global_slot(&prototype);
         let mark = self.temporaries.len();
         let target = self.compile_argument(&args[0])?;
-        let ptr = self.context.ptr_type(inkwell::AddressSpace::default());
-        let type_value = self.builder.build_load(ptr, global.as_pointer_value(), "type_var").unwrap().into_pointer_value();
+        let raw_type = self.prim_type(prim);
+        if !self.record_types[id].is_record {
+            let value = self.read_field_through_runtime(id, index, prim, target)?;
+            self.release_arguments(mark)?;
+            return Ok(value);
+        }
+        // A record in its own layout, of this type: the field loaded where
+        // it is. Anything else (another type, a record as a map, not a
+        // record) through the runtime, which reads it or raises.
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let i8_type = self.context.i8_type();
+        let expected = self.record_info(id)?;
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("no function")?;
+        let check_tag = self.context.append_basic_block(function, "field_tag");
+        let check_type = self.context.append_basic_block(function, "field_type");
+        let fast = self.context.append_basic_block(function, "field_fast");
+        let slow = self.context.append_basic_block(function, "field_slow");
+        let done = self.context.append_basic_block(function, "field_done");
+        let is_null = self.builder.build_is_null(target, "field_target_null").unwrap();
+        let immediate = self.is_immediate(target);
+        let not_box = self.builder.build_or(is_null, immediate, "field_not_box").unwrap();
+        self.builder.build_conditional_branch(not_box, slow, check_tag).unwrap();
+
+        self.builder.position_at_end(check_tag);
+        let offset = |n: usize| self.context.i64_type().const_int(n as u64, false);
+        let tag_at = unsafe { self.builder.build_gep(i8_type, target, &[offset(clorus_runtime::value::VALUE_TAG_OFFSET)], "tag_at") }.unwrap();
+        let tag = self.invariant_load(i8_type.into(), tag_at, "tag").into_int_value();
+        let record_tag = i8_type.const_int(clorus_runtime::value::ValueTag::Record as u64, false);
+        let is_record = self.builder.build_int_compare(IntPredicate::EQ, tag, record_tag, "is_record").unwrap();
+        self.builder.build_conditional_branch(is_record, check_type, slow).unwrap();
+
+        self.builder.position_at_end(check_type);
+        let data_at = unsafe { self.builder.build_gep(i8_type, target, &[offset(clorus_runtime::value::VALUE_DATA_OFFSET)], "data_at") }.unwrap();
+        let block = self.invariant_load(ptr.into(), data_at, "record").into_pointer_value();
+        let info_at = unsafe { self.builder.build_gep(i8_type, block, &[offset(clorus_runtime::record::RECORD_INFO_OFFSET)], "info_at") }.unwrap();
+        let info = self.invariant_load(ptr.into(), info_at, "info").into_pointer_value();
+        let same = self.builder.build_int_compare(IntPredicate::EQ, info, expected, "same_type").unwrap();
+        self.builder.build_conditional_branch(same, fast, slow).unwrap();
+
+        self.builder.position_at_end(fast);
+        let field_offset = clorus_runtime::record::RECORD_FIELDS_OFFSET + 8 * index;
+        let field_at = unsafe { self.builder.build_gep(i8_type, block, &[offset(field_offset)], "field_at") }.unwrap();
+        let fast_value = self.invariant_load(raw_type, field_at, "field");
+        self.builder.build_unconditional_branch(done).unwrap();
+
+        self.builder.position_at_end(slow);
+        let slow_value = self.read_field_through_runtime(id, index, prim, target)?;
+        let slow_end = self.builder.get_insert_block().ok_or("no block")?;
+        self.builder.build_unconditional_branch(done).unwrap();
+
+        self.builder.position_at_end(done);
+        let value = self.builder.build_phi(raw_type, "field_value").unwrap();
+        value.add_incoming(&[(&fast_value, fast), (&slow_value, slow_end)]);
+        self.release_arguments(mark)?;
+        Ok(value.as_basic_value())
+    }
+
+    /// The primitive field `index` of `target`, an instance of the type
+    /// `id`, read by the runtime: raises the cast error a wrong hint gives
+    /// when `target` is not one.
+    fn read_field_through_runtime(&mut self, id: usize, index: usize, prim: Prim, target: PointerValue<'ctx>) -> Result<BasicValueEnum<'ctx>, String> {
+        let type_value = self.prototype_var(id);
         let i32_type = self.context.i32_type();
         let raw_type = self.prim_type(prim);
         let out = self.entry_alloca(raw_type, "field");
@@ -118,10 +290,8 @@ impl<'ctx> CodeGen<'ctx> {
             .left()
             .ok_or_else(|| format!("{reader} returns no value"))?
             .into_int_value();
-        let failed = self.builder.build_int_compare(inkwell::IntPredicate::EQ, found, i32_type.const_zero(), "not_instance").unwrap();
+        let failed = self.builder.build_int_compare(IntPredicate::EQ, found, i32_type.const_zero(), "not_instance").unwrap();
         self.raise_when_with(failed, "clorus_record_cast_error", &[target.into(), type_value.into()])?;
-        let value = self.builder.build_load(raw_type, out, "field_value").unwrap();
-        self.release_arguments(mark)?;
-        Ok(value)
+        Ok(self.builder.build_load(raw_type, out, "field_value").unwrap())
     }
 }

@@ -106,6 +106,9 @@ pub struct CodeGen<'ctx> {
     /// the mangled names of their vars and constructors (see `records`).
     record_types: Vec<records::RecordType>,
     record_names: HashMap<String, usize>,
+    /// The same ids, by the mangled names of the vars holding their
+    /// prototypes.
+    record_prototypes: HashMap<String, usize>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -249,6 +252,7 @@ impl<'ctx> CodeGen<'ctx> {
             constants: HashMap::new(),
             record_types: Vec::new(),
             record_names: HashMap::new(),
+            record_prototypes: HashMap::new(),
             function_call_frames: Symbols::default(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),

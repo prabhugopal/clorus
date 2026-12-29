@@ -200,6 +200,7 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         // its type implements the interfaces it has methods for.
         ValueTag::HashMap if unsafe { crate::map::is_object(val) } => (unsafe { crate::protocols::type_info(val) }).expect("an object's type"),
         ValueTag::HashMap => &crate::map::MAP,
+        ValueTag::Record => &crate::record::RECORD,
         ValueTag::HashSet => &crate::set::SET,
         ValueTag::String => &crate::string::STRING,
         ValueTag::LazySeq => &crate::lazy_seq::LAZY_SEQ,
