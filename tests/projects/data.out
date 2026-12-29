@@ -1,0 +1,28 @@
+vectors: [1 2 3] [1 2 3 4]
+assoc-in: {:a {:b 1, :c 2}}
+update: {:visits 2}
+totals: {1 9.0, 2 12.5, 3 18.0, 4 7.75}
+by customer: {ana 27.0, ben 12.5, cleo 7.75}
+units per sku: {:cake 3, :coffee 4, :tea 3}
+frequencies: {ana 2, ben 1, cleo 1}
+first primes: (2 3 5 7 11 13 17 19)
+fibs: (0 1 1 2 3 5 8 13 21 34)
+bought in quantity: [:tea :cake :coffee]
+count: 3
+sets: (:cake :coffee :tea) #{3 2}
+strings: CLORUS [a b c] z-y-x
+exit 0
+vectors: [1 2 3] [1 2 3 4]
+assoc-in: {:a {:b 1, :c 2}}
+update: {:visits 2}
+totals: {1 9.0, 2 12.5, 3 18.0, 4 7.75}
+by customer: {ana 27.0, ben 12.5, cleo 7.75}
+units per sku: {:cake 3, :coffee 4, :tea 3}
+frequencies: {ana 2, ben 1, cleo 1}
+first primes: (2 3 5 7 11 13 17 19)
+fibs: (0 1 1 2 3 5 8 13 21 34)
+bought in quantity: [:tea :cake :coffee]
+count: 3
+sets: (:cake :coffee :tea) #{3 2}
+strings: CLORUS [a b c] z-y-x
+exit 0

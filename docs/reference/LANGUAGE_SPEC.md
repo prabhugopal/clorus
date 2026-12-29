@@ -20,8 +20,8 @@ same results:
   above is usable below, and `eval` compiles code at run time.
 - **Ahead of time** (`clorus build`, `clorus run --aot`) builds a
   standalone executable. Its macros run while it is built; it has no
-  compiler at run time, so `eval` throws `UnsupportedOperationException`
-  saying so.
+  compiler at run time, so `eval` raises an `:unsupported` error saying
+  so.
 
 A program's entry is its namespace's `-main`, called with the command-line
 arguments as strings.

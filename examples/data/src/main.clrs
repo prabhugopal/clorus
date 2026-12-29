@@ -1,0 +1,58 @@
+;; Clojure's data: immutable collections, destructuring, sequences, and
+;; transducers, on a small table of orders.
+(ns main
+  (:require [clojure.string :as str]
+            [clojure.set :as set]))
+
+(def orders
+  [{:id 1 :customer "ana"  :items [{:sku :tea    :qty 2 :price 4.5}]}
+   {:id 2 :customer "ben"  :items [{:sku :coffee :qty 1 :price 6.0}
+                                   {:sku :cake   :qty 2 :price 3.25}]}
+   {:id 3 :customer "ana"  :items [{:sku :coffee :qty 3 :price 6.0}]}
+   {:id 4 :customer "cleo" :items [{:sku :tea    :qty 1 :price 4.5}
+                                   {:sku :cake   :qty 1 :price 3.25}]}])
+
+(defn line-total
+  "What one line of an order costs: destructured from its map."
+  [{:keys [qty price]}]
+  (* qty price))
+
+(defn order-total [{:keys [items]}]
+  (reduce + (map line-total items)))
+
+(defn -main [& _]
+  ;; Collections are values: "changing" one makes a new one.
+  (let [v [1 2 3]
+        v2 (conj v 4)]
+    (println "vectors:" v v2))
+  (println "assoc-in:" (assoc-in {:a {:b 1}} [:a :c] 2))
+  (println "update:" (update {:visits 1} :visits inc))
+
+  ;; Threading macros read a pipeline top to bottom.
+  (println "totals:" (->> orders (map (juxt :id order-total)) (into (sorted-map))))
+  (println "by customer:"
+           (->> orders
+                (group-by :customer)
+                (map (fn [[who os]] [who (reduce + (map order-total os))]))
+                (into (sorted-map))))
+  (println "units per sku:"
+           (->> orders (mapcat :items)
+                (reduce (fn [m {:keys [sku qty]}] (update m sku (fnil + 0) qty)) (sorted-map))))
+  (println "frequencies:" (into (sorted-map) (frequencies (map :customer orders))))
+
+  ;; Sequences are lazy: only what is used is computed.
+  (println "first primes:"
+           (take 8 (filter (fn [n] (not-any? #(zero? (rem n %)) (range 2 n)))
+                           (iterate inc 2))))
+  (println "fibs:" (take 10 (map first (iterate (fn [[a b]] [b (+ a b)]) [0 1]))))
+
+  ;; A transducer is a pipeline independent of where data comes from.
+  (let [xf (comp (mapcat :items) (filter #(> (:qty %) 1)) (map :sku) (distinct))]
+    (println "bought in quantity:" (into [] xf orders))
+    (println "count:" (transduce xf (completing (fn [n _] (inc n))) 0 orders)))
+
+  ;; Sets, and string functions.
+  (println "sets:" (sort (set/union #{:tea :cake} #{:coffee}))
+           (set/intersection #{1 2 3} #{2 3 4}))
+  (println "strings:" (str/upper-case "clorus") (str/split "a,b,c" #",")
+           (str/join "-" (reverse (str/split "x y z" #" ")))))

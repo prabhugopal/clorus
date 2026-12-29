@@ -1,0 +1,18 @@
+atom: 8000
+watched: [[1 10] [10 3]]
+refs: 30 70 total 100
+agent: [0 1 2 3 4]
+future: false then :done
+promise: 4950
+delay: false :value :value ran 1 time
+pmap: (45 4950 499500)
+exit 0
+atom: 8000
+watched: [[1 10] [10 3]]
+refs: 30 70 total 100
+agent: [0 1 2 3 4]
+future: false then :done
+promise: 4950
+delay: false :value :value ran 1 time
+pmap: (45 4950 499500)
+exit 0
