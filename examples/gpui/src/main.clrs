@@ -1,0 +1,153 @@
+;; gpui called as it is, the whole UI written in Clorus: a learning
+;; checklist with a header, a progress bar and task rows. A click on a row
+;; toggles it in an atom; gpui renders the view again.
+;;
+;;   clorus run                 ; a window
+;;   clorus run -- --headless   ; the same view in gpui's test context:
+;;                              ; clicks two rows and prints the counts
+(ns main
+  (:rust [gpui :as g]
+         [gpui::Render]
+         [gpui::Div]
+         [gpui::FontWeight]
+         [gpui::WindowOptions]
+         [gpui::TestAppContext]
+         [gpui::VisualTestContext]
+         [gpui::Modifiers]
+         [gpui_platform :as platform]))
+
+(def ink 0x192941)
+(def mute 0x657289)
+(def accent 0x5349d9)
+
+;; Building blocks: plain functions returning gpui elements.
+
+(defn label
+  ([text size color] (label text size color false))
+  ([text size color bold?]
+   (-> (g/div)
+       (.text-size (g/px size))
+       (.line-height (g/px (+ size 7.0)))
+       (.text-color (g/rgb color))
+       (.font-weight (if bold? FontWeight/BOLD FontWeight/NORMAL))
+       (.child text))))
+
+(defn row []
+  (-> (g/div) (.flex) (.flex-row) (.items-center)))
+
+(defn block [w h color radius]
+  (-> (g/div) (.w (g/px w)) (.h (g/px h)) (.bg (g/rgb color)) (.rounded (g/px radius))))
+
+(defn centered [element]
+  (-> element (.flex) (.items-center) (.justify-center)))
+
+;; The tasks, as data.
+
+(def tasks
+  [{:name "GPUI" :symbol "G" :bg 0xffe8dd :fg 0xba4929 :about "Create a window and render a view"}
+   {:name "Tokio" :symbol "T" :bg 0xe6e5ff :fg 0x5447bc :about "Run an asynchronous task"}
+   {:name "Serde" :symbol "S" :bg 0xd9f2ed :fg 0x117762 :about "Convert a data structure to JSON"}])
+
+;; The view's parts.
+
+(defn header []
+  (-> (row) (.w-full) (.h (g/px 68.0)) (.px (g/px 40.0)) (.justify-between) (.bg (g/rgb 0x17243b))
+      (.child (-> (row) (.gap (g/px 12.0))
+                  (.child (.child (centered (block 34.0 34.0 0xf67644 10.0)) (label "λ" 25.0 0xffffff true)))
+                  (.child (label "Clorus" 21.0 0xffffff true))
+                  (.child (label "/" 19.0 0x748199))
+                  (.child (label "Rust interop" 15.0 0xc9d4e7))))
+      (.child (-> (row) (.gap (g/px 9.0))
+                  (.child (block 8.0 8.0 0x60deb1 4.0))
+                  (.child (label "gpui" 13.0 0xe1e7f4 true))))))
+
+(defn intro [title finished total]
+  (-> (row) (.justify-between) (.w-full) (.h (g/px 70.0))
+      (.child (-> (g/div) (.flex) (.flex-col) (.gap (g/px 4.0))
+                  (.child (label title 30.0 ink true))
+                  (.child (label "Select a task to update your progress." 15.0 mute))))
+      (.child (-> (row) (.gap (g/px 7.0))
+                  (.child (label (str finished " of " total) 15.0 accent true))
+                  (.child (label "complete" 15.0 mute))))))
+
+(defn progress [finished total]
+  (-> (row) (.w-full) (.gap (g/px 14.0)) (.h (g/px 24.0))
+      (.child (.child (block 660.0 10.0 0xdfe4ee 5.0)
+                      (block (* 660.0 (/ finished total)) 10.0 accent 5.0)))
+      (.child (label (str (quot (* 100 finished) total) "%") 14.0 accent true))))
+
+(defn check-box [done?]
+  (if done?
+    (.child (centered (block 26.0 26.0 0x238562 8.0)) (label "✓" 17.0 0xffffff true))
+    (.child (centered (block 26.0 26.0 0xcbd3e2 8.0)) (block 22.0 22.0 0xffffff 6.0))))
+
+(defn task-row [i {:keys [name symbol bg fg about]} done? on-click]
+  (-> (row) (.w-full) (.h (g/px 86.0)) (.px (g/px 22.0)) (.justify-between)
+      (.rounded (g/px 16.0)) (.bg (g/rgb 0xffffff))
+      (.id i)
+      (.debug-selector (fn [] (str "task-" i)))
+      (.cursor-pointer)
+      (.hover (fn [style] (.bg style (g/rgb 0xfafaff))))
+      (.child (-> (row) (.gap (g/px 18.0))
+                  (.child (.child (centered (block 46.0 46.0 bg 13.0)) (label symbol 21.0 fg true)))
+                  (.child (-> (g/div) (.flex) (.flex-col) (.gap (g/px 3.0))
+                              (.child (label name 18.0 ink true))
+                              (.child (label about 14.0 mute))))))
+      (.child (-> (row) (.gap (g/px 12.0))
+                  (.child (label (if done? "Done" "To do") 14.0 (if done? 0x187658 mute) true))
+                  (.child (check-box done?))))
+      (.on-click on-click)))
+
+(defn toggle [done i]
+  (swap! done #(if (% i) (disj % i) (conj % i))))
+
+;; The view: a Clorus type implementing gpui's Render.
+
+(deftype Checklist [title done]
+  Render
+  (^Div render [this window cx]
+    (let [finished (count @done)
+          total (count tasks)]
+      (println "render:" finished "of" total)
+      (-> (g/div) (.size-full) (.flex) (.flex-col) (.bg (g/rgb 0xf1f4f9))
+          (.child (header))
+          (.child (-> (g/div) (.flex) (.flex-col) (.px (g/px 40.0)) (.pt (g/px 26.0)) (.gap (g/px 16.0))
+                      (.child (intro title finished total))
+                      (.child (progress finished total))
+                      (.child (reduce (fn [list [i task]]
+                                        (.child list (task-row i task (contains? @done i)
+                                                               (fn [event window cx]
+                                                                 (toggle done i)
+                                                                 (println "clicked" (:name task) "->" (count @done) "of" total)
+                                                                 (.refresh window)))))
+                                      (-> (g/div) (.flex) (.flex-col) (.gap (g/px 12.0)) (.w-full))
+                                      (map-indexed vector tasks)))))))))
+
+(defn open [app done]
+  (.open-window app (WindowOptions/default)
+                (fn [window cx] (.new cx (fn [_] (Checklist. "Learning queue" done))))))
+
+;; Headless: gpui's test context, its clicks found by the rows' selectors.
+
+(defn click [v selector]
+  (println "click" selector)
+  (.simulate-click v (.center (.debug-bounds v selector)) (Modifiers/default))
+  (.run-until-parked v))
+
+(defn headless [done]
+  (let [cx (TestAppContext/single)]
+    (.update cx (fn [app] (open app done)))
+    (.run-until-parked cx)
+    (let [v (VisualTestContext/from-window (first (.windows cx)) cx)]
+      (click v "task-1")
+      (click v "task-0")
+      (println "done:" (sort @done)))))
+
+(defn -main [& args]
+  (let [done (atom #{0})]
+    (if (some #{"--headless"} args)
+      (headless done)
+      (.run (platform/application)
+            (fn [app]
+              (open app done)
+              (.activate app true))))))

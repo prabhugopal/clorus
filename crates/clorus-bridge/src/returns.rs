@@ -119,9 +119,51 @@ pub(super) fn awaits(call: &clorus::RustCall, settling: &BTreeSet<String>) -> bo
     call.returns.iter().any(|closure| matches!(&closure.returned, clorus::Returned::Call(symbol) if symbol != &call.symbol && settling.contains(symbol)))
 }
 
+/// The calls among `calls` whose closures return what one of `settling`
+/// returns, or what one of those does, and so on, `settling`'s own
+/// included: settled again whole after them, as what they return may have
+/// changed (gpui's `open_window`, whose closure returns `.new`'s value:
+/// `.new` probed again finds the view's `Entity`).
+pub(super) fn dependents<'c>(calls: impl Iterator<Item = &'c clorus::RustCall> + Clone, settling: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut reached = settling.clone();
+    let mut dependent = BTreeSet::new();
+    loop {
+        let more: Vec<String> = calls
+            .clone()
+            .filter(|call| !dependent.contains(&call.symbol) && awaits(call, &reached))
+            .map(|call| call.symbol.clone())
+            .collect();
+        if more.is_empty() {
+            return dependent;
+        }
+        reached.extend(more.iter().cloned());
+        dependent.extend(more);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_returning_what_a_call_settled_again_returns_is_settled_again_too() {
+        let mut new = returning(1, 1, clorus::Returned::Type("gpui::Div".to_string()));
+        new.symbol = "new".to_string();
+        let mut open = returning(2, 2, clorus::Returned::Call("new".to_string()));
+        open.symbol = "open".to_string();
+        let mut outer = returning(1, 1, clorus::Returned::Call("open".to_string()));
+        outer.symbol = "outer".to_string();
+        let mut other = returning(1, 1, clorus::Returned::Call("elsewhere".to_string()));
+        other.symbol = "other".to_string();
+        let calls = [new, open, outer, other];
+        let settling = BTreeSet::from(["new".to_string()]);
+        assert_eq!(dependents(calls.iter(), &settling), BTreeSet::from(["open".to_string(), "outer".to_string()]));
+        assert!(dependents(calls.iter(), &BTreeSet::from(["other".to_string()])).is_empty());
+        // One settled again for the types found since, and dependent too,
+        // is settled again whole.
+        let both = BTreeSet::from(["new".to_string(), "open".to_string()]);
+        assert_eq!(dependents(calls.iter(), &both), BTreeSet::from(["open".to_string(), "outer".to_string()]));
+    }
 
     fn returning(arg: usize, params: usize, returned: clorus::Returned) -> clorus::RustCall {
         clorus::RustCall::method("new", 1).returning(vec![clorus::ClosureReturn { arg, params, returned }])
