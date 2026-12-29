@@ -240,6 +240,12 @@ A path to a Rust constant is its value, as a Clojure var's name is:
 `FontWeight/BOLD` an associated constant, a handle keeping its type's
 methods (`(.x Point/UNIT)`) when it has no Clojure meaning.
 
+Not yet: a struct built from its fields, as Rust's `WindowOptions {
+window_bounds: .., ..Default::default() }`. A type's functions build one
+(`(WindowOptions/default)`), a type deriving serde's `Deserialize` is
+built from a map (Serde, below), and for any other a function in the
+project's own crate, or `rust/defn`, builds it.
+
 A string passed where Rust takes a `&'static str` (gpui's `debug_bounds`,
 an API keyed by literals) is interned: one copy of each distinct string
 lives as long as the program, as Clojure keeps one of each keyword, so
