@@ -1,0 +1,55 @@
+;; Records, protocols and multimethods: data with behaviour, open to
+;; extension.
+(ns main)
+
+(defprotocol Shape
+  (area [shape] "The shape's area.")
+  (describe [shape] "The shape, in words."))
+
+(defrecord Circle [radius]
+  Shape
+  (area [_] (* Math/PI radius radius))
+  (describe [_] (str "a circle of radius " radius)))
+
+(defrecord Rect [width height]
+  Shape
+  (area [_] (* width height))
+  (describe [_] (str "a " width "x" height " rectangle")))
+
+;; A protocol extends to types defined elsewhere, strings included.
+(extend-type String
+  Shape
+  (area [_] 0)
+  (describe [s] (str "the word " (pr-str s))))
+
+;; A multimethod dispatches on any function of its arguments.
+(defmulti greet :lang)
+(defmethod greet :en [{:keys [name]}] (str "Hello, " name))
+(defmethod greet :fr [{:keys [name]}] (str "Bonjour, " name))
+(defmethod greet :default [{:keys [name]}] (str "Hi, " name))
+
+;; Hierarchies let dispatch values share methods.
+(derive ::cat ::pet)
+(derive ::dog ::pet)
+(defmulti sound identity)
+(defmethod sound ::dog [_] "woof")
+(defmethod sound ::pet [_] "...")
+
+(defn -main [& _]
+  (let [shapes [(->Circle 1.0) (->Rect 2 3) (map->Rect {:width 4 :height 5}) "hi"]]
+    (doseq [s shapes]
+      (println (describe s) "has area" (format "%.2f" (double (area s))))))
+
+  ;; A record is a map too: keys, assoc, equality by value.
+  (let [r (->Rect 2 3)]
+    (println "fields:" (:width r) (keys r))
+    (println "assoc:" (assoc r :height 10))
+    (println "extra key:" (assoc r :color :red))
+    (println "equal:" (= r (->Rect 2 3)) (record? r) (instance? Rect r)))
+
+  ;; reify: an anonymous value implementing a protocol.
+  (let [unit (reify Shape (area [_] 1) (describe [_] "a unit square"))]
+    (println (describe unit) (area unit)))
+
+  (println (map greet [{:lang :en :name "Ana"} {:lang :fr :name "Ben"} {:lang :de :name "Cleo"}]))
+  (println (map sound [::dog ::cat])))

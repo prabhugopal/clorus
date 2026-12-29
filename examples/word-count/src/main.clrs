@@ -1,0 +1,31 @@
+;; A small command-line tool: the most common words in a file, or in a
+;; sample text when none is given. `clorus build` makes it an executable.
+(ns main
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]))
+
+(def sample
+  "the quick brown fox jumps over the lazy dog
+the dog sleeps and the fox runs
+a quick fox is a happy fox")
+
+(defn words
+  "The words of `text`, lower-cased, without punctuation."
+  [text]
+  (->> (str/split (str/lower-case text) #"[^a-z']+")
+       (remove str/blank?)))
+
+(defn top
+  "The `n` most frequent of `ws`, most frequent first, ties by word."
+  [n ws]
+  (->> (frequencies ws)
+       (sort-by (fn [[w c]] [(- c) w]))
+       (take n)))
+
+(defn -main [& args]
+  (let [[path n] args
+        text (if path (slurp (io/file path)) sample)
+        ws (words text)]
+    (println (count ws) "words," (count (distinct ws)) "distinct")
+    (doseq [[w c] (top (if n (parse-long n) 5) ws)]
+      (println (format "%-8s %s" w (apply str (repeat c "*")))))))

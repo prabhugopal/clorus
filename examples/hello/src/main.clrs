@@ -1,0 +1,15 @@
+;; The smallest program: -main is called with the command line's
+;; arguments, as strings.
+(ns main
+  (:require [clojure.string :as str]))
+
+(defn greeting
+  "A greeting for `names`, or for the world when there are none."
+  [names]
+  (if (seq names)
+    (str "Hello, " (str/join " and " names) "!")
+    "Hello, world!"))
+
+(defn -main [& args]
+  (println (greeting args))
+  (println (format "%d argument%s" (count args) (if (= 1 (count args)) "" "s"))))
