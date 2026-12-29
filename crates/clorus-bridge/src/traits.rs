@@ -494,17 +494,15 @@ fn rust_name(name: &str) -> String {
 }
 
 /// Expressions, type-checked and never run, of the types the reifies'
-/// methods are lent (`apply(&self, c: &mut Counter)` gives `Counter`): the
-/// method called on its impl, with an argument of the type recorded (see
-/// `clorus_interop::lend_type`), so the type need not be named.
+/// methods are lent (`apply(&self, c: &mut Counter)` gives `Counter`) or
+/// given (`style: StyleRefinement`): the method called on its impl, with an
+/// argument of the type recorded (see `clorus_interop::record_type!`), so
+/// the type need not be named.
 pub(super) fn lent_exprs(reifies: &[(&clorus::RustCall, &Settled)]) -> Vec<String> {
     let mut exprs = Vec::new();
     for (call, settled) in reifies {
         for method in &settled.methods {
-            for (j, param) in method.params.iter().enumerate() {
-                if !param.starts_with('&') {
-                    continue;
-                }
+            for j in 0..method.params.len() {
                 let args: String = (0..method.params.len())
                     .map(|i| if i == j { ", a".to_string() } else { ", clorus_interop::never()".to_string() })
                     .collect();
@@ -512,7 +510,7 @@ pub(super) fn lent_exprs(reifies: &[(&clorus::RustCall, &Settled)]) -> Vec<Strin
                     "{{ let lent = clorus_interop::lent_slot(); let _ = || {{ let a = clorus_interop::never(); \
                      let b = clorus_interop::never(); clorus_interop::same_type(&a, &b); \
                      <crate::{symbol}::Reified as ::{path}>::{rust}(clorus_interop::never(){args}); \
-                     clorus_interop::lend_type(lent, b); }}; clorus_interop::lent_type(lent) }}",
+                     clorus_interop::record_type!(lent, b); }}; clorus_interop::lent_type(lent) }}",
                     symbol = call.symbol,
                     path = call.path,
                     rust = rust_name(&method.name),

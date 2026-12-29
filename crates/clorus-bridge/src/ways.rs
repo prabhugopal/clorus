@@ -12,6 +12,8 @@ use crate::*;
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Passing {
     pub(crate) copied: BTreeSet<usize>,
+    /// Arguments passed as a `&'static str` (see `Rejected::statics`).
+    pub(crate) statics: BTreeSet<usize>,
     pub(crate) named: Vec<String>,
     pub(crate) reified: Vec<String>,
     pub(crate) data: bool,
@@ -90,16 +92,22 @@ pub(crate) const BY_TAKING: &str = "<taken>";
 /// a type for: a copy of the value, of that type (`<copy>:Point`).
 pub(crate) const BY_COPY_OF: &str = "<copy>:";
 
+/// The type a string is passed as to a parameter that takes a `&'static
+/// str`: interned, so it lives as long as the program (see
+/// `clorus_interop::interned`).
+pub(crate) const STATIC_STR: &str = "&'static str";
+
 /// The "type" a handle is passed as to a generic parameter for the types
-/// the program's values have: a copy of the value, of the type of the
-/// expression that follows (a candidate's: see `methods`), so an `Rgba`
-/// is given where Rust takes `impl Into<Fill>`.
+/// the program's values have: its value, of the type of the expression
+/// that follows (a candidate's: see `methods`), so an `Rgba` is given where
+/// Rust takes `impl Into<Fill>`; a copy of it, or the value itself when its
+/// type cannot be copied (see `clorus_interop::passed_like!`).
 pub(crate) const LIKE: &str = "<like>:";
 
 /// The argument made from a handle passed `LIKE` an expression: its arm
 /// takes handles of that type alone (see `like_guard`).
 pub(crate) fn like_argument(ty: &str, arg: &str) -> Option<String> {
-    ty.strip_prefix(LIKE).map(|expr| format!("clorus_interop::cloned_like({arg}, || clorus_interop::returned_type!({expr}))?"))
+    ty.strip_prefix(LIKE).map(|expr| format!("clorus_interop::passed_like!({arg}, || clorus_interop::returned_type!({expr}))?"))
 }
 
 /// Whether argument `i` is a handle of the type a `LIKE` way names.
@@ -413,10 +421,13 @@ pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'stat
 /// The ways argument `i` may be passed, in the order they are tried: as
 /// `passing` says, each with the kind of value it takes.
 pub(crate) fn ways_at(i: usize, passing: &Passing) -> Vec<(&'static str, String)> {
-    let Passing { copied, named, reified, data, wrapped, likes, likes_at, returns, known } = passing;
+    let Passing { copied, statics, named, reified, data, wrapped, likes, likes_at, returns, known } = passing;
     let data = *data;
     let mut ways: Vec<(&'static str, String)> = Vec::new();
-    if copied.contains(&i) {
+    if statics.contains(&i) {
+        // A string, interned: its only way.
+        ways.push((PASSED_AS[0].0, STATIC_STR.to_string()));
+    } else if copied.contains(&i) {
         ways.push((COPIED.0, BY_COPY.to_string()));
         if data {
             ways.push((ANY_KIND, READ.to_string()));
@@ -563,6 +574,7 @@ pub(crate) fn arguments<S: AsRef<str>>(callee: &str, arity: usize, open: &[usize
             match open.iter().position(|o| *o == i).map(|at| types[at].as_ref()) {
                 Some(BY_COPY) => format!("clorus_interop::cloned({arg})?"),
                 Some(BY_TAKING) => format!("clorus_interop::taken({arg})?"),
+                Some(STATIC_STR) => format!("clorus_interop::interned({arg})?"),
                 Some(READ) => format!("clorus_interop::data::read({arg})?"),
                 Some(ty) if ty.starts_with(BY_COPY_OF) => format!("clorus_interop::cloned::<{}>({arg})?", &ty[BY_COPY_OF.len()..]),
                 Some(ty) if ty.starts_with(LIKE) => like_argument(ty, &arg).expect("a like way"),
@@ -609,10 +621,9 @@ pub(crate) fn typed_arguments<S: AsRef<str>>(arity: usize, open: &[usize], types
 }
 
 /// Expressions, type-checked and never run, of the types the closures
-/// among a call's arguments are lent (`&mut Counter` gives `Counter`): the
-/// call, each such closure replaced by one recording its parameter's type
-/// (see `clorus_interop::lend_type`). A parameter that is no reference
-/// gives an expression `rustc` rejects, which names no type.
+/// among a call's arguments are lent (`&mut Counter` gives `Counter`) or
+/// given (a `StyleRefinement`): the call, each such closure replaced by one
+/// recording its parameter's type (see `clorus_interop::record_type!`).
 pub(crate) fn lent_exprs<S: AsRef<str>>(target: &str, arity: usize, open: &[usize], types: &[S]) -> Vec<String> {
     let mut exprs = Vec::new();
     for (at, ty) in types.iter().enumerate().take(open.len()) {
@@ -629,7 +640,7 @@ pub(crate) fn lent_exprs<S: AsRef<str>>(target: &str, arity: usize, open: &[usiz
         for j in 1..=n {
             let params: Vec<String> = (1..=n).map(|i| format!("x{i}")).collect();
             let recording = format!(
-                "move |{}| {{ clorus_interop::lend_type(lent, x{j}); clorus_interop::never() }}",
+                "move |{}| {{ clorus_interop::record_type!(lent, x{j}); clorus_interop::never() }}",
                 params.join(", ")
             );
             let recording = match wrapper {
@@ -654,6 +665,15 @@ pub(crate) fn lent_exprs<S: AsRef<str>>(target: &str, arity: usize, open: &[usiz
 #[cfg(test)]
 mod narrowing_tests {
     use super::*;
+
+    #[test]
+    fn a_closures_parameter_is_recorded_as_lent_or_as_given() {
+        // `hover(|style| ...)`: one parameter, a value given, not lent.
+        // One expression either way: its type says which.
+        let exprs = lent_exprs("div.hover", 1, &[1], &[format!("{CLOSURE}1")]);
+        assert_eq!(exprs.len(), 1, "{exprs:?}");
+        assert!(exprs[0].contains("div.hover(move |x1| { clorus_interop::record_type!(lent, x1);"), "{}", exprs[0]);
+    }
 
     fn said(codes: &[&str]) -> Rejected {
         Rejected { codes: codes.iter().map(|c| c.to_string()).collect(), ..Rejected::default() }

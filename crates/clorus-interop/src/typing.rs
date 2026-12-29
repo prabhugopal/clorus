@@ -44,6 +44,42 @@ pub fn lent_slot<T>() -> LentSlot<T> {
 /// Rust function, never run, so [`lent_type`] names it.
 pub fn lend_type<A: LentArg>(_slot: LentSlot<A::Of>, _arg: A) {}
 
+/// An argument a closure is passed, whose type is recorded (see
+/// [`record_type!`]). Which way, its type alone settles.
+pub struct Recording<A>(pub A);
+
+/// Recording a reference's type: the type it refers to, as
+/// [`lend_type`] records it.
+pub trait RecordLent<T> {
+    fn record(&self, slot: LentSlot<T>);
+}
+
+impl<A: LentArg> RecordLent<A::Of> for &&Recording<A> {
+    fn record(&self, _slot: LentSlot<A::Of>) {}
+}
+
+/// Recording a value's type: a value a closure is given, not lent (gpui's
+/// `hover` gives its closure a `StyleRefinement`).
+pub trait RecordGiven<T> {
+    fn record(&self, slot: LentSlot<T>);
+}
+
+impl<T> RecordGiven<T> for &Recording<T> {
+    fn record(&self, _slot: LentSlot<T>) {}
+}
+
+/// Record in `$slot` the type of `$arg`, a closure's argument: the type a
+/// reference refers to, or a value's own. Which, its type settles, so one
+/// expression records either (see [`lent_type`]).
+#[macro_export]
+macro_rules! record_type {
+    ($slot:expr, $arg:expr) => {{
+        #[allow(unused_imports)]
+        use $crate::{RecordGiven as _, RecordLent as _};
+        (&&&$crate::Recording($arg)).record($slot)
+    }};
+}
+
 /// Make `a` and `b` of one type, for code that is type-checked and never
 /// run.
 pub fn same_type<T>(_a: &T, _b: &T) {}

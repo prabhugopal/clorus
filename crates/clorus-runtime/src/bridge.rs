@@ -1340,6 +1340,141 @@ mod tests {
         assert!(thrown.starts_with("an error of type ") && thrown.ends_with("Silent"), "{thrown}");
     }
 
+    /// A closure Rust's bound wants a future of is not made by calling the
+    /// function for its value (the bridge's way returning a future is):
+    /// what `called!` would give is `NotAFuture`, which no bound takes.
+    /// Checked by type alone; nothing is run.
+    #[test]
+    fn a_closure_wanting_a_future_is_not_made_from_the_functions_value() {
+        #[allow(unused_imports)]
+        use clorus_interop::{NotAFuture, Want, WantConverted as _, WantCopied as _, WantFuture as _, WantTaken as _};
+        type Pinned = std::pin::Pin<Box<dyn std::future::Future<Output = i64> + Send>>;
+        fn refused(_: Result<NotAFuture, clorus_interop::Error>) {}
+        fn converted(_: Result<i64, clorus_interop::Error>) {}
+        // `called!`'s receiver, for both: which level a want resolves to is
+        // what is tested, so the borrows a number does not need stay.
+        #[allow(clippy::needless_borrow)]
+        let _never_run = |future: Want<Pinned>, number: Want<i64>| {
+            refused((&&&&future).want());
+            converted((&&&&number).want());
+        };
+    }
+
+    /// A closure's argument records its type with one expression: the type
+    /// a reference refers to, or a value's own (gpui's `hover` gives a
+    /// `StyleRefinement`). Checked by type alone; nothing is run.
+    #[test]
+    fn a_closures_argument_records_its_type_lent_or_given() {
+        use clorus_interop::{lent_slot, lent_type, record_type};
+        struct Style;
+        fn lent<F: Fn(&mut Style)>(_f: F) {}
+        fn given<F: Fn(Style) -> Style>(_f: F) {}
+        let _never_run = || {
+            let slot = lent_slot();
+            lent(move |x1| record_type!(slot, x1));
+            let _: Style = lent_type(slot);
+            let slot = lent_slot();
+            given(move |x1| {
+                record_type!(slot, x1);
+                clorus_interop::never()
+            });
+            let _: Style = lent_type(slot);
+        };
+    }
+
+    /// A string passed where Rust takes a `&'static str` is interned: one
+    /// copy of each distinct string, whatever calls pass it.
+    #[test]
+    fn a_static_string_is_one_copy_of_each_distinct_string() {
+        use clorus_interop::{interned, Arg};
+        installed();
+        let pass = |text: &str| -> &'static str {
+            let value = text.to_string().into_clorus().unwrap();
+            let arg = unsafe { Arg::new(value.borrow().raw(), 1, "debug_bounds") };
+            interned(&arg).unwrap()
+        };
+        let first = pass("row-1");
+        let again = pass(&format!("row-{}", 1));
+        assert_eq!(first, "row-1");
+        assert!(std::ptr::eq(first, again), "the same copy");
+        assert!(!std::ptr::eq(first, pass("row-2")));
+        // A value that is no string says so, naming the argument.
+        let five = 5i64.into_clorus().unwrap();
+        let arg = unsafe { Arg::new(five.borrow().raw(), 1, "debug_bounds") };
+        assert!(interned(&arg).is_err());
+    }
+
+    /// A closure's value is the type its bound fixes: one Clorus converts
+    /// to, or a Rust value a handle holds, copied when its type can be,
+    /// else taken (gpui's `hover`, given and returning a `StyleRefinement`).
+    #[test]
+    fn a_closure_returns_the_type_its_bound_fixes() {
+        use clorus_interop::{arg_at, Arg, Function, Keyword};
+        installed();
+        #[derive(Clone, Debug, PartialEq)]
+        struct Colour(u32);
+        #[derive(Debug, PartialEq)]
+        struct Style(&'static str);
+        let a: Function = {
+            let key = Keyword("a".into()).into_clorus().unwrap();
+            let arg = unsafe { Arg::new(key.borrow().raw(), 1, "hover") };
+            arg_at::<Function>(&arg).expect("callable")
+        };
+        let holding = |value: Owned| -> Owned {
+            let map: HashMap<Keyword, Owned> = [(Keyword("a".into()), value)].into_iter().collect();
+            map.into_clorus().unwrap()
+        };
+        let number = holding(5i64.into_clorus().unwrap());
+        let as_long = |m: &Owned| -> i64 { clorus_interop::called!(a, m.clone()) };
+        assert_eq!(as_long(&number), 5);
+        let colour = holding((|| clorus_interop::returned!(Colour(9)))().unwrap());
+        let as_colour = |m: &Owned| -> Colour { clorus_interop::called!(a, m.clone()) };
+        assert_eq!(as_colour(&colour), Colour(9));
+        assert_eq!(as_colour(&colour), Colour(9), "a copy: the handle still holds it");
+        let style = holding((|| clorus_interop::returned!(Style("hovered")))().unwrap());
+        let as_style = |m: &Owned| -> Style { clorus_interop::called!(a, m.clone()) };
+        assert_eq!(as_style(&style), Style("hovered"));
+        // Taken: a second time is an error, naming the call.
+        let raised = clorus_interop::call(|| {
+            let _ = as_style(&style);
+            unreachable!("raised")
+        });
+        let message = str_of(val(raised));
+        assert!(message.contains("hover: argument 1, a function, returned a value Rust cannot take"), "{message}");
+        unsafe { crate::value::clorus_release(val(raised)) };
+    }
+
+    /// A handle passed where Rust takes any type it converts from: a copy
+    /// of a value of a type that can be copied, the handle still holding
+    /// it; else the value itself, as Rust moves it, the handle used up.
+    #[test]
+    fn a_handle_passed_like_its_type_is_copied_or_moved_as_rust_would() {
+        use clorus_interop::Arg;
+        installed();
+        #[derive(Clone, Debug, PartialEq)]
+        struct Colour(u32);
+        #[derive(Debug, PartialEq)]
+        struct Panel(&'static str);
+        let colour = (|| clorus_interop::returned!(Colour(7)))().unwrap();
+        let panel = (|| clorus_interop::returned!(Panel("rows")))().unwrap();
+        let pass_colour = || -> Result<Colour, clorus_interop::Error> {
+            let arg = unsafe { Arg::new(colour.borrow().raw(), 1, "bg") };
+            clorus_interop::passed_like!(&arg, || Colour(0))
+        };
+        assert_eq!(pass_colour().unwrap(), Colour(7));
+        assert_eq!(pass_colour().unwrap(), Colour(7), "a copy: the handle still holds it");
+        let pass_panel = || -> Result<Panel, clorus_interop::Error> {
+            let arg = unsafe { Arg::new(panel.borrow().raw(), 1, "child") };
+            clorus_interop::passed_like!(&arg, || Panel(""))
+        };
+        assert_eq!(pass_panel().unwrap(), Panel("rows"));
+        let again = match pass_panel().expect_err("moved: the handle holds it no more") {
+            clorus_interop::Error::New { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(again.contains("child") && again.contains("argument 1"), "{again}");
+    }
+
     /// A value used in its call is unwrapped as any value is before it is
     /// walked: a `Result` or `Option` is no list of one, though Rust can
     /// iterate it.

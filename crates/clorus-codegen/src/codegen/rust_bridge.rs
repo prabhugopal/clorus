@@ -94,6 +94,20 @@ pub struct RustCall {
     /// adapter, as the types it settles on depend on them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub returns: Vec<ClosureReturn>,
+    /// For a method, how many places in the program call it (0: not
+    /// counted, as for Clojure's functions on Rust values): a chain of
+    /// values can apply it at most so many times, which bounds the types
+    /// the bridge looks for its methods on (gpui's `id` makes a
+    /// `Stateful<Div>` of a `Div`, and of that a `Stateful<Stateful<Div>>`,
+    /// without end, where a program calling it once makes only the first).
+    /// Not part of what makes the call: a call settled is the same call
+    /// made in more places.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sites: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What a closure literal the program passes to Rust returns, where its
@@ -417,6 +431,7 @@ impl RustCall {
             hints: Vec::new(),
             value: false,
             returns: Vec::new(),
+            sites: 0,
         }
     }
 
@@ -487,6 +502,7 @@ impl RustCall {
             hints: Vec::new(),
             value: false,
             returns: Vec::new(),
+            sites: 0,
         }
     }
 
@@ -524,6 +540,7 @@ impl RustCall {
             hints,
             value: false,
             returns: Vec::new(),
+            sites: 0,
         }
     }
 
@@ -564,6 +581,7 @@ impl RustCall {
             hints: Vec::new(),
                 value: false,
                 returns: Vec::new(),
+                sites: 0,
             })
             .collect()
     }
@@ -913,9 +931,27 @@ impl<'ctx> CodeGen<'ctx> {
         if let Some(node) = node {
             self.rust_calls_by_node.insert(node, call.symbol.clone());
         }
-        if !self.rust_calls.contains_key(&call.symbol) {
-            self.rust_calls.insert(call.symbol.clone(), call.clone());
-            self.rust_calls_new.push(call.clone());
+        match self.rust_calls.get_mut(&call.symbol) {
+            // A method made in one more place: the bridge is told, as the
+            // types it looks for methods on are bounded by how many (see
+            // `RustCall::sites`).
+            Some(known) if known.is_method() => {
+                known.sites += 1;
+                let told = known.clone();
+                match self.rust_calls_new.iter_mut().find(|c| c.symbol == told.symbol) {
+                    Some(waiting) => *waiting = told,
+                    None => self.rust_calls_new.push(told),
+                }
+            }
+            Some(_) => {}
+            None => {
+                let mut call = call.clone();
+                if call.is_method() {
+                    call.sites = 1;
+                }
+                self.rust_calls.insert(call.symbol.clone(), call.clone());
+                self.rust_calls_new.push(call);
+            }
         }
         if pos.is_known() && !self.source_file.is_empty() && !self.rust_call_sites.contains_key(&call.symbol) {
             self.rust_call_sites.insert(call.symbol.clone(), (self.source_file.clone(), pos));

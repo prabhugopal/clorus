@@ -235,6 +235,16 @@ stages: an `Err` is raised as an exception saying its `Display` (or its
 is nil, and what they hold is converted (`IntoClorus`) when it has a Clojure
 meaning, or else returned as a handle.
 
+A path to a Rust constant is its value, as a Clojure var's name is:
+`v/ORIGIN-X` is `vals::ORIGIN_X`, and `Point/UNIT` or gpui's
+`FontWeight/BOLD` an associated constant, a handle keeping its type's
+methods (`(.x Point/UNIT)`) when it has no Clojure meaning.
+
+A string passed where Rust takes a `&'static str` (gpui's `debug_bounds`,
+an API keyed by literals) is interned: one copy of each distinct string
+lives as long as the program, as Clojure keeps one of each keyword, so
+what is kept grows with the strings passed, not with the calls.
+
 A Rust function is also a value, as Clojure's `str/join` is: mapped,
 applied, composed or held, a type's functions too.
 
@@ -562,7 +572,12 @@ as a function: a keyword, a map, a set.
   sign, as `compare` returns it; `()` ignores it; other types convert, and
   a value that does not is an error naming the call and the argument.
   Where the bound leaves the return type open (`impl FnOnce() -> T`), the
-  closure returns the Clorus value itself.
+  closure returns the Clorus value itself. Where it fixes a Rust type with
+  no Clojure meaning, a handle of one gives its value, copied when it can
+  be, else moved out of the handle, as Rust moves it: gpui's `.hover`
+  takes `(fn [style] (.bg style color))`, given a `StyleRefinement` and
+  returning it. Where it wants a future, the closure's value is awaited
+  (see [Async](#async-rust-futures-as-clojure-futures)).
 - **What it throws reaches the caller unchanged.** An exception the Clorus
   function raises unwinds through the Rust code that called it to the
   Clorus code that called into Rust, data and all.
@@ -905,7 +920,9 @@ value itself, for as long as the call into Clorus runs.
 ```
 
 - **Its methods are found** as for any handle: the bridge learns the
-  types the program is lent from the functions and traits it uses.
+  types the program is lent from the functions and traits it uses, and
+  the types of values a closure is given, not lent (`.hover`'s
+  `StyleRefinement`), which it owns as any handle's value.
 - **Lent by `&mut`, its methods may change it;** by `&`, only those taking
   `&self` run, and one taking `&mut self` is an `:illegal-state` error.
 - **It is gone once the call returns.** Kept (in an atom, a closure, a
