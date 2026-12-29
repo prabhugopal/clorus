@@ -1,0 +1,260 @@
+(ns main
+  "Numeric benchmarks. The same source runs on Clorus and on Clojure; the
+  Rust program in rust/ computes the same results the same way.")
+
+;; ---------------------------------------------------------------- n-body
+;; Five bodies, seven doubles each (x y z vx vy vz mass) in one flat array.
+
+(def ^:const bodies 5)
+(def ^:const fields 7)
+
+(defn nbody-system ^doubles []
+  (let [days 365.24
+        sm (* 4.0 Math/PI Math/PI)
+        data [[0.0 0.0 0.0 0.0 0.0 0.0 1.0]
+              [4.84143144246472090e+00 -1.16032004402742839e+00 -1.03622044471123109e-01
+               1.66007664274403694e-03 7.69901118419740425e-03 -6.90460016972063023e-05
+               9.54791938424326609e-04]
+              [8.34336671824457987e+00 4.12479856412430479e+00 -4.03523417114321381e-01
+               -2.76742510726862411e-03 4.99852801234917238e-03 2.30417297573763929e-05
+               2.85885980666130812e-04]
+              [1.28943695621391310e+01 -1.51111514016986312e+01 -2.23307578892655734e-01
+               2.96460137564761618e-03 2.37847173959480950e-03 -2.96589568540237556e-05
+               4.36624404335156298e-05]
+              [1.53796971148509165e+01 -2.59193146099879641e+01 1.79258772950371181e-01
+               2.68067772490389322e-03 1.62824170038242295e-03 -9.51592254519715870e-05
+               5.15138902046611451e-05]]
+        b (double-array (* bodies fields))]
+    (dotimes [i bodies]
+      (let [[x y z vx vy vz m] (nth data i)
+            o (* i fields)]
+        (aset b o (double x))
+        (aset b (+ o 1) (double y))
+        (aset b (+ o 2) (double z))
+        (aset b (+ o 3) (* (double vx) days))
+        (aset b (+ o 4) (* (double vy) days))
+        (aset b (+ o 5) (* (double vz) days))
+        (aset b (+ o 6) (* (double m) sm))))
+    (loop [i 0 px 0.0 py 0.0 pz 0.0]
+      (if (< i bodies)
+        (let [o (* i fields)
+              m (aget b (+ o 6))]
+          (recur (inc i)
+                 (+ px (* (aget b (+ o 3)) m))
+                 (+ py (* (aget b (+ o 4)) m))
+                 (+ pz (* (aget b (+ o 5)) m))))
+        (do (aset b 3 (/ (- px) sm))
+            (aset b 4 (/ (- py) sm))
+            (aset b 5 (/ (- pz) sm)))))
+    b))
+
+(defn energy ^double [^doubles b]
+  (loop [i 0 e 0.0]
+    (if (< i bodies)
+      (let [o (* i fields)
+            m (aget b (+ o 6))
+            vx (aget b (+ o 3))
+            vy (aget b (+ o 4))
+            vz (aget b (+ o 5))
+            e (+ e (* 0.5 (* m (+ (+ (* vx vx) (* vy vy)) (* vz vz)))))
+            e (loop [j (inc i) e e]
+                (if (< j bodies)
+                  (let [p (* j fields)
+                        dx (- (aget b o) (aget b p))
+                        dy (- (aget b (+ o 1)) (aget b (+ p 1)))
+                        dz (- (aget b (+ o 2)) (aget b (+ p 2)))
+                        d (Math/sqrt (+ (+ (* dx dx) (* dy dy)) (* dz dz)))]
+                    (recur (inc j) (- e (/ (* m (aget b (+ p 6))) d))))
+                  e))]
+        (recur (inc i) e))
+      e)))
+
+(defn advance [^doubles b ^double dt]
+  (dotimes [i bodies]
+    (let [o (* i fields)]
+      (loop [j (inc i)]
+        (when (< j bodies)
+          (let [p (* j fields)
+                dx (- (aget b o) (aget b p))
+                dy (- (aget b (+ o 1)) (aget b (+ p 1)))
+                dz (- (aget b (+ o 2)) (aget b (+ p 2)))
+                d2 (+ (+ (* dx dx) (* dy dy)) (* dz dz))
+                mag (/ dt (* d2 (Math/sqrt d2)))
+                mi (* (aget b (+ o 6)) mag)
+                mj (* (aget b (+ p 6)) mag)]
+            (aset b (+ o 3) (- (aget b (+ o 3)) (* dx mj)))
+            (aset b (+ o 4) (- (aget b (+ o 4)) (* dy mj)))
+            (aset b (+ o 5) (- (aget b (+ o 5)) (* dz mj)))
+            (aset b (+ p 3) (+ (aget b (+ p 3)) (* dx mi)))
+            (aset b (+ p 4) (+ (aget b (+ p 4)) (* dy mi)))
+            (aset b (+ p 5) (+ (aget b (+ p 5)) (* dz mi)))
+            (recur (inc j)))))))
+  (dotimes [i bodies]
+    (let [o (* i fields)]
+      (aset b o (+ (aget b o) (* dt (aget b (+ o 3)))))
+      (aset b (+ o 1) (+ (aget b (+ o 1)) (* dt (aget b (+ o 4)))))
+      (aset b (+ o 2) (+ (aget b (+ o 2)) (* dt (aget b (+ o 5))))))))
+
+(defn nbody [^long steps]
+  (let [b (nbody-system)]
+    (dotimes [_ steps] (advance b 0.01))
+    (format "%.9f" (energy b))))
+
+;; --------------------------------------------------------- spectral norm
+
+(defn sn-a ^double [^long i ^long j]
+  (let [ij (+ i j)]
+    (/ 1.0 (double (+ (bit-shift-right (* ij (inc ij)) 1) (inc i))))))
+
+(defn mul-av [^doubles v ^doubles out]
+  (let [n (alength v)]
+    (dotimes [i n]
+      (aset out i (loop [j 0 s 0.0]
+                    (if (< j n) (recur (inc j) (+ s (* (sn-a i j) (aget v j)))) s))))))
+
+(defn mul-atv [^doubles v ^doubles out]
+  (let [n (alength v)]
+    (dotimes [i n]
+      (aset out i (loop [j 0 s 0.0]
+                    (if (< j n) (recur (inc j) (+ s (* (sn-a j i) (aget v j)))) s))))))
+
+(defn mul-atav [^doubles v ^doubles out ^doubles tmp]
+  (mul-av v tmp)
+  (mul-atv tmp out))
+
+(defn spectral-norm [^long n]
+  (let [u (double-array n 1.0)
+        v (double-array n)
+        tmp (double-array n)]
+    (dotimes [_ 10]
+      (mul-atav u v tmp)
+      (mul-atav v u tmp))
+    (loop [i 0 vbv 0.0 vv 0.0]
+      (if (< i n)
+        (recur (inc i) (+ vbv (* (aget u i) (aget v i))) (+ vv (* (aget v i) (aget v i))))
+        (format "%.9f" (Math/sqrt (/ vbv vv)))))))
+
+;; ------------------------------------------------------------ mandelbrot
+
+(defn mandelbrot [^long n]
+  (loop [y 0 inside 0]
+    (if (< y n)
+      (recur (inc y)
+             (long (loop [x 0 inside inside]
+               (if (< x n)
+                 (let [cr (- (/ (* 2.0 x) n) 1.5)
+                       ci (- (/ (* 2.0 y) n) 1.0)
+                       in (long (loop [i 0 zr 0.0 zi 0.0]
+                            (if (< i 50)
+                              (let [zr2 (* zr zr)
+                                    zi2 (* zi zi)]
+                                (if (> (+ zr2 zi2) 4.0)
+                                  0
+                                  (recur (inc i) (+ (- zr2 zi2) cr) (+ (* 2.0 (* zr zi)) ci))))
+                              1)))]
+                   (recur (inc x) (+ inside in)))
+                 inside))))
+      (str inside))))
+
+;; ------------------------------------------------------- fannkuch-redux
+
+(defn fannkuch [^long n]
+  (let [perm1 (long-array n)
+        perm (long-array n)
+        cnt (long-array n)]
+    (dotimes [i n] (aset perm1 i i))
+    (loop [r n max-flips 0 checksum 0 permutation 0]
+      (let [r (long (loop [r r]
+                      (if (== r 1) r (do (aset cnt (dec r) r) (recur (dec r))))))]
+        (dotimes [i n] (aset perm i (aget perm1 i)))
+        (let [flips (long (loop [flips 0]
+                      (let [k (aget perm 0)]
+                        (if (zero? k)
+                          flips
+                          (do (loop [i 0 j k]
+                                (when (< i j)
+                                  (let [t (aget perm i)]
+                                    (aset perm i (aget perm j))
+                                    (aset perm j t)
+                                    (recur (inc i) (dec j)))))
+                              (recur (inc flips)))))))
+              max-flips (if (> flips max-flips) flips max-flips)
+              checksum (if (even? permutation) (+ checksum flips) (- checksum flips))
+              r (long (loop [r r]
+                        (if (== r n)
+                          -1
+                          (let [p0 (aget perm1 0)]
+                            (dotimes [i r] (aset perm1 i (aget perm1 (inc i))))
+                            (aset perm1 r p0)
+                            (aset cnt r (dec (aget cnt r)))
+                            (if (pos? (aget cnt r)) r (recur (inc r)))))))]
+          (if (neg? r)
+            (str checksum " " max-flips)
+            (recur r max-flips checksum (inc permutation))))))))
+
+;; ------------------------------------------------------ matrix multiply
+
+(defn matrix ^doubles [^long n ^long seed]
+  (let [m (double-array (* n n))]
+    (dotimes [i (* n n)]
+      (aset m i (/ (double (rem (+ (* i 7) seed) 13)) 13.0)))
+    m))
+
+(defn matmul [^long n]
+  (let [^doubles a (matrix n 1)
+        ^doubles b (matrix n 5)
+        c (double-array (* n n))]
+    (dotimes [i n]
+      (dotimes [k n]
+        (let [aik (aget a (+ (* i n) k))]
+          (dotimes [j n]
+            (let [ij (+ (* i n) j)]
+              (aset c ij (+ (aget c ij) (* aik (aget b (+ (* k n) j))))))))))
+    (format "%.6f" (areduce c i s 0.0 (+ s (aget c i))))))
+
+;; ------------------------------------------------- vec3 records, mapv
+
+(defrecord V3 [^double x ^double y ^double z])
+
+(defn v+ [^V3 a ^V3 b]
+  (->V3 (+ (.-x a) (.-x b)) (+ (.-y a) (.-y b)) (+ (.-z a) (.-z b))))
+
+(defn v* [^V3 a ^double s]
+  (->V3 (* (.-x a) s) (* (.-y a) s) (* (.-z a) s)))
+
+(defn particles [^long n ^long steps]
+  (let [dt 0.01
+        g (->V3 0.0 -9.8 0.0)]
+    (loop [s 0
+           ps (mapv (fn [i] (->V3 (double i) 0.0 0.0)) (range n))
+           vs (mapv (fn [i] (->V3 1.0 (double (rem i 17)) 0.5)) (range n))]
+      (if (< s steps)
+        (let [vs (mapv (fn [v] (v+ v (v* g dt))) vs)
+              ps (mapv (fn [p v] (v+ p (v* v dt))) ps vs)]
+          (recur (inc s) ps vs))
+        (format "%.6f" (reduce (fn [acc p] (+ (double acc) (.-y ^V3 p))) 0.0 ps))))))
+
+;; ----------------------------------------------------------------- main
+
+(def benchmarks
+  [["nbody" #(nbody 1000000)]
+   ["spectral-norm" #(spectral-norm 1000)]
+   ["mandelbrot" #(mandelbrot 1000)]
+   ["fannkuch" #(fannkuch 10)]
+   ["matmul" #(matmul 300)]
+   ["vec3-records" #(particles 100000 10)]])
+
+(defn run [label f]
+  (dotimes [_ 3] (f))
+  (let [runs (vec (for [_ (range 5)]
+                    (let [t (System/nanoTime)
+                          result (f)]
+                      [(- (System/nanoTime) t) result])))
+        times (vec (sort (map first runs)))]
+    (println (str label "\t" (format "%.2f" (/ (double (nth times 2)) 1e6)) "\t" (second (first runs))))))
+
+(defn -main [& names]
+  (let [wanted (set names)]
+    (doseq [[label f] benchmarks
+            :when (or (empty? wanted) (wanted label))]
+      (run label f))))

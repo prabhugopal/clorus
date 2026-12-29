@@ -1,0 +1,6 @@
+[package]
+name = "numeric-bench"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
