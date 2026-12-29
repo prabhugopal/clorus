@@ -441,6 +441,30 @@ pub unsafe extern "C" fn clorus_var_get(var_ptr: *mut Var) -> *mut Value {
     var.root_owned()
 }
 
+/// `f` of the root of the var `var` holds (a var value, borrowed), or of
+/// null when `var` is not a var: borrowed for the call when the root is
+/// never freed (a record's prototype), else retained around it. Not its
+/// thread binding: for what compiled code refers to as Clojure's refers to
+/// a class.
+///
+/// # Safety
+///
+/// `var` is a live value: see the [calling convention](crate#calling-convention).
+pub(crate) unsafe fn with_root<T>(var: *mut Value, f: impl FnOnce(*mut Value) -> T) -> T {
+    if var.is_null() || unsafe { crate::value::tag_of(var) } != ValueTag::Var {
+        return f(std::ptr::null_mut());
+    }
+    let var = unsafe { &*(*var).as_var() };
+    let root = var.root.peek();
+    if crate::value::never_freed(root) {
+        return f(root);
+    }
+    let root = var.root_owned();
+    let result = f(root);
+    unsafe { crate::value::clorus_release(root) };
+    result
+}
+
 /// Set Var's root value (alter-var-root)
 /// Args: var (Var*), new_value (Value*)
 /// Returns: new_value (Value*)

@@ -698,34 +698,47 @@
               (recur (next s)))))
         nil))))
 
-;; Helpers for Clojure's multi-collection map family.  Keep these in core
-;; rather than lowering multi-input calls specially in the compiler: that
-;; gives the interpreter/JIT/AOT the same shortest-input and lazy semantics.
-(defn- map-many-any-empty? [colls]
-  (if (empty? colls)
-    false
-    (if (empty? (first colls))
-      true
-      (map-many-any-empty? (rest colls)))))
+;; Clojure's map of two, three or more collections: lazy, up to the
+;; shortest, f called on the items at the same position in each. Kept in
+;; core, not lowered by the compiler, so every engine has the same
+;; semantics. Two and three collections are their own arities, as in
+;; Clojure, so a step is one call and one lazy seq.
+(defn- map2-lazy [f c1 c2]
+  (lazy-seq
+    (let [s1 (seq c1) s2 (seq c2)]
+      (if s1
+        (if s2
+          (__clorus_seq_cons (f (first s1) (first s2)) (map2-lazy f (rest s1) (rest s2)))
+          nil)
+        nil))))
 
-(defn- map-many-heads [colls]
-  (if (empty? colls)
-    []
-    (concat [(first (first colls))]
-            (map-many-heads (rest colls)))))
+(defn- map3-lazy [f c1 c2 c3]
+  (lazy-seq
+    (let [s1 (seq c1) s2 (seq c2) s3 (seq c3)]
+      (if s1
+        (if s2
+          (if s3
+            (__clorus_seq_cons (f (first s1) (first s2) (first s3))
+                               (map3-lazy f (rest s1) (rest s2) (rest s3)))
+            nil)
+          nil)
+        nil))))
 
-(defn- map-many-tails [colls]
-  (if (empty? colls)
-    []
-    (concat [(rest (first colls))]
-            (map-many-tails (rest colls)))))
+;; The seqs of colls (a vector), or nil when one is empty.
+(defn- map-many-seqs [colls]
+  (loop [cs colls out []]
+    (if (seq cs)
+      (let [s (seq (first cs))]
+        (if s (recur (rest cs) (conj out s)) nil))
+      out)))
 
 (defn- map-many-lazy [f colls]
   (lazy-seq
-    (if (map-many-any-empty? colls)
-      nil
-      (__clorus_seq_cons (apply f (map-many-heads colls))
-                         (map-many-lazy f (map-many-tails colls))))))
+    (let [ss (map-many-seqs colls)]
+      (if ss
+        (__clorus_seq_cons (apply f (map-lazy (fn [s] (first s)) ss))
+                           (map-many-lazy f (persistent! (reduce (fn [v s] (conj! v (rest s))) (transient []) ss))))
+        nil))))
 
 ;; map - Apply function to each element of collection lazily.
 ;; Example: (map inc [1 2 3]) ; => (2 3 4)
@@ -742,10 +755,12 @@
        ([result input & inputs] (rf result (apply f input inputs))))))
   ([f coll]
    (map-lazy f coll))
-  ([f coll1 coll2]
-   (map-many-lazy f [coll1 coll2]))
-  ([f coll1 coll2 & colls]
-   (map-many-lazy f (concat [coll1 coll2] colls))))
+  ([f c1 c2]
+   (map2-lazy f c1 c2))
+  ([f c1 c2 c3]
+   (map3-lazy f c1 c2 c3))
+  ([f c1 c2 c3 & colls]
+   (map-many-lazy f (persistent! (reduce (fn [v c] (conj! v c)) (transient [c1 c2 c3]) colls)))))
 
 ;; mapv - Apply function to each element and realize into a vector
 ;; Example: (mapv inc [1 2 3]) ; => [2 3 4]
@@ -753,10 +768,21 @@
   "As map, but eager and into a vector."
   ([f coll]
    (persistent! (reduce (fn [v x] (conj! v (f x))) (transient []) coll)))
-  ([f coll1 coll2]
-   (vec (map f coll1 coll2)))
-  ([f coll1 coll2 & colls]
-   (vec (apply map f coll1 coll2 colls))))
+  ([f c1 c2]
+   ;; As Clojure's (into [] (map f c1 c2)), without the lazy seq.
+   (loop [s1 (seq c1) s2 (seq c2) v (transient [])]
+     (if s1
+       (if s2
+         (recur (next s1) (next s2) (conj! v (f (first s1) (first s2))))
+         (persistent! v))
+       (persistent! v))))
+  ([f c1 c2 c3]
+   (loop [s1 (seq c1) s2 (seq c2) s3 (seq c3) v (transient [])]
+     (if (if s1 (if s2 s3 nil) nil)
+       (recur (next s1) (next s2) (next s3) (conj! v (f (first s1) (first s2) (first s3))))
+       (persistent! v))))
+  ([f c1 c2 c3 & colls]
+   (vec (apply map f c1 c2 c3 colls))))
 
 ;; filter - Keep only elements that satisfy predicate lazily.
 ;; Example: (filter odd? [1 2 3 4]) ; => (1 3)

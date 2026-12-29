@@ -315,6 +315,14 @@ impl<'ctx> CodeGen<'ctx> {
                 }
                 self.bind_array_view(name);
             }
+            // A parameter hinted `^R`, a record or type compiled here, is
+            // known to be one: checked where its fields are read.
+            let record = arity.hints.param(i).and_then(|tag| self.record_hint(tag));
+            if let (Pattern::Symbol(name), Some(record)) = (pattern, record) {
+                if let Some(local) = self.variables.get_mut(name) {
+                    local.record = Some(record);
+                }
+            }
         }
         let current = Self::object_values(&phi_nodes, &prims);
 
@@ -718,6 +726,13 @@ impl<'ctx> CodeGen<'ctx> {
         } else {
             vec![None; bindings.len()]
         };
+        // As Clojure types a loop local by its initial value: a record or
+        // type, checked where its fields are read.
+        let records: Vec<Option<usize>> = if self.prims_enabled() {
+            bindings.iter().map(|(_, init)| self.record_of(init, &Vec::new())).collect()
+        } else {
+            vec![None; bindings.len()]
+        };
 
         // Each initial value gets an unwind handler once it is computed: a
         // raise in a later one releases the values computed so far.
@@ -758,6 +773,13 @@ impl<'ctx> CodeGen<'ctx> {
         self.variables = saved_variables.clone();
         for (((pattern, _), phi), prim) in bindings.iter().zip(&phi_nodes).zip(&prims) {
             self.bind_loop_local(pattern, phi.as_basic_value(), *prim)?;
+        }
+        for ((pattern, _), record) in bindings.iter().zip(&records) {
+            if let (Pattern::Symbol(name), Some(record)) = (pattern, record) {
+                if let Some(local) = self.variables.get_mut(name) {
+                    local.record = Some(*record);
+                }
+            }
         }
         // Each object binding is released from its slot, which a last read
         // (see `last_use`) clears when it moves the value out. Bindings that

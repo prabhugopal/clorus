@@ -15,6 +15,7 @@ mod go_machine;
 mod patterns;
 mod primitives;
 mod quotes;
+mod records;
 mod rust_bridge;
 pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, COLLECTED_KIND, RETURNED_KIND, RETURNING_MARK};
 mod symbols;
@@ -101,6 +102,10 @@ pub struct CodeGen<'ctx> {
     /// when compiling (see `CodeGen::constant`): as in Clojure, a reference
     /// to one is compiled as its value.
     constants: HashMap<String, Expr>,
+    /// The records and types compiled in this session, and their ids by
+    /// the mangled names of their vars and constructors (see `records`).
+    record_types: Vec<records::RecordType>,
+    record_names: HashMap<String, usize>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -242,6 +247,8 @@ impl<'ctx> CodeGen<'ctx> {
             function_signatures: HashMap::new(),
             raw_signatures: HashMap::new(),
             constants: HashMap::new(),
+            record_types: Vec::new(),
+            record_names: HashMap::new(),
             function_call_frames: Symbols::default(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
@@ -970,6 +977,7 @@ impl<'ctx> CodeGen<'ctx> {
             || func == clorus_syntax::protocols::NS_CLASS_PREFIX
             || func == clorus_syntax::protocols::NS_QUALIFIED
             || func == clorus_syntax::protocols::RUST_REIFIED
+            || func == clorus_syntax::protocols::NEW_RECORD
         {
             return true;
         }
@@ -1240,6 +1248,7 @@ impl<'ctx> CodeGen<'ctx> {
                 self.variables.insert(name.clone(), Local::unboxed(slot, prim));
             } else {
                 let array = if self.prims_enabled() { self.array_type(value_expr, &Vec::new()) } else { None };
+                let record = if self.prims_enabled() { self.record_of(value_expr, &Vec::new()) } else { None };
                 let known = match pattern {
                     Pattern::Symbol(_) => self.known_kind(value_expr),
                     _ => None,
@@ -1259,6 +1268,11 @@ impl<'ctx> CodeGen<'ctx> {
                         local.array = Some(element);
                     }
                     self.bind_array_view(name);
+                }
+                if let (Some(record), Pattern::Symbol(name)) = (record, pattern) {
+                    if let Some(local) = self.variables.get_mut(name) {
+                        local.record = Some(record);
+                    }
                 }
                 // A local bound to what a Rust call returned is known
                 // to be its value (see `CodeGen::value_source`).
@@ -2564,6 +2578,7 @@ impl<'ctx> CodeGen<'ctx> {
                     return self.define_var(name, none, metadata);
                 };
                 self.record_constant(&mangled_name, value, metadata);
+                self.note_type_definition(name, value);
                 let val = self.compile_expr(value)?;
                 let var = self.define_var(name, val, metadata)?;
                 self.release_value(val)?;

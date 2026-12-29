@@ -91,6 +91,8 @@ pub(super) struct Local<'ctx> {
     pub slot: PointerValue<'ctx>,
     pub prim: Option<Prim>,
     pub array: Option<Prim>,
+    /// The record or type it is known to be an instance of (see `records`).
+    pub record: Option<usize>,
     /// For an array local, its cast done once where it is bound.
     pub view: Option<ArrayView<'ctx>>,
     pub known: Option<super::rust_bridge::Known>,
@@ -98,11 +100,11 @@ pub(super) struct Local<'ctx> {
 
 impl<'ctx> Local<'ctx> {
     pub(super) fn object(slot: PointerValue<'ctx>) -> Self {
-        Local { slot, prim: None, array: None, view: None, known: None }
+        Local { slot, prim: None, array: None, record: None, view: None, known: None }
     }
 
     pub(super) fn unboxed(slot: PointerValue<'ctx>, prim: Prim) -> Self {
-        Local { slot, prim: Some(prim), array: None, view: None, known: None }
+        Local { slot, prim: Some(prim), array: None, record: None, view: None, known: None }
     }
 }
 
@@ -120,7 +122,9 @@ pub(super) struct ArrayView<'ctx> {
 
 /// Locals bound inside the expression being analyzed, innermost last, in
 /// front of the locals the compiler has bound.
-pub(super) type Scope = Vec<(String, Option<Prim>)>;
+/// Each is a local's name, its native type if unboxed, and the record or
+/// type it is known to be an instance of (see `records`).
+pub(super) type Scope = Vec<(String, Option<Prim>, Option<usize>)>;
 
 impl<'ctx> CodeGen<'ctx> {
     /// Whether code being compiled here may use primitive values: a raise
@@ -143,12 +147,12 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// Whether `name` is a local, and its native type if unboxed.
-    fn local_prim(&self, name: &str, scope: &Scope) -> Option<Option<Prim>> {
+    pub(super) fn local_prim(&self, name: &str, scope: &Scope) -> Option<Option<Prim>> {
         scope
             .iter()
             .rev()
-            .find(|(local, _)| local == name)
-            .map(|(_, prim)| *prim)
+            .find(|(local, ..)| local == name)
+            .map(|(_, prim, _)| *prim)
             .or_else(|| self.variables.get(name).map(|local| local.prim))
     }
 
@@ -198,8 +202,9 @@ impl<'ctx> CodeGen<'ctx> {
                 let depth = scope.len();
                 for (pattern, init) in bindings {
                     let prim = self.let_local_prim(pattern, init, bindings, body, scope);
+                    let record = self.record_of(init, scope);
                     if let Some(name) = Self::pattern_symbol(pattern) {
-                        scope.push((name.to_string(), prim));
+                        scope.push((name.to_string(), prim, record));
                     }
                 }
                 let ty = self.infer(body, scope);
@@ -209,9 +214,10 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Loop { bindings, body } => {
                 let prims = self.loop_prims(bindings, body, scope);
                 let depth = scope.len();
-                for ((pattern, _), prim) in bindings.iter().zip(prims) {
+                for ((pattern, init), prim) in bindings.iter().zip(prims) {
+                    let record = self.record_of(init, scope);
                     if let Some(name) = Self::pattern_symbol(pattern) {
-                        scope.push((name.to_string(), prim));
+                        scope.push((name.to_string(), prim, record));
                     }
                 }
                 let ty = self.infer(body, scope);
@@ -305,6 +311,10 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     fn infer_call(&self, op: &str, args: &[Expr], scope: &mut Scope) -> Ty {
+        // A primitive field of a value known to be a record or type.
+        if op == "__clorus_field" {
+            return self.record_field(args, scope).map_or(Ty::Object, |(_, _, prim)| Ty::Prim(prim));
+        }
         let numbers: Option<Vec<Prim>> = args.iter().map(|arg| self.infer(arg, scope).number()).collect();
         let widest = |prims: &[Prim]| {
             if prims.contains(&Prim::Double) {
@@ -411,7 +421,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// of longs or doubles (not one `scope` binds anew).
     fn array_local(&self, expr: &Expr, scope: &Scope) -> Option<Prim> {
         let Expr::Symbol(name) = expr else { return None };
-        if scope.iter().any(|(local, _)| local == name) {
+        if scope.iter().any(|(local, ..)| local == name) {
             return None;
         }
         self.variables.get(name).and_then(|local| local.array)
@@ -484,16 +494,18 @@ impl<'ctx> CodeGen<'ctx> {
                 _ => None,
             };
             prims.push(prim);
+            let record = self.record_of(init, scope);
             if let Some(name) = Self::pattern_symbol(pattern) {
-                scope.push((name.to_string(), prim));
+                scope.push((name.to_string(), prim, record));
             }
         }
         scope.truncate(depth);
 
         loop {
-            for ((pattern, _), prim) in bindings.iter().zip(&prims) {
+            for ((pattern, init), prim) in bindings.iter().zip(&prims) {
+                let record = self.record_of(init, scope);
                 if let Some(name) = Self::pattern_symbol(pattern) {
-                    scope.push((name.to_string(), *prim));
+                    scope.push((name.to_string(), *prim, record));
                 }
             }
             let mut recurs = Vec::new();
@@ -537,8 +549,9 @@ impl<'ctx> CodeGen<'ctx> {
                 let depth = scope.len();
                 for (pattern, init) in bindings {
                     let prim = self.let_local_prim(pattern, init, bindings, body, scope);
+                    let record = self.record_of(init, scope);
                     if let Some(name) = Self::pattern_symbol(pattern) {
-                        scope.push((name.to_string(), prim));
+                        scope.push((name.to_string(), prim, record));
                     }
                 }
                 self.recur_types(body, scope, out);
@@ -718,6 +731,7 @@ impl<'ctx> CodeGen<'ctx> {
     fn compile_prim_call(&mut self, op: &str, args: &[Expr], prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
         match op {
             "alength" | "aget" | "aset" => self.compile_array_access(op, args),
+            "__clorus_field" => self.compile_record_field(args),
             "+" | "*" | "-" | "/" | "unchecked-add" | "unchecked-subtract" | "unchecked-multiply" => {
                 let checked = !op.starts_with("unchecked") && !self.namespace.unchecked_math;
                 let operator = match op {
@@ -1172,7 +1186,8 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
             if let Some(name) = Self::pattern_symbol(pattern) {
-                scope.push((name.to_string(), None));
+                let record = self.record_of(value, &scope);
+                scope.push((name.to_string(), None, record));
             }
         }
         Ok(())
@@ -1323,7 +1338,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Raise the exception `error` (a runtime function making it from
     /// `args`) when `condition` holds; code after this runs when it does not.
-    fn raise_when_with(
+    pub(super) fn raise_when_with(
         &mut self,
         condition: IntValue<'ctx>,
         error: &str,
