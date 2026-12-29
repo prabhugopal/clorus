@@ -3,7 +3,7 @@
 Each is a project: `cd` into it and `clorus run`, or `clorus build` for an
 executable. The test suite runs each one (`tests/projects/`), but
 `clojurust`, which fetches its crates from GitHub, and `gpui`, whose first
-build takes about 25 minutes.
+build takes about 25 minutes: the Demos workflow runs it headless, by hand.
 
 | Example | What it shows |
 |---|---|

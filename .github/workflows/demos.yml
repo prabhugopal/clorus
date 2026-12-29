@@ -1,0 +1,50 @@
+name: Demos
+
+# Examples too slow for every pull request, run by hand (Actions → Demos →
+# Run workflow). gpui's first build, its own and the bridge's, takes about
+# 25 minutes.
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gpui:
+    name: gpui demo, headless (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: demos
+
+      # What gpui links on Linux (X11, Wayland, Vulkan, fonts); the headless
+      # run opens no display.
+      - name: Install gpui's libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev libssl-dev
+
+      - name: Build Clorus
+        run: cargo build --release --workspace
+
+      # The same view the window shows, driven through gpui's test context:
+      # two rows clicked, each click rendering the view again.
+      - name: Run the gpui demo headless
+        working-directory: examples/gpui
+        run: |
+          CLORUS_HOME="$GITHUB_WORKSPACE" ../../target/release/clorus run -- --headless 2>&1 | tee "$RUNNER_TEMP/gpui.log"
+          grep -E '^(render|click|clicked|done)' "$RUNNER_TEMP/gpui.log" > "$RUNNER_TEMP/gpui.actual"
+          printf '%s\n' 'render: 1 of 3' 'click task-1' 'render: 1 of 3' 'clicked Tokio -> 2 of 3' \
+            'render: 2 of 3' 'click task-0' 'render: 2 of 3' 'clicked GPUI -> 1 of 3' \
+            'render: 1 of 3' 'done: (1)' > "$RUNNER_TEMP/gpui.expected"
+          diff "$RUNNER_TEMP/gpui.expected" "$RUNNER_TEMP/gpui.actual"
