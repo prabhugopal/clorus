@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo/clorus.svg" alt="" width="128"></p>
+
 # Clorus
 
 [![CI](https://github.com/prabhugopal/clorus/actions/workflows/ci.yml/badge.svg)](https://github.com/prabhugopal/clorus/actions/workflows/ci.yml)
