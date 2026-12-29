@@ -111,7 +111,7 @@ crates/
   clorus-cli/       the `clorus` command
   clorus-repl/      the REPL
   clorus-interop/   the boundary Rust adapters convert values through
-examples/           projects: Rust interop, async Rust, channels
+examples/           projects: Rust interop, tokio, smol, serde, pest, gpui, channels
 stdlib/clojure/     clojure.core and Clojure's other namespaces, written in Clorus
 stdlib/clorus/      Clorus's own namespaces: clorus.http, clorus.net, clorus.error
 stdlib/rust.clrs    the Rust interop forms: rust/try, rust/defn
