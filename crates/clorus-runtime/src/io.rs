@@ -51,9 +51,6 @@ fn write_stdout(text: &str, newline: bool) -> *mut Value {
     }
 }
 
-/// `(print x)`: x in display form, no newline.
-/// Nanoseconds on a monotonic clock, from an arbitrary origin: for
-/// measuring elapsed time, as the JVM's `System/nanoTime`.
 /// `(Thread/sleep ms)`: this thread waits `ms` milliseconds (borrowed).
 ///
 /// # Safety
@@ -80,11 +77,63 @@ pub extern "C" fn clorus_current_time_millis() -> *mut Value {
     Value::long(since.as_millis() as i64)
 }
 
+/// `(System/nanoTime)`: nanoseconds on a monotonic clock, for measuring
+/// elapsed time. As the JVM's, it is the system's monotonic clock, which
+/// counts from an arbitrary origin (on Unix, boot), so a first reading is
+/// not 0.
 #[no_mangle]
 pub extern "C" fn clorus_nano_time() -> *mut Value {
+    Value::long(monotonic_nanos())
+}
+
+#[cfg(unix)]
+fn monotonic_nanos() -> i64 {
+    // `struct timespec` on the 64-bit platforms Clorus runs on, where
+    // `time_t` and `long` are both 64 bits.
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    #[cfg(target_os = "macos")]
+    const CLOCK_MONOTONIC: std::ffi::c_int = 6;
+    #[cfg(not(target_os = "macos"))]
+    const CLOCK_MONOTONIC: std::ffi::c_int = 1;
+    extern "C" {
+        fn clock_gettime(clock: std::ffi::c_int, time: *mut Timespec) -> std::ffi::c_int;
+    }
+    let mut time = Timespec { tv_sec: 0, tv_nsec: 0 };
+    if unsafe { clock_gettime(CLOCK_MONOTONIC, &mut time) } != 0 {
+        return elapsed_nanos();
+    }
+    time.tv_sec.wrapping_mul(1_000_000_000).wrapping_add(time.tv_nsec)
+}
+
+#[cfg(windows)]
+fn monotonic_nanos() -> i64 {
+    extern "system" {
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+    }
+    let (mut count, mut frequency) = (0i64, 0i64);
+    if unsafe { QueryPerformanceCounter(&mut count) } == 0 || unsafe { QueryPerformanceFrequency(&mut frequency) } == 0 || frequency <= 0 {
+        return elapsed_nanos();
+    }
+    ((count as i128 * 1_000_000_000) / frequency as i128) as i64
+}
+
+#[cfg(not(any(unix, windows)))]
+fn monotonic_nanos() -> i64 {
+    elapsed_nanos()
+}
+
+/// Where the system's clock cannot be read: nanoseconds since this clock
+/// was first read, plus a second, so no reading is 0.
+#[allow(dead_code)]
+fn elapsed_nanos() -> i64 {
     static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let origin = *ORIGIN.get_or_init(std::time::Instant::now);
-    Value::long(origin.elapsed().as_nanos() as i64)
+    1_000_000_000 + origin.elapsed().as_nanos() as i64
 }
 
 /// # Safety
