@@ -1,0 +1,105 @@
+;; The operations compiled unboxed on longs and doubles (bit operations,
+;; quot/rem/mod, min/max, even?/odd?, Math and clojure.math, ^:const values)
+;; give what the same operations give on boxed numbers, edge cases included;
+;; and a let, if or do whose value nothing uses still runs.
+(ns tests.language.test-primitive-ops
+  (:require [clojure.math :as m]))
+
+(defn assert-eq [label actual expected]
+  (when-not (or (= actual expected)
+                (and (double? actual) (double? expected) (Double/isNaN actual) (Double/isNaN expected)))
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn caught [thunk]
+  (try (thunk) (catch Exception e [(.getSimpleName (class e)) (ex-message e)])))
+
+;; Unboxed: hinted arguments, so each operation compiles inline.
+(defn long-ops [^long a ^long b]
+  [(bit-and a b) (bit-or a b) (bit-xor a b) (bit-and-not a b) (bit-not a)
+   (bit-and a b 0x7f) (bit-or a b 0x100)
+   (bit-shift-left a b) (bit-shift-right a b) (unsigned-bit-shift-right a b)
+   (quot a b) (rem a b) (mod a b) (even? a) (odd? a) (max a b) (min a b) (max a b 7) (min a b -7)])
+
+;; Boxed: the same operations through the functions.
+(defn boxed-long-ops [a b]
+  (let [call (fn [f & args] (apply f args))]
+    [(call bit-and a b) (call bit-or a b) (call bit-xor a b) (call bit-and-not a b) (call bit-not a)
+     (call bit-and a b 0x7f) (call bit-or a b 0x100)
+     (call bit-shift-left a b) (call bit-shift-right a b) (call unsigned-bit-shift-right a b)
+     (call quot a b) (call rem a b) (call mod a b) (call even? a) (call odd? a) (call max a b) (call min a b)
+     (call max a b 7) (call min a b -7)]))
+
+(defn double-ops [^double x ^double y]
+  [(m/sqrt x) (m/floor x) (m/ceil x) (m/rint x) (m/round x)
+   (m/sin x) (m/exp y) (m/log x) (m/pow x y) (m/atan2 x y) (m/hypot x y) (m/copy-sign x y)
+   (Math/sqrt x) (Math/abs x) (Math/pow x y) (Math/round x)])
+
+(defn boxed-double-ops [x y]
+  (let [call (fn [f & args] (apply f args))]
+    [(call m/sqrt x) (call m/floor x) (call m/ceil x)
+     (call m/rint x) (call m/round x) (call m/sin x) (call m/exp y) (call m/log x) (call m/pow x y)
+     (call m/atan2 x y) (call m/hypot x y) (call m/copy-sign x y)
+     (call m/sqrt x) (call abs x) (call m/pow x y) (call m/round x)]))
+
+;; Clojure's min and max of doubles are Math/min and Math/max, pair by pair
+;; (-0.0 below 0.0); boxed, they compare (-0.0 equal to 0.0, the second
+;; kept). The expected values are Clojure's.
+(defn double-min-max [^double x ^double y ^double z]
+  [(min x y) (max x y) (min x y z) (max x y z)])
+
+(def ^:const width 7)
+(def ^:const area (* width 6))
+(def ^:const solar (* 4.0 Math/PI Math/PI))
+(def ^:const label "seven")
+(def ^:const half (/ 1.0 2))
+
+(defn uses-consts ^long [^long i] (+ (* i width) area))
+
+(def ^:const later 1)
+(defn reads-later [] later)
+
+(defn sum-with-unused-values ^double [^doubles a]
+  ;; Each iteration's let, if and do values are unused: they still run.
+  (loop [i 0 s 0.0]
+    (if (< i (alength a))
+      (do (let [j i] (aset a j (* 2.0 (aget a j))))
+          (if (even? i) (aset a i (+ 1.0 (aget a i))) (aset a i (- (aget a i) 1.0)))
+          (do (aget a i) (aset a i (aget a i)))
+          (recur (inc i) (+ s (aget a i))))
+      s)))
+
+(defn let-value ^double [^long i ^long j]
+  (let [ij (+ i j)]
+    (/ 1.0 (double (+ (bit-shift-right (* ij (inc ij)) 1) (inc i))))))
+
+(defn -main [& _]
+  (doseq [[a b] [[13 3] [-13 3] [-13 -3] [5 -1] [1 65] [-1 -1] [0 63] [Long/MIN_VALUE -1]
+                 [Long/MAX_VALUE 2] [Long/MIN_VALUE 3] [6 -2] [7 64]]]
+    (assert-eq (str "long ops of " a " " b) (long-ops a b) (boxed-long-ops a b)))
+  (assert-eq "quot of the least long by -1" (long-ops Long/MIN_VALUE -1) (boxed-long-ops Long/MIN_VALUE -1))
+  (assert-eq "quot of the least long by -1, boxed" (quot Long/MIN_VALUE (- 1 2)) Long/MIN_VALUE)
+  (assert-eq "quot by zero" (caught #(long-ops 1 0)) ["ArithmeticException" "Divide by zero"])
+  (assert-eq "quot by zero, boxed" (caught #(boxed-long-ops 1 0)) ["ArithmeticException" "Divide by zero"])
+  (doseq [[x y] [[2.0 3.0] [3.0 2.0] [-0.0 0.0] [0.0 -0.0] [##NaN 1.0] [1.0 ##NaN] [2.5 -1.5]
+                 [-2.5 0.5] [1e300 1e10] [##Inf 2.0] [0.49999999999999994 1.0]]]
+    ;; Printed, so -0.0 and 0.0 differ and NaN equals NaN.
+    (assert-eq (str "double ops of " x " " y) (pr-str (double-ops x y)) (pr-str (boxed-double-ops x y))))
+  (doseq [[x y z expected] [[-0.0 0.0 0.0 "[-0.0 0.0 -0.0 0.0]"]
+                            [0.0 -0.0 -0.0 "[-0.0 0.0 -0.0 0.0]"]
+                            [0.0 0.0 -0.0 "[0.0 0.0 -0.0 0.0]"]
+                            [-0.0 -0.0 0.0 "[-0.0 -0.0 -0.0 0.0]"]
+                            [##NaN 1.0 2.0 "[##NaN ##NaN ##NaN ##NaN]"]
+                            [1.0 ##NaN 2.0 "[##NaN ##NaN ##NaN ##NaN]"]
+                            [1.0 2.0 ##NaN "[1.0 2.0 ##NaN ##NaN]"]
+                            [2.5 -1.5 0.5 "[-1.5 2.5 -1.5 2.5]"]]]
+    (assert-eq (str "double min and max of " x " " y " " z) (pr-str (double-min-max x y z)) expected))
+  (let [call (fn [f & args] (apply f args))]
+    (assert-eq "boxed min and max of zeros"
+               (pr-str [(call min -0.0 0.0) (call max -0.0 0.0) (call min 0.0 -0.0) (call max 0.0 -0.0)
+                        (call min -0.0 0.0 0.0) (call min 0.0 0.0 -0.0) (call max 0.0 -0.0 -0.0)])
+               "[0.0 0.0 -0.0 -0.0 0.0 -0.0 -0.0]"))
+  (assert-eq "consts" [(uses-consts 2) solar label half] [56 (* 4.0 Math/PI Math/PI) "seven" 0.5])
+  (assert-eq "a const read where a function is compiled" (reads-later) 1)
+  (assert-eq "unused values still run" (sum-with-unused-values (double-array [1.0 2.0 3.0])) 13.0)
+  (assert-eq "a let's value unboxed" (let-value 3 4) (/ 1.0 32))
+  (println "primitive ops passed"))

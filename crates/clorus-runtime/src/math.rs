@@ -24,61 +24,88 @@ unsafe fn double_arg(val: *mut Value) -> Result<f64, *mut Value> {
     (unsafe { crate::arithmetic::num(val) }).map(|n| n.as_f64())
 }
 
+/// A named function of one double.
+pub type Unary = (&'static str, fn(f64) -> f64);
+
+/// A named function of two doubles.
+pub type Binary = (&'static str, fn(f64, f64) -> f64);
+
+/// clojure.math's one-argument functions of a double, by name. Compiled
+/// code calls them unboxed by their place here (`clorus_math1_raw`).
+pub const UNARY: &[Unary] = &[
+    ("sin", libm::sin),
+    ("cos", libm::cos),
+    ("tan", libm::tan),
+    ("asin", libm::asin),
+    ("acos", libm::acos),
+    ("atan", libm::atan),
+    ("sinh", libm::sinh),
+    ("cosh", libm::cosh),
+    ("tanh", libm::tanh),
+    ("exp", libm::exp),
+    ("expm1", libm::expm1),
+    ("log", libm::log),
+    ("log10", libm::log10),
+    ("log1p", libm::log1p),
+    // Correctly rounded, as IEEE 754 requires: the same everywhere.
+    ("sqrt", f64::sqrt),
+    ("cbrt", libm::cbrt),
+    ("to-radians", f64::to_radians),
+    ("to-degrees", f64::to_degrees),
+    ("ceil", f64::ceil),
+    ("floor", f64::floor),
+    // Java's rint: to the nearest integer, ties to even.
+    ("rint", f64::round_ties_even),
+    ("signum", |x| if x.is_nan() || x == 0.0 { x } else { x.signum() }),
+    ("ulp", ulp),
+    ("next-up", |x| next_toward(x, f64::INFINITY)),
+    ("next-down", |x| next_toward(x, f64::NEG_INFINITY)),
+];
+
 /// `op` applied to the double `x`, for the one-argument functions.
 fn unary(op: &str, x: f64) -> Option<f64> {
-    Some(match op {
-        "sin" => libm::sin(x),
-        "cos" => libm::cos(x),
-        "tan" => libm::tan(x),
-        "asin" => libm::asin(x),
-        "acos" => libm::acos(x),
-        "atan" => libm::atan(x),
-        "sinh" => libm::sinh(x),
-        "cosh" => libm::cosh(x),
-        "tanh" => libm::tanh(x),
-        "exp" => libm::exp(x),
-        "expm1" => libm::expm1(x),
-        "log" => libm::log(x),
-        "log10" => libm::log10(x),
-        "log1p" => libm::log1p(x),
-        // Correctly rounded, as IEEE 754 requires: the same everywhere.
-        "sqrt" => x.sqrt(),
-        "cbrt" => libm::cbrt(x),
-        "to-radians" => x.to_radians(),
-        "to-degrees" => x.to_degrees(),
-        "ceil" => x.ceil(),
-        "floor" => x.floor(),
-        // Java's rint: to the nearest integer, ties to even.
-        "rint" => x.round_ties_even(),
-        "signum" => {
-            if x.is_nan() || x == 0.0 {
-                x
-            } else {
-                x.signum()
-            }
-        }
-        "ulp" => ulp(x),
-        "next-up" => next_toward(x, f64::INFINITY),
-        "next-down" => next_toward(x, f64::NEG_INFINITY),
-        _ => return None,
-    })
+    UNARY.iter().find(|(name, _)| *name == op).map(|(_, f)| f(x))
+}
+
+/// The one-argument function at `index` in [`UNARY`] applied to `x`: what
+/// compiled code calls with a double it holds unboxed.
+#[no_mangle]
+pub extern "C" fn clorus_math1_raw(index: u32, x: f64) -> f64 {
+    (UNARY[index as usize].1)(x)
+}
+
+/// clojure.math's and Java's Math's two-argument functions of doubles, by
+/// name. Compiled code calls them unboxed by their place here
+/// (`clorus_math2_raw`).
+pub const BINARY: &[Binary] = &[
+    ("atan2", libm::atan2),
+    ("pow", java_pow),
+    ("hypot", libm::hypot),
+    ("copy-sign", f64::copysign),
+    ("next-after", next_toward),
+    // IEEE 754's remainder: x - y*n, n the integer nearest x/y, ties to
+    // even, computed exactly (x/y rounded first loses it).
+    ("IEEE-remainder", libm::remainder),
+    ("min", java_min),
+    ("max", java_max),
+];
+
+/// The two-argument function at `index` in [`BINARY`] applied to `x` and
+/// `y`, unboxed.
+#[no_mangle]
+pub extern "C" fn clorus_math2_raw(index: u32, x: f64, y: f64) -> f64 {
+    (BINARY[index as usize].1)(x, y)
+}
+
+/// Java's Math.round of the double `x`, unboxed.
+#[no_mangle]
+pub extern "C" fn clorus_math_round_raw(x: f64) -> i64 {
+    round(x)
 }
 
 /// `op` applied to the doubles `x` and `y`.
 fn binary(op: &str, x: f64, y: f64) -> Option<f64> {
-    Some(match op {
-        "atan2" => libm::atan2(x, y),
-        "pow" => java_pow(x, y),
-        "hypot" => libm::hypot(x, y),
-        "copy-sign" => x.copysign(y),
-        "next-after" => next_toward(x, y),
-        // IEEE 754's remainder: x - y*n, n the integer nearest x/y, ties to
-        // even, computed exactly (x/y rounded first loses it).
-        "IEEE-remainder" => libm::remainder(x, y),
-        "min" => java_min(x, y),
-        "max" => java_max(x, y),
-        _ => return None,
-    })
+    BINARY.iter().find(|(name, _)| *name == op).map(|(_, f)| f(x, y))
 }
 
 /// The distance from `x` to the next double away from zero.

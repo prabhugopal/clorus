@@ -39,6 +39,17 @@ impl std::fmt::Display for Prim {
     }
 }
 
+/// What a form's value is compiled as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Want {
+    /// A boxed value.
+    Object,
+    /// A raw value of this type.
+    Prim(Prim),
+    /// No value: the form runs for its effects.
+    Nothing,
+}
+
 /// What an expression's value statically is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ty {
@@ -80,17 +91,31 @@ pub(super) struct Local<'ctx> {
     pub slot: PointerValue<'ctx>,
     pub prim: Option<Prim>,
     pub array: Option<Prim>,
+    /// For an array local, its cast done once where it is bound.
+    pub view: Option<ArrayView<'ctx>>,
     pub known: Option<super::rust_bridge::Known>,
 }
 
 impl<'ctx> Local<'ctx> {
     pub(super) fn object(slot: PointerValue<'ctx>) -> Self {
-        Local { slot, prim: None, array: None, known: None }
+        Local { slot, prim: None, array: None, view: None, known: None }
     }
 
     pub(super) fn unboxed(slot: PointerValue<'ctx>, prim: Prim) -> Self {
-        Local { slot, prim: Some(prim), array: None, known: None }
+        Local { slot, prim: Some(prim), array: None, view: None, known: None }
     }
+}
+
+/// An array local's cast, done once where the local is bound rather than
+/// at every `aget` and `aset`: whether its value is an array of its element
+/// type and, when it is, the array's elements and length. A use raises the
+/// cast error when it was not, as Clojure casts where the array is used.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ArrayView<'ctx> {
+    /// An `i1`: whether the cast holds.
+    pub cast: PointerValue<'ctx>,
+    pub data: PointerValue<'ctx>,
+    pub len: PointerValue<'ctx>,
 }
 
 /// Locals bound inside the expression being analyzed, innermost last, in
@@ -155,7 +180,11 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Double(_) => Ty::Prim(Prim::Double),
             Expr::Symbol(name) => match self.local_prim(name, scope) {
                 Some(Some(prim)) => Ty::Prim(prim),
-                _ => Ty::Object,
+                Some(None) => Ty::Object,
+                None => match self.constant(name) {
+                    Some(value) => self.infer(value, scope),
+                    None => Ty::Object,
+                },
             },
             Expr::Call { func, args, .. } => match self.inlined(func, scope).map(|op| self.infer_call(op, args, scope)) {
                 Some(ty) if ty != Ty::Object => ty,
@@ -195,6 +224,79 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
+    /// The value of the `^:const` var `name` names, when it is not a local
+    /// and its value was known when compiling.
+    pub(super) fn constant(&self, name: &str) -> Option<&Expr> {
+        if self.variables.contains_key(name) {
+            return None;
+        }
+        self.constants.get(&self.global_name(name))
+    }
+
+    /// Note what a `def` of `mangled` makes it: a constant, when it is
+    /// `^:const` and `value` is one when compiling, or else not (a var
+    /// defined again stops being one).
+    pub(super) fn record_constant(&mut self, mangled: &str, value: &Expr, metadata: &Option<Vec<(Expr, Expr)>>) {
+        let is_const = metadata.iter().flatten().any(|(key, value)| {
+            matches!(key, Expr::Keyword(k) if k == "const") && !matches!(value, Expr::Nil | Expr::Bool(false))
+        });
+        match is_const.then(|| self.fold_constant(value)).flatten() {
+            Some(folded) => self.constants.insert(mangled.to_string(), folded),
+            None => self.constants.remove(mangled),
+        };
+    }
+
+    /// `expr` as a literal, when it is one or is arithmetic on numbers known
+    /// when compiling: literals, other constants, `+`, `-`, `*`, `/` of
+    /// doubles, `double`. Anything else (a long that overflows, a ratio) is
+    /// left to run.
+    fn fold_constant(&self, expr: &Expr) -> Option<Expr> {
+        match expr {
+            Expr::Long(_) | Expr::Double(_) | Expr::String(_) | Expr::Keyword(_) | Expr::Bool(_) | Expr::Nil => {
+                Some(expr.clone())
+            }
+            Expr::Symbol(name) => self.constant(name).cloned(),
+            Expr::Call { func, args, .. } => {
+                let op = self.inlined(func, &Scope::new())?;
+                let values: Vec<Expr> = args.iter().map(|arg| self.fold_constant(arg)).collect::<Option<_>>()?;
+                let longs: Option<Vec<i64>> = values.iter().map(|v| if let Expr::Long(n) = v { Some(*n) } else { None }).collect();
+                let doubles: Option<Vec<f64>> = values
+                    .iter()
+                    .map(|v| match v {
+                        Expr::Long(n) => Some(*n as f64),
+                        Expr::Double(x) => Some(*x),
+                        _ => None,
+                    })
+                    .collect();
+                match (op, longs, doubles) {
+                    ("double", _, Some(x)) if x.len() == 1 => Some(Expr::Double(x[0])),
+                    ("+", Some(n), _) => n.into_iter().try_fold(0, i64::checked_add).map(Expr::Long),
+                    ("*", Some(n), _) => n.into_iter().try_fold(1, i64::checked_mul).map(Expr::Long),
+                    ("-", Some(n), _) if !n.is_empty() => match n.split_first() {
+                        Some((first, [])) => first.checked_neg().map(Expr::Long),
+                        Some((first, rest)) => rest.iter().try_fold(*first, |a, b| a.checked_sub(*b)).map(Expr::Long),
+                        None => None,
+                    },
+                    // Doubles are folded left to right, as they are computed.
+                    ("+" | "*", None, Some(x)) => {
+                        let start = if op == "+" { 0.0 } else { 1.0 };
+                        Some(Expr::Double(x.into_iter().fold(start, |a, b| if op == "+" { a + b } else { a * b })))
+                    }
+                    ("-", None, Some(x)) if !x.is_empty() => match x.split_first() {
+                        Some((first, [])) => Some(Expr::Double(-first)),
+                        Some((first, rest)) => Some(Expr::Double(rest.iter().fold(*first, |a, b| a - b))),
+                        None => None,
+                    },
+                    ("/", None, Some(x)) if x.len() >= 2 => {
+                        Some(Expr::Double(x[1..].iter().fold(x[0], |a, b| a / b)))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn pattern_symbol(pattern: &Pattern) -> Option<&str> {
         match pattern {
             Pattern::Symbol(name) => Some(name),
@@ -229,6 +331,39 @@ impl<'ctx> CodeGen<'ctx> {
             ("zero?" | "pos?" | "neg?", None) if args.len() == 1 => Ty::Prim(Prim::Boolean),
             ("=", Some(prims)) if prims.len() == 2 && prims[0] == prims[1] => Ty::Prim(Prim::Boolean),
             ("zero?" | "pos?" | "neg?", Some(prims)) if prims.len() == 1 => Ty::Prim(Prim::Boolean),
+            // Integer operations on longs, as Clojure inlines them.
+            ("bit-and" | "bit-or" | "bit-xor" | "bit-and-not" | "min" | "max", Some(prims))
+                if prims.len() >= 2 && prims.iter().all(|p| *p == Prim::Long) =>
+            {
+                Ty::Prim(Prim::Long)
+            }
+            ("bit-shift-left" | "bit-shift-right" | "unsigned-bit-shift-right" | "quot" | "rem" | "mod", Some(prims))
+                if prims == [Prim::Long, Prim::Long] =>
+            {
+                Ty::Prim(Prim::Long)
+            }
+            ("bit-not", Some(prims)) if prims == [Prim::Long] => Ty::Prim(Prim::Long),
+            ("even?" | "odd?", Some(prims)) if prims == [Prim::Long] => Ty::Prim(Prim::Boolean),
+            // `min` and `max` of doubles: NaN if any is, as Clojure's.
+            ("min" | "max", Some(prims)) if prims.len() >= 2 && prims.iter().all(|p| *p == Prim::Double) => {
+                Ty::Prim(Prim::Double)
+            }
+            // clojure.math's and Math's functions of numbers held unboxed.
+            ("__clorus_math1", _) if args.len() == 2 && self.infer(&args[1], scope).number().is_some() => {
+                match Self::math_function(&args[0]) {
+                    Some("round") => Ty::Prim(Prim::Long),
+                    Some(name) if Self::math_index(clorus_runtime::math::UNARY, name).is_some() => Ty::Prim(Prim::Double),
+                    _ => Ty::Object,
+                }
+            }
+            ("__clorus_math2", _)
+                if args.len() == 3
+                    && Self::math_function(&args[0])
+                        .is_some_and(|name| Self::math_index(clorus_runtime::math::BINARY, name).is_some())
+                    && args[1..].iter().all(|arg| self.infer(arg, scope).number().is_some()) =>
+            {
+                Ty::Prim(Prim::Double)
+            }
             ("long", _) if args.len() == 1 => Ty::Prim(Prim::Long),
             ("double", _) if args.len() == 1 => Ty::Prim(Prim::Double),
             // An array known to hold longs or doubles is read and written
@@ -440,6 +575,10 @@ impl<'ctx> CodeGen<'ctx> {
         match expr {
             Expr::Long(n) => Ok(self.context.i64_type().const_int(*n as u64, true).into()),
             Expr::Double(x) => Ok(self.context.f64_type().const_float(*x).into()),
+            Expr::Symbol(name) if !self.variables.contains_key(name) && self.constant(name).is_some() => {
+                let value = self.constant(name).cloned().expect("a constant");
+                self.compile_prim(&value, prim)
+            }
             Expr::Symbol(name) => {
                 let local = *self.variables.get(name).ok_or_else(|| format!("primitive local not found: {name}"))?;
                 Ok(self.builder.build_load(self.prim_type(prim), local.slot, name).unwrap())
@@ -458,6 +597,12 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::If { condition, then_branch, else_branch } => {
                 let test = self.compile_condition(condition)?;
                 self.compile_prim_if(test, then_branch, else_branch, prim)
+            }
+            Expr::Let { bindings, body } => {
+                self.compile_let(bindings, body, Want::Prim(prim))?.ok_or_else(|| "a let made no value".to_string())
+            }
+            Expr::Loop { bindings, body } => {
+                self.compile_loop(bindings, body, Want::Prim(prim))?.ok_or_else(|| "a loop made no value".to_string())
             }
             Expr::Do { exprs } => {
                 let (last, rest) = exprs.split_last().ok_or("empty do has no primitive value")?;
@@ -494,7 +639,7 @@ impl<'ctx> CodeGen<'ctx> {
         })
     }
 
-    fn terminated(&self) -> bool {
+    pub(super) fn terminated(&self) -> bool {
         self.builder.get_insert_block().is_some_and(|block| block.get_terminator().is_some())
     }
 
@@ -509,8 +654,13 @@ impl<'ctx> CodeGen<'ctx> {
         for (block, branch) in [(then_block, then_branch), (else_block, else_branch)] {
             self.builder.position_at_end(block);
             let value = match self.ty(branch) {
+                // A branch that never completes (it recurs or throws on
+                // every path): the code after it is never reached.
                 Ty::Never => {
                     self.compile_expr(branch)?;
+                    if !self.terminated() {
+                        self.builder.build_unreachable().unwrap();
+                    }
                     None
                 }
                 _ if prim == Prim::Boolean => Some(self.compile_prim(branch, prim)?),
@@ -630,8 +780,173 @@ impl<'ctx> CodeGen<'ctx> {
             }
             "long" => self.compile_to_long(&args[0]),
             "double" => self.compile_to_double(&args[0]),
+            "__clorus_math1" | "__clorus_math2" => self.compile_math(&args[0], &args[1..]),
+            "bit-and" | "bit-or" | "bit-xor" | "bit-and-not" | "bit-not" | "bit-shift-left" | "bit-shift-right"
+            | "unsigned-bit-shift-right" | "quot" | "rem" | "mod" | "even?" | "odd?" => self.compile_long_op(op, args),
+            "min" | "max" => self.compile_min_max(op, args, prim),
             _ => Err(format!("{op} has no primitive form")),
         }
+    }
+
+    /// An integer operation of longs, as the runtime's: shifts by the count's
+    /// low six bits, `quot`, `rem` and `mod` raising for a zero divisor and,
+    /// as Java's long division, `quot` of the least long by -1 that long.
+    fn compile_long_op(&mut self, op: &str, args: &[Expr]) -> Result<BasicValueEnum<'ctx>, String> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.compile_prim(arg, Prim::Long)?.into_int_value());
+        }
+        let i64_type = self.context.i64_type();
+        let b = &self.builder;
+        let value: IntValue<'ctx> = match op {
+            "bit-not" => b.build_not(values[0], "bit_not").unwrap(),
+            "even?" | "odd?" => {
+                let low = b.build_and(values[0], i64_type.const_int(1, false), "low_bit").unwrap();
+                let predicate = if op == "even?" { IntPredicate::EQ } else { IntPredicate::NE };
+                b.build_int_compare(predicate, low, i64_type.const_zero(), "parity").unwrap()
+            }
+            "bit-shift-left" | "bit-shift-right" | "unsigned-bit-shift-right" => {
+                let count = b.build_and(values[1], i64_type.const_int(63, false), "shift_count").unwrap();
+                match op {
+                    "bit-shift-left" => b.build_left_shift(values[0], count, "shl").unwrap(),
+                    "bit-shift-right" => b.build_right_shift(values[0], count, true, "ashr").unwrap(),
+                    _ => b.build_right_shift(values[0], count, false, "lshr").unwrap(),
+                }
+            }
+            "quot" | "rem" | "mod" => {
+                let (n, d) = (values[0], values[1]);
+                let zero = b.build_int_compare(IntPredicate::EQ, d, i64_type.const_zero(), "by_zero").unwrap();
+                self.raise_when(zero, "clorus_divide_by_zero")?;
+                let b = &self.builder;
+                let minus_one = b.build_int_compare(IntPredicate::EQ, d, i64_type.const_all_ones(), "by_minus_one").unwrap();
+                // Dividing by -1 is negating (the least long staying itself,
+                // as in Java), done by dividing by 1, without the overflow
+                // LLVM leaves undefined.
+                let divisor = b.build_select(minus_one, i64_type.const_int(1, false), d, "divisor").unwrap().into_int_value();
+                if op == "quot" {
+                    let q = b.build_int_signed_div(n, divisor, "quot").unwrap();
+                    let negated = b.build_int_sub(i64_type.const_zero(), q, "negated").unwrap();
+                    b.build_select(minus_one, negated, q, "quot").unwrap().into_int_value()
+                } else {
+                    let r = b.build_int_signed_rem(n, divisor, "rem").unwrap();
+                    if op == "rem" {
+                        r
+                    } else {
+                        // mod: the remainder moved to the divisor's sign.
+                        let nonzero = b.build_int_compare(IntPredicate::NE, r, i64_type.const_zero(), "nonzero").unwrap();
+                        let signs = b.build_xor(r, d, "signs").unwrap();
+                        let differ = b.build_int_compare(IntPredicate::SLT, signs, i64_type.const_zero(), "differ").unwrap();
+                        let adjust = b.build_and(nonzero, differ, "adjust").unwrap();
+                        let moved = b.build_int_add(r, d, "moved").unwrap();
+                        b.build_select(adjust, moved, r, "mod").unwrap().into_int_value()
+                    }
+                }
+            }
+            _ => {
+                let mut acc = values[0];
+                for next in &values[1..] {
+                    acc = match op {
+                        "bit-and" => b.build_and(acc, *next, "and").unwrap(),
+                        "bit-or" => b.build_or(acc, *next, "or").unwrap(),
+                        "bit-xor" => b.build_xor(acc, *next, "xor").unwrap(),
+                        _ => {
+                            let cleared = b.build_not(*next, "not").unwrap();
+                            b.build_and(acc, cleared, "and_not").unwrap()
+                        }
+                    };
+                }
+                acc
+            }
+        };
+        Ok(value.into())
+    }
+
+    /// `(min x y ...)` or `(max x y ...)` of longs or doubles, unboxed, as
+    /// Clojure inlines them: pair by pair, left to right. Of doubles, each
+    /// pair as `Math/min` and `Math/max` (NaN if either is, -0.0 below 0.0:
+    /// LLVM's `minimum` and `maximum`); boxed, `min` and `max` compare
+    /// instead (see core's).
+    fn compile_min_max(&mut self, op: &str, args: &[Expr], prim: Prim) -> Result<BasicValueEnum<'ctx>, String> {
+        let mut acc = self.compile_prim(&args[0], prim)?;
+        for arg in &args[1..] {
+            let next = self.compile_prim(arg, prim)?;
+            acc = if prim == Prim::Long {
+                let predicate = if op == "max" { IntPredicate::SGT } else { IntPredicate::SLT };
+                let b = &self.builder;
+                let keep = b.build_int_compare(predicate, acc.into_int_value(), next.into_int_value(), "keep").unwrap();
+                b.build_select(keep, acc, next, op).unwrap()
+            } else {
+                let name = if op == "max" { "llvm.maximum" } else { "llvm.minimum" };
+                let f64_type = self.context.f64_type();
+                let intrinsic = Intrinsic::find(name).ok_or_else(|| format!("{name} not found"))?;
+                let function =
+                    intrinsic.get_declaration(&self.module, &[f64_type.into()]).ok_or_else(|| format!("{name} not declared"))?;
+                self.builder
+                    .build_call(function, &[acc.into(), next.into()], op)
+                    .unwrap()
+                    .try_as_basic_value()
+                    .left()
+                    .ok_or_else(|| format!("{name} returns no value"))?
+            };
+        }
+        Ok(acc)
+    }
+
+    /// The name of the math function `op` (a keyword) names.
+    fn math_function(op: &Expr) -> Option<&str> {
+        match op {
+            Expr::Keyword(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Where the function `name` is in the runtime's `table`.
+    fn math_index(table: &[(&str, impl Sized)], name: &str) -> Option<u32> {
+        table.iter().position(|(entry, _)| *entry == name).map(|i| i as u32)
+    }
+
+    /// `(__clorus_math1 :op x)` or `(__clorus_math2 :op x y)` of numbers,
+    /// unboxed. The operations IEEE 754 defines exactly are LLVM's (so they
+    /// can become one instruction); the rest call the runtime's, which the
+    /// boxed path calls too, so both give the same bits.
+    fn compile_math(&mut self, op: &Expr, operands: &[Expr]) -> Result<BasicValueEnum<'ctx>, String> {
+        let name = Self::math_function(op).ok_or("math function not named")?;
+        let mut values = Vec::with_capacity(operands.len());
+        for operand in operands {
+            values.push(self.compile_number(operand, Prim::Double)?);
+        }
+        let intrinsic = match (name, values.len()) {
+            ("sqrt", 1) => Some("llvm.sqrt"),
+            ("floor", 1) => Some("llvm.floor"),
+            ("ceil", 1) => Some("llvm.ceil"),
+            // Ties to even, the default rounding (`llvm.roundeven` would
+            // call a `roundeven` some C libraries lack).
+            ("rint", 1) => Some("llvm.rint"),
+            ("copy-sign", 2) => Some("llvm.copysign"),
+            _ => None,
+        };
+        let f64_type = self.context.f64_type();
+        let args: Vec<BasicMetadataValueEnum<'ctx>> = values.iter().map(|v| (*v).into()).collect();
+        let (function, args) = if let Some(intrinsic) = intrinsic {
+            let declaration = Intrinsic::find(intrinsic)
+                .and_then(|i| i.get_declaration(&self.module, &[f64_type.into()]))
+                .ok_or_else(|| format!("{intrinsic} is unavailable"))?;
+            (declaration, args)
+        } else if name == "round" {
+            (self.module.get_function("clorus_math_round_raw").ok_or("clorus_math_round_raw not declared")?, args)
+        } else {
+            let (runtime, table) = if values.len() == 1 {
+                ("clorus_math1_raw", Self::math_index(clorus_runtime::math::UNARY, name))
+            } else {
+                ("clorus_math2_raw", Self::math_index(clorus_runtime::math::BINARY, name))
+            };
+            let index = table.ok_or_else(|| format!("no math function {name}"))?;
+            let function = self.module.get_function(runtime).ok_or_else(|| format!("{runtime} not declared"))?;
+            let mut indexed: Vec<BasicMetadataValueEnum<'ctx>> = vec![self.context.i32_type().const_int(u64::from(index), false).into()];
+            indexed.extend(args);
+            (function, indexed)
+        };
+        Ok(self.builder.build_call(function, &args, "math").unwrap().try_as_basic_value().left().ok_or("math returns no value")?)
     }
 
     /// `(op a b)`, a comparison of a primitive number and an object (in
@@ -1044,42 +1359,23 @@ impl<'ctx> CodeGen<'ctx> {
         let Expr::Symbol(name) = &args[0] else { return Err("not a known array".to_string()) };
         let local = *self.variables.get(name).ok_or_else(|| format!("local not found: {name}"))?;
         let ptr = self.context.ptr_type(AddressSpace::default());
-        let i8_type = self.context.i8_type();
         let i64_type = self.context.i64_type();
         let value = self.builder.build_load(ptr, local.slot, name).unwrap().into_pointer_value();
-
-        // The cast: a value tagged array, of the element kind.
-        let kind = i64_type.const_int(match element {
-            Prim::Long => clorus_runtime::array::Kind::Long as u64,
-            _ => clorus_runtime::array::Kind::Double as u64,
-        }, false);
-        let missing = self.builder.build_is_null(value, "array_missing").unwrap();
-        self.raise_when_with(missing, "clorus_array_cast_error", &[value.into(), kind.into()])?;
-        let array_tag = i8_type.const_int(clorus_runtime::value::ValueTag::Array as u64, false);
-        // A value's tag, and an array value's array, never change: like the
-        // header's fields, they are read as invariant.
-        let tag_offset = i64_type.const_int(clorus_runtime::value::VALUE_TAG_OFFSET as u64, false);
-        let readable = self.readable(value);
-        let tag_ptr = unsafe { self.builder.build_gep(i8_type, readable, &[tag_offset], "tag_ptr") }.unwrap();
-        let tag = self.invariant_load(i8_type.into(), tag_ptr, "tag").into_int_value();
-        let not_array = self.builder.build_int_compare(IntPredicate::NE, tag, array_tag, "not_array").unwrap();
-        self.raise_when_with(not_array, "clorus_array_cast_error", &[value.into(), kind.into()])?;
-        let data_offset = i64_type.const_int(clorus_runtime::value::VALUE_DATA_OFFSET as u64, false);
-        let payload = unsafe { self.builder.build_gep(i8_type, value, &[data_offset], "payload") }.unwrap();
-        let header = self.invariant_load(ptr.into(), payload, "array").into_pointer_value();
-        let field = |this: &Self, offset: usize, name: &str| {
-            let offset = i64_type.const_int(offset as u64, false);
-            unsafe { this.builder.build_gep(i8_type, header, &[offset], name) }.unwrap()
+        let kind = i64_type.const_int(Self::array_kind(element), false);
+        let (len, data) = match local.view {
+            Some(view) => {
+                let cast = self.builder.build_load(self.context.bool_type(), view.cast, "cast").unwrap().into_int_value();
+                let failed = self.builder.build_not(cast, "not_cast").unwrap();
+                self.raise_when_with(failed, "clorus_array_cast_error", &[value.into(), kind.into()])?;
+                let len = self.builder.build_load(i64_type, view.len, "len").unwrap().into_int_value();
+                let data = self.builder.build_load(ptr, view.data, "data").unwrap().into_pointer_value();
+                (len, data)
+            }
+            None => self.cast_array(value, kind)?,
         };
-        let stored_kind = self.invariant_load(i8_type.into(), field(self, clorus_runtime::array::ARRAY_KIND_OFFSET, "kind_ptr"), "kind");
-        let kind_byte = i8_type.const_int(kind.get_zero_extended_constant().unwrap_or(0), false);
-        let other_kind = self.builder.build_int_compare(IntPredicate::NE, stored_kind.into_int_value(), kind_byte, "other_kind").unwrap();
-        self.raise_when_with(other_kind, "clorus_array_cast_error", &[value.into(), kind.into()])?;
-        let len = self.invariant_load(i64_type.into(), field(self, clorus_runtime::array::ARRAY_LEN_OFFSET, "len_ptr"), "len").into_int_value();
         if op == "alength" {
             return Ok(len.into());
         }
-        let data = self.invariant_load(ptr.into(), field(self, clorus_runtime::array::ARRAY_DATA_OFFSET, "data_ptr"), "data").into_pointer_value();
 
         let index = self.compile_array_index(&args[1])?;
         let stored = if op == "aset" {
@@ -1099,6 +1395,130 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(raw)
             }
             None => Ok(self.builder.build_load(element_type, at, "element").unwrap()),
+        }
+    }
+
+    /// The runtime's kind of array holding `element`s.
+    fn array_kind(element: Prim) -> u64 {
+        match element {
+            Prim::Long => clorus_runtime::array::Kind::Long as u64,
+            _ => clorus_runtime::array::Kind::Double as u64,
+        }
+    }
+
+    /// `value` cast to an array of the runtime's `kind`, raising the cast
+    /// error when it is not one: its length and elements.
+    fn cast_array(&mut self, value: PointerValue<'ctx>, kind: IntValue<'ctx>) -> Result<(IntValue<'ctx>, PointerValue<'ctx>), String> {
+        let missing = self.builder.build_is_null(value, "array_missing").unwrap();
+        self.raise_when_with(missing, "clorus_array_cast_error", &[value.into(), kind.into()])?;
+        let not_array = self.is_not_array(value);
+        self.raise_when_with(not_array, "clorus_array_cast_error", &[value.into(), kind.into()])?;
+        let header = self.array_header(value);
+        let other_kind = self.is_other_kind(header, kind);
+        self.raise_when_with(other_kind, "clorus_array_cast_error", &[value.into(), kind.into()])?;
+        Ok(self.array_fields(header))
+    }
+
+    /// Whether `value`, not null, is not tagged an array. A value's tag, and
+    /// an array value's array, never change: like the header's fields, they
+    /// are read as invariant.
+    fn is_not_array(&self, value: PointerValue<'ctx>) -> IntValue<'ctx> {
+        let i8_type = self.context.i8_type();
+        let i64_type = self.context.i64_type();
+        let array_tag = i8_type.const_int(clorus_runtime::value::ValueTag::Array as u64, false);
+        let tag_offset = i64_type.const_int(clorus_runtime::value::VALUE_TAG_OFFSET as u64, false);
+        let readable = self.readable(value);
+        let tag_ptr = unsafe { self.builder.build_gep(i8_type, readable, &[tag_offset], "tag_ptr") }.unwrap();
+        let tag = self.invariant_load(i8_type.into(), tag_ptr, "tag").into_int_value();
+        self.builder.build_int_compare(IntPredicate::NE, tag, array_tag, "not_array").unwrap()
+    }
+
+    /// The array an array value holds.
+    fn array_header(&self, value: PointerValue<'ctx>) -> PointerValue<'ctx> {
+        let i8_type = self.context.i8_type();
+        let data_offset = self.context.i64_type().const_int(clorus_runtime::value::VALUE_DATA_OFFSET as u64, false);
+        let payload = unsafe { self.builder.build_gep(i8_type, value, &[data_offset], "payload") }.unwrap();
+        self.invariant_load(self.context.ptr_type(AddressSpace::default()).into(), payload, "array").into_pointer_value()
+    }
+
+    /// A field of an array's header.
+    fn header_field(&self, header: PointerValue<'ctx>, offset: usize, name: &str) -> PointerValue<'ctx> {
+        let offset = self.context.i64_type().const_int(offset as u64, false);
+        unsafe { self.builder.build_gep(self.context.i8_type(), header, &[offset], name) }.unwrap()
+    }
+
+    /// Whether the array `header` holds another kind than `kind`.
+    fn is_other_kind(&self, header: PointerValue<'ctx>, kind: IntValue<'ctx>) -> IntValue<'ctx> {
+        let i8_type = self.context.i8_type();
+        let kind_ptr = self.header_field(header, clorus_runtime::array::ARRAY_KIND_OFFSET, "kind_ptr");
+        let stored_kind = self.invariant_load(i8_type.into(), kind_ptr, "kind").into_int_value();
+        let kind_byte = i8_type.const_int(kind.get_zero_extended_constant().unwrap_or(0), false);
+        self.builder.build_int_compare(IntPredicate::NE, stored_kind, kind_byte, "other_kind").unwrap()
+    }
+
+    /// The length and elements of the array `header`.
+    fn array_fields(&self, header: PointerValue<'ctx>) -> (IntValue<'ctx>, PointerValue<'ctx>) {
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let len_ptr = self.header_field(header, clorus_runtime::array::ARRAY_LEN_OFFSET, "len_ptr");
+        let len = self.invariant_load(self.context.i64_type().into(), len_ptr, "len").into_int_value();
+        let data_ptr = self.header_field(header, clorus_runtime::array::ARRAY_DATA_OFFSET, "data_ptr");
+        let data = self.invariant_load(ptr.into(), data_ptr, "data").into_pointer_value();
+        (len, data)
+    }
+
+    /// Cast the array local `name` once, here where it is bound (see
+    /// `ArrayView`), in code that compiles array access inline.
+    pub(super) fn bind_array_view(&mut self, name: &str) {
+        if !self.prims_enabled() {
+            return;
+        }
+        let Some(local) = self.variables.get(name).copied() else { return };
+        let Some(element) = local.array else { return };
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let bool_type = self.context.bool_type();
+        let i64_type = self.context.i64_type();
+        let kind = i64_type.const_int(Self::array_kind(element), false);
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).expect("a local is bound in a function");
+        let value = self.builder.build_load(ptr, local.slot, name).unwrap().into_pointer_value();
+        let tagged = self.context.append_basic_block(function, "view_tagged");
+        let header_block = self.context.append_basic_block(function, "view_header");
+        let fields = self.context.append_basic_block(function, "view_fields");
+        let done = self.context.append_basic_block(function, "view_done");
+        let start = self.builder.get_insert_block().unwrap();
+        let missing = self.builder.build_is_null(value, "array_missing").unwrap();
+        self.builder.build_conditional_branch(missing, done, tagged).unwrap();
+        self.builder.position_at_end(tagged);
+        let not_array = self.is_not_array(value);
+        self.builder.build_conditional_branch(not_array, done, header_block).unwrap();
+        self.builder.position_at_end(header_block);
+        let header = self.array_header(value);
+        let other_kind = self.is_other_kind(header, kind);
+        self.builder.build_conditional_branch(other_kind, done, fields).unwrap();
+        self.builder.position_at_end(fields);
+        let (len, data) = self.array_fields(header);
+        self.builder.build_unconditional_branch(done).unwrap();
+        self.builder.position_at_end(done);
+        let cast = self.builder.build_phi(bool_type, "cast").unwrap();
+        let data_phi = self.builder.build_phi(ptr, "data").unwrap();
+        let len_phi = self.builder.build_phi(i64_type, "len").unwrap();
+        for block in [start, tagged, header_block] {
+            cast.add_incoming(&[(&bool_type.const_zero(), block)]);
+            data_phi.add_incoming(&[(&ptr.const_null(), block)]);
+            len_phi.add_incoming(&[(&i64_type.const_zero(), block)]);
+        }
+        cast.add_incoming(&[(&bool_type.const_all_ones(), fields)]);
+        data_phi.add_incoming(&[(&data, fields)]);
+        len_phi.add_incoming(&[(&len, fields)]);
+        let view = ArrayView {
+            cast: self.entry_alloca(bool_type, &format!("{name}_cast")),
+            data: self.entry_alloca(ptr, &format!("{name}_data")),
+            len: self.entry_alloca(i64_type, &format!("{name}_len")),
+        };
+        self.builder.build_store(view.cast, cast.as_basic_value()).unwrap();
+        self.builder.build_store(view.data, data_phi.as_basic_value()).unwrap();
+        self.builder.build_store(view.len, len_phi.as_basic_value()).unwrap();
+        if let Some(local) = self.variables.get_mut(name) {
+            local.view = Some(view);
         }
     }
 

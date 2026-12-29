@@ -136,6 +136,13 @@ pub extern "C" fn clorus_long_overflow() -> *mut Value {
     overflow()
 }
 
+/// The exception primitive `quot`, `rem` and `mod` of longs in compiled
+/// code raise for a zero divisor, as boxed arithmetic does.
+#[no_mangle]
+pub extern "C" fn clorus_divide_by_zero() -> *mut Value {
+    divide_by_zero()
+}
+
 type Raises<T> = Result<T, *mut Value>;
 
 /// A binary operation in each kind of number: its operands are first
@@ -364,7 +371,9 @@ pub unsafe extern "C" fn clorus_quot(a: *mut Value, b: *mut Value) -> *mut Value
     const OPS: Ops = Ops {
         long: |x, y| match y {
             0 => Err(divide_by_zero()),
-            _ => checked(x.checked_div(y)),
+            // As Java's long division, which Clojure's quot is: the least
+            // long divided by -1 is itself.
+            _ => Ok(Num::Long(x.wrapping_div(y))),
         },
         big: |x, y| match y.is_zero() {
             true => Err(divide_by_zero()),

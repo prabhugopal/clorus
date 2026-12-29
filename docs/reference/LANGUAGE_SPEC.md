@@ -70,7 +70,21 @@ of integers gives a ratio (`1/3`), and `1.5M` is a BigDecimal, with
 A `^long` or `^double` hint on a parameter or a `let` binding, and a return
 hint on the argument vector, compile that code to unboxed machine
 arithmetic, as in Clojure. Typed arrays (`long-array`, `double-array` and
-the rest, `aget`, `aset`, `areduce`, `amap`) hold unboxed values.
+the rest, `aget`, `aset`, `areduce`, `amap`) hold unboxed values. On
+unboxed longs and doubles, the bit operations, `quot`, `rem`, `mod`,
+`min`, `max`, `even?`, `odd?`, `Math`'s functions and `clojure.math`'s
+compile inline, with Clojure's results at the edges:
+- `(quot Long/MIN_VALUE -1)` is `Long/MIN_VALUE`, and dividing by zero
+  throws.
+- A shift count uses its low six bits.
+- `min` and `max` of unboxed doubles are `Math/min` and `Math/max`, pair by
+  pair (NaN if either is, -0.0 below 0.0). Boxed, they compare, as
+  Clojure's do.
+
+A `(def ^:const name value)` whose value is a literal, or arithmetic on
+literals and other constants, is compiled into the code that reads it, as
+Clojure inlines constants. Redefining the var later doesn't change code
+already compiled.
 
 ## The host
 
