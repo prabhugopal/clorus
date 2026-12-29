@@ -1413,171 +1413,23 @@ pub unsafe extern "C" fn clorus_value_with_meta(val: *mut Value, meta: *mut Valu
 
 /// Where value boxes come from: every number past the shared small ones and
 /// every collection's handle is one, so a box is the object made most
-/// often. Each thread takes boxes from its free list, else carves them in
-/// order from a slab of its own, as a bump allocator does, so boxes made
-/// together sit together in memory; a box is freed onto the list of the
-/// thread that frees it. Free lists move whole, never walked: a list that
-/// reaches a batch's size becomes the thread's spare, and a spare already
-/// there goes to the shared depot, where a thread out of boxes takes one
-/// before carving a new slab; a thread that ends hands over all it holds. Slabs are never returned to the system: the boxes in them are
-/// reused, as a garbage-collected heap keeps its pages.
-///
-/// The reference-count checking build allocates each box from the system
-/// instead, so a reused address cannot hide a release of a freed value.
+/// often. They are blocks of the runtime's own heap (`crate::blocks`).
 mod boxes {
     use super::Value;
-    use std::cell::Cell;
-    use std::ptr::null_mut;
-    use std::sync::Mutex;
 
-    /// Boxes carved from one slab.
-    const SLAB_BOXES: usize = 65536 / std::mem::size_of::<Value>();
-    /// The boxes a free list holds before it moves whole: to the thread's
-    /// spare, or to the depot.
-    const BATCH: usize = 16384;
-
-    /// A chain of free boxes, each holding the address of the next.
-    struct Chain {
-        head: *mut Value,
-        len: usize,
-    }
-
-    // A chain's boxes belong to no thread while in the depot.
-    unsafe impl Send for Chain {}
-
-    static DEPOT: Mutex<Vec<Chain>> = Mutex::new(Vec::new());
-
-    struct Heap {
-        free: Cell<*mut Value>,
-        len: Cell<usize>,
-        /// A full chain of `BATCH` free boxes, or null.
-        spare: Cell<*mut Value>,
-        /// The rest of the current slab: the next box to carve, and its end.
-        next: Cell<*mut Value>,
-        end: Cell<*mut Value>,
-    }
-
-    impl Drop for Heap {
-        fn drop(&mut self) {
-            let mut depot = DEPOT.lock().unwrap_or_else(|e| e.into_inner());
-            if self.len.get() > 0 {
-                depot.push(Chain { head: self.free.get(), len: self.len.get() });
-            }
-            if !self.spare.get().is_null() {
-                depot.push(Chain { head: self.spare.get(), len: BATCH });
-            }
-        }
-    }
-
-    thread_local! {
-        static HEAP: Heap = const {
-            Heap {
-                free: Cell::new(null_mut()),
-                len: Cell::new(0),
-                spare: Cell::new(null_mut()),
-                next: Cell::new(null_mut()),
-                end: Cell::new(null_mut()),
-            }
-        };
-    }
-
-    unsafe fn link(box_: *mut Value) -> *mut *mut Value {
-        box_ as *mut *mut Value
-    }
-
-    impl Heap {
-        #[inline]
-        unsafe fn take(&self) -> *mut Value {
-            let head = self.free.get();
-            if !head.is_null() {
-                self.free.set(unsafe { *link(head) });
-                self.len.set(self.len.get() - 1);
-                return head;
-            }
-            unsafe { self.refill() }
-        }
-
-        #[cold]
-        unsafe fn refill(&self) -> *mut Value {
-            let spare = self.spare.replace(null_mut());
-            if !spare.is_null() {
-                self.free.set(spare);
-                self.len.set(BATCH);
-                return unsafe { self.take() };
-            }
-            if let Some(chain) = DEPOT.lock().unwrap_or_else(|e| e.into_inner()).pop() {
-                self.free.set(chain.head);
-                self.len.set(chain.len);
-                return unsafe { self.take() };
-            }
-            if self.next.get() == self.end.get() {
-                let layout = std::alloc::Layout::array::<Value>(SLAB_BOXES).expect("a slab's size fits");
-                let slab = unsafe { std::alloc::alloc(layout) } as *mut Value;
-                if slab.is_null() {
-                    std::alloc::handle_alloc_error(layout);
-                }
-                self.next.set(slab);
-                self.end.set(unsafe { slab.add(SLAB_BOXES) });
-            }
-            let box_ = self.next.get();
-            self.next.set(unsafe { box_.add(1) });
-            box_
-        }
-
-        #[inline]
-        unsafe fn give(&self, box_: *mut Value) {
-            unsafe { *link(box_) = self.free.get() };
-            self.free.set(box_);
-            let len = self.len.get() + 1;
-            self.len.set(len);
-            if len == BATCH {
-                unsafe { self.retire_list() };
-            }
-        }
-
-        /// The full free list becomes the spare; a spare already there
-        /// goes to the depot.
-        #[cold]
-        unsafe fn retire_list(&self) {
-            let full = self.free.replace(null_mut());
-            self.len.set(0);
-            let previous = self.spare.replace(full);
-            if !previous.is_null() {
-                DEPOT.lock().unwrap_or_else(|e| e.into_inner()).push(Chain { head: previous, len: BATCH });
-            }
-        }
-    }
+    const SIZE: usize = std::mem::size_of::<Value>();
+    const _: () = assert!(std::mem::align_of::<Value>() <= crate::blocks::ALIGN);
 
     /// A box for a value, uninitialized.
     #[inline]
     pub(super) fn alloc() -> *mut Value {
-        let layout = std::alloc::Layout::new::<Value>();
-        let ptr = if cfg!(feature = "debug-rc") {
-            unsafe { std::alloc::alloc(layout) as *mut Value }
-        } else {
-            // A thread being torn down has no heap: its boxes come from,
-            // and go back to, the system.
-            HEAP.try_with(|heap| unsafe { heap.take() }).unwrap_or_else(|_| unsafe { std::alloc::alloc(layout) as *mut Value })
-        };
-        if ptr.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
-        ptr
+        crate::blocks::alloc(SIZE) as *mut Value
     }
 
     /// Free `val`'s box, whose contents are already freed.
     #[inline]
     pub(super) unsafe fn free(val: *mut Value) {
-        if cfg!(feature = "debug-rc") {
-            unsafe { std::alloc::dealloc(val as *mut u8, std::alloc::Layout::new::<Value>()) };
-            return;
-        }
-        // During thread teardown the box joins the depot alone: it may be
-        // part of a slab, so it never goes to the system allocator.
-        if HEAP.try_with(|heap| unsafe { heap.give(val) }).is_err() {
-            unsafe { *link(val) = null_mut() };
-            DEPOT.lock().unwrap_or_else(|e| e.into_inner()).push(Chain { head: val, len: 1 });
-        }
+        unsafe { crate::blocks::free(val as *mut u8, SIZE) };
     }
 }
 

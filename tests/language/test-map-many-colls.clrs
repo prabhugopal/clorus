@@ -19,6 +19,11 @@
    ["a string" #(map list "ab" [1 2 3])]
    ["mapv calls in order"
     #(let [log (atom [])] (mapv (fn [a b] (swap! log conj [a b]) (+ a b)) [1 2] [3 4]) @log)]
+   ["mapv three vectors, up to the shortest" #(mapv vector [1 2 3] [4 5] [6 7 8 9])]
+   ["mapv two vectors, the first shorter" #(mapv - [1] [10 20 30])]
+   ["mapv of other vectors" #(mapv vector (subvec [0 1 2 3] 1) (vector-of :long 10 20 30) (first {:a 100}))]
+   ["mapv a vector and a list" #(mapv + [1 2 3] '(10 20))]
+   ["mapv empty vectors" #(mapv + [] [1 2])]
    ["lazy" #(realized? (map + [1] [2]))]
    ["long" #(reduce + (map * (range 100000) (range 100000)))]])
 
@@ -35,6 +40,11 @@
    "mapv nil" "[]"
    "a string" "((\\a 1) (\\b 2))"
    "mapv calls in order" "[[1 3] [2 4]]"
+   "mapv three vectors, up to the shortest" "[[1 4 6] [2 5 7]]"
+   "mapv two vectors, the first shorter" "[-9]"
+   "mapv of other vectors" "[[1 10 :a] [2 20 100]]"
+   "mapv a vector and a list" "[11 22]"
+   "mapv empty vectors" "[]"
    "lazy" "false"
    "long" "333328333350000"})
 

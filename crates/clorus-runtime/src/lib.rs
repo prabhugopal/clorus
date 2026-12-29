@@ -34,6 +34,7 @@ pub mod dispatch_cache;
 pub mod vector;
 pub mod map;
 pub mod record;
+pub(crate) mod blocks;
 pub mod set;
 pub mod atom;
 pub mod keyword;

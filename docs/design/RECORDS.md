@@ -207,10 +207,18 @@ the next steps (below).
 
 ## Later, separately
 
-- **Allocating small values faster**: a record's block, and other small
-  blocks, from per-thread free lists in the runtime, as the value heap
-  already is, not from the system allocator.
-- **`mapv` over vectors** without a seq object for each element.
+- **Allocating small values faster** (done): a record's block comes from
+  the runtime's own heap (`crates/clorus-runtime/src/blocks.rs`), one
+  per-thread heap per size class from 24 to 256 bytes, which value boxes
+  already used for 24 bytes.
+- **`mapv` over vectors** (done): `mapv` of two or three vectors walks
+  them by index, with no seq made for each item.
+
+After both, `vec3-records` takes 512 ms (built), from 912 ms after phase 2.
+What remains is releasing values (atomic counts), looking up the per-thread
+heap (a function call on macOS), and closure calls; the JVM still removes
+temporary records altogether, which records passed by value and virtual
+records (below) address.
 
 - **Records passed by value** between hinted functions: a `^R` argument
   as its fields in registers, built only where the callee lets it escape,
