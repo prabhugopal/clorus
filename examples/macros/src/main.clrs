@@ -1,0 +1,52 @@
+;; Code is data: macros write code at compile time, and errors are values
+;; you can catch and inspect.
+(ns main)
+
+(defmacro unless
+  "Runs `body` when `test` is false: `when`, the other way round."
+  [test & body]
+  `(when-not ~test ~@body))
+
+(defmacro with-timing
+  "The value of `body`, printing how long it took under `label`."
+  [label & body]
+  `(let [start# (System/nanoTime)
+         value# (do ~@body)]
+     (println ~label "took" (if (< (- (System/nanoTime) start#) 1000000000) "under a second" "a while"))
+     value#))
+
+(defmacro defconstants
+  "One def per name/value pair."
+  [& pairs]
+  `(do ~@(for [[n v] (partition 2 pairs)] `(def ~n ~v))))
+
+(defconstants width 80 height 24)
+
+(defn checked-div [a b]
+  (when (zero? b)
+    (throw (ex-info "cannot divide by zero" {:a a :b b})))
+  (/ a b))
+
+(defn -main [& _]
+  (unless false (println "unless: ran"))
+  ;; A macro named by its namespace, as *ns* when the program runs is user.
+  (println "expanded:" (macroexpand-1 '(main/unless ok (go))))
+  (println "timed:" (with-timing "sum" (reduce + (range 1000))))
+  (println "constants:" width height)
+
+  ;; Code is a list: built, taken apart and changed like any other.
+  (let [form (list '+ 1 2 3)]
+    (println "form:" form (first form) (rest form) (concat '(*) (rest form))))
+
+  ;; Errors carry data; finally always runs.
+  (println "ok:" (checked-div 10 4))
+  (try
+    (checked-div 1 0)
+    (catch clojure.lang.ExceptionInfo e
+      (println "caught:" (ex-message e) (ex-data e)))
+    (finally
+      (println "finally: ran")))
+  (println "nested:"
+           (try (try (throw (ex-info "inner" {:level 1}))
+                     (catch Exception e (throw (ex-info "outer" {:level 2} e))))
+                (catch Exception e [(ex-message e) (ex-message (ex-cause e))]))))

@@ -1,0 +1,22 @@
+unless: ran
+expanded: (clojure.core/when-not ok (go))
+sum took under a second
+timed: 499500
+constants: 80 24
+form: (+ 1 2 3) + (1 2 3) (* 1 2 3)
+ok: 5/2
+caught: cannot divide by zero {:a 1, :b 0}
+finally: ran
+nested: [outer inner]
+exit 0
+unless: ran
+expanded: (clojure.core/when-not ok (go))
+sum took under a second
+timed: 499500
+constants: 80 24
+form: (+ 1 2 3) + (1 2 3) (* 1 2 3)
+ok: 5/2
+caught: cannot divide by zero {:a 1, :b 0}
+finally: ran
+nested: [outer inner]
+exit 0

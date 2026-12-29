@@ -1,0 +1,50 @@
+;; Clojure's concurrency without locks: atoms, refs and transactions,
+;; agents, futures, promises and delays.
+(ns main)
+
+(defn -main [& _]
+  ;; An atom: one value, changed by functions, safely from many threads.
+  (let [counter (atom 0)
+        workers (doall (for [_ (range 8)]
+                         (future (dotimes [_ 1000] (swap! counter inc)))))]
+    (run! deref workers)
+    (println "atom:" @counter))
+
+  ;; A watch sees every change.
+  (let [seen (atom [])
+        a (atom 1)]
+    (add-watch a :log (fn [_ _ old new] (swap! seen conj [old new])))
+    (swap! a * 10)
+    (reset! a 3)
+    (println "watched:" @seen))
+
+  ;; Refs change together in a transaction, or not at all.
+  (let [from (ref 100)
+        to (ref 0)
+        transfer (fn [n] (dosync (alter from - n) (alter to + n)))]
+    (run! deref (doall (for [_ (range 10)] (future (transfer 7)))))
+    (println "refs:" @from @to "total" (+ @from @to)))
+
+  ;; An agent applies actions one at a time, off the caller's thread.
+  (let [log (agent [])]
+    (doseq [i (range 5)] (send log conj i))
+    (await log)
+    (println "agent:" @log))
+
+  ;; A future runs at once; deref waits for its value.
+  (let [slow (future (Thread/sleep 50) :done)]
+    (println "future:" (realized? slow) "then" @slow))
+
+  ;; A promise is delivered once, by anyone.
+  (let [p (promise)]
+    (future (deliver p (reduce + (range 100))))
+    (println "promise:" @p))
+
+  ;; A delay runs its body once, when first wanted.
+  (let [runs (atom 0)
+        d (delay (swap! runs inc) :value)]
+    (println "delay:" (realized? d) @d @d "ran" @runs "time"))
+
+  ;; pmap: map over threads, results in order.
+  (println "pmap:" (pmap (fn [n] (reduce + (range n))) [10 100 1000]))
+  (shutdown-agents))
