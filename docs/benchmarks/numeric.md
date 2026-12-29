@@ -101,3 +101,16 @@ inline (`docs/design/RECORDS.md`):
 3× slower than Clojure: allocating and freeing each record, `mapv`
 walking vectors as seqs, and closure calls remain, and the JVM removes
 temporary records altogether.
+
+## Small blocks and `mapv` over vectors
+
+After giving record blocks (and value boxes, as before) the runtime's own
+per-size heaps, and walking vectors by index in `mapv` of two or three
+collections:
+
+| Benchmark | Clorus (JIT) | Clorus (built) | Rust | Clojure | Built / Rust |
+|---|---:|---:|---:|---:|---:|
+| vec3-records | 507 ms | 512 ms | 13 ms | 319 ms | 39× |
+
+1.8× faster than phase 2 of records; 1.6× slower than Clojure. The other
+benchmarks are unchanged.

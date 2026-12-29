@@ -5,7 +5,6 @@
 //! else works on its *map form*, the same record as a map carrying its
 //! type (`map_form`), equal to it, which the map code knows.
 
-use std::alloc::Layout;
 use std::sync::Arc;
 
 use crate::interfaces::{
@@ -31,10 +30,13 @@ pub struct Record {
 pub const RECORD_INFO_OFFSET: usize = std::mem::offset_of!(Record, info);
 pub const RECORD_FIELDS_OFFSET: usize = std::mem::offset_of!(Record, fields);
 
-fn layout(len: usize) -> Layout {
-    Layout::from_size_align(std::mem::size_of::<Record>() + len * 8, std::mem::align_of::<Record>())
-        .expect("a record's size fits")
+/// The bytes a record of `len` fields takes, a block of the runtime's heap
+/// (`crate::blocks`).
+fn size(len: usize) -> usize {
+    std::mem::size_of::<Record>() + len * 8
 }
+
+const _: () = assert!(std::mem::align_of::<Record>() <= crate::blocks::ALIGN);
 
 /// Keep `info`, a record type's, for the program's life, as a class
 /// lives: so its records hold it without counting it.
@@ -91,11 +93,7 @@ unsafe fn alloc(info: &'static TypeInfo, slots: &[u64], extra: *mut Value) -> *m
 
 /// A record block of type `info` with `len` fields, not yet set.
 unsafe fn block(info: &'static TypeInfo, len: usize, extra: *mut Value) -> *mut Record {
-    let layout = layout(len);
-    let block = unsafe { std::alloc::alloc(layout) } as *mut Record;
-    if block.is_null() {
-        std::alloc::handle_alloc_error(layout);
-    }
+    let block = crate::blocks::alloc(size(len)) as *mut Record;
     unsafe { block.write(Record { info, extra, len: len as u32, fields: [] }) };
     block
 }
@@ -155,7 +153,7 @@ pub(crate) unsafe fn free(record: *mut Record) {
     if !r.extra.is_null() {
         unsafe { clorus_release(r.extra) };
     }
-    unsafe { std::alloc::dealloc(record as *mut u8, layout(r.len as usize)) };
+    unsafe { crate::blocks::free(record as *mut u8, size(r.len as usize)) };
 }
 
 /// A copy of `r` whose field `index` is `slot` (taken), or with `extra`
@@ -433,18 +431,17 @@ pub unsafe extern "C" fn clorus_record_info(var: *mut Value) -> *const TypeInfo 
     }
 }
 
-/// `(->R fields...)` as compiled code builds it: the record type the var
-/// `var` holds the prototype of, its fields `slots` (`count` of them, in
-/// declared order): a `^double` or `^long` field's bits, any other a value,
-/// borrowed.
+/// `(->R fields...)` as compiled code builds it: a record of the type
+/// `info` (from `clorus_record_info`, or null when the var holds no record
+/// type's prototype), its fields `slots` (`count` of them, in declared
+/// order): a `^double` or `^long` field's bits, any other a value, borrowed.
 ///
 /// # Safety
 ///
-/// `var` is a live value; `slots` points to `count` slots, each value among
-/// them live: see the [calling convention](crate#calling-convention).
+/// `info` is null or a record type's; `slots` points to `count` slots, each
+/// value among them live: see the [calling convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_record_from_slots(var: *mut Value, slots: *const u64, count: u32) -> *mut Value {
-    let info = unsafe { clorus_record_info(var) };
+pub unsafe extern "C" fn clorus_record_from_slots(info: *const TypeInfo, slots: *const u64, count: u32) -> *mut Value {
     if info.is_null() || unsafe { (*info).fields.len() } != count as usize {
         return crate::error::raise(crate::error::Kind::IllegalArgument, "new record: not a record type");
     }

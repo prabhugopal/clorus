@@ -107,7 +107,7 @@ impl<'ctx> CodeGen<'ctx> {
             self.module.add_function("clorus_record_cast_error", ptr.fn_type(&[ptr.into(), ptr.into()], false), None);
             // (var) -> the record type its prototype is, or null
             self.module.add_function("clorus_record_info", ptr.fn_type(&[ptr.into()], false), None);
-            // (var, slots, count) -> a record of raw slots (see records)
+            // (record type, slots, count) -> a record of raw slots (see records)
             self.module.add_function(
                 "clorus_record_from_slots",
                 ptr.fn_type(&[ptr.into(), ptr.into(), i32_type.into()], false),

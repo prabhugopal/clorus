@@ -158,12 +158,12 @@ impl<'ctx> CodeGen<'ctx> {
             .unwrap();
             self.builder.build_store(at, bits).unwrap();
         }
-        let var = self.prototype_var(id);
+        let info = self.record_info(id)?;
         let build = self.module.get_function("clorus_record_from_slots").ok_or("clorus_record_from_slots not declared")?;
         let count = self.context.i32_type().const_int(count as u64, false);
         let record = self
             .builder
-            .build_call(build, &[var.into(), slots.into(), count.into()], "record")
+            .build_call(build, &[info.into(), slots.into(), count.into()], "record")
             .unwrap()
             .try_as_basic_value()
             .left()

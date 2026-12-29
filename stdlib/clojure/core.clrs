@@ -769,18 +769,32 @@
   ([f coll]
    (persistent! (reduce (fn [v x] (conj! v (f x))) (transient []) coll)))
   ([f c1 c2]
-   ;; As Clojure's (into [] (map f c1 c2)), without the lazy seq.
-   (loop [s1 (seq c1) s2 (seq c2) v (transient [])]
-     (if s1
-       (if s2
-         (recur (next s1) (next s2) (conj! v (f (first s1) (first s2))))
-         (persistent! v))
-       (persistent! v))))
+   ;; As Clojure's (into [] (map f c1 c2)), without the lazy seq; vectors
+   ;; by index, with no seq made for each item.
+   (if (if (vector? c1) (vector? c2) false)
+     (let [n1 (count c1) n2 (count c2) n (if (< n1 n2) n1 n2)]
+       (loop [i 0 v (transient [])]
+         (if (< i n)
+           (recur (inc i) (conj! v (f (nth c1 i) (nth c2 i))))
+           (persistent! v))))
+     (loop [s1 (seq c1) s2 (seq c2) v (transient [])]
+       (if s1
+         (if s2
+           (recur (next s1) (next s2) (conj! v (f (first s1) (first s2))))
+           (persistent! v))
+         (persistent! v)))))
   ([f c1 c2 c3]
-   (loop [s1 (seq c1) s2 (seq c2) s3 (seq c3) v (transient [])]
-     (if (if s1 (if s2 s3 nil) nil)
-       (recur (next s1) (next s2) (next s3) (conj! v (f (first s1) (first s2) (first s3))))
-       (persistent! v))))
+   (if (if (vector? c1) (if (vector? c2) (vector? c3) false) false)
+     (let [n1 (count c1) n2 (count c2) n3 (count c3)
+           n (if (< n1 n2) (if (< n1 n3) n1 n3) (if (< n2 n3) n2 n3))]
+       (loop [i 0 v (transient [])]
+         (if (< i n)
+           (recur (inc i) (conj! v (f (nth c1 i) (nth c2 i) (nth c3 i))))
+           (persistent! v))))
+     (loop [s1 (seq c1) s2 (seq c2) s3 (seq c3) v (transient [])]
+       (if (if s1 (if s2 s3 nil) nil)
+         (recur (next s1) (next s2) (next s3) (conj! v (f (first s1) (first s2) (first s3))))
+         (persistent! v)))))
   ([f c1 c2 c3 & colls]
    (vec (apply map f c1 c2 c3 colls))))
 
