@@ -34,14 +34,40 @@ macOS 15.8 on an Intel Core i7-8850H; Clorus at main 012892c, Rust 1.100
 | matmul | 517 ms | 503 ms | 8 ms | 48 ms | 60× |
 | vec3-records | 22,016 ms | 24,206 ms | 12 ms | 176 ms | 2,092× |
 
-Only mandelbrot, where every value is a `loop` local, is at Rust's speed.
-The rest fall off the unboxed path where Clojure stays on it:
+Only mandelbrot, where every value is a `loop` local, was at Rust's speed.
+The rest fell off the unboxed path where Clojure stays on it:
 
-- **nbody:** `^:const` vars are read as vars, so the arithmetic on them
-  is boxed; `Math/sqrt` is a boxed function call.
-- **spectral-norm:** `bit-shift-right` is a boxed function call.
+- **nbody:** `^:const` vars were read as vars, so the arithmetic on them
+  was boxed; `Math/sqrt` was a boxed function call.
+- **spectral-norm:** `bit-shift-right` was a boxed function call.
 - **matmul:** `aset` returns the value it stores; inside a `let` whose
-  value nothing uses, that double is boxed and freed on every iteration.
-- **fannkuch:** `even?` is a boxed call.
+  value nothing used, that double was boxed and freed on every iteration.
+- **fannkuch:** `even?` was a boxed call.
 - **vec3-records:** record fields are stored boxed, reading `(.-x v)`
   looks the field up by name, and every record built also builds a map.
+
+## After keeping numeric code unboxed (2026-12-29)
+
+The same machine, on the change that compiles `^:const` values into the
+code reading them, `Math`/`clojure.math` and the integer and bit
+operations inline, makes no value where nothing uses one, and casts an
+array local once:
+
+| Benchmark | Clorus (JIT) | Clorus (built) | Rust | Clojure | Built / Rust |
+|---|---:|---:|---:|---:|---:|
+| nbody | 164 ms | 134 ms | 60 ms | 97 ms | 2.2× |
+| spectral-norm | 357 ms | 291 ms | 46 ms | 342 ms | 6.4× |
+| mandelbrot | 83 ms | 81 ms | 82 ms | 76 ms | 1.0× |
+| fannkuch | 322 ms | 259 ms | 190 ms | 323 ms | 1.4× |
+| matmul | 85 ms | 67 ms | 7 ms | 53 ms | 9.1× |
+| vec3-records | 22,715 ms | 21,886 ms | 11 ms | 176 ms | 2,049× |
+
+nbody, mandelbrot and fannkuch are within the 3× bar. What's left:
+
+- **matmul and spectral-norm:** every long operation checks for overflow,
+  every array index is converted from a long to an int and back, and the
+  JIT runs fewer optimizations than Rust's compiler (no loop
+  vectorization).
+- **vec3-records:** unchanged: records are the next step. A record whose
+  fields are only read where it's bound should not be built at all; one
+  that is built should hold its `^double` fields unboxed, without a map.

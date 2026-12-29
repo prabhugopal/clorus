@@ -903,9 +903,18 @@ mod tests {
         let r = with2(Value::long(i64::MAX), Value::long(1), clorus_add);
         assert!(unsafe { clorus_is_exception(r) });
         unsafe { clorus_release(r) };
-        let r = with2(Value::long(i64::MIN), Value::long(-1), clorus_quot);
-        assert!(unsafe { clorus_is_exception(r) });
-        unsafe { clorus_release(r) };
+    }
+
+    /// As Clojure (Java's `/` on longs): the least long divided by -1 is
+    /// itself, not an overflow.
+    #[test]
+    fn quot_of_the_least_long_by_minus_one_is_itself() {
+        unsafe {
+            let r = with2(Value::long(i64::MIN), Value::long(-1), clorus_quot);
+            assert_eq!(crate::value::tag_of(r), ValueTag::Long);
+            assert_eq!((*r).as_long(), i64::MIN);
+            clorus_release(r);
+        }
     }
 
     #[test]
