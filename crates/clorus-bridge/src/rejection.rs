@@ -75,6 +75,10 @@ pub struct Rejected {
     /// The traits `rustc` suggests importing (`gpui::Styled`): a method of
     /// a trait not in scope, which the type implements.
     pub imports: Vec<String>,
+    /// Whether its call is probed passing a collection as a `Vec` of each
+    /// type its items are passed as (see `ways::COLLECTED_ALSO`): once no
+    /// first way settles it.
+    pub more_collections: bool,
 }
 
 /// The code an error at an argument that must be a `&'static str` is kept
@@ -205,7 +209,15 @@ impl Rejected {
             likes_at: BTreeMap::new(),
             returns: BTreeMap::new(),
             known: BTreeMap::new(),
+            more_collections: self.more_collections,
         }
+    }
+
+    /// The same, probed with more collection types, when it is not yet
+    /// and one of its `open` arguments may be a collection (passed as
+    /// `passing` says).
+    pub(crate) fn with_more_collections(&self, open: &[usize], passing: &Passing) -> Option<Rejected> {
+        (!self.more_collections && crate::ways::takes_collections(open, passing)).then(|| Rejected { more_collections: true, ..self.clone() })
     }
 }
 

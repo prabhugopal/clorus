@@ -404,7 +404,11 @@ empty one takes any); and, beside them, each type
 `From<(f64, f64)>`), taking any value that converts to it or a copy of a
 handle's. The adapter it then generates passes each value as the first of
 its kind's types the function accepts, and refuses any other kind of value
-with an error saying which kinds the argument takes.
+with an error saying which kinds the argument takes. A call none of these
+settles is probed once more with a collection also as a `Vec` of each other
+type its items are passed as (`Vec<usize>`, `Vec<u32>`, `Vec<f32>`, ...):
+candle's `Into<Shape>` takes `[2 3]` as a `Vec<usize>`. Only such calls pay
+for those probes.
 
 With two generic arguments, each candidate of one argument is first checked
 on its own, the other left for `rustc` to infer, and only the pairs where
@@ -444,7 +448,9 @@ an imported Rust type's alias) or a string in Rust's own spelling
 (`"Vec<u8>"`). They go on the type when the path names a type's function
 (`HashMap::<String, i64>::new`), else on the function
 (`std::mem::size_of::<u64>`); when `rustc` rejects them on the type, they
-are moved to the function, once.
+are moved to the function, once. A method takes them the same way, for a
+result type its caller picks: `(.to-vec2 t :types [f64])` is Rust's
+`t.to_vec2::<f64>()`.
 
 Conversions need no functions of their own. `From` is a call of the type's
 `from`: `(Point/from [5.0 6.0])`. An integer passed where Rust takes a

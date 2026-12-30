@@ -783,6 +783,21 @@ impl BridgeHost {
                     let resolved = Resolved { source, open, types, reified: reified.clone(), value_arity: None, constant: false, sourced, refused: None };
                     self.resolved.insert(call.symbol.clone(), resolved);
                 }
+                // No way passes, but probes found more arguments `rustc`
+                // could not tell (`from_vec`'s data, once its shape is
+                // passed as one it takes): probed again with those too, as
+                // a method is (see `methods`).
+                None if let Some(wider) = rejected.widened(
+                    rejected_probes.iter().filter(|(name, _)| is_probe_of(name, &call.symbol)).map(|(_, r)| r),
+                ) =>
+                {
+                    widened.push((call.clone(), wider));
+                }
+                // No way passes: probed again passing collections as more
+                // types (`Vec<usize>` for candle's `Into<Shape>`), once.
+                None if let Some(more) = rejected.with_more_collections(&open, &passing) => {
+                    widened.push((call.clone(), more));
+                }
                 None if call.known.iter().any(|(_, kind)| !kind.starts_with(clorus::RETURNED_KIND)) => {
                     // The kinds forgotten; which Rust call a value came from
                     // is kept, as it widens the ways rather than narrowing them.
@@ -944,6 +959,12 @@ pub(crate) fn calls_file(target: &Path) -> PathBuf {
 
 pub(crate) fn resolved_file(target: &Path) -> PathBuf {
     bridge_dir(target).join("adapters.json")
+}
+
+/// Whether a probe's name is one of `symbol`'s combinations (see
+/// `ways::probes_for`).
+fn is_probe_of(name: &str, symbol: &str) -> bool {
+    name.strip_prefix(symbol).and_then(|rest| rest.strip_prefix("_probe_")).is_some_and(|i| i.parse::<usize>().is_ok())
 }
 
 #[cfg(test)]

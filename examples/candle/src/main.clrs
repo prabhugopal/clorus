@@ -1,0 +1,69 @@
+;; candle, Hugging Face's tensor library, called as it is, with no wrapper
+;; crate: tensors made from Clojure vectors, their operations as methods,
+;; and a model trained by gradient descent with candle's own autograd.
+;; A method whose result type the caller picks (`to_vec2::<f64>`) is
+;; given it as `:types [f64]`.
+(ns main
+  (:require [clojure.string :as str])
+  (:rust [candle_core::Tensor]
+         [candle_core::Var]
+         [candle_core::Device]
+         [candle_core::DType]))
+
+(def cpu Device/Cpu)
+
+(defn tensor
+  "A tensor of doubles from a vector of rows (or of numbers)."
+  [rows]
+  (if (vector? (first rows))
+    (Tensor/from-vec (vec (map double (apply concat rows))) [(count rows) (count (first rows))] cpu)
+    (Tensor/from-vec (vec (map double rows)) [(count rows)] cpu)))
+
+(defn rows [t] (.to-vec2 t :types [f64]))
+
+(defn rounded [x] (format "%.3f" (double x)))
+
+(defn tensors []
+  (let [a (tensor [[1 2 3] [4 5 6]])
+        b (tensor [[1 0] [0 1] [1 1]])]
+    (println "a has shape" (.dims a))
+    (println "a x b =" (rows (.matmul a b)))
+    (println "a transposed =" (rows (.t a)))
+    (println "sum of a =" (.to-scalar (.sum-all a) :types [f64]))
+    ;; candle's errors are exceptions, saying what it said.
+    (println "a x a:" (try (.matmul a a)
+                           (catch Exception e (first (str/split-lines (ex-message e))))))))
+
+(defn softmax
+  "Each row's softmax, from tensor operations."
+  [t]
+  (let [e (.exp t)]
+    (.broadcast-div e (.sum-keepdim e 1))))
+
+(defn train
+  "Fits y = 2x + 1 to eight points by gradient descent: candle's autograd
+  computes the gradients of the mean squared error."
+  []
+  (let [xs (range 8)
+        x (Tensor/from-vec (vec (map double xs)) [8 1] cpu)
+        y (Tensor/from-vec (vec (map #(+ 1.0 (* 2.0 %)) xs)) [8 1] cpu)
+        w (Var/zeros [1 1] DType/F64 cpu)
+        b (Var/zeros [1] DType/F64 cpu)
+        rate 0.02
+        step! (fn [v grads]
+                (.set v (.sub (.as-tensor v) (.affine (.get grads (.as-tensor v)) rate 0.0))))]
+    (doseq [step (range 501)]
+      (let [predicted (.broadcast-add (.matmul x (.as-tensor w)) (.as-tensor b))
+            loss (.mean-all (.sqr (.sub predicted y)))
+            grads (.backward loss)]
+        (when (zero? (mod step 100))
+          (println "step" step "loss" (format "%.5f" (.to-scalar loss :types [f64]))))
+        (step! w grads)
+        (step! b grads)))
+    (println "learned w =" (rounded (ffirst (rows (.as-tensor w))))
+             "b =" (rounded (first (.to-vec1 (.as-tensor b) :types [f64]))))))
+
+(defn -main []
+  (tensors)
+  (println "softmax =" (mapv #(mapv rounded %) (rows (softmax (tensor [[1 2 3] [1 1 1]])))))
+  (train))
