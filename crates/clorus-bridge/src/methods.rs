@@ -368,7 +368,7 @@ impl Methods {
             // A method of a trait is typed with the trait in scope.
             let uses: String = self.traits_of(&call.symbol, *candidate).iter().map(|t| format!("#[allow(unused_imports)] use {t} as _; ")).collect();
             for types in all_types {
-                ways.push(SettledWay { receiver: *candidate, target: format!("{of}.{}", call.path), uses: uses.clone(), arity: call.arity, open: open.clone(), types: types.clone() });
+                ways.push(SettledWay { receiver: *candidate, target: format!("{of}.{}", call.method_path()), uses: uses.clone(), arity: call.arity, open: open.clone(), types: types.clone() });
             }
         }
         ways
@@ -586,7 +586,7 @@ fn entry_source(
     };
     let invoke = |types: &[String]| {
         let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
-        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.on_slot(call, &label), call.path, args.join(", "))), call.tuple)
+        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.on_slot(call, &label), call.method_path(), args.join(", "))), call.tuple)
     };
     let body = if open.is_empty() {
         invoke(&[] as &[String])
@@ -611,6 +611,7 @@ fn entry_source(
             returns: returns::among(open, types),
             // Accepted types are the known kinds' already.
             known: BTreeMap::new(),
+            more_collections: types.iter().flatten().any(|ty| ways::collected_also(ty)),
         };
         let arms: Vec<Arm> = combinations(open, &passing)
             .into_iter()
@@ -1132,6 +1133,14 @@ impl BridgeHost {
                     .collect();
                 if widened.iter().any(Option::is_some) {
                     let said: Vec<Rejected> = widened.into_iter().zip(said).map(|(wider, rejected)| wider.unwrap_or_else(|| rejected.clone())).collect();
+                    wider.push((call.clone(), *k, said));
+                    continue;
+                }
+                // Probed again passing collections as more types, once.
+                let more: Vec<Option<Rejected>> =
+                    said.iter().zip(passing).map(|(rejected, passing)| rejected.with_more_collections(&rejected.passed(), passing)).collect();
+                if more.iter().any(Option::is_some) {
+                    let said: Vec<Rejected> = more.into_iter().zip(said).map(|(more, rejected)| more.unwrap_or_else(|| rejected.clone())).collect();
                     wider.push((call.clone(), *k, said));
                     continue;
                 }

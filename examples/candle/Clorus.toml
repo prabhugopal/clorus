@@ -1,0 +1,9 @@
+[package]
+name = "candle-demo"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
+
+[rust-dependencies]
+candle-core = "0.9"

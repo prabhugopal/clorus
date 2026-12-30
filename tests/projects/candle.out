@@ -1,0 +1,51 @@
+   Compiling candle-demo v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+    Checking Rust functions used as values (1)
+   Compiling Rust bridge (2 adapters)
+    Checking Rust calls generic in their arguments (1)
+    Checking Rust calls generic in their arguments (1)
+    Checking Rust calls generic in their arguments (1)
+   Compiling Rust bridge (2 adapters)
+    Checking Rust methods (20 on 5 types)
+    Checking Rust methods (20 on 23 types)
+   Compiling Rust bridge (16 adapters)
+    Checking Rust functions used as values (1)
+   Compiling Rust bridge (19 adapters)
+    Checking Rust calls generic in their arguments (2)
+    Checking Rust calls generic in their arguments (2)
+    Checking Rust calls generic in their arguments (2)
+   Compiling Rust bridge (19 adapters)
+    Checking Rust methods (30 on 25 types)
+    Checking Rust methods (30 on 33 types)
+    Checking Rust methods (30 on 53 types)
+    Checking Rust methods (30 on 55 types)
+   Compiling Rust bridge (49 adapters)
+a has shape [2 3]
+a x b = [[4.0 5.0] [10.0 11.0]]
+a transposed = [[1.0 4.0] [2.0 5.0] [3.0 6.0]]
+sum of a = 21.0
+a x a: shape mismatch in matmul, lhs: [2, 3], rhs: [2, 3]
+softmax = [[0.090 0.245 0.665] [0.333 0.333 0.333]]
+step 0 loss 85.00000
+step 100 loss 0.00958
+step 200 loss 0.00094
+step 300 loss 0.00009
+step 400 loss 0.00001
+step 500 loss 0.00000
+learned w = 2.000 b = 0.998
+exit 0
+a has shape [2 3]
+a x b = [[4.0 5.0] [10.0 11.0]]
+a transposed = [[1.0 4.0] [2.0 5.0] [3.0 6.0]]
+sum of a = 21.0
+a x a: shape mismatch in matmul, lhs: [2, 3], rhs: [2, 3]
+softmax = [[0.090 0.245 0.665] [0.333 0.333 0.333]]
+step 0 loss 85.00000
+step 100 loss 0.00958
+step 200 loss 0.00094
+step 300 loss 0.00009
+step 400 loss 0.00001
+step 500 loss 0.00000
+learned w = 2.000 b = 0.998
+exit 0

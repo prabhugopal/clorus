@@ -31,6 +31,10 @@ pub(crate) struct Passing {
     /// The kinds of value the code says arguments are, by argument (see
     /// `clorus::RustCall::known`): passed only in the ways of that kind.
     pub(crate) known: BTreeMap<usize, String>,
+    /// Whether a collection is also passed as a `Vec` of each other type
+    /// its items are (`COLLECTED_ALSO`): for a call no first way settles
+    /// (see `Rejected::more_collections`).
+    pub(crate) more_collections: bool,
 }
 
 /// The Rust types a Clorus value of each kind can be passed as, to a
@@ -50,7 +54,8 @@ pub(crate) const COLLECTED: &str = "Collected";
 
 /// The types a collection is passed as to a generic parameter (`zip`'s
 /// `IntoIterator`): a `Vec` of its items' type, by the kind its items are
-/// and how an error names them.
+/// and how an error names them; its items' type the first an item alone
+/// is passed as (`PASSED_AS`).
 pub(crate) const COLLECTED_AS: &[(&str, &str, &str)] = &[
     ("Long", "integers", "Vec<i64>"),
     ("Double", "doubles", "Vec<f64>"),
@@ -58,8 +63,34 @@ pub(crate) const COLLECTED_AS: &[(&str, &str, &str)] = &[
     ("Bool", "booleans", "Vec<bool>"),
 ];
 
+/// The other types a collection is passed as, a `Vec` of each other type
+/// an item alone is (candle's `Into<Shape>` takes a `Vec<usize>`): tried
+/// only for a call no way of `COLLECTED_AS` settles, so the calls they
+/// settle pay for their probes and no other call does.
+pub(crate) const COLLECTED_ALSO: &[(&str, &str, &str)] = &[
+    ("Long", "integers", "Vec<u64>"),
+    ("Long", "integers", "Vec<i32>"),
+    ("Long", "integers", "Vec<u32>"),
+    ("Long", "integers", "Vec<usize>"),
+    ("Double", "doubles", "Vec<f32>"),
+];
+
 fn collected(ty: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
-    COLLECTED_AS.iter().find(|(_, _, as_ty)| *as_ty == ty)
+    COLLECTED_AS.iter().chain(COLLECTED_ALSO).find(|(_, _, as_ty)| *as_ty == ty)
+}
+
+/// Whether `ty` is one of the types tried only with more collections (see
+/// `COLLECTED_ALSO`).
+pub(crate) fn collected_also(ty: &str) -> bool {
+    COLLECTED_ALSO.iter().any(|(_, _, as_ty)| *as_ty == ty)
+}
+
+/// Whether any of the `open` arguments may be a collection, passed as
+/// `passing` says: a call that more collection types could settle. One
+/// the code says another Rust call returned is a handle, not one.
+pub(crate) fn takes_collections(open: &[usize], passing: &Passing) -> bool {
+    let returned = |i: &usize| passing.known.get(i).is_some_and(|kind| kind.starts_with(clorus::RETURNED_KIND));
+    open.iter().filter(|i| !returned(i)).any(|i| ways_at(*i, passing).iter().any(|(kind, _)| *kind == COLLECTED))
 }
 
 /// The guard of a collection way's arm: argument `i` is a collection whose
@@ -421,7 +452,7 @@ pub(crate) fn combinations(open: &[usize], passing: &Passing) -> Vec<(Vec<&'stat
 /// The ways argument `i` may be passed, in the order they are tried: as
 /// `passing` says, each with the kind of value it takes.
 pub(crate) fn ways_at(i: usize, passing: &Passing) -> Vec<(&'static str, String)> {
-    let Passing { copied, statics, named, reified, data, wrapped, likes, likes_at, returns, known } = passing;
+    let Passing { copied, statics, named, reified, data, wrapped, likes, likes_at, returns, known, more_collections } = passing;
     let data = *data;
     let mut ways: Vec<(&'static str, String)> = Vec::new();
     if statics.contains(&i) {
@@ -445,6 +476,9 @@ pub(crate) fn ways_at(i: usize, passing: &Passing) -> Vec<(&'static str, String)
         ways.extend(reified.iter().map(|ty| (traits::REIFIED.0, ty.clone())));
         // A collection, as a `Vec` of its items' type.
         ways.extend(COLLECTED_AS.iter().map(|(_, _, ty)| (COLLECTED, ty.to_string())));
+        if *more_collections {
+            ways.extend(COLLECTED_ALSO.iter().map(|(_, _, ty)| (COLLECTED, ty.to_string())));
+        }
         // A type `rustc` named takes a value converting to it, or a
         // copy of a handle's value of it.
         ways.extend(named.iter().map(|ty| (ANY_KIND, ty.clone())));
@@ -716,6 +750,12 @@ mod narrowing_tests {
         assert!(long.contains(&("Long", "i64".to_string())) && long.contains(&(ANY_KIND, "u8".to_string())));
         let longs = kinds_at("Collected:Long");
         assert_eq!(longs.iter().filter(|(kind, _)| *kind == COLLECTED).cloned().collect::<Vec<_>>(), vec![(COLLECTED, "Vec<i64>".to_string())]);
+        // With more collections, as a `Vec` of each type an integer is
+        // passed as.
+        let more = Passing { known: BTreeMap::from([(1, "Collected:Long".to_string())]), more_collections: true, ..Passing::default() };
+        let integers: BTreeSet<(&str, String)> =
+            ["Vec<i64>", "Vec<u64>", "Vec<i32>", "Vec<u32>", "Vec<usize>"].iter().map(|ty| (COLLECTED, ty.to_string())).collect();
+        assert_eq!(ways_at(1, &more).into_iter().filter(|(kind, _)| *kind == COLLECTED).collect::<BTreeSet<_>>(), integers);
         assert!(longs.iter().all(|(kind, _)| *kind == COLLECTED || *kind == ANY_KIND), "{longs:?}");
         let empty = kinds_at("Collected:");
         assert_eq!(empty.iter().filter(|(kind, _)| *kind == COLLECTED).count(), COLLECTED_AS.len());

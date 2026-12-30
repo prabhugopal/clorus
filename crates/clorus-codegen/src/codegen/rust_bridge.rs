@@ -348,6 +348,32 @@ impl RustCall {
         self
     }
 
+    /// The method call with the generic arguments the program gives
+    /// (`(.to-vec2 t :types [f64])`, Rust's `t.to_vec2::<f64>()`): its own
+    /// adapter and its own name in the runtime, as for `returning`.
+    pub fn typed(mut self, types: Vec<String>) -> Self {
+        if types.is_empty() {
+            return self;
+        }
+        let id = fnv1a(&format!("{} typed {}", self.symbol, types.join(", "))) as u32;
+        self.symbol = format!("{}_t{id:08x}", self.symbol);
+        if let Some(name) = &self.method {
+            self.method = Some(format!("{name}{RETURNING_MARK}{id:08x}"));
+        }
+        self.types = types;
+        self
+    }
+
+    /// The method as a call writes it: its name, and the generic arguments
+    /// the program gives (`to_vec2::<f64>`).
+    pub fn method_path(&self) -> String {
+        if self.types.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}::<{}>", self.path, self.types.join(", "))
+        }
+    }
+
     /// The call with the Rust types `args` are hinted (see `hinted`): its
     /// own adapter and, for a method, its own name in the runtime, as for
     /// `returning`.
@@ -786,9 +812,11 @@ impl<'ctx> CodeGen<'ctx> {
         let pos = self.call_position();
         let mark = self.temporaries.len();
         let target = self.compile_argument(target)?;
-        let list = self.compile_argument(list)?;
+        // Its generic arguments, `:types [...]` last, as a function's.
+        let (arguments, types) = self.rust_generic_arguments(name, arguments)?;
+        let list = if types.is_empty() { self.compile_argument(list)? } else { self.compile_argument(&Expr::Vector(arguments.to_vec()))? };
         let known = self.known_kinds(arguments, false)?;
-        let call = finished(RustCall::method(name, arguments.len()), arguments, self.closure_returns(arguments)?, known);
+        let call = finished(RustCall::method(name, arguments.len()).typed(types), arguments, self.closure_returns(arguments)?, known);
         self.record_rust_call(&call, pos, node);
         let own = call.method.clone().unwrap_or_else(|| name.to_string());
         let name = self.compile_argument(&Expr::String(own))?;
