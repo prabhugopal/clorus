@@ -28,6 +28,47 @@ pub(super) enum Prim {
     Boolean,
 }
 
+/// What an array compiled code reads and writes in place holds: its
+/// elements' native type. `int` and `float` elements are computed with as
+/// a long and a double, widened as Java widens them (a float exactly, by
+/// its bits), and narrowed as they are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Elem {
+    Long,
+    Double,
+    Int,
+    Float,
+}
+
+impl Elem {
+    /// The primitive an element is computed with.
+    pub(super) fn prim(self) -> Prim {
+        match self {
+            Elem::Long | Elem::Int => Prim::Long,
+            Elem::Double | Elem::Float => Prim::Double,
+        }
+    }
+
+    /// The runtime's kind of array holding these.
+    fn kind(self) -> u64 {
+        use clorus_runtime::array::Kind;
+        (match self {
+            Elem::Long => Kind::Long,
+            Elem::Double => Kind::Double,
+            Elem::Int => Kind::Int,
+            Elem::Float => Kind::Float,
+        }) as u64
+    }
+
+    /// Bytes in an element, its alignment too.
+    fn size(self) -> u32 {
+        match self {
+            Elem::Long | Elem::Double => 8,
+            Elem::Int | Elem::Float => 4,
+        }
+    }
+}
+
 /// As Clojure names the type in its compiler's messages.
 impl std::fmt::Display for Prim {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -90,7 +131,7 @@ impl Ty {
 pub(super) struct Local<'ctx> {
     pub slot: PointerValue<'ctx>,
     pub prim: Option<Prim>,
-    pub array: Option<Prim>,
+    pub array: Option<Elem>,
     /// The record or type it is known to be an instance of (see `records`).
     pub record: Option<usize>,
     /// For an array local, its cast done once where it is bound.
@@ -385,12 +426,14 @@ impl<'ctx> CodeGen<'ctx> {
             // An array known to hold longs or doubles is read and written
             // in place (see `compile_array_access`).
             ("alength", _) if args.len() == 1 && self.array_local(&args[0], scope).is_some() => Ty::Prim(Prim::Long),
-            ("aget", _) if args.len() == 2 => self.array_local(&args[0], scope).map_or(Ty::Object, Ty::Prim),
+            ("aget", _) if args.len() == 2 => self.array_local(&args[0], scope).map_or(Ty::Object, |e| Ty::Prim(e.prim())),
             ("aset", _) if args.len() == 3 => {
                 match (self.array_local(&args[0], scope), self.infer(&args[2], scope).number()) {
-                    // A double into a long array is Java's store error,
-                    // which the runtime's aset raises.
-                    (Some(Prim::Long), Some(Prim::Double)) | (None, _) | (_, None) => Ty::Object,
+                    // A double into an integral array is Java's store
+                    // error, which the runtime's aset raises.
+                    (Some(Elem::Long | Elem::Int), Some(Prim::Double)) | (None, _) | (_, None) => Ty::Object,
+                    // What is stored: a float the double rounds to.
+                    (Some(Elem::Float), Some(_)) => Ty::Prim(Prim::Double),
                     (Some(_), Some(value)) => Ty::Prim(value),
                 }
             }
@@ -398,37 +441,45 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
-    /// The element type an array hint names: `^longs`, `^doubles`.
-    pub(super) fn array_hint(tag: Option<&str>) -> Option<Prim> {
+    /// The element type an array hint names: `^longs`, `^doubles`,
+    /// `^ints`, `^floats`.
+    pub(super) fn array_hint(tag: Option<&str>) -> Option<Elem> {
         match tag.and_then(clorus_syntax::ast::array_hint) {
-            Some("long") => Some(Prim::Long),
-            Some("double") => Some(Prim::Double),
+            Some("long") => Some(Elem::Long),
+            Some("double") => Some(Elem::Double),
+            Some("int") => Some(Elem::Int),
+            Some("float") => Some(Elem::Float),
             _ => None,
         }
     }
 
-    /// The element type of the array of longs or doubles `expr` is
-    /// statically: a local known to be one, or what `long-array`,
-    /// `double-array`, `longs` or `doubles` returns.
-    pub(super) fn array_type(&self, expr: &Expr, scope: &Scope) -> Option<Prim> {
+    /// The element type of the array `expr` is statically: a local known
+    /// to be one, or what `long-array`, `double-array`, `int-array`,
+    /// `float-array` or their casts (`longs`, ...) return.
+    pub(super) fn array_type(&self, expr: &Expr, scope: &Scope) -> Option<Elem> {
         match expr {
             Expr::Symbol(_) => self.array_local(expr, scope),
             Expr::Hinted { tag, .. } => Self::array_hint(Some(tag)),
             Expr::Call { func, args, .. } if !args.is_empty() => match self.inlined(func, scope)? {
-                "long-array" | "longs" => Some(Prim::Long),
-                "double-array" | "doubles" => Some(Prim::Double),
+                "long-array" | "longs" => Some(Elem::Long),
+                "double-array" | "doubles" => Some(Elem::Double),
+                "int-array" | "ints" => Some(Elem::Int),
+                "float-array" | "floats" => Some(Elem::Float),
                 _ => None,
             },
             _ => None,
         }
     }
 
-    /// Whether `expr` makes a new array of longs or doubles: one nothing
+    /// Whether `expr` makes a new array of one of those types: one nothing
     /// else holds yet.
     pub(super) fn makes_array(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Call { func, args, .. } if !args.is_empty() => {
-                matches!(self.inlined(func, &Vec::new()), Some("long-array" | "double-array"))
+                matches!(
+                    self.inlined(func, &Vec::new()),
+                    Some("long-array" | "double-array" | "int-array" | "float-array")
+                )
             }
             _ => false,
         }
@@ -446,8 +497,8 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// The element type of `expr` when it is a local known to be an array
-    /// of longs or doubles (not one `scope` binds anew).
-    fn array_local(&self, expr: &Expr, scope: &Scope) -> Option<Prim> {
+    /// compiled code reads in place (not one `scope` binds anew).
+    fn array_local(&self, expr: &Expr, scope: &Scope) -> Option<Elem> {
         let Expr::Symbol(name) = expr else { return None };
         if scope.iter().any(|(local, ..)| local == name) {
             return None;
@@ -1401,11 +1452,14 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// `(alength a)`, `(aget a i)` or `(aset a i v)` on `a`, a local known
-    /// to be an array of longs or doubles, as Java compiles them: `a` is
-    /// cast to its array type (Clojure's cast error when it is not one),
-    /// the index truncated to an int, and the element read or written in
-    /// place after a bounds check. A long stored into a double array is
-    /// widened, as `aset` widens it.
+    /// to be an array of longs, doubles, ints or floats, as Java compiles
+    /// them: `a` is cast to its array type (Clojure's cast error when it is
+    /// not one), the index converted to an int, and the element read or
+    /// written in place after a bounds check. An int or float read is
+    /// widened to a long or double (a float exactly); a long stored into
+    /// an int array must fit (Clojure's "integer overflow" otherwise), and
+    /// a number stored into a float array is rounded to a float, which
+    /// `aset` returns. A long stored into a double array is widened.
     fn compile_array_access(&mut self, op: &str, args: &[Expr]) -> Result<BasicValueEnum<'ctx>, String> {
         let element = self.array_local(&args[0], &Scope::new()).ok_or("not a known array")?;
         let Expr::Symbol(name) = &args[0] else { return Err("not a known array".to_string()) };
@@ -1413,7 +1467,7 @@ impl<'ctx> CodeGen<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let i64_type = self.context.i64_type();
         let value = self.builder.build_load(ptr, local.slot, name).unwrap().into_pointer_value();
-        let kind = i64_type.const_int(Self::array_kind(element), false);
+        let kind = i64_type.const_int(element.kind(), false);
         let private = local.view.is_some_and(|view| view.private);
         let (len, data) = match local.view {
             Some(view) => {
@@ -1441,7 +1495,7 @@ impl<'ctx> CodeGen<'ctx> {
         let stored = if op == "aset" {
             let value_prim = self.ty(&args[2]).number().ok_or("aset of a non-number")?;
             let raw = self.compile_prim(&args[2], value_prim)?;
-            Some((self.widen(raw, value_prim, element), raw))
+            Some(self.narrow_element(raw, value_prim, element)?)
         } else {
             None
         };
@@ -1449,7 +1503,7 @@ impl<'ctx> CodeGen<'ctx> {
             let outside = self.builder.build_int_compare(IntPredicate::UGE, index, len, "outside").unwrap();
             self.raise_when_with(outside, "clorus_array_index_error", &[index.into(), len.into()])?;
         }
-        let element_type = self.prim_type(element);
+        let element_type = self.elem_type(element);
         let at = unsafe { self.builder.build_gep(element_type, data, &[index], "element_ptr") }.unwrap();
         // Unordered, as LLVM made it for Java's arrays: a thread racing
         // another on this element reads one value or the other, and the
@@ -1461,28 +1515,67 @@ impl<'ctx> CodeGen<'ctx> {
             if private {
                 return Ok(());
             }
-            instruction.set_alignment(8).map_err(|e| e.to_string())?;
+            instruction.set_alignment(element.size()).map_err(|e| e.to_string())?;
             instruction.set_atomic_ordering(inkwell::AtomicOrdering::Unordered).map_err(|e| e.to_string())
         };
         match stored {
-            Some((converted, raw)) => {
+            Some((converted, result)) => {
                 atomic(self.builder.build_store(at, converted).unwrap())?;
-                Ok(raw)
+                Ok(result)
             }
             None => {
-                let element = self.builder.build_load(element_type, at, "element").unwrap();
-                atomic(element.as_instruction_value().expect("a load"))?;
-                Ok(element)
+                let loaded = self.builder.build_load(element_type, at, "element").unwrap();
+                atomic(loaded.as_instruction_value().expect("a load"))?;
+                Ok(self.widen_element(loaded, element))
             }
         }
     }
 
-    /// The runtime's kind of array holding `element`s.
-    fn array_kind(element: Prim) -> u64 {
+    /// The native type of an array's elements.
+    fn elem_type(&self, element: Elem) -> BasicTypeEnum<'ctx> {
         match element {
-            Prim::Long => clorus_runtime::array::Kind::Long as u64,
-            _ => clorus_runtime::array::Kind::Double as u64,
+            Elem::Long => self.context.i64_type().into(),
+            Elem::Double => self.context.f64_type().into(),
+            Elem::Int => self.context.i32_type().into(),
+            Elem::Float => self.context.f32_type().into(),
         }
+    }
+
+    /// An element read from an array, as the long or double it is
+    /// computed with: an int sign-extended, a float widened exactly.
+    fn widen_element(&self, loaded: BasicValueEnum<'ctx>, element: Elem) -> BasicValueEnum<'ctx> {
+        match element {
+            Elem::Int => self.builder.build_int_s_extend(loaded.into_int_value(), self.context.i64_type(), "int_element").unwrap().into(),
+            Elem::Float => self.builder.build_float_ext(loaded.into_float_value(), self.context.f64_type(), "float_element").unwrap().into(),
+            Elem::Long | Elem::Double => loaded,
+        }
+    }
+
+    /// `raw`, a `prim`, as an `element` to store, and what `aset` returns:
+    /// a long into a double array widened; into an int array, checked to
+    /// fit ("integer overflow", as Clojure's `aset` raises); a number into
+    /// a float array rounded to the nearest float (a long directly, not
+    /// through a double), and the float, widened, returned.
+    fn narrow_element(&mut self, raw: BasicValueEnum<'ctx>, prim: Prim, element: Elem) -> Result<(BasicValueEnum<'ctx>, BasicValueEnum<'ctx>), String> {
+        Ok(match (element, prim) {
+            (Elem::Int, Prim::Long) => {
+                let i32_type = self.context.i32_type();
+                let int = self.builder.build_int_truncate(raw.into_int_value(), i32_type, "int_stored").unwrap();
+                let back = self.builder.build_int_s_extend(int, self.context.i64_type(), "int_back").unwrap();
+                let outside = self.builder.build_int_compare(IntPredicate::NE, back, raw.into_int_value(), "outside_int").unwrap();
+                self.raise_when(outside, "clorus_int_overflow")?;
+                (int.into(), raw)
+            }
+            (Elem::Float, _) => {
+                let f32_type = self.context.f32_type();
+                let float = match prim {
+                    Prim::Long => self.builder.build_signed_int_to_float(raw.into_int_value(), f32_type, "float_stored").unwrap(),
+                    _ => self.builder.build_float_trunc(raw.into_float_value(), f32_type, "float_stored").unwrap(),
+                };
+                (float.into(), self.widen_element(float.into(), Elem::Float))
+            }
+            (element, prim) => (self.widen(raw, prim, element.prim()), raw),
+        })
     }
 
     /// `value` cast to an array of the runtime's `kind`, raising the cast
@@ -1556,7 +1649,7 @@ impl<'ctx> CodeGen<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let bool_type = self.context.bool_type();
         let i64_type = self.context.i64_type();
-        let kind = i64_type.const_int(Self::array_kind(element), false);
+        let kind = i64_type.const_int(element.kind(), false);
         let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).expect("a local is bound in a function");
         let value = self.builder.build_load(ptr, local.slot, name).unwrap().into_pointer_value();
         let tagged = self.context.append_basic_block(function, "view_tagged");

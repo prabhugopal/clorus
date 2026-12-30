@@ -1144,7 +1144,20 @@ pub unsafe extern "C" fn clorus_to_char(x: *mut Value) -> *mut Value {
     }
 }
 
-/// `(float x)`: a double within float's range. Borrows `x`.
+/// `n` rounded to the nearest float, as Java's `(float)` rounds it (a
+/// long directly, not through a double, which could round twice), as the
+/// double it widens to: Clorus has no Float, so a float is a double whose
+/// value is a float's.
+fn nearest_float(n: &Num) -> f64 {
+    let f = match n {
+        Num::Long(l) => *l as f32,
+        n => n.as_f64() as f32,
+    };
+    f64::from(f)
+}
+
+/// `(float x)`: x rounded to a float, an error beyond float's range.
+/// Borrows `x`.
 ///
 /// # Safety
 ///
@@ -1157,9 +1170,23 @@ pub unsafe extern "C" fn clorus_to_float(x: *mut Value) -> *mut Value {
             if d.is_finite() && d.abs() > f32::MAX as f64 {
                 raise(Kind::IllegalArgument, &format!("Value out of range for float: {}", crate::string::format_double(d)))
             } else {
-                Value::double(d)
+                Value::double(nearest_float(&n))
             }
         }
+        Err(e) => e,
+    }
+}
+
+/// `(unchecked-float x)`: x rounded to a float, infinite beyond float's
+/// range. Borrows `x`.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed: see the [calling convention](crate#calling-convention).
+#[no_mangle]
+pub unsafe extern "C" fn clorus_unchecked_to_float(x: *mut Value) -> *mut Value {
+    match unsafe { num(x) } {
+        Ok(n) => Value::double(nearest_float(&n)),
         Err(e) => e,
     }
 }

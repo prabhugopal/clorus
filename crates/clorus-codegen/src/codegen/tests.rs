@@ -501,6 +501,41 @@
         assert_eq!(shape("stepped"), (false, 1));
     }
 
+    /// Arrays of floats and ints are read and written in place, as 32-bit
+    /// elements (no runtime call per element), and their counted loops are
+    /// versioned like those over longs and doubles.
+    #[test]
+    fn test_float_and_int_arrays_compile_in_place() {
+        let source = "(defn dot ^double [^floats a ^floats b]
+                        (loop [i 0 acc 0.0] (if (< i (alength a)) (recur (inc i) (+ acc (* (aget a i) (aget b i)))) acc)))
+                      (defn fill [^ints a ^long v]
+                        (loop [i 0] (if (< i (alength a)) (do (aset a i v) (recur (inc i))) a)))";
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "elements");
+        let expressions = clorus_syntax::parse_and_expand(source).unwrap();
+        for (i, expression) in expressions.iter().enumerate() {
+            codegen.wrap_in_function(expression, &format!("entry{i}")).unwrap();
+        }
+        codegen.module.verify().unwrap();
+        let body = |name: &str| -> String {
+            let function = codegen
+                .module
+                .get_functions()
+                .find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with(&format!("user_{name}__raw")))
+                .unwrap_or_else(|| panic!("no function {name}"));
+            inkwell::values::AnyValue::print_to_string(&function).to_string()
+        };
+        let dot = body("dot");
+        assert!(dot.contains("load atomic float") || dot.contains("load float"), "floats loaded as f32:\n{dot}");
+        assert!(dot.contains("fpext float"), "floats widened exactly:\n{dot}");
+        assert!(dot.contains("loop_in_bounds"), "versioned:\n{dot}");
+        assert!(!dot.contains("@clorus_aget("), "no runtime aget:\n{dot}");
+        let fill = body("fill");
+        assert!(fill.contains("store atomic i32") || fill.contains("store i32"), "ints stored as i32:\n{fill}");
+        assert!(fill.contains("@clorus_int_overflow("), "a long checked to fit:\n{fill}");
+        assert!(!fill.contains("@clorus_aset("), "no runtime aset:\n{fill}");
+    }
+
     /// A record bound by `let` whose fields are only read is never built:
     /// its fields are locals. One that is passed on is built.
     #[test]

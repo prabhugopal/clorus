@@ -219,11 +219,12 @@ fn double_to_int(d: f64) -> i32 {
     d as i32
 }
 
-/// A float element as a value: the double whose decimal is the float's
-/// shortest one, so `(aget (float-array [0.1]) 0)` is `0.1`, as Clojure
-/// prints a Float.
+/// A float element as a value: the double it widens to exactly, as Java's
+/// arithmetic widens it (so `(* (aget (float-array [0.1]) 0) 3)` is
+/// Clojure's 0.30000000447034836). Clorus has no Float, so it prints as
+/// that double does, 0.10000000149011612, where Clojure prints 0.1.
 fn float_value(f: f32) -> f64 {
-    format!("{f}").parse().unwrap_or(f as f64)
+    f64::from(f)
 }
 
 fn error(message: impl Into<String>) -> *mut Value {
@@ -473,7 +474,16 @@ unsafe fn stored(kind: Kind, val: *mut Value) -> Raises<Stored> {
         (Kind::Boolean, Some(Kind::Boolean)) => Ok(Stored::Boolean(unsafe { (*val).as_bool() })),
         (Kind::Char, Some(Kind::Char)) => Ok(Stored::Char(unsafe { (*val).as_char() })),
         (Kind::Long, Some(Kind::Long)) => Ok(Stored::Long(unsafe { crate::value::long_of(val) })),
-        (Kind::Int, Some(Kind::Long)) => range(unsafe { crate::value::long_of(val) }, i32::MIN as i64, i32::MAX as i64, "int"),
+        // As Clojure's `aset` narrows a long into an int array: "integer
+        // overflow" when it does not fit.
+        (Kind::Int, Some(Kind::Long)) => {
+            let n = unsafe { crate::value::long_of(val) };
+            if i32::try_from(n).is_ok() {
+                Ok(Stored::Long(n))
+            } else {
+                Err(crate::arithmetic::clorus_int_overflow())
+            }
+        }
         (Kind::Short, Some(Kind::Long)) => range(unsafe { crate::value::long_of(val) }, i16::MIN as i64, i16::MAX as i64, "short"),
         (Kind::Byte, Some(Kind::Long)) => range(unsafe { crate::value::long_of(val) }, i8::MIN as i64, i8::MAX as i64, "byte"),
         (Kind::Float | Kind::Double, Some(Kind::Long)) => Ok(Stored::Double(unsafe { crate::value::long_of(val) } as f64)),

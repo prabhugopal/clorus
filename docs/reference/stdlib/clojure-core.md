@@ -2647,7 +2647,10 @@ etc.) and returns their contents as a single, flat lazy sequence.
 (float x)
 ```
 
-<pre class="docstring">x as a float: a double in float's range.</pre>
+<pre class="docstring">x rounded to a float, an error beyond float's range. Clorus has no
+Float: the result is the double the float widens to, so
+(* (float 0.1) 3) is 0.30000000447034836, as in Clojure, and it prints
+as that double does.</pre>
 
 ## `float-array`
 
@@ -6391,7 +6394,8 @@ last whatever happened, for its effects only.</pre>
 (unchecked-float x)
 ```
 
-<pre class="docstring">x as a floating-point number: a double, Clorus's only kind.</pre>
+<pre class="docstring">x rounded to a float, infinite beyond float's range: the double the
+float widens to, as float gives.</pre>
 
 ## `unchecked-inc`
 

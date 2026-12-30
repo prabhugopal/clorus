@@ -93,6 +93,16 @@ so it fails where it always did, after the same effects. One difference
 from Clojure: a local a closure captures is boxed, so a `double` index
 read inside a closure is converted as a boxed one is, through `long`.
 
+Arrays of `int`s and `float`s (`int-array`, `float-array`, `^ints`,
+`^floats`) are read and written in place, as arrays of longs and doubles
+are, and their elements are 32 bits: an `int` read is a long, a `float`
+read is the double it widens to exactly, as Java's arithmetic widens it.
+A long stored into an `int` array must fit (Clojure's "integer overflow"
+otherwise), and a number stored into a `float` array is rounded to the
+nearest float, which `aset` returns. `(float x)` and `(unchecked-float x)`
+round the same way, so a float is the same value however it was made,
+and the same value a Rust `f32` is.
+
 A `(def ^:const name value)` whose value is a literal, or arithmetic on
 literals and other constants, is compiled into the code that reads it, as
 Clojure inlines constants. Redefining the var later doesn't change code

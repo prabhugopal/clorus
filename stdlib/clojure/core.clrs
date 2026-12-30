@@ -3999,7 +3999,10 @@
   (__clorus_to_double x))
 
 (defn float
-  "x as a float: a double in float's range."
+  "x rounded to a float, an error beyond float's range. Clorus has no
+  Float: the result is the double the float widens to, so
+  (* (float 0.1) 3) is 0.30000000447034836, as in Clojure, and it prints
+  as that double does."
   [x]
   (__clorus_to_float x))
 
@@ -4327,8 +4330,9 @@
   "x as a double."
   [x] (double x))
 (defn unchecked-float
-  "x as a floating-point number: a double, Clorus's only kind."
-  [x] (double x))
+  "x rounded to a float, infinite beyond float's range: the double the
+  float widens to, as float gives."
+  [x] (__clorus_unchecked_to_float x))
 (defn unchecked-add-int
   "x plus y as 32-bit integers, wrapping around on overflow."
   [x y] (unchecked-int (unchecked-add x y)))

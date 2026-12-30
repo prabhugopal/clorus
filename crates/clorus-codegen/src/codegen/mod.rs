@@ -851,6 +851,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_re_matcher", "clorus_re_matcher", 2),
         ("__clorus_typed_vector", "clorus_typed_vector", 1),
         ("__clorus_to_float", "clorus_to_float", 1),
+        ("__clorus_unchecked_to_float", "clorus_unchecked_to_float", 1),
         // clojure.string (see clorus_runtime::text and stdlib/clojure/string.clrs)
         ("__clorus_text_upper_case", "clorus_text_upper_case", 1),
         ("__clorus_text_lower_case", "clorus_text_lower_case", 1),
