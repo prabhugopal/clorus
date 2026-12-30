@@ -530,13 +530,17 @@ mod platform {
                 if input == "build" {
                     let before = DRAWN.load(Ordering::SeqCst);
                     building.send(()).unwrap();
-                    // As the bridge waits for Cargo.
-                    let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
-                    while std::time::Instant::now() < until {
+                    // As the bridge waits for Cargo: until the window has
+                    // been drawn a few times, however slowly the machine
+                    // schedules the display link's thread. Without the
+                    // event loop going on, it never is, and the wait ends
+                    // at its limit.
+                    let drawn = || DRAWN.load(Ordering::SeqCst) - before;
+                    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while drawn() < 3 && std::time::Instant::now() < limit {
                         keep_drawing();
                     }
-                    let drawn = DRAWN.load(Ordering::SeqCst) - before;
-                    log.borrow_mut().push(format!("drawn while building: {}", drawn > 10));
+                    log.borrow_mut().push(format!("drawn while building: {}", drawn() >= 3));
                 }
                 log.borrow_mut().push(format!("end {input}"));
             };
