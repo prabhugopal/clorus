@@ -13,6 +13,29 @@ pub unsafe trait ArrayItem: Copy + 'static {
     const ARRAY: &'static str;
 }
 
+/// A primitive array's element type, as a type laid out as its elements
+/// names it (see `FromClorus::array_layout`): made only here, so no other
+/// type can claim a layout it does not have.
+#[doc(hidden)]
+pub struct ArrayLayout(pub(crate) ArrayElement);
+
+/// The layout of `T`, when it is one of the array items.
+pub(crate) fn array_layout_of<T: 'static>() -> Option<ArrayLayout> {
+    use std::any::TypeId;
+    let of = TypeId::of::<T>();
+    let element = |id: TypeId, element: ArrayElement| (of == id).then_some(element);
+    element(TypeId::of::<bool>(), bool::ELEMENT)
+        .or_else(|| element(TypeId::of::<i8>(), i8::ELEMENT))
+        .or_else(|| element(TypeId::of::<u8>(), u8::ELEMENT))
+        .or_else(|| element(TypeId::of::<char>(), char::ELEMENT))
+        .or_else(|| element(TypeId::of::<i16>(), i16::ELEMENT))
+        .or_else(|| element(TypeId::of::<i32>(), i32::ELEMENT))
+        .or_else(|| element(TypeId::of::<i64>(), i64::ELEMENT))
+        .or_else(|| element(TypeId::of::<f32>(), f32::ELEMENT))
+        .or_else(|| element(TypeId::of::<f64>(), f64::ELEMENT))
+        .map(ArrayLayout)
+}
+
 macro_rules! array_items {
     ($($t:ty => $element:ident $array:literal),*) => {$(
         // SAFETY: as `ArrayElement` lays its elements out.
@@ -45,9 +68,9 @@ pub(crate) fn array_data(value: Value<'_>, element: ArrayElement) -> Option<(*mu
 ///
 /// # Safety
 ///
-/// `data` holds `len` `T`s of an array of them (see `ArrayItem`), live
-/// for the copy.
-pub(crate) unsafe fn read_elements<T: ArrayItem>(data: *const std::ffi::c_void, len: usize) -> Vec<T> {
+/// `T` is an array item (see `ArrayItem`), and `data` holds `len` `T`s of
+/// an array of them, live for the copy.
+pub(crate) unsafe fn read_elements<T>(data: *const std::ffi::c_void, len: usize) -> Vec<T> {
     use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
     let at = |i: usize| unsafe { (data as *mut T).add(i) };
     // SAFETY (each arm): the element's own atomic cell, of its size and

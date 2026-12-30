@@ -44,6 +44,15 @@
     (println "scaled" (vec xs)))
   (let [to (byte-array 4)]
     (println "copied" (v/copy-into (.getBytes "hey") to) (vec to) (String. to 0 3)))
+  ;; A slice of an array of its items takes them as they are; given
+  ;; anything else, each item is converted (a byte array's bytes to longs
+  ;; are signed, as Clojure reads them).
+  (println "slices" (v/sum-f32 (float-array [1.5 2.25])) (v/sum-f32 [1.5 2.25]) (v/sum-f32 (double-array [1.5]))
+           (v/sum-longs (long-array [1 2 3])) (v/sum-longs (byte-array [-1 2])) (v/sum-longs (list 4 5))
+           (v/count-true (boolean-array [true false true])) (v/text-of (char-array "héllo")))
+  ;; One array read and written at once: Rust sees two copies.
+  (let [b (.getBytes "abc")]
+    (println "aliased" (v/copy-into b b) (String. b)))
   (println "refused" (try (v/byte -1) (catch Exception e (ex-message e)))
            (try (v/scale (long-array [1]) 2.0) (catch Exception e (ex-message e)))))
 
