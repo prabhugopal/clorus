@@ -88,6 +88,7 @@ pub mod array;  // Java-style arrays, primitive elements unboxed
 mod interfaces;  // Clojure's collection interfaces, as traits, and RT's operations on them
 pub mod deferred;  // delay, promise, future, volatile!
 pub mod string_methods;  // (.indexOf s "x"): String's methods on strings
+pub mod buffer;          // (rust/buffer :float n): elements Rust owns, lent to Rust calls
 pub mod string_builder;  // (StringBuilder.): a string built in place
 pub mod statics;  // Character/isDigit, Integer/parseInt, ...: java.lang statics
 pub mod math;  // Math and clojure.math: Java's Math functions

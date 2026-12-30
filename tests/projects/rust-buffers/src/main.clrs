@@ -1,0 +1,48 @@
+;; Buffers lent to Rust: a slice parameter given a buffer borrows its own
+;; elements (no copy), shared for &[T] and exclusively for &mut [T], as
+;; Rust's rules say; a conflicting borrow on this thread is an error at
+;; once, and threads lending buffers in different orders never deadlock.
+(ns main
+  (:rust [kern :as k]))
+
+(defn lent-not-copied []
+  (let [b (rust/buffer :float [1 2 3])]
+    (println "same memory each call" (= (k/address b) (k/address b)))
+    (println "sum" (k/sum b))
+    (k/scale b 2.0)
+    (println "scaled in place" (vec b))
+    (println "shared twice" (k/dot b b))
+    (let [c (rust/buffer :float [10 20 30])]
+      (k/add-into b c)
+      (println "added" (vec b) (vec c)))
+    (println "copied out" (vec (float-array b)))
+    (let [l (rust/buffer :long 5)]
+      (k/count-up l)
+      (println "longs" (vec l) (k/total-i64 l)))))
+
+(defn conflicts []
+  (let [b (rust/buffer :float [1 2 3])
+        also-b b]
+    (println "&mut and &" (try (k/add-into b also-b) (catch IllegalStateException e (ex-message e))))
+    (println "still usable" (vec b) (k/sum b))
+    ;; A callback reading the buffer its caller holds &mut fails at once,
+    ;; and the buffer is usable again once the call unwinds.
+    (println "callback reads"
+             (try (k/fill-with b (fn [i] (nth b 0))) (catch IllegalStateException e (ex-message e))))
+    (println "after the call" (vec b) (nth b 0))
+    (k/fill-with b (fn [i] (* 1.5 i)))
+    (println "filled" (vec b))))
+
+(defn no-deadlock []
+  ;; Two threads lend the same two buffers in opposite orders, many times.
+  (let [a (rust/buffer :float 1000)
+        b (rust/buffer :float 1000)
+        n 2000
+        one (future (dotimes [_ n] (k/add-into a b)) :done)
+        two (future (dotimes [_ n] (k/add-into b a)) :done)]
+    (println "both finished" (deref one 60000 :stuck) (deref two 60000 :stuck))))
+
+(defn -main []
+  (lent-not-copied)
+  (conflicts)
+  (no-deadlock))

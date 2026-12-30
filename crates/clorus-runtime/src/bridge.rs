@@ -402,6 +402,9 @@ static API: Api = Api {
     report,
     run_detached,
     array_data,
+    buffer_info,
+    buffer_borrow,
+    buffer_release,
 };
 
 unsafe extern "C" fn array_data(v: RawValue, element: u32, len: *mut usize) -> *mut c_void {
@@ -411,6 +414,39 @@ unsafe extern "C" fn array_data(v: RawValue, element: u32, len: *mut usize) -> *
             data as *mut c_void
         }
         None => std::ptr::null_mut(),
+    }
+}
+
+unsafe extern "C" fn buffer_info(v: RawValue, info: *mut clorus_interop::BufferInfo) -> bool {
+    let Some(buffer) = (unsafe { crate::buffer::buffer_of(val(v)) }) else { return false };
+    unsafe {
+        *info = clorus_interop::BufferInfo {
+            id: buffer as *const crate::buffer::Buffer as usize,
+            data: buffer.data() as *mut c_void,
+            len: buffer.len(),
+            element: buffer.kind() as u32,
+        };
+    }
+    true
+}
+
+unsafe extern "C" fn buffer_borrow(v: RawValue, exclusive: bool, wait: bool, error: *mut RawValue) -> u32 {
+    use clorus_interop::BufferBorrow;
+    let Some(buffer) = (unsafe { crate::buffer::buffer_of(val(v)) }) else { return BufferBorrow::Busy as u32 };
+    match buffer.borrow(exclusive, wait) {
+        Ok(()) => BufferBorrow::Borrowed as u32,
+        Err(crate::buffer::Conflict::Busy) => BufferBorrow::Busy as u32,
+        Err(conflict) => {
+            let raised = crate::error::raise(crate::error::Kind::IllegalState, &buffer.conflict_message(conflict));
+            unsafe { *error = raw(raised) };
+            BufferBorrow::Conflict as u32
+        }
+    }
+}
+
+unsafe extern "C" fn buffer_release(v: RawValue, exclusive: bool) {
+    if let Some(buffer) = unsafe { crate::buffer::buffer_of(val(v)) } {
+        buffer.release(exclusive);
     }
 }
 

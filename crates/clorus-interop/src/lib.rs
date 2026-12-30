@@ -55,6 +55,9 @@ mod optional;
 mod collections;
 pub use collections::ArrayItem;
 
+// Buffers lent to a Rust call's slice parameters.
+mod lending;
+
 #[macro_use]
 mod handles;
 pub use handles::*;

@@ -901,6 +901,8 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_seq_to_map", "clorus_seq_to_map", 1),
         ("__clorus_find", "clorus_find", 2),
         ("__clorus_array_new", "clorus_array_new", 2),
+        ("__clorus_buffer_of", "clorus_buffer_of", 1),
+        ("__clorus_buffer_new", "clorus_buffer_new", 2),
         ("__clorus_array_new_init", "clorus_array_new_init", 3),
         ("__clorus_into_array", "clorus_into_array", 2),
         ("__clorus_make_array", "clorus_make_array", 2),

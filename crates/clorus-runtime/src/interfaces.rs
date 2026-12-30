@@ -209,7 +209,9 @@ pub(crate) unsafe fn type_of(val: *mut Value) -> &'static dyn ValueType {
         ValueTag::Array => &crate::array::ARRAY,
         ValueTag::Symbol => &crate::symbol::SYMBOL,
         ValueTag::Function | ValueTag::MultiArityFunction => &crate::function::FUNCTION,
-        ValueTag::Host => (unsafe { crate::bridge::value_type(val) }).unwrap_or(&Opaque),
+        ValueTag::Host => (unsafe { crate::bridge::value_type(val) })
+            .or_else(|| unsafe { crate::buffer::value_type(val) })
+            .unwrap_or(&Opaque),
         ValueTag::Deferred => &crate::deferred::DEFERRED,
         _ => &Opaque,
     }
