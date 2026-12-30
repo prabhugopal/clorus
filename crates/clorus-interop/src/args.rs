@@ -166,6 +166,14 @@ from_arg_generic!(
 impl<'b, T: FromClorus<'b> + 'b> FromArg<'b> for &'b [T] {
     fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
         if let Some(layout) = T::array_layout() {
+            // A buffer of `T`s: its own elements, borrowed shared.
+            if let Some(info) = crate::lending::buffer_of(arg.raw, layout.0) {
+                crate::lending::lend(arg.raw, &info, false)?;
+                // SAFETY: `T` is laid out as the buffer's elements (only an
+                // array item names a layout); `len` of them, which no one
+                // writes while the call's shared borrow lasts, outliving 'b.
+                return Ok(unsafe { std::slice::from_raw_parts(info.data as *const T, info.len) });
+            }
             if let Some((data, len)) = array_data(arg.value(), layout.0) {
                 // SAFETY: `T` is an array item laid out as the array's
                 // elements (only an array item names a layout), `len` of
@@ -179,14 +187,23 @@ impl<'b, T: FromClorus<'b> + 'b> FromArg<'b> for &'b [T] {
     }
 }
 
-/// A `&mut [T]` parameter given a Java primitive array of `T`s
-/// (`read_exact` given a `byte-array`): a copy of its elements, written
+/// A `&mut [T]` parameter given a buffer of `T`s (`rust/buffer`): its own
+/// elements, lent exclusively for the call (see `lending`). Given a Java
+/// primitive array of `T`s (`read_exact` given a `byte-array`): a copy of
+/// its elements, written
 /// back to the array when the call ends, so the array holds what Rust
 /// wrote, as a Java method filling an array leaves it. A copy, never the
 /// array's own elements: two arguments that are the same array are two
 /// copies, not two `&mut` to one place.
 impl<'b, T: ArrayItem> FromArg<'b> for &'b mut [T] {
     fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        // A buffer of `T`s: its own elements, borrowed exclusively.
+        if let Some(info) = crate::lending::buffer_of(arg.raw, T::ELEMENT) {
+            crate::lending::lend(arg.raw, &info, true)?;
+            // SAFETY: `len` `T`s (see `ArrayItem`) no one else reads or
+            // writes while the call's exclusive borrow lasts, outliving 'b.
+            return Ok(unsafe { std::slice::from_raw_parts_mut(info.data as *mut T, info.len) });
+        }
         let value = arg.value();
         let Some((data, len)) = array_data(value, T::ELEMENT) else {
             return Err(Error::expected(T::ARRAY, value));

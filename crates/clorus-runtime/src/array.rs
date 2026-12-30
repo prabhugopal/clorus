@@ -56,7 +56,7 @@ impl Kind {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::Boolean => "boolean",
             Kind::Byte => "byte",
@@ -276,6 +276,76 @@ impl Array {
     }
 
     /// An array of `kind` of `len` default elements (zero, false, nil).
+    /// The size of one element of a primitive `kind`, as a buffer lays
+    /// its elements out (a char as its `u32` bits, a boolean as a byte).
+    pub(crate) fn element_size(kind: Kind) -> usize {
+        match kind {
+            Kind::Boolean | Kind::Byte => 1,
+            Kind::Short => 2,
+            Kind::Char | Kind::Int | Kind::Float => 4,
+            Kind::Long | Kind::Double => 8,
+            Kind::Object => std::mem::size_of::<*mut Value>(),
+        }
+    }
+
+    /// Its elements copied to `out`, each read once, relaxed (another
+    /// thread writing one races definedly: the copy holds one value or the
+    /// other). None for an object array.
+    ///
+    /// # Safety
+    ///
+    /// `out` has room for `len` elements of its kind, aligned for them.
+    pub(crate) unsafe fn copy_elements_to(&self, out: *mut u8) -> Option<()> {
+        unsafe fn each<C: Cell>(cells: &[C], out: *mut u8) {
+            let out = out as *mut C::Bits;
+            for (i, cell) in cells.iter().enumerate() {
+                unsafe { out.add(i).write(cell.get()) };
+            }
+        }
+        unsafe {
+            match &self.elements {
+                Elements::Boolean(c) => each(c, out),
+                Elements::Byte(c) => each(c, out),
+                Elements::Char(c) => each(c, out),
+                Elements::Short(c) => each(c, out),
+                Elements::Int(c) => each(c, out),
+                Elements::Long(c) => each(c, out),
+                Elements::Float(c) => each(c, out),
+                Elements::Double(c) => each(c, out),
+                Elements::Object(_) => return None,
+            }
+        }
+        Some(())
+    }
+
+    /// An array of a primitive `kind` holding a copy of the `len` elements
+    /// at `data`, laid out as `copy_elements_to` writes them.
+    ///
+    /// # Safety
+    ///
+    /// `data` holds `len` valid elements of `kind` (a boolean is 0 or 1, a
+    /// char a scalar value), aligned for them, unchanged during the copy.
+    pub(crate) unsafe fn from_elements(kind: Kind, data: *const u8, len: usize) -> Array {
+        unsafe fn cells<C: Cell>(data: *const u8, len: usize) -> Box<[C]> {
+            let data = data as *const C::Bits;
+            (0..len).map(|i| C::new(unsafe { data.add(i).read() })).collect()
+        }
+        let elements = unsafe {
+            match kind {
+                Kind::Boolean => Elements::Boolean(cells(data, len)),
+                Kind::Byte => Elements::Byte(cells(data, len)),
+                Kind::Char => Elements::Char(cells(data, len)),
+                Kind::Short => Elements::Short(cells(data, len)),
+                Kind::Int => Elements::Int(cells(data, len)),
+                Kind::Long => Elements::Long(cells(data, len)),
+                Kind::Float => Elements::Float(cells(data, len)),
+                Kind::Double => Elements::Double(cells(data, len)),
+                Kind::Object => unreachable!("a buffer holds a primitive kind"),
+            }
+        };
+        Array::with(elements, None)
+    }
+
     fn zeroed(kind: Kind, len: usize, element_class: Option<String>) -> Array {
         let elements = match kind {
             Kind::Boolean => Elements::Boolean(zeros(len)),
@@ -614,7 +684,7 @@ pub(crate) fn object_array(values: Vec<*mut Value>, element_class: &str) -> *mut
     new_value(Array::with(Elements::Object(values.into_iter().map(UnsafeCell::new).collect()), Some(element_class.to_string())))
 }
 
-fn new_value(array: Array) -> *mut Value {
+pub(crate) fn new_value(array: Array) -> *mut Value {
     Value::from_ptr(ValueTag::Array, Box::into_raw(Box::new(array)) as *mut u8)
 }
 
@@ -707,6 +777,11 @@ unsafe fn owned_items(coll: *mut Value) -> Raises<Vec<*mut Value>> {
 #[no_mangle]
 pub unsafe extern "C" fn clorus_array_new(kind: *mut Value, size_or_seq: *mut Value) -> *mut Value {
     let kind = kind_arg(kind);
+    // A buffer's elements, copied out under one shared borrow; converted
+    // as any collection's items when the kinds differ.
+    if let Some(buffer) = unsafe { crate::buffer::buffer_of(size_or_seq) }.filter(|b| b.kind() == kind) {
+        return buffer.to_array().map_or_else(|e| e, new_value);
+    }
     let result = if unsafe { matches!(kind_of(size_or_seq), Some(Kind::Long | Kind::Double)) } {
         (unsafe { length_arg(size_or_seq) }).map(|len| Array::zeroed(kind, len, None))
     } else {

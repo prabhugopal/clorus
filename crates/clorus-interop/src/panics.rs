@@ -101,7 +101,14 @@ pub fn call(body: impl FnOnce() -> Result<Owned, Error>) -> RawValue {
     // In the executor's context, as Rust code under its runtime is.
     let mut body = Some(body);
     let mut outcome = None;
-    (executor().enter)(&mut || outcome = Some(catching(body.take().expect("called once"))));
+    (executor().enter)(&mut || {
+        let body = body.take().expect("called once");
+        // The buffers the arguments borrow, lent until the call ends.
+        outcome = Some(catching(move || {
+            let _lent = crate::lending::Call::enter();
+            body()
+        }))
+    });
     match outcome.expect("enter runs its function") {
         Ok(Ok(value)) => value.into_raw(),
         Ok(Err(error)) => error.into_exception(),

@@ -29,6 +29,10 @@ parentheses. So:
   converted, so a 1M-element dot product costs what Rust's does plus a
   copy. Given anything else (a vector, or an array of another type), each
   item is converted, as for a `Vec`.
+- **Buffers are lent, not copied** (see [Buffers](#buffers)): a
+  `(rust/buffer :float n)` passed to `&[f32]` or `&mut [f32]` is its own
+  memory, borrowed for the call as Rust's rules say, so data kept in one
+  pays for a copy in and a copy out, not one per call.
 - **Errors are exceptions.** An `Err` is an exception thrown, saying the
   error; so is a panic. Neither ever unwinds into Clorus.
 - **Other Rust values are handles,** and Clojure's own functions work on
@@ -210,6 +214,19 @@ element is an atomic cell in the runtime (compiled `aget`/`aset` are LLVM
 `unordered` accesses, the runtime's and the bridge's copies relaxed ones),
 so another thread writing the array while it is copied is a defined race,
 as in Java: the copy holds each element's old value or its new one.
+
+A buffer (`rust/buffer`) is a runtime host object holding its elements as
+Rust lays out a slice of them, never moving, with Rust's borrow state: the
+threads holding it shared, and the one holding it exclusively. Through
+`Api::buffer_info` a bridge learns a value is one (its identity, elements,
+length and element type), and a `&[T]` or `&mut [T]` parameter given one
+borrows it (`Api::buffer_borrow`) and is lent its own elements. Each Rust
+call (`clorus_interop::call`) keeps the borrows its arguments took and ends
+them when it returns, fails or panics. Arguments are converted one by one,
+so a call meeting a buffer another thread holds gives back the borrows it
+has, then takes them all again in the buffers' order, waiting; the slices
+already made are unused until the call runs, so this is sound, and two
+calls never hold one buffer each while waiting for the other's.
 
 A tuple of Rust values, which `IntoClorus` cannot convert whole, becomes a
 vector of its items only in adapters of calls the bridge has seen return
@@ -925,6 +942,45 @@ it, or, when it cannot be copied (nor read from data), the value itself:
 the handle is used up, as by a method taking `self`, and using it again
 names the call that took it, as Rust's "value moved here" does ("taken by
 geo::path_of, which takes its argument 1 by value").
+
+### Buffers
+
+An array is copied each time a Rust function takes it as a slice, since
+Clorus code may write it at any time. A **buffer** is lent instead: a run
+of primitive elements whose memory Rust owns, of a fixed size, made by
+`rust/buffer`.
+
+```clojure
+(def xs (rust/buffer (float-array [1 2 3])))   ; a copy of an array, its type
+(def ys (rust/buffer :float 1024))             ; 1024 zeros
+(k/scale xs 2.0)          ; fn scale(xs: &mut [f32], k: f32): changes xs itself
+(k/dot xs xs)             ; fn dot(a: &[f32], b: &[f32]): one buffer, lent twice
+(float-array xs)          ; copied out: [2.0 4.0 6.0]
+```
+
+- **A `&[T]` borrows it shared, a `&mut [T]` exclusively,** for the call,
+  given a buffer of `T`s (`:float` for `f32`, `:double` for `f64`, `:int`
+  for `i32`, `:long` for `i64`, `:byte` for `i8` and `u8`, and so on).
+  A `&[T]` given a buffer of another type converts its items, as an
+  array's; a `&mut [T]` takes only a buffer or array of `T`s.
+- **Rust's rules are checked as it is lent.** The same buffer as `&mut`
+  and as anything else in one call (`(k/add-into xs xs)`, through two
+  names or one) is an `:illegal-state` error before Rust runs; so is
+  reading a buffer while a call this thread is in holds it `&mut` (from a
+  callback the call makes), at once rather than waiting forever. After the
+  call returns or fails, the buffer is usable again.
+- **Threads wait their turn.** A borrow another thread holds is waited
+  for. A call lending several buffers takes them in one order whatever its
+  arguments' order, so two threads lending `a` and `b` in opposite orders
+  never wait for each other forever.
+- **Clorus code reads it as a collection.** `count` is its length, which
+  never changes; `nth` and `get` read one element under a short shared
+  borrow; `seq`, `vec` and `reduce` work on a copy taken at once, never a
+  view a later write changes; the array constructors copy it out.
+
+Ten element-wise kernels over a million floats, each a call, take 1.3 to
+1.6 ms on a buffer, what the same calls take in Rust; with the copy in and
+the copy out, 3.5 to 5 ms; on an array copied each call, 16 ms.
 
 ### Values Rust lends
 

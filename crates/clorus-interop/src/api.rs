@@ -5,7 +5,7 @@ use crate::*;
 
 /// The version of [`Api`] and [`HandleClass`] this crate is built for. A
 /// bridge library and the runtime that loads it must agree on it.
-pub const ABI_VERSION: u32 = 14;
+pub const ABI_VERSION: u32 = 15;
 
 /// A Clorus value: a pointer the runtime gave out. What it points to is
 /// the runtime's business.
@@ -215,6 +215,42 @@ pub struct Api {
     /// is not synchronized, as Java's is not: no one else may write it while
     /// they are read. Null for any other value.
     pub array_data: unsafe extern "C" fn(value: RawValue, element: u32, len: *mut usize) -> *mut c_void,
+    /// A buffer's (`rust/buffer`) identity, elements and element type,
+    /// through `info`; false for any other value. Its elements are read
+    /// or written only under a borrow (`buffer_borrow`).
+    pub buffer_info: unsafe extern "C" fn(value: RawValue, info: *mut BufferInfo) -> bool,
+    /// Borrow a buffer's elements, exclusively (as `&mut`) or shared, for
+    /// this thread: a [`BufferBorrow`]. A conflict with a borrow this
+    /// thread holds sets `error` to the exception saying so (owned); one
+    /// another thread holds is waited for when `wait`, else `Busy`.
+    pub buffer_borrow: unsafe extern "C" fn(value: RawValue, exclusive: bool, wait: bool, error: *mut RawValue) -> u32,
+    /// End a borrow `buffer_borrow` gave this thread.
+    pub buffer_release: unsafe extern "C" fn(value: RawValue, exclusive: bool),
+}
+
+/// A buffer, as [`Api::buffer_info`] describes it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct BufferInfo {
+    /// Which buffer it is: the same for every value of it, and the order
+    /// borrows of several are taken in.
+    pub id: usize,
+    /// Its elements, laid out as Rust lays out a slice of them; never moving.
+    pub data: *mut c_void,
+    pub len: usize,
+    /// An [`ArrayElement`].
+    pub element: u32,
+}
+
+/// What [`Api::buffer_borrow`] did.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BufferBorrow {
+    Borrowed = 0,
+    /// A borrow this thread holds conflicts: the error says which.
+    Conflict = 1,
+    /// Another thread's borrow conflicts, and the caller would not wait.
+    Busy = 2,
 }
 
 /// The element types of Java's primitive arrays, as [`Api::array_data`]

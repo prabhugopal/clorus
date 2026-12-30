@@ -3,6 +3,32 @@
 Rust interop's forms besides calls (see docs/RUST_INTEROP.md). Loaded
 with clojure.core, so `rust/try` needs no require.
 
+## `buffer`
+
+*Function*
+
+```clojure
+(buffer array)
+(buffer type size-or-coll)
+```
+
+<pre class="docstring">A buffer: a fixed number of primitive elements whose memory Rust owns,
+lent to Rust functions rather than copied. A `&amp;[f32]` parameter given a
+buffer of floats borrows its elements shared for the call, a `&amp;mut [f32]`
+one borrows them exclusively, as Rust's rules say: the same buffer lent
+as `&amp;mut` and as anything else is an :illegal-state error, and so is
+reading a buffer during a call that holds it `&amp;mut` (from a callback).
+A borrow another thread holds is waited for.
+
+  (rust/buffer (float-array [1 2 3]))   ; a copy of an array, its type
+  (rust/buffer :float 1024)             ; 1024 zeros
+  (rust/buffer :double [1.5 2.5])       ; a collection's items
+
+The type is one of :boolean :byte :char :short :int :long :float
+:double. `count` is its length; `nth` and `get` read one element;
+`seq` and `vec` copy it, as do the array constructors, which copy it
+out: (float-array buf).</pre>
+
 ## `defn`
 
 *Macro*

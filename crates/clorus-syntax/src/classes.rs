@@ -150,6 +150,7 @@ pub static CLASSES: &[Class] = &[
     class(UTIL, "UUID", &["Comparable"]),
     class(UTIL, "Date", &["Comparable"]),
     class("clorus.lang", "Channel", &[]),
+    class("clorus.lang", "Buffer", &["Counted", "Indexed", "Seqable", "ILookup"]),
     class("java.net", "ServerSocket", &["Closeable"]),
     class("java.net", "Socket", &["Closeable"]),
     // Exceptions, each with the error kind it is.

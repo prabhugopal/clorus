@@ -1,0 +1,9 @@
+[package]
+name = "rust-buffers"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
+
+[rust-dependencies]
+kern = { path = "kern" }

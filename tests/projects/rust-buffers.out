@@ -1,0 +1,35 @@
+   Compiling rust-buffers v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (8 adapters)
+    Checking Rust calls generic in their arguments (1)
+   Compiling Rust bridge (8 adapters)
+    Checking Rust methods (11 on 9 types)
+same memory each call true
+sum 6.0
+scaled in place [2.0 4.0 6.0]
+shared twice 56.0
+added [12.0 24.0 36.0] [10.0 20.0 30.0]
+copied out [12.0 24.0 36.0]
+longs [0 1 2 3 4] 10
+&mut and & the buffer of 3 floats is lent as &mut to a Rust call this thread is in
+still usable [1.0 2.0 3.0] 6.0
+callback reads the buffer of 3 floats is lent as &mut to a Rust call this thread is in
+after the call [1.0 2.0 3.0] 1.0
+filled [0.0 1.5 3.0]
+both finished :done :done
+exit 0
+same memory each call true
+sum 6.0
+scaled in place [2.0 4.0 6.0]
+shared twice 56.0
+added [12.0 24.0 36.0] [10.0 20.0 30.0]
+copied out [12.0 24.0 36.0]
+longs [0 1 2 3 4] 10
+&mut and & the buffer of 3 floats is lent as &mut to a Rust call this thread is in
+still usable [1.0 2.0 3.0] 6.0
+callback reads the buffer of 3 floats is lent as &mut to a Rust call this thread is in
+after the call [1.0 2.0 3.0] 1.0
+filled [0.0 1.5 3.0]
+both finished :done :done
+exit 0
