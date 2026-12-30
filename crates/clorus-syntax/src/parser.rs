@@ -374,6 +374,16 @@ impl Parser {
                             None => value,
                         })
                     }
+                    // A loop marked `^:simd` (`dotimes`' and `areduce`'s
+                    // expansions carry the mark from their form).
+                    Expr::Loop { .. } if Self::metadata_flag(&metadata, "simd") => {
+                        let tag = if Self::metadata_flag(&metadata, "reassoc") {
+                            crate::ast::SIMD_REASSOC_LOOP
+                        } else {
+                            crate::ast::SIMD_LOOP
+                        };
+                        Ok(Expr::Hinted { tag: tag.to_string(), expr: Box::new(target) })
+                    }
                     // On other code (a call, a symbol), metadata is for the
                     // compiler: a type hint it uses, the value unchanged.
                     _ => Ok(Self::hinted(Self::metadata_tag(&metadata), target)),
@@ -1188,6 +1198,13 @@ impl Parser {
     }
 
     /// The `:tag` among reader metadata entries.
+    /// Whether `metadata` has `key` with a true value.
+    fn metadata_flag(metadata: &[(Expr, Expr)], key: &str) -> bool {
+        metadata
+            .iter()
+            .any(|(k, value)| *k == Expr::Keyword(key.to_string()) && !matches!(value, Expr::Nil | Expr::Bool(false)))
+    }
+
     fn metadata_tag(metadata: &[(Expr, Expr)]) -> Option<String> {
         metadata
             .iter()

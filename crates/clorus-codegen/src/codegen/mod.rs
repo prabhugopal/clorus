@@ -188,6 +188,12 @@ pub struct CodeGen<'ctx> {
     /// The boxed math calls `:warn-on-boxed` reported: file, line, column
     /// and the call.
     boxed_math_reported: std::collections::HashSet<(String, u32, u32, String)>,
+    /// For the loop compiled next, its `^:simd` mark: whether it may also
+    /// regroup (see `clorus_syntax::ast::SIMD_LOOP`).
+    simd_next: Option<bool>,
+    /// How many `:reassoc` loops' bodies are being compiled: their
+    /// floating-point `+ - *` are marked `reassoc`.
+    reassoc_depth: usize,
     /// Whether warnings (`:warn-on-boxed`'s) are printed: not when forms
     /// already loaded, and reported then, are compiled again (`build`).
     reports_warnings: bool,
@@ -309,6 +315,8 @@ impl<'ctx> CodeGen<'ctx> {
             source_file: String::new(),
             boxed_math_reported: Default::default(),
             reports_warnings: true,
+            simd_next: None,
+            reassoc_depth: 0,
             thrown: None,
             error_place: None,
             error_subject: None,
@@ -1544,8 +1552,11 @@ impl<'ctx> CodeGen<'ctx> {
     /// the traces of exceptions that come out of it.
     pub(super) fn in_frame<T>(&mut self, name: String, f: impl FnOnce(&mut Self) -> T) -> T {
         let outer = std::mem::replace(&mut self.frame, name);
+        // A function defined in a `:reassoc` loop's body is not regrouped.
+        let reassoc = std::mem::replace(&mut self.reassoc_depth, 0);
         let result = f(self);
         self.frame = outer;
+        self.reassoc_depth = reassoc;
         result
     }
 
@@ -2958,6 +2969,13 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(wrapped)
             }
 
+            // A loop marked `^:simd`: compiled as marked (see `bodies`).
+            Expr::Hinted { tag, expr } if clorus_syntax::ast::simd_loop(tag).is_some() => {
+                self.simd_next = clorus_syntax::ast::simd_loop(tag);
+                let compiled = self.compile_expr(expr);
+                self.simd_next = None;
+                compiled
+            }
             // A hint is for the compiler; the value is its expression's.
             Expr::Hinted { expr, .. } => self.compile_expr(expr),
 
