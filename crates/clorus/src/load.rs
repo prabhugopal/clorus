@@ -19,11 +19,21 @@ use inkwell::OptimizationLevel;
 /// The IR optimizations each module gets before the JIT generates code for
 /// it: the cheap ones that clean up what the compiler emits (locals kept
 /// in registers, redundant loads and boxing folded away, branches
-/// simplified). With the generated code cached (see `object_cache`) they
+/// simplified), then the loop ones that matter for numeric code: work
+/// that doesn't change in a loop moved out of it (`licm`), counters
+/// widened and their ranges known (`indvars`, which removes the per-index
+/// int check where the counter can't leave int's range), and redundant
+/// values removed across the loop (`gvn`).
+///
+/// Function passes only: an interprocedural pass (as `default<O2>` runs)
+/// infers attributes of a module's functions that later modules' IR then
+/// declares, so a module's IR would depend on whether the ones before it
+/// were optimized or loaded from the cache, and the cache would miss on
+/// every run. With the generated code cached (see `object_cache`) these
 /// cost only when a module's code is new. `instcombine` stops after one
 /// round, as in LLVM's own pipelines: checking that one was enough aborts
 /// the process when it was not.
-const OPTIMIZATIONS: &str = "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg)";
+const OPTIMIZATIONS: &str = "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,loop-mssa(licm),indvars,gvn,instcombine<no-verify-fixpoint>,simplifycfg)";
 
 /// How hard the JIT works at generating machine code.
 const CODE_GENERATION: OptimizationLevel = OptimizationLevel::Less;
