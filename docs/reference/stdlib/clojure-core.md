@@ -734,7 +734,12 @@ last argument, which is a collection.</pre>
 ```
 
 <pre class="docstring">Reduces array a: init bound to ret, then for each index idx, ret bound to
-the value of expr.</pre>
+the value of expr.
+
+^{:simd true :reassoc true} (areduce ...) lets the compiler regroup the
+reduction's floating-point + - *, so it can sum in several lanes at once,
+which can change the result's last bits; ^:simd alone keeps their order
+(see simd-marks).</pre>
 
 ## `array-map`
 
@@ -2209,7 +2214,11 @@ run again. Within a running transaction, it joins it.</pre>
 <pre class="docstring">bindings =&gt; name n
 
 Repeatedly executes body (presumably for side-effects) with name bound to
-integers from 0 through n-1.</pre>
+integers from 0 through n-1.
+
+^{:simd true :reassoc true} (dotimes [i n] ...) lets the compiler regroup
+the loop's floating-point + - *, which can change a sum's last bits;
+^:simd alone keeps their order (see simd-marks).</pre>
 
 ## `doto`
 

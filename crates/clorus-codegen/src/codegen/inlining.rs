@@ -558,6 +558,15 @@ impl<'ctx> CodeGen<'ctx> {
     /// `function`'s body with its parameters bound to `values`: its record's
     /// fields, computed; `then` runs with them.
     fn inline_body(&mut self, function: &RecordFn, values: &[Arg<'ctx>], then: Then<'_, 'ctx>) -> Result<(), String> {
+        // The function's math is its own, not a `:reassoc` loop's it is
+        // inlined into: compiled as its call would run it.
+        let reassoc = std::mem::replace(&mut self.reassoc_depth, 0);
+        let inlined = self.inline_body_here(function, values, then);
+        self.reassoc_depth = reassoc;
+        inlined
+    }
+
+    fn inline_body_here(&mut self, function: &RecordFn, values: &[Arg<'ctx>], then: Then<'_, 'ctx>) -> Result<(), String> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let outer = self.variables.clone();
         for ((name, param), value) in function.params.iter().zip(values) {

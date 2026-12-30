@@ -245,6 +245,8 @@ impl<'ctx> CodeGen<'ctx> {
                 self.infer(then_branch, scope).join(self.infer(else_branch, scope))
             }
             Expr::Do { exprs } => exprs.last().map_or(Ty::Object, |last| self.infer(last, scope)),
+            // A `^:simd` loop is typed as the loop is.
+            Expr::Hinted { tag, expr } if clorus_syntax::ast::simd_loop(tag).is_some() => self.infer(expr, scope),
             Expr::Let { bindings, body } => {
                 let depth = scope.len();
                 for (pattern, init) in bindings {
@@ -701,6 +703,10 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::If { condition, then_branch, else_branch } => {
                 let test = self.compile_condition(condition)?;
                 self.compile_prim_if(test, then_branch, else_branch, prim)
+            }
+            Expr::Hinted { tag, expr } if clorus_syntax::ast::simd_loop(tag).is_some() => {
+                self.simd_next = clorus_syntax::ast::simd_loop(tag);
+                self.compile_prim(expr, prim)
             }
             Expr::Let { bindings, body } => {
                 self.compile_let(bindings, body, Want::Prim(prim))?.ok_or_else(|| "a let made no value".to_string())
@@ -1394,7 +1400,15 @@ impl<'ctx> CodeGen<'ctx> {
                 '*' => self.builder.build_float_mul(a, b, "fmul"),
                 _ => self.builder.build_float_div(a, b, "fdiv"),
             };
-            return Ok(value.unwrap().into());
+            let value = value.unwrap();
+            // In a `:reassoc` loop, `+ - *` may be regrouped: only that
+            // (LLVM's `reassoc`), no other fast-math liberty.
+            if self.reassoc_depth > 0 && op != '/' {
+                if let Some(instruction) = value.as_instruction_value() {
+                    instruction.set_fast_math_flags(REASSOC);
+                }
+            }
+            return Ok(value.into());
         }
         let (a, b) = (a.into_int_value(), b.into_int_value());
         if !checked {
@@ -2228,6 +2242,15 @@ impl<'ctx> CodeGen<'ctx> {
 /// The calls that read or write an array without keeping it.
 const ARRAY_OPS: [&str; 3] = ["aget", "aset", "alength"];
 
+/// LLVM's fast-math flag allowing reassociation (`LLVMFastMathAllowReassoc`).
+const REASSOC: u32 = 1;
+
+/// Whether `func` names one of `ARRAY_OPS`, as written or qualified (a
+/// macro's expansion qualifies it; no local can shadow that name).
+fn is_array_op(func: &str) -> bool {
+    ARRAY_OPS.contains(&func.strip_prefix("clojure.core/").unwrap_or(func))
+}
+
 /// Whether `expr` uses the local `name` only as the array of `aget`,
 /// `aset` or `alength`, in forms that run in this thread: not in a
 /// closure, a `go` block (whose body runs elsewhere, though it is no
@@ -2246,7 +2269,7 @@ fn only_indexed(name: &str, expr: &Expr) -> bool {
     };
     match expr {
         Expr::Symbol(s) => s != name,
-        Expr::Call { func, args, .. } if ARRAY_OPS.contains(&func.as_str()) => match args.split_first() {
+        Expr::Call { func, args, .. } if is_array_op(func) => match args.split_first() {
             Some((array, rest)) if is_name(array) => rest.iter().all(|arg| only_indexed(name, arg)),
             _ => args.iter().all(|arg| only_indexed(name, arg)),
         },

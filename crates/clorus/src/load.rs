@@ -20,10 +20,14 @@ use inkwell::OptimizationLevel;
 /// it: the cheap ones that clean up what the compiler emits (locals kept
 /// in registers, redundant loads and boxing folded away, branches
 /// simplified), then the loop ones that matter for numeric code: work
-/// that doesn't change in a loop moved out of it (`licm`), counters
-/// widened and their ranges known (`indvars`, which removes the per-index
-/// int check where the counter can't leave int's range), and redundant
-/// values removed across the loop (`gvn`).
+/// that doesn't change in a loop moved out of it (`licm`, before and
+/// after `loop-rotate` puts each loop's test at its end, the shape the
+/// vectorizer takes), counters widened and their ranges known (`indvars`,
+/// which removes the per-index int check where the counter can't leave
+/// int's range), redundant
+/// values removed across the loop (`gvn`), and, once that is cleaned up,
+/// loops vectorized where that keeps their meaning (`loop-vectorize`, as
+/// built code's are, so a loop runs as fast in the REPL as built).
 ///
 /// Function passes only: an interprocedural pass (as `default<O2>` runs)
 /// infers attributes of a module's functions that later modules' IR then
@@ -33,7 +37,7 @@ use inkwell::OptimizationLevel;
 /// cost only when a module's code is new. `instcombine` stops after one
 /// round, as in LLVM's own pipelines: checking that one was enough aborts
 /// the process when it was not.
-const OPTIMIZATIONS: &str = "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,loop-mssa(licm),indvars,gvn,instcombine<no-verify-fixpoint>,simplifycfg)";
+const OPTIMIZATIONS: &str = "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,loop-mssa(licm,loop-rotate,licm),indvars,gvn,instcombine<no-verify-fixpoint>,simplifycfg,loop-vectorize,instcombine<no-verify-fixpoint>,simplifycfg)";
 
 /// How hard the JIT works at generating machine code.
 const CODE_GENERATION: OptimizationLevel = OptimizationLevel::Less;

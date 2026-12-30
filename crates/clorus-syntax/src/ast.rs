@@ -425,6 +425,26 @@ pub fn rust_type_hint(tag: &str) -> bool {
 
 /// The element type of the array a type hint names, when the compiler
 /// reads and writes its elements in place: `longs` or `doubles`.
+/// The tag the parser gives a `loop` marked `^:simd` (its form's
+/// metadata): the compiler asks LLVM to vectorize it where that keeps its
+/// meaning. Its floating-point and memory semantics are unchanged.
+pub const SIMD_LOOP: &str = "clorus.simd-loop";
+
+/// The tag of a loop marked `^{:simd true :reassoc true}`: as `SIMD_LOOP`,
+/// and its floating-point `+`, `-` and `*` may also be regrouped (LLVM's
+/// `reassoc`, no other fast-math flag), so a reduction can be computed in
+/// several lanes at once.
+pub const SIMD_REASSOC_LOOP: &str = "clorus.simd-loop.reassoc";
+
+/// Whether `tag` marks a SIMD loop, and whether it may regroup.
+pub fn simd_loop(tag: &str) -> Option<bool> {
+    match tag {
+        SIMD_LOOP => Some(false),
+        SIMD_REASSOC_LOOP => Some(true),
+        _ => None,
+    }
+}
+
 pub fn array_hint(tag: &str) -> Option<&'static str> {
     match tag {
         "longs" => Some("long"),

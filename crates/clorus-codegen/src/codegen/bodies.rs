@@ -715,10 +715,20 @@ impl<'ctx> CodeGen<'ctx> {
         want: Want,
     ) -> Result<Option<BasicValueEnum<'ctx>>, String> {
         self.check_local_hints(bindings)?;
-        match self.bounds_plan(bindings, body) {
+        // Marked `^{:simd true :reassoc true}`: the loop's floating-point
+        // `+ - *` may be regrouped, in both copies of a versioned loop and
+        // in loops in its body. `^:simd` alone changes nothing compiled:
+        // every loop is vectorized where that keeps its meaning (LLVM's
+        // hint to vectorize, `llvm.loop.vectorize.enable`, would also let
+        // it reorder a floating-point reduction, so it is not given).
+        let reassoc = self.simd_next.take() == Some(true);
+        self.reassoc_depth += usize::from(reassoc);
+        let compiled = match self.bounds_plan(bindings, body) {
             Some(plan) => self.compile_versioned_loop(plan, bindings, body, want),
             None => self.compile_loop_once(bindings, body, want),
-        }
+        };
+        self.reassoc_depth -= usize::from(reassoc);
+        compiled
     }
 
     /// `(loop [bindings] body)`, compiled once (see `compile_loop`).

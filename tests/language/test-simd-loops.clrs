@@ -1,0 +1,122 @@
+(ns tests.language.test-simd-loops
+  "Loops marked ^:simd and ^{:simd true :reassoc true} (dotimes, areduce):
+  the same values as unmarked loops, as Clojure's, except that a :reassoc
+  loop may regroup its floating-point + - *, which can change a sum's last
+  bits. Array lengths are not a multiple of any vector width, so a
+  vectorized loop runs its remainder too. Arrays a function makes itself
+  (private) and arrays it is passed are both covered.")
+
+(def results (atom []))
+
+(defn note [label & values]
+  (swap! results conj [label (pr-str (vec values))]))
+
+(defn caught [f]
+  (try (f) (catch Exception e [:thrown (ex-message e)])))
+
+(defn thrown? [f]
+  (try (f) false (catch Exception _ true)))
+
+(def n 1000003)
+
+;; 1e16 then ones: summed in order, each 1 is lost; regrouped, they are not.
+(defn ones-after-big ^doubles [^long n]
+  (let [a (double-array n)]
+    (aset a 0 1e16)
+    (dotimes [i (dec n)] (aset a (inc i) 1.0))
+    a))
+
+(defn sum ^double [^doubles a] (areduce a i acc 0.0 (+ acc (aget a i))))
+(defn simd-sum ^double [^doubles a] ^:simd (areduce a i acc 0.0 (+ acc (aget a i))))
+(defn reassoc-sum ^double [^doubles a] ^{:simd true :reassoc true} (areduce a i acc 0.0 (+ acc (aget a i))))
+
+(defn private-sums [^long n]
+  (let [a (double-array n)]
+    (aset a 0 1e16)
+    (dotimes [i (dec n)] (aset a (inc i) 1.0))
+    [(areduce a i acc 0.0 (+ acc (aget a i)))
+     ^:simd (areduce a i acc 0.0 (+ acc (aget a i)))
+     ^{:simd true :reassoc true} (areduce a i acc 0.0 (+ acc (aget a i)))
+     ;; after a :reassoc loop, an unmarked one sums in order again
+     (areduce a i acc 0.0 (+ acc (aget a i)))]))
+
+(defn regrouped? [^double r ^long n]
+  (<= 1e16 r (+ 1e16 n)))
+
+(defn ramp ^floats [^long n]
+  (let [x (float-array n)]
+    (dotimes [i n] (aset x i (float (/ i 1000.0))))
+    x))
+
+(defn axpy! [^floats y ^double k ^floats x]
+  (dotimes [i (alength y)] (aset y i (+ (aget y i) (* k (aget x i)))))
+  y)
+(defn simd-axpy! [^floats y ^double k ^floats x]
+  ^:simd (dotimes [i (alength y)] (aset y i (+ (aget y i) (* k (aget x i)))))
+  y)
+(defn reassoc-axpy! [^floats y ^double k ^floats x]
+  ^{:simd true :reassoc true} (dotimes [i (alength y)] (aset y i (+ (aget y i) (* k (aget x i)))))
+  y)
+
+(defn private-axpys [^long n]
+  (let [x (float-array n) a (float-array n) b (float-array n) c (float-array n)]
+    (dotimes [i n] (aset x i (float (/ i 1000.0))))
+    (dotimes [i n] (aset a i (+ (aget a i) (* 0.5 (aget x i)))))
+    ^:simd (dotimes [i n] (aset b i (+ (aget b i) (* 0.5 (aget x i)))))
+    ^{:simd true :reassoc true} (dotimes [i n] (aset c i (+ (aget c i) (* 0.5 (aget x i)))))
+    [(double (aget a (dec n))) (double (aget b (dec n))) (double (aget c (dec n)))
+     (loop [i 0] (cond (= i n) true
+                       (and (== (aget a i) (aget b i)) (== (aget a i) (aget c i))) (recur (inc i))
+                       :else i))]))
+
+(defn dots [^floats x ^floats h]
+  [(areduce x i acc 0.0 (+ acc (* (aget x i) (aget h i))))
+   ^:simd (areduce x i acc 0.0 (+ acc (* (aget x i) (aget h i))))
+   ^{:simd true :reassoc true} (areduce x i acc 0.0 (+ acc (* (aget x i) (aget h i))))])
+
+(defn private-long-sum ^long [^long n]
+  (let [a (long-array n)]
+    (dotimes [i n] (aset a i i))
+    ^:simd (areduce a i acc 0 (+ acc (aget a i)))))
+
+(defn run-cases []
+  (let [big (ones-after-big n)
+        [p-sum p-simd p-reassoc p-after] (private-sums n)]
+    (note "strict sums" (sum big) (simd-sum big) p-sum p-simd p-after)
+    (note "regrouped sums" (regrouped? (reassoc-sum big) n) (regrouped? p-reassoc n)))
+  (let [x (ramp n)
+        ya (axpy! (float-array n) 0.5 x)
+        yb (simd-axpy! (float-array n) 0.5 x)
+        yc (reassoc-axpy! (float-array n) 0.5 x)]
+    (note "axpy" (double (aget ya (dec n))) (= (vec ya) (vec yb) (vec yc)) (private-axpys n)))
+  (let [x (ramp n)
+        h (float-array n)
+        _ (dotimes [i n] (aset h i (float 0.5)))
+        [strict simd regrouped] (dots x h)]
+    (note "dot" strict simd (< (Math/abs (- regrouped strict)) (* 1e-12 strict))))
+  (note "longs" (private-long-sum n)
+        (caught #(let [a (long-array [Long/MAX_VALUE 1])] ^:simd (areduce a i acc 0 (+ acc (aget a i))))))
+  (note "bounds"
+        (thrown? #(let [a (double-array 5)] ^:simd (dotimes [i 5] (aset a (inc i) 1.0))))
+        (thrown? #(let [^doubles a (identity (double-array 5))] ^{:simd true :reassoc true} (dotimes [i 5] (aset a (inc i) 1.0)))))
+  (note "values" ^:simd (dotimes [i 3] i)
+        ^{:simd true :reassoc true} (areduce (double-array [1 2 3.5]) i acc 0.0 (+ acc (aget (double-array [1 2 3.5]) i)))
+        ^:simd (areduce (long-array [1 2 3]) i acc [] (conj acc (* 2 i)))))
+
+(def expected
+  [["strict sums" "[1.0E16 1.0E16 1.0E16 1.0E16 1.0E16]"]
+   ["regrouped sums" "[true true]"]
+   ["axpy" "[500.0010070800781 true [500.0010070800781 500.0010070800781 500.0010070800781 true]]"]
+   ["dot" "[2.5000125000149536E8 2.5000125000149536E8 true]"]
+   ["longs" "[500002500003 [:thrown \"long overflow\"]]"]
+   ["bounds" "[true true]"]
+   ["values" "[nil 6.5 [0 2 4]]"]])
+
+(defn -main [& _]
+  (run-cases)
+  (doseq [[[label actual] [_ wanted]] (map vector @results expected)]
+    (when (not= actual wanted)
+      (throw (ex-info (str label ": expected " wanted ", got " actual) {}))))
+  (when (not= (count @results) (count expected))
+    (throw (ex-info (str "cases: " (count @results) " expected " (count expected)) {})))
+  (println "PASS" (count expected)))

@@ -536,6 +536,51 @@
         assert!(!fill.contains("@clorus_aset("), "no runtime aset:\n{fill}");
     }
 
+    /// A loop marked `^{:simd true :reassoc true}` may regroup its own
+    /// floating-point `+ - *` (LLVM's `reassoc`, no other fast-math flag);
+    /// one marked `^:simd` alone and an unmarked one may not. An array the
+    /// function makes and only indexes, also through a macro's qualified
+    /// `clojure.core/alength`, is read plainly, so the loop can vectorize.
+    #[test]
+    fn test_simd_loop_marks() {
+        let sum = |mark: &str, name: &str| {
+            format!(
+                "(defn {name} ^double [^long n]
+                   (let [a (clojure.core/double-array n)]
+                     {mark}(loop [i 0 acc 0.0]
+                       (if (< i (clojure.core/alength a)) (recur (inc i) (+ acc (* 2.0 (aget a i)))) acc))))"
+            )
+        };
+        // Core is not loaded here: a stand-in `double-array`, enough to
+        // compile its calls (nothing here runs).
+        let source = ["(ns clojure.core) (defn double-array [n] n) (ns user)".to_string(), sum("", "plain"), sum("^:simd ", "simd"), sum("^{:simd true :reassoc true} ", "regrouped")].join("\n");
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "simd");
+        let expressions = clorus_syntax::parse_and_expand(&source).unwrap();
+        for (i, expression) in expressions.iter().enumerate() {
+            codegen.wrap_in_function(expression, &format!("entry{i}")).unwrap();
+        }
+        codegen.module.verify().unwrap();
+        let body = |name: &str| -> String {
+            let function = codegen
+                .module
+                .get_functions()
+                .find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with(&format!("user_{name}__raw")))
+                .unwrap_or_else(|| panic!("no function {name}"));
+            inkwell::values::AnyValue::print_to_string(&function).to_string()
+        };
+        for name in ["plain", "simd"] {
+            let code = body(name);
+            assert!(!code.contains("reassoc") && !code.contains("fast"), "{name} keeps its order:\n{code}");
+            assert!(!code.contains("llvm.loop"), "{name} has no loop hint:\n{code}");
+            assert!(!code.contains("load atomic double"), "{name}'s private array read plainly:\n{code}");
+        }
+        let regrouped = body("regrouped");
+        assert!(regrouped.contains("fadd reassoc double"), "the sum may be regrouped:\n{regrouped}");
+        assert!(regrouped.contains("fmul reassoc double"), "the product may be regrouped:\n{regrouped}");
+        assert!(!regrouped.contains(" fast ") && !regrouped.contains("nnan") && !regrouped.contains("contract"), "only reassoc:\n{regrouped}");
+    }
+
     /// A record bound by `let` whose fields are only read is never built:
     /// its fields are locals. One that is passed on is built.
     #[test]
