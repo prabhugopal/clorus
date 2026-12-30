@@ -522,8 +522,9 @@ impl<'ctx> CodeGen<'ctx> {
         expr: &Expr,
         fn_name: &str,
     ) -> Result<FunctionValue<'ctx>, String> {
-        if let Some(on) = self.unchecked_math_setting(expr) {
+        if let Some((on, warn)) = self.unchecked_math_setting(expr) {
             self.namespace.unchecked_math = on;
+            self.namespace.warn_on_boxed = warn;
         }
         // Function returns Value* now
         let value_ptr_type = self.context.ptr_type(AddressSpace::default());

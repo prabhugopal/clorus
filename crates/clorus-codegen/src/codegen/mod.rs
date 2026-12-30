@@ -185,6 +185,12 @@ pub struct CodeGen<'ctx> {
     frame: String,
     /// The source file of the forms being compiled, as errors show it.
     source_file: String,
+    /// The boxed math calls `:warn-on-boxed` reported: file, line, column
+    /// and the call.
+    boxed_math_reported: std::collections::HashSet<(String, u32, u32, String)>,
+    /// Whether warnings (`:warn-on-boxed`'s) are printed: not when forms
+    /// already loaded, and reported then, are compiled again (`build`).
+    reports_warnings: bool,
     /// The exception a `throw` just made, until it is raised: a thrown
     /// exception keeps the trace it has (see `clorus_trace`).
     thrown: Option<PointerValue<'ctx>>,
@@ -301,6 +307,8 @@ impl<'ctx> CodeGen<'ctx> {
             form_position: Pos::NONE,
             frame: String::new(),
             source_file: String::new(),
+            boxed_math_reported: Default::default(),
+            reports_warnings: true,
             thrown: None,
             error_place: None,
             error_subject: None,
@@ -1508,6 +1516,12 @@ impl<'ctx> CodeGen<'ctx> {
             }
         };
         call(self, predicate, &[payload.into()])
+    }
+
+    /// Compile without printing warnings: for forms that were compiled,
+    /// and their warnings printed, when they were loaded.
+    pub fn without_warnings(&mut self) {
+        self.reports_warnings = false;
     }
 
     /// The source file of the forms compiled next, as errors show it.
@@ -2980,6 +2994,9 @@ impl<'ctx> CodeGen<'ctx> {
                 // of this namespace's or a name referred from another one
                 // has the name, as `(defn inc ...)` makes `inc` its own.
                 let core = self.inlined(func, &primitives::Scope::new());
+                if let Some(op) = core {
+                    self.warn_if_boxed_math(op, args);
+                }
 
                 // Arithmetic compiles inline.
                 if let Some((binary, variadic)) = core.and_then(Self::numeric_op) {

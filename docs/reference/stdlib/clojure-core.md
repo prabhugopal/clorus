@@ -209,7 +209,12 @@ setting it changes nothing.</pre>
 
 <pre class="docstring">When true where code is compiled, +, -, *, inc, dec and their kind on
 longs wrap around on overflow instead of throwing. A top-level
-(set! *unchecked-math* true) sets it for the rest of its file.</pre>
+(set! *unchecked-math* true) sets it for the rest of its file.
+
+Set to :warn-on-boxed, it is true, and each math call compiled on a
+boxed number (an argument not known to be a long or a double) is
+reported on stderr, with its place and its arguments' kinds:
+Boxed math warning, src/main.clrs:6:17 - call: (+ boxed boxed).</pre>
 
 ## `*warn-on-reflection*`
 

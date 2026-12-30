@@ -29,6 +29,12 @@ pub struct NamespaceContext {
     #[serde(default)]
     pub unchecked_math: bool,
 
+    /// Whether `*unchecked-math*` was set to `:warn-on-boxed`: each math
+    /// call that boxes is then reported as it is compiled, as Clojure
+    /// reports it.
+    #[serde(default)]
+    pub warn_on_boxed: bool,
+
     /// What each alias of a Rust import may call (`:only`, `:rename`).
     #[serde(default)]
     pub rust_selections: HashMap<String, RustSelection>,
@@ -77,6 +83,7 @@ impl NamespaceContext {
             aliases: HashMap::new(),
             imports: HashMap::new(),
             unchecked_math: false,
+            warn_on_boxed: false,
             rust_selections: HashMap::new(),
         }
     }
