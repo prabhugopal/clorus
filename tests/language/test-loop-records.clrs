@@ -1,0 +1,91 @@
+;; A loop binding to a record that each recur passes another of keeps the
+;; record as its fields across iterations (docs/design/RECORDS.md): built
+;; only where something needs the record itself. Every expected value is
+;; what Clojure 1.12 printed, and this file runs unchanged on Clojure.
+(ns tests.language.test-loop-records
+  (:require [clojure.core.async :refer [go <!!]]))
+
+(defrecord V3 [^double x ^double y ^double z])
+(defrecord Pt [^long a ^long b])
+
+(defn v+ [^V3 a ^V3 b] (->V3 (+ (.-x a) (.-x b)) (+ (.-y a) (.-y b)) (+ (.-z a) (.-z b))))
+(defn v* [^V3 a ^double s] (->V3 (* (.-x a) s) (* (.-y a) s) (* (.-z a) s)))
+
+(defn sum-to [n]
+  (loop [i 0 p (->V3 0 0 0)]
+    (if (< i n) (recur (inc i) (v+ p (->V3 1 2 3))) p)))
+
+(defn integrate [n]
+  (loop [i 0 pos (->V3 0 0 0) vel (->V3 1 0 0)]
+    (if (< i n)
+      (recur (inc i) (v+ pos (v* vel 0.5)) (v+ vel (->V3 0 -1 0)))
+      [(.-x pos) (.-y pos) (.-y vel)])))
+
+(def cases
+  [["through a constructor"
+    #(loop [i 0 p (->V3 0 0 0)] (if (< i 5) (recur (inc i) (->V3 (+ (.-x p) 1) (.-y p) i)) p))]
+   ["through an inlined function" #(sum-to 1000)]
+   ["two records, one through two functions" #(integrate 10)]
+   ["only a field at the end"
+    #(loop [i 0 p (->V3 0 0 0)] (if (< i 10) (recur (inc i) (->V3 (+ (.-x p) i) 0 0)) (.-x p)))]
+   ["long fields"
+    #(loop [i 0 p (->Pt 0 1)] (if (< i 10) (recur (inc i) (->Pt (.-b p) (+ (.-a p) (.-b p)))) p))]
+   ["a later argument reads the old fields"
+    #(loop [p (->V3 0 0 0) n 0.0]
+       (if (< n 10) (recur (->V3 (inc (.-x p)) 0 0) (+ n (.-x p))) [p n]))]
+   ["collected each iteration"
+    #(loop [i 0 p (->V3 0 0 0) acc []]
+       (if (< i 3) (recur (inc i) (->V3 (inc i) 0 0) (conj acc p)) (conj acc p)))]
+   ["captured by closures"
+    #(loop [i 0 p (->V3 0 0 0) fs []]
+       (if (< i 3) (recur (inc i) (->V3 i 0 0) (conj fs (fn [] (.-x p)))) (mapv (fn [f] (f)) fs)))]
+   ["read in a go block"
+    #(loop [i 0 p (->V3 0 0 0) acc []]
+       (if (< i 3) (recur (inc i) (->V3 (inc i) 0 0) (conj acc (<!! (go (.-x p))))) acc))]
+   ["compared each iteration"
+    #(loop [i 0 p (->V3 0 0 0) same 0]
+       (if (< i 4) (recur (inc i) (->V3 (mod i 2) 0 0) (if (= p (->V3 0 0 0)) (inc same) same)) same))]
+   ["v+ replaced, returning no record, nothing read"
+    #(with-redefs [v+ (fn [a b] :replaced)] (sum-to 1))]
+   ["v+ replaced, returning a V3"
+    #(with-redefs [v+ (fn [a b] (->V3 7 8 9))]
+       (loop [i 0 p (->V3 0 0 0)] (if (< i 3) (recur (inc i) (v+ p (->V3 1 2 3))) [(.-x p) (.-z p)])))]
+   ["v+ replaced, returning a map: the field read fails"
+    #(with-redefs [v+ (fn [a b] {:x 1.0})]
+       (try (loop [i 0 p (->V3 0 0 0)] (if (< i 3) (recur (inc i) (v+ p (->V3 1 2 3))) (.-x p)))
+            (catch Exception _ :failed)))]
+   ["v+ replaced, then restored" #(do (with-redefs [v+ (fn [a b] a)] (sum-to 5)) (sum-to 5))]
+   ["thrown after the record is built"
+    #(try (loop [i 0 p (->V3 0 0 0)]
+            (if (< i 3) (recur (inc i) (->V3 i 0 0)) (do (vector p) (throw (ex-info "out" {:x (.-x p)})))))
+          (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+   ["nested loops"
+    #(loop [i 0 outer (->V3 0 0 0)]
+       (if (< i 3)
+         (recur (inc i) (v+ outer (loop [j 0 inner (->V3 0 0 0)] (if (< j 4) (recur (inc j) (v+ inner (->V3 1 0 0))) inner))))
+         outer))]])
+
+(def expected
+  {"through a constructor" "#tests.language.test_loop_records.V3{:x 5.0, :y 0.0, :z 4.0}"
+   "through an inlined function" "#tests.language.test_loop_records.V3{:x 1000.0, :y 2000.0, :z 3000.0}"
+   "two records, one through two functions" "[5.0 -22.5 -10.0]"
+   "only a field at the end" "45.0"
+   "long fields" "#tests.language.test_loop_records.Pt{:a 55, :b 89}"
+   "a later argument reads the old fields" "[#tests.language.test_loop_records.V3{:x 5.0, :y 0.0, :z 0.0} 10.0]"
+   "collected each iteration" "[#tests.language.test_loop_records.V3{:x 0.0, :y 0.0, :z 0.0} #tests.language.test_loop_records.V3{:x 1.0, :y 0.0, :z 0.0} #tests.language.test_loop_records.V3{:x 2.0, :y 0.0, :z 0.0} #tests.language.test_loop_records.V3{:x 3.0, :y 0.0, :z 0.0}]"
+   "captured by closures" "[0.0 0.0 1.0]"
+   "read in a go block" "[0.0 1.0 2.0]"
+   "compared each iteration" "3"
+   "v+ replaced, returning no record, nothing read" ":replaced"
+   "v+ replaced, returning a V3" "[7.0 9.0]"
+   "v+ replaced, returning a map: the field read fails" ":failed"
+   "v+ replaced, then restored" "#tests.language.test_loop_records.V3{:x 5.0, :y 10.0, :z 15.0}"
+   "thrown after the record is built" "{:x 2.0}"
+   "nested loops" "#tests.language.test_loop_records.V3{:x 12.0, :y 0.0, :z 0.0}"})
+
+(defn -main [& _]
+  (doseq [[label f] cases]
+    (let [actual (pr-str (f))]
+      (when-not (= actual (expected label))
+        (throw (ex-info (str label ": expected " (expected label) ", got " actual) {})))))
+  (println "PASS" (count cases)))

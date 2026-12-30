@@ -251,6 +251,27 @@ impl<'ctx> CodeGen<'ctx> {
         (fits && later.iter().all(|(_, init)| only_fields(init)) && only_fields(body)).then_some(id)
     }
 
+    /// The record type the loop binding `k` of `bindings` is kept as the
+    /// fields of, across iterations (see `docs/design/RECORDS.md`): when it
+    /// binds a symbol to a record made where its fields can be kept (see
+    /// `makes_record`), no later binding reads it, and every `recur` to this
+    /// loop passes it another of the type, so building one each iteration
+    /// is what keeping it saves. What the loop's body does with it decides
+    /// nothing: a use that needs the record builds it (`materialize`).
+    pub(super) fn loop_record(&self, k: usize, bindings: &[(Pattern, Box<Expr>)], body: &Expr) -> Option<usize> {
+        if !self.prims_enabled() {
+            return None;
+        }
+        let (Pattern::Symbol(name), init) = &bindings[k] else { return None };
+        let id = self.makes_record(init)?;
+        if bindings[k + 1..].iter().any(|(_, later)| mentions(name, later)) {
+            return None;
+        }
+        let mut passed = Vec::new();
+        recur_args(k, bindings.len(), body, &mut passed);
+        (!passed.is_empty() && passed.iter().all(|arg| self.makes_record(arg) == Some(id))).then_some(id)
+    }
+
     /// Bind `name` to the virtual record `(->R args...)` (`init`) of the
     /// type `id`: each argument compiled, in order, to its field's slot.
     /// Its value's slot, returned for the `let` to release, holds null
@@ -316,8 +337,9 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(())
     }
 
-    /// The fields' slots of the virtual record `target` is a local of.
-    pub(super) fn virtual_slots(&self, target: &Expr) -> Option<usize> {
+    /// The fields' slots of the virtual record `target` is a local of, and
+    /// its value's slot.
+    pub(super) fn virtual_slots(&self, target: &Expr) -> Option<(usize, PointerValue<'ctx>)> {
         let name = match target {
             Expr::Symbol(name) => name,
             Expr::Hinted { expr, .. } => match expr.as_ref() {
@@ -326,7 +348,7 @@ impl<'ctx> CodeGen<'ctx> {
             },
             _ => return None,
         };
-        self.variables.get(name).and_then(|local| local.fields)
+        self.variables.get(name).and_then(|local| Some((local.fields?, local.slot)))
     }
 
     /// `(.-field x)` (`__clorus_field`) of a primitive field of a type `x`
@@ -344,17 +366,48 @@ impl<'ctx> CodeGen<'ctx> {
     /// hint gives in Clojure), then the field's value.
     pub(super) fn compile_record_field(&mut self, args: &[Expr]) -> Result<BasicValueEnum<'ctx>, String> {
         let (id, index, prim) = self.record_field(args, &Scope::new()).ok_or("not a known record field")?;
-        if let Some(fields) = self.virtual_slots(&args[0]) {
+        if let Some((fields, value_slot)) = self.virtual_slots(&args[0]) {
             let slot = self.virtual_fields[fields][index];
-            return Ok(self.builder.build_load(self.prim_type(prim), slot, "virtual_field").unwrap());
+            if !self.checked_virtuals.contains(&fields) {
+                return Ok(self.builder.build_load(self.prim_type(prim), slot, "virtual_field").unwrap());
+            }
+            // A loop's: its fields while its value's slot is null, else the
+            // value a `recur` passed, read and checked as any value is.
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("no function")?;
+            let as_fields = self.context.append_basic_block(function, "virtual_field");
+            let as_value = self.context.append_basic_block(function, "virtual_value");
+            let done = self.context.append_basic_block(function, "virtual_done");
+            let value = self.builder.build_load(ptr, value_slot, "virtual_value").unwrap().into_pointer_value();
+            let unbuilt = self.builder.build_is_null(value, "unbuilt").unwrap();
+            self.builder.build_conditional_branch(unbuilt, as_fields, as_value).unwrap();
+            self.builder.position_at_end(as_fields);
+            let field = self.builder.build_load(self.prim_type(prim), slot, "virtual_field").unwrap();
+            self.builder.build_unconditional_branch(done).unwrap();
+            self.builder.position_at_end(as_value);
+            let read = self.read_record_field(id, index, prim, value)?;
+            let read_end = self.builder.get_insert_block().ok_or("no block")?;
+            self.builder.build_unconditional_branch(done).unwrap();
+            self.builder.position_at_end(done);
+            let phi = self.builder.build_phi(self.prim_type(prim), "field_value").unwrap();
+            phi.add_incoming(&[(&field, as_fields), (&read, read_end)]);
+            return Ok(phi.as_basic_value());
         }
         let mark = self.temporaries.len();
         let target = self.compile_argument(&args[0])?;
+        let value = self.read_record_field(id, index, prim, target)?;
+        self.release_arguments(mark)?;
+        Ok(value)
+    }
+
+    /// The primitive field `index` of `target`, a value hinted to be an
+    /// instance of the type `id` (borrowed): loaded in place from a record
+    /// of the type, read by the runtime from anything else, which raises
+    /// the cast error a wrong hint gives.
+    fn read_record_field(&mut self, id: usize, index: usize, prim: Prim, target: PointerValue<'ctx>) -> Result<BasicValueEnum<'ctx>, String> {
         let raw_type = self.prim_type(prim);
         if !self.record_types[id].is_record {
-            let value = self.read_field_through_runtime(id, index, prim, target)?;
-            self.release_arguments(mark)?;
-            return Ok(value);
+            return self.read_field_through_runtime(id, index, prim, target);
         }
         // A record in its own layout, of this type: the field loaded where
         // it is. Anything else (another type, a record as a map, not a
@@ -403,7 +456,6 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.position_at_end(done);
         let value = self.builder.build_phi(raw_type, "field_value").unwrap();
         value.add_incoming(&[(&fast_value, fast), (&slow_value, slow_end)]);
-        self.release_arguments(mark)?;
         Ok(value.as_basic_value())
     }
 
@@ -465,6 +517,25 @@ fn only_fields_read(name: &str, fields: &[String], expr: &Expr) -> bool {
             !mentions(name, expr)
         }
         _ => expr.children().into_iter().all(|child| only_fields_read(name, fields, child)),
+    }
+}
+
+/// The argument at `k` of each `recur` of `count` arguments in `expr` that
+/// goes to the loop `expr` is the body of: none in a nested loop or
+/// function, which `recur` goes to instead.
+fn recur_args<'e>(k: usize, count: usize, expr: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match expr {
+        Expr::Recur { args } => {
+            if args.len() == count {
+                out.push(&args[k]);
+            }
+        }
+        Expr::Loop { .. } | Expr::Fn { .. } | Expr::FnMulti { .. } | Expr::Letfn { .. } | Expr::Defn { .. } | Expr::DefnMulti { .. } => {}
+        _ => {
+            for child in expr.children() {
+                recur_args(k, count, child, out);
+            }
+        }
     }
 }
 
