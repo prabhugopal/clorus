@@ -63,7 +63,13 @@
     #(loop [i 0 outer (->V3 0 0 0)]
        (if (< i 3)
          (recur (inc i) (v+ outer (loop [j 0 inner (->V3 0 0 0)] (if (< j 4) (recur (inc j) (v+ inner (->V3 1 0 0))) inner))))
-         outer))]])
+         outer))]
+   ;; A `letfn` body is in tail position: its recur is the loop's.
+   ["recurred from a letfn body, once a map"
+    #(loop [i 0 v (->V3 0 0 0)]
+       (if (< i 3) (letfn [(f [x] {:x x})] (recur (inc i) (if (= i 1) (f 9.0) (->V3 (+ (:x v) 1) 0 0)))) v))]
+   ["a long local recurred from a letfn body, as an object"
+    #(loop [i 1 s 0] (if (< i 4) (letfn [(f [x] x)] (recur (inc i) (+ s (f i)))) s))]])
 
 (def expected
   {"through a constructor" "#tests.language.test_loop_records.V3{:x 5.0, :y 0.0, :z 4.0}"
@@ -81,7 +87,9 @@
    "v+ replaced, returning a map: the field read fails" ":failed"
    "v+ replaced, then restored" "#tests.language.test_loop_records.V3{:x 5.0, :y 10.0, :z 15.0}"
    "thrown after the record is built" "{:x 2.0}"
-   "nested loops" "#tests.language.test_loop_records.V3{:x 12.0, :y 0.0, :z 0.0}"})
+   "nested loops" "#tests.language.test_loop_records.V3{:x 12.0, :y 0.0, :z 0.0}"
+   "recurred from a letfn body, once a map" "#tests.language.test_loop_records.V3{:x 10.0, :y 0.0, :z 0.0}"
+   "a long local recurred from a letfn body, as an object" "6"})
 
 (defn -main [& _]
   (doseq [[label f] cases]

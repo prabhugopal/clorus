@@ -585,6 +585,15 @@ impl<'ctx> CodeGen<'ctx> {
                 self.recur_types(body, scope, out);
                 scope.truncate(depth);
             }
+            // Its body is in tail position; its functions are objects there.
+            Expr::Letfn { bindings, body } => {
+                let depth = scope.len();
+                for (name, _) in bindings {
+                    scope.push((name.clone(), None, None));
+                }
+                self.recur_types(body, scope, out);
+                scope.truncate(depth);
+            }
             _ => {}
         }
     }
@@ -1421,7 +1430,14 @@ impl<'ctx> CodeGen<'ctx> {
             return Ok(len.into());
         }
 
-        let index = self.compile_array_index(&args[1])?;
+        // In a loop whose ranges were checked before it ran (see `bounds`),
+        // the index is a long in bounds, so in Java's int range: no check.
+        let unchecked = self.unchecked_accesses.contains(&(args.as_ptr() as usize));
+        let index = if unchecked {
+            self.compile_prim(&args[1], Prim::Long)?.into_int_value()
+        } else {
+            self.compile_array_index(&args[1])?
+        };
         let stored = if op == "aset" {
             let value_prim = self.ty(&args[2]).number().ok_or("aset of a non-number")?;
             let raw = self.compile_prim(&args[2], value_prim)?;
@@ -1429,8 +1445,10 @@ impl<'ctx> CodeGen<'ctx> {
         } else {
             None
         };
-        let outside = self.builder.build_int_compare(IntPredicate::UGE, index, len, "outside").unwrap();
-        self.raise_when_with(outside, "clorus_array_index_error", &[index.into(), len.into()])?;
+        if !unchecked {
+            let outside = self.builder.build_int_compare(IntPredicate::UGE, index, len, "outside").unwrap();
+            self.raise_when_with(outside, "clorus_array_index_error", &[index.into(), len.into()])?;
+        }
         let element_type = self.prim_type(element);
         let at = unsafe { self.builder.build_gep(element_type, data, &[index], "element_ptr") }.unwrap();
         // Unordered, as LLVM made it for Java's arrays: a thread racing
@@ -1584,19 +1602,33 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
-    /// An array index, as Java takes it: an int, a long truncated to one and
-    /// a double converted to one (saturating, NaN as 0), widened to i64. An
-    /// index that is not statically a number is converted as `long`
-    /// converts it (Clojure's error when it is not a number).
+    /// An array index, as Clojure's `aget` and `aset` take one: `(int x)`
+    /// of it, widened to i64. A long or a double beyond int's range raises
+    /// `int`'s error for it, here, before `aset` evaluates its value, as
+    /// Clojure's does (never reaching another element); a double within is
+    /// truncated (NaN as 0). An index not statically a number is converted
+    /// by the runtime, the same way.
     fn compile_array_index(&mut self, index: &Expr) -> Result<IntValue<'ctx>, String> {
         let i32_type = self.context.i32_type();
         let i64_type = self.context.i64_type();
         let int = match self.ty(index).number() {
             Some(Prim::Double) => {
                 let raw = self.compile_prim(index, Prim::Double)?.into_float_value();
+                let f64_type = self.context.f64_type();
+                let below = self
+                    .builder
+                    .build_float_compare(FloatPredicate::OLT, raw, f64_type.const_float(i32::MIN as f64), "below_int")
+                    .unwrap();
+                let above = self
+                    .builder
+                    .build_float_compare(FloatPredicate::OGT, raw, f64_type.const_float(i32::MAX as f64), "above_int")
+                    .unwrap();
+                let outside = self.builder.build_or(below, above, "outside_int").unwrap();
+                self.raise_when_with(outside, "clorus_int_out_of_range", &[raw.into()])?;
+                // In range, or NaN, which converts to 0.
                 let saturating = Intrinsic::find("llvm.fptosi.sat").ok_or("llvm.fptosi.sat not found")?;
                 let function = saturating
-                    .get_declaration(&self.module, &[i32_type.into(), self.context.f64_type().into()])
+                    .get_declaration(&self.module, &[i32_type.into(), f64_type.into()])
                     .ok_or("llvm.fptosi.sat not declared")?;
                 self.builder
                     .build_call(function, &[raw.into()], "index_int")
@@ -1608,7 +1640,11 @@ impl<'ctx> CodeGen<'ctx> {
             }
             Some(_) => {
                 let raw = self.compile_prim(index, Prim::Long)?.into_int_value();
-                self.builder.build_int_truncate(raw, i32_type, "index_int").unwrap()
+                let int = self.builder.build_int_truncate(raw, i32_type, "index_int").unwrap();
+                let back = self.builder.build_int_s_extend(int, i64_type, "index_back").unwrap();
+                let outside = self.builder.build_int_compare(IntPredicate::NE, back, raw, "outside_int").unwrap();
+                self.raise_when(outside, "clorus_int_overflow")?;
+                int
             }
             None => {
                 // Held while it is converted, so a raise releases it.
@@ -1617,7 +1653,7 @@ impl<'ctx> CodeGen<'ctx> {
                 if !self.borrows(index) {
                     self.hold_temporary(object);
                 }
-                let raw = self.coerce_object(object, Prim::Long)?.into_int_value();
+                let raw = self.convert_boxed("clorus_array_index", object, Prim::Long)?.into_int_value();
                 self.release_arguments(mark)?;
                 self.builder.build_int_truncate(raw, i32_type, "index_int").unwrap()
             }

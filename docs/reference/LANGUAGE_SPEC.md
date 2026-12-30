@@ -81,6 +81,18 @@ compile inline, with Clojure's results at the edges:
   pair (NaN if either is, -0.0 below 0.0). Boxed, they compare, as
   Clojure's do.
 
+An array index is converted as `(int i)` converts it, as Clojure's `aget`
+and `aset` do: a long beyond int's range throws an `ArithmeticException`
+and a double beyond it an `IllegalArgumentException`, never reaching
+another element. A counted loop over arrays (`dotimes`, `areduce`, `amap`,
+or a `loop` stepping a long counter by one up to a bound) checks its
+indexes' range once, before it runs, where each index is the counter plus
+values the loop doesn't change: when every index is in bounds, the loop
+runs without checking each access. When one isn't, it runs checking each,
+so it fails where it always did, after the same effects. One difference
+from Clojure: a local a closure captures is boxed, so a `double` index
+read inside a closure is converted as a boxed one is, through `long`.
+
 A `(def ^:const name value)` whose value is a literal, or arithmetic on
 literals and other constants, is compiled into the code that reads it, as
 Clojure inlines constants. Redefining the var later doesn't change code

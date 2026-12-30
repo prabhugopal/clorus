@@ -613,7 +613,7 @@ unsafe fn array_or_error<'a>(val: *mut Value) -> Raises<&'a Array> {
     (unsafe { array_of(val) }).ok_or_else(|| error("Argument is not an array"))
 }
 
-/// An array length or index argument: a number, truncated to an int.
+/// An array length: a number, truncated to an int, as Java's `intValue`.
 unsafe fn index_arg(val: *mut Value) -> Raises<i64> {
     match unsafe { kind_of(val) } {
         Some(Kind::Long) => Ok(unsafe { crate::value::long_of(val) } as i32 as i64),
@@ -627,8 +627,32 @@ fn out_of_bounds(index: i64, len: usize) -> *mut Value {
     crate::error::index(index, len as i64)
 }
 
+/// An `aget` or `aset` index: a number as `(int x)` converts it, so one
+/// beyond int's range is an error, where a length (see `index_arg`) is
+/// truncated, as Clojure's are.
+unsafe fn element_index(val: *mut Value) -> Raises<i64> {
+    match unsafe { kind_of(val) } {
+        Some(Kind::Long | Kind::Double | Kind::Char) => unsafe { crate::arithmetic::int_index(val) },
+        _ => Err(crate::protocols::cast_error(val, "java.lang.Number")),
+    }
+}
+
+/// An array index held in an object, as compiled array access converts
+/// it: a long, or the error. Borrows `index`.
+///
+/// # Safety
+///
+/// `index` is a live value, borrowed.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_array_index(index: *mut Value) -> *mut Value {
+    match unsafe { element_index(index) } {
+        Ok(i) => Value::long(i),
+        Err(error) => error,
+    }
+}
+
 unsafe fn checked_index(array: &Array, index: *mut Value) -> Raises<usize> {
-    let i = unsafe { index_arg(index) }?;
+    let i = unsafe { element_index(index) }?;
     if (0..array.len() as i64).contains(&i) {
         Ok(i as usize)
     } else {

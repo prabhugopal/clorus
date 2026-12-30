@@ -307,7 +307,8 @@
             .expect("mm has a raw entry point");
         let errors_only = |name: &String| {
             name.ends_with("_error")
-                || ["clorus_trace", "clorus_long_overflow", "clorus_divide_by_zero", "clorus_stack_check"].contains(&name.as_str())
+                || ["clorus_trace", "clorus_long_overflow", "clorus_int_overflow", "clorus_int_out_of_range", "clorus_divide_by_zero", "clorus_stack_check"]
+                    .contains(&name.as_str())
         };
         let called = runtime_calls(raw);
         let other: Vec<_> = called.iter().filter(|name| !errors_only(name)).collect();
@@ -452,10 +453,52 @@
             }
             (atomic, plain)
         };
-        assert_eq!(accesses("private_sum"), (0, 2));
+        // Its two counted loops each compiled twice (see `bounds`).
+        assert_eq!(accesses("private_sum"), (0, 4));
         assert_eq!(accesses("shared"), (2, 0));
         assert_eq!(accesses("returned"), (1, 0));
         assert_eq!(accesses("stored"), (1, 0));
+    }
+
+    /// A counted loop over an array checks its accesses' bounds once,
+    /// before it runs: its copy without checks has none, and the copy that
+    /// runs where a range does not hold checks each, as before. A loop of
+    /// another shape is compiled once, checked.
+    #[test]
+    fn test_counted_loops_check_bounds_once() {
+        let source = "(defn sum-row ^long [^longs a ^long base ^long n]
+                        (loop [j 0 s 0] (if (< j n) (recur (inc j) (+ s (aget a (+ base j)))) s)))
+                      (defn sum-all ^long [^longs a]
+                        (loop [j 0 s 0] (if (< j (alength a)) (recur (inc j) (+ s (aget a j))) s)))
+                      (defn stepped ^long [^longs a ^long n]
+                        (loop [j 0 s 0] (if (< j n) (recur (+ j 2) (+ s (aget a j))) s)))";
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "bounds");
+        let expressions = clorus_syntax::parse_and_expand(source).unwrap();
+        for (i, expression) in expressions.iter().enumerate() {
+            codegen.wrap_in_function(expression, &format!("entry{i}")).unwrap();
+        }
+        codegen.module.verify().unwrap();
+        // Whether `name`'s raw body is versioned, and how many bounds
+        // checks it makes.
+        let shape = |name: &str| -> (bool, usize) {
+            let function = codegen
+                .module
+                .get_functions()
+                .find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with(&format!("user_{name}__raw")))
+                .unwrap_or_else(|| panic!("no function {name}"));
+            let versioned = function.get_basic_block_iter().any(|b| b.get_name().to_string_lossy().starts_with("loop_in_bounds"));
+            let checks = function
+                .get_basic_block_iter()
+                .flat_map(|b| b.get_instructions())
+                .filter(|i| i.get_opcode() == inkwell::values::InstructionOpcode::Call)
+                .filter(|i| inkwell::values::AnyValue::print_to_string(i).to_string().contains("@clorus_array_index_error("))
+                .count();
+            (versioned, checks)
+        };
+        assert_eq!(shape("sum_row"), (true, 1));
+        assert_eq!(shape("sum_all"), (true, 1));
+        assert_eq!(shape("stepped"), (false, 1));
     }
 
     /// A record bound by `let` whose fields are only read is never built:

@@ -530,7 +530,9 @@ fn recur_args<'e>(k: usize, count: usize, expr: &'e Expr, out: &mut Vec<&'e Expr
                 out.push(&args[k]);
             }
         }
-        Expr::Loop { .. } | Expr::Fn { .. } | Expr::FnMulti { .. } | Expr::Letfn { .. } | Expr::Defn { .. } | Expr::DefnMulti { .. } => {}
+        Expr::Loop { .. } | Expr::Fn { .. } | Expr::FnMulti { .. } | Expr::Defn { .. } | Expr::DefnMulti { .. } => {}
+        // Its functions' recurs are theirs; its body's, the loop's.
+        Expr::Letfn { body, .. } => recur_args(k, count, body, out),
         _ => {
             for child in expr.children() {
                 recur_args(k, count, child, out);
