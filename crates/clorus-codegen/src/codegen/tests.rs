@@ -397,6 +397,67 @@
         called
     }
 
+    /// An array made in a `let` and only read and written there reaches no
+    /// other thread: its elements are plain loads and stores. One given as
+    /// an argument, or returned, may be shared: `unordered` atomics.
+    #[test]
+    fn test_only_shared_arrays_are_accessed_atomically() {
+        // Core is not loaded here: a stand-in `long-array`, enough to
+        // compile its calls (nothing here runs).
+        let source = "(ns clojure.core) (defn long-array [n] n) (ns user)
+                      (defn private-sum ^long [^long n]
+                        (let [a (clojure.core/long-array n)]
+                          (loop [i 0] (if (< i n) (do (aset a i i) (recur (inc i))) nil))
+                          (loop [i 0 s 0] (if (< i n) (recur (inc i) (+ s (aget a i))) s))))
+                      (defn shared ^long [^longs a] (aset a 1 (aget a 0)))
+                      (defn returned [^long n] (let [a (clojure.core/long-array n)] (aset a 0 1) a))
+                      (defn stored [^long n] (let [a (clojure.core/long-array n) b (clojure.core/long-array 1)] (aset a 0 1) [a b]))";
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "arrays");
+        let expressions = clorus_syntax::parse_and_expand(source).unwrap();
+        for (i, expression) in expressions.iter().enumerate() {
+            codegen.wrap_in_function(expression, &format!("entry{i}")).unwrap();
+        }
+        codegen.module.verify().unwrap();
+        // Each element load and store in `name`'s compiled body, by whether
+        // it is atomic.
+        let accesses = |name: &str| -> (usize, usize) {
+            // Its raw entry point where it has one (a hinted function's
+            // body is there), else the function itself.
+            let named = |suffix: String| {
+                codegen.module.get_functions().find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with(&suffix))
+            };
+            let function = named(format!("user_{name}__raw"))
+                .or_else(|| named(format!("user_{name}")))
+                .unwrap_or_else(|| panic!("no function {name}"));
+            let (mut atomic, mut plain) = (0, 0);
+            for block in function.get_basic_block_iter() {
+                for instruction in block.get_instructions() {
+                    use inkwell::values::InstructionOpcode::{Load, Store};
+                    let element = match instruction.get_opcode() {
+                        Load => instruction.get_name().is_some_and(|n| n.to_string_lossy().starts_with("element")),
+                        // A store to an element's address.
+                        Store => instruction.get_operand(1).and_then(|o| o.left()).is_some_and(|at| {
+                            at.into_pointer_value().get_name().to_string_lossy().starts_with("element_ptr")
+                        }),
+                        _ => false,
+                    };
+                    if element {
+                        match instruction.get_atomic_ordering() {
+                            Ok(inkwell::AtomicOrdering::Unordered) => atomic += 1,
+                            _ => plain += 1,
+                        }
+                    }
+                }
+            }
+            (atomic, plain)
+        };
+        assert_eq!(accesses("private_sum"), (0, 2));
+        assert_eq!(accesses("shared"), (2, 0));
+        assert_eq!(accesses("returned"), (1, 0));
+        assert_eq!(accesses("stored"), (1, 0));
+    }
+
     /// A record bound by `let` whose fields are only read is never built:
     /// its fields are locals. One that is passed on is built.
     #[test]

@@ -5,13 +5,23 @@
 //! without allocating. An object array holds values, and remembers the
 //! class it was made for (`(into-array String xs)`), for its class name.
 //!
-//! As Java arrays, they are not synchronized: elements are read and written
-//! without locking, and concurrent writers must coordinate themselves.
+//! As Java arrays, they are not synchronized: two threads writing one
+//! element race, and a reader sees one value or the other. Java defines
+//! that race; Rust makes it undefined behavior unless every access is
+//! atomic, so each primitive element is an atomic cell, read and written
+//! relaxed (compiled code: LLVM's `unordered`, the ordering made for
+//! Java's arrays), which costs nothing on x86 or ARM. An object array's
+//! slots are read with their value retained, and replaced, under a short
+//! lock, as an atom's is: unlocked, a reader could retain a value another
+//! thread had just replaced and freed.
 
 use crate::value::release_all;
 use crate::interfaces::{Counted, ILookup, Indexed, Raises, Seqable, ValueType};
 use crate::value::{clorus_release, clorus_retain, Value, ValueTag};
+use crate::lock::SpinLock;
 use std::cell::UnsafeCell;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicU32, AtomicU64};
 
 /// An array's element type, as Java's primitive types and `Object`. The
 /// discriminants are part of the array header compiled code reads.
@@ -96,18 +106,73 @@ impl Kind {
     }
 }
 
-/// An array's elements, unboxed for the primitive kinds; an object array's
-/// values are owned.
+/// An array's elements, unboxed for the primitive kinds, each in an
+/// atomic cell of its own layout (a char, a float and a double as their
+/// bits); an object array's values are owned.
 enum Elements {
-    Boolean(Box<[bool]>),
-    Byte(Box<[i8]>),
-    Char(Box<[char]>),
-    Short(Box<[i16]>),
-    Int(Box<[i32]>),
-    Long(Box<[i64]>),
-    Float(Box<[f32]>),
-    Double(Box<[f64]>),
-    Object(Box<[*mut Value]>),
+    Boolean(Box<[AtomicBool]>),
+    Byte(Box<[AtomicI8]>),
+    Char(Box<[AtomicU32]>),
+    Short(Box<[AtomicI16]>),
+    Int(Box<[AtomicI32]>),
+    Long(Box<[AtomicI64]>),
+    Float(Box<[AtomicU32]>),
+    Double(Box<[AtomicU64]>),
+    /// Each slot read or replaced only while holding the array's `slots`.
+    Object(Box<[UnsafeCell<*mut Value>]>),
+}
+
+/// An atomic cell a primitive element lives in, read and written relaxed.
+trait Cell: Sized {
+    type Bits: Copy;
+    fn new(bits: Self::Bits) -> Self;
+    fn get(&self) -> Self::Bits;
+    fn set(&self, bits: Self::Bits);
+}
+
+macro_rules! cells {
+    ($($cell:ty => $bits:ty),*) => {$(
+        impl Cell for $cell {
+            type Bits = $bits;
+            fn new(bits: $bits) -> Self {
+                <$cell>::new(bits)
+            }
+            fn get(&self) -> $bits {
+                self.load(Relaxed)
+            }
+            fn set(&self, bits: $bits) {
+                self.store(bits, Relaxed)
+            }
+        }
+    )*};
+}
+cells!(AtomicBool => bool, AtomicI8 => i8, AtomicI16 => i16, AtomicI32 => i32, AtomicI64 => i64, AtomicU32 => u32, AtomicU64 => u64);
+
+/// `items` as the cells holding them, without copying.
+///
+/// # Safety
+///
+/// `C` is the atomic type of `T`'s layout: same size, alignment and
+/// valid bits (`AtomicI64` for `i64`, `AtomicU32` for a char's bits).
+unsafe fn into_cells<T, C: Cell<Bits = T>>(items: Box<[T]>) -> Box<[C]> {
+    const { assert!(size_of::<T>() == size_of::<C>() && align_of::<T>() == align_of::<C>()) };
+    // SAFETY: the same layout, as the caller promises.
+    unsafe { Box::from_raw(Box::into_raw(items) as *mut [C]) }
+}
+
+/// A copy of `cells`, each read once.
+fn copied<C: Cell>(cells: &[C]) -> Box<[C]> {
+    cells.iter().map(|cell| C::new(cell.get())).collect()
+}
+
+/// `len` zeroed cells, allocated zeroed (a `calloc`), as `vec![0; len]` is.
+fn zeros<T: Clone + Default, C: Cell<Bits = T>>(len: usize) -> Box<[C]> {
+    // SAFETY: each caller names a cell of its bits' layout.
+    unsafe { into_cells(vec![T::default(); len].into_boxed_slice()) }
+}
+
+fn char_of(bits: u32) -> char {
+    char::from_u32(bits).expect("a char array holds chars")
 }
 
 /// An array. Its header comes first and is laid out as C lays it out, so
@@ -123,9 +188,12 @@ pub(crate) struct Array {
     len: usize,
     /// The element kind, as `Kind`'s discriminant (`Kind::Long as u8`).
     kind: u8,
-    elements: UnsafeCell<Elements>,
+    elements: Elements,
     /// For an object array, the class of its elements (`java.lang.String`).
     element_class: Option<String>,
+    /// Held to read an object array's slot with its value retained, or to
+    /// replace one: never while calling out of the runtime.
+    slots: SpinLock<()>,
 }
 
 /// Byte offsets in an array's header, which compiled code reads.
@@ -133,15 +201,15 @@ pub const ARRAY_DATA_OFFSET: usize = std::mem::offset_of!(Array, data);
 pub const ARRAY_LEN_OFFSET: usize = std::mem::offset_of!(Array, len);
 pub const ARRAY_KIND_OFFSET: usize = std::mem::offset_of!(Array, kind);
 
-// Elements are read and written unsynchronized, as Java's arrays are;
-// object elements are thread-safe values.
+// Primitive elements are atomic cells; object slots are read and written
+// under `slots`, and their values are thread-safe.
 unsafe impl Send for Array {}
 unsafe impl Sync for Array {}
 
 impl Drop for Array {
     fn drop(&mut self) {
-        if let Elements::Object(items) = self.elements.get_mut() {
-            items.iter().for_each(|&v| unsafe { clorus_release(v) });
+        if let Elements::Object(items) = &mut self.elements {
+            items.iter_mut().for_each(|v| unsafe { clorus_release(*v.get_mut()) });
         }
     }
 }
@@ -168,12 +236,7 @@ fn type_mismatch() -> *mut Value {
 
 impl Array {
     fn elements(&self) -> &Elements {
-        unsafe { &*self.elements.get() }
-    }
-
-    #[allow(clippy::mut_from_ref)]
-    unsafe fn elements_mut(&self) -> &mut Elements {
-        unsafe { &mut *self.elements.get() }
+        &self.elements
     }
 
     /// Its elements and their number, when it holds those `element`
@@ -214,16 +277,17 @@ impl Array {
     /// An array of `kind` of `len` default elements (zero, false, nil).
     fn zeroed(kind: Kind, len: usize, element_class: Option<String>) -> Array {
         let elements = match kind {
-            Kind::Boolean => Elements::Boolean(vec![false; len].into()),
-            Kind::Byte => Elements::Byte(vec![0; len].into()),
-            Kind::Char => Elements::Char(vec!['\0'; len].into()),
-            Kind::Short => Elements::Short(vec![0; len].into()),
-            Kind::Int => Elements::Int(vec![0; len].into()),
-            Kind::Long => Elements::Long(vec![0; len].into()),
-            Kind::Float => Elements::Float(vec![0.0; len].into()),
-            Kind::Double => Elements::Double(vec![0.0; len].into()),
+            Kind::Boolean => Elements::Boolean(zeros(len)),
+            Kind::Byte => Elements::Byte(zeros(len)),
+            Kind::Char => Elements::Char(zeros(len)),
+            Kind::Short => Elements::Short(zeros(len)),
+            Kind::Int => Elements::Int(zeros(len)),
+            Kind::Long => Elements::Long(zeros(len)),
+            // 0.0's bits are zero.
+            Kind::Float => Elements::Float(zeros(len)),
+            Kind::Double => Elements::Double(zeros(len)),
             // Each element owns its own nil (`Value::nil` allocates).
-            Kind::Object => Elements::Object((0..len).map(|_| Value::nil()).collect()),
+            Kind::Object => Elements::Object((0..len).map(|_| UnsafeCell::new(Value::nil())).collect()),
         };
         let element_class = (kind == Kind::Object).then(|| element_class.unwrap_or_else(|| "java.lang.Object".into()));
         Array::with(elements, element_class)
@@ -242,7 +306,7 @@ impl Array {
             Elements::Double(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Double),
             Elements::Object(e) => (e.as_mut_ptr() as *mut u8, e.len(), Kind::Object),
         };
-        Array { data, len, kind: kind as u8, elements: UnsafeCell::new(elements), element_class }
+        Array { data, len, kind: kind as u8, elements, element_class, slots: SpinLock::new(()) }
     }
 
     /// Java's class name: `[J` for `long[]`, `[Ljava.lang.String;`, and
@@ -284,17 +348,20 @@ impl Array {
             return None;
         }
         Some(match self.elements() {
-            Elements::Boolean(e) => Value::boolean(e[i]),
-            Elements::Byte(e) => Value::long(e[i] as i64),
-            Elements::Char(e) => Value::char(e[i]),
-            Elements::Short(e) => Value::long(e[i] as i64),
-            Elements::Int(e) => Value::long(e[i] as i64),
-            Elements::Long(e) => Value::long(e[i]),
-            Elements::Float(e) => Value::double(float_value(e[i])),
-            Elements::Double(e) => Value::double(e[i]),
+            Elements::Boolean(e) => Value::boolean(e[i].get()),
+            Elements::Byte(e) => Value::long(e[i].get() as i64),
+            Elements::Char(e) => Value::char(char_of(e[i].get())),
+            Elements::Short(e) => Value::long(e[i].get() as i64),
+            Elements::Int(e) => Value::long(e[i].get() as i64),
+            Elements::Long(e) => Value::long(e[i].get()),
+            Elements::Float(e) => Value::double(float_value(f32::from_bits(e[i].get()))),
+            Elements::Double(e) => Value::double(f64::from_bits(e[i].get())),
             Elements::Object(e) => {
-                unsafe { clorus_retain(e[i]) };
-                e[i]
+                let _held = self.slots.lock();
+                // SAFETY: read holding `slots`, as every slot is.
+                let v = unsafe { *e[i].get() };
+                unsafe { clorus_retain(v) };
+                v
             }
         })
     }
@@ -302,18 +369,24 @@ impl Array {
     /// Store `val` (already of a type the element kind accepts, see
     /// `stored`) at `i`, which is in bounds. Borrows `val`.
     unsafe fn put(&self, i: usize, val: Stored) {
-        match (unsafe { self.elements_mut() }, val) {
-            (Elements::Boolean(e), Stored::Boolean(b)) => e[i] = b,
-            (Elements::Byte(e), Stored::Long(n)) => e[i] = n as i8,
-            (Elements::Char(e), Stored::Char(c)) => e[i] = c,
-            (Elements::Short(e), Stored::Long(n)) => e[i] = n as i16,
-            (Elements::Int(e), Stored::Long(n)) => e[i] = n as i32,
-            (Elements::Long(e), Stored::Long(n)) => e[i] = n,
-            (Elements::Float(e), Stored::Double(d)) => e[i] = d as f32,
-            (Elements::Double(e), Stored::Double(d)) => e[i] = d,
+        match (self.elements(), val) {
+            (Elements::Boolean(e), Stored::Boolean(b)) => e[i].set(b),
+            (Elements::Byte(e), Stored::Long(n)) => e[i].set(n as i8),
+            (Elements::Char(e), Stored::Char(c)) => e[i].set(c as u32),
+            (Elements::Short(e), Stored::Long(n)) => e[i].set(n as i16),
+            (Elements::Int(e), Stored::Long(n)) => e[i].set(n as i32),
+            (Elements::Long(e), Stored::Long(n)) => e[i].set(n),
+            (Elements::Float(e), Stored::Double(d)) => e[i].set((d as f32).to_bits()),
+            (Elements::Double(e), Stored::Double(d)) => e[i].set(d.to_bits()),
             (Elements::Object(e), Stored::Object(v)) => {
                 unsafe { clorus_retain(v) };
-                unsafe { clorus_release(std::mem::replace(&mut e[i], v)) };
+                let old = {
+                    let _held = self.slots.lock();
+                    // SAFETY: replaced holding `slots`, as every slot is.
+                    std::mem::replace(unsafe { &mut *e[i].get() }, v)
+                };
+                // Released outside the lock: freeing a value may free others.
+                unsafe { clorus_release(old) };
             }
             _ => unreachable!("a stored value matches its array's kind"),
         }
@@ -468,12 +541,14 @@ pub(crate) unsafe fn release_array_value(val: *mut Value) {
 
 /// A char array of `chars`, as String's toCharArray.
 pub(crate) fn char_array(chars: Vec<char>) -> *mut Value {
-    new_value(Array::with(Elements::Char(chars.into()), None))
+    // SAFETY: a char's bits in a `u32`'s cell.
+    new_value(Array::with(Elements::Char(unsafe { into_cells(chars.into_iter().map(|c| c as u32).collect()) }), None))
 }
 
 /// A byte array of `bytes`, as Java's (signed) bytes.
 pub(crate) fn byte_array(bytes: &[u8]) -> *mut Value {
-    new_value(Array::with(Elements::Byte(bytes.iter().map(|b| *b as i8).collect()), None))
+    // SAFETY: `i8`s in their cells.
+    new_value(Array::with(Elements::Byte(unsafe { into_cells(bytes.iter().map(|b| *b as i8).collect()) }), None))
 }
 
 /// `(String. bytes offset length charset)`: the text `length` bytes of the
@@ -506,7 +581,7 @@ pub unsafe extern "C" fn clorus_decode_bytes(bytes: *mut Value, offset: *mut Val
             &format!("String.: {length} bytes from {offset} are outside an array of {}", all.len()),
         );
     }
-    let bytes: Vec<u8> = all[offset as usize..(offset + length) as usize].iter().map(|b| *b as u8).collect();
+    let bytes: Vec<u8> = all[offset as usize..(offset + length) as usize].iter().map(|b| b.get() as u8).collect();
     let name = if charset.is_null() || unsafe { crate::value::tag_of(charset) } == ValueTag::Nil {
         "UTF-8".to_string()
     } else {
@@ -526,7 +601,7 @@ pub unsafe extern "C" fn clorus_decode_bytes(bytes: *mut Value, offset: *mut Val
 
 /// An array of `values` (owned), of objects of `element_class`.
 pub(crate) fn object_array(values: Vec<*mut Value>, element_class: &str) -> *mut Value {
-    new_value(Array::with(Elements::Object(values.into()), Some(element_class.to_string())))
+    new_value(Array::with(Elements::Object(values.into_iter().map(UnsafeCell::new).collect()), Some(element_class.to_string())))
 }
 
 fn new_value(array: Array) -> *mut Value {
@@ -857,17 +932,22 @@ pub unsafe extern "C" fn clorus_alength(array: *mut Value) -> *mut Value {
 pub unsafe extern "C" fn clorus_aclone(array: *mut Value) -> *mut Value {
     let result = unsafe { array_or_error(array) }.map(|a| {
         let elements = match a.elements() {
-            Elements::Boolean(e) => Elements::Boolean(e.clone()),
-            Elements::Byte(e) => Elements::Byte(e.clone()),
-            Elements::Char(e) => Elements::Char(e.clone()),
-            Elements::Short(e) => Elements::Short(e.clone()),
-            Elements::Int(e) => Elements::Int(e.clone()),
-            Elements::Long(e) => Elements::Long(e.clone()),
-            Elements::Float(e) => Elements::Float(e.clone()),
-            Elements::Double(e) => Elements::Double(e.clone()),
+            Elements::Boolean(e) => Elements::Boolean(copied(e)),
+            Elements::Byte(e) => Elements::Byte(copied(e)),
+            Elements::Char(e) => Elements::Char(copied(e)),
+            Elements::Short(e) => Elements::Short(copied(e)),
+            Elements::Int(e) => Elements::Int(copied(e)),
+            Elements::Long(e) => Elements::Long(copied(e)),
+            Elements::Float(e) => Elements::Float(copied(e)),
+            Elements::Double(e) => Elements::Double(copied(e)),
             Elements::Object(e) => {
-                e.iter().for_each(|&v| unsafe { clorus_retain(v) });
-                Elements::Object(e.clone())
+                let _held = a.slots.lock();
+                // SAFETY: read holding `slots`, as every slot is.
+                Elements::Object(e.iter().map(|slot| {
+                    let v = unsafe { *slot.get() };
+                    unsafe { clorus_retain(v) };
+                    UnsafeCell::new(v)
+                }).collect())
             }
         };
         new_value(Array::with(elements, a.element_class.clone()))
@@ -984,7 +1064,7 @@ mod tests {
         let array = unsafe { clorus_array_new(kind, items) };
         let a = unsafe { array_of(array) }.unwrap();
         assert_eq!(a.kind(), Kind::Int);
-        assert!(matches!(a.elements(), Elements::Int(e) if e[..] == [-1_294_967_296, 2]));
+        assert!(matches!(a.elements(), Elements::Int(e) if e.iter().map(Cell::get).collect::<Vec<_>>() == [-1_294_967_296, 2]));
         let overflow = unsafe { clorus_aset(array, Value::long(0), Value::long(3_000_000_000)) };
         unsafe { assert_eq!(crate::value::tag_of(overflow), ValueTag::Exception); }
         unsafe { clorus_release(array) };

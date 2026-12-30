@@ -1,0 +1,47 @@
+;; Threads racing on one array: as Java's arrays, each read sees a value
+;; some thread wrote, an object array's values are never freed twice or
+;; read after being freed, and threads writing different elements never
+;; disturb each other.
+(ns test-array-races)
+
+(def threads 4)
+(def rounds 20000)
+
+(defn run-all [f]
+  (run! deref (doall (map (fn [t] (future (f t))) (range threads)))))
+
+(defn -main [& _]
+  ;; One object slot, written and read by every thread.
+  (let [a (object-array 1)
+        seen (atom #{})]
+    (run-all (fn [t]
+               (dotimes [i rounds]
+                 (aset a 0 (str "t" t "-" (mod i 7)))
+                 (let [v (aget a 0)]
+                   (when (zero? (mod i 997)) (swap! seen conj (subs v 0 1)))))))
+    (println "object slot" (string? (aget a 0)) @seen))
+  ;; One long slot: what is read is some thread's write.
+  (let [a (long-array 1)
+        ok (atom true)]
+    (run-all (fn [t]
+               (dotimes [i rounds]
+                 (aset a 0 (+ (* t rounds) i))
+                 (let [v (aget a 0)]
+                   (when-not (< -1 v (* threads rounds)) (reset! ok false))))))
+    (println "long slot" @ok (< -1 (aget a 0) (* threads rounds))))
+  ;; A slot each, side by side: no write is lost.
+  (let [^longs a (long-array threads)
+        ^doubles d (double-array threads)]
+    (run-all (fn [t]
+               (dotimes [_ rounds]
+                 (aset a t (inc (aget a t)))
+                 (aset d t (+ (aget d t) 0.5)))))
+    (println "own slots" (vec a) (vec d)))
+  ;; Copies made while others write hold whole values.
+  (let [a (object-array (map str (range 8)))]
+    (run-all (fn [t]
+               (dotimes [i (quot rounds 10)]
+                 (aset a (mod i 8) (str t))
+                 (let [c (aclone a)] (when-not (every? string? c) (println "torn copy"))))))
+    (println "clones" (count a) (every? string? a)))
+  (shutdown-agents))

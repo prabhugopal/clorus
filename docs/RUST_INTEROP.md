@@ -194,7 +194,11 @@ any collection, and through `Api::array_data` as its elements, laid out as
 a Rust slice of them. A `&mut [T]` parameter is lent a copy of them, which
 is written back to the array when the call ends: never the array's own
 elements, so passing one array as two arguments makes two copies, never
-two `&mut` to one place.
+two `&mut` to one place. Each element is an atomic cell in the runtime
+(compiled `aget`/`aset` are LLVM `unordered` accesses, the runtime's and
+the bridge's copies relaxed ones), so another thread writing the array
+while it is copied is a defined race, as in Java: the copy holds each
+element's old value or its new one.
 
 A tuple of Rust values, which `IntoClorus` cannot convert whole, becomes a
 vector of its items only in adapters of calls the bridge has seen return

@@ -121,6 +121,9 @@ pub(super) struct ArrayView<'ctx> {
     pub cast: PointerValue<'ctx>,
     pub data: PointerValue<'ctx>,
     pub len: PointerValue<'ctx>,
+    /// Made here and reached only by this thread (see `only_indexed`): its
+    /// elements are read and written plainly, as no other thread can race.
+    pub private: bool,
 }
 
 /// Locals bound inside the expression being analyzed, innermost last, in
@@ -418,6 +421,28 @@ impl<'ctx> CodeGen<'ctx> {
             },
             _ => None,
         }
+    }
+
+    /// Whether `expr` makes a new array of longs or doubles: one nothing
+    /// else holds yet.
+    pub(super) fn makes_array(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Call { func, args, .. } if !args.is_empty() => {
+                matches!(self.inlined(func, &Vec::new()), Some("long-array" | "double-array"))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a local `name`, bound to a new array (see `makes_array`)
+    /// before `later` bindings and `body`, stays this thread's: used only
+    /// as the array `aget`, `aset` or `alength` reads or writes, in forms
+    /// that run here, it reaches no other code and so no other thread.
+    pub(super) fn private_array(&self, name: &str, later: &[(Pattern, Box<Expr>)], body: &Expr) -> bool {
+        let shadowed = |pattern: &Pattern| !matches!(pattern, Pattern::Symbol(s) if s != name && !ARRAY_OPS.contains(&s.as_str()));
+        ARRAY_OPS.iter().all(|op| !self.variables.contains_key(*op))
+            && later.iter().all(|(pattern, init)| !shadowed(pattern) && only_indexed(name, init))
+            && only_indexed(name, body)
     }
 
     /// The element type of `expr` when it is a local known to be an array
@@ -1380,6 +1405,7 @@ impl<'ctx> CodeGen<'ctx> {
         let i64_type = self.context.i64_type();
         let value = self.builder.build_load(ptr, local.slot, name).unwrap().into_pointer_value();
         let kind = i64_type.const_int(Self::array_kind(element), false);
+        let private = local.view.is_some_and(|view| view.private);
         let (len, data) = match local.view {
             Some(view) => {
                 let cast = self.builder.build_load(self.context.bool_type(), view.cast, "cast").unwrap().into_int_value();
@@ -1407,12 +1433,29 @@ impl<'ctx> CodeGen<'ctx> {
         self.raise_when_with(outside, "clorus_array_index_error", &[index.into(), len.into()])?;
         let element_type = self.prim_type(element);
         let at = unsafe { self.builder.build_gep(element_type, data, &[index], "element_ptr") }.unwrap();
+        // Unordered, as LLVM made it for Java's arrays: a thread racing
+        // another on this element reads one value or the other, and the
+        // runtime's own relaxed accesses to it are atomic too, so the race
+        // is defined. It compiles to the plain load or store.
+        // An array no other thread reaches is read and written plainly,
+        // which LLVM optimizes more.
+        let atomic = |instruction: inkwell::values::InstructionValue<'ctx>| -> Result<(), String> {
+            if private {
+                return Ok(());
+            }
+            instruction.set_alignment(8).map_err(|e| e.to_string())?;
+            instruction.set_atomic_ordering(inkwell::AtomicOrdering::Unordered).map_err(|e| e.to_string())
+        };
         match stored {
             Some((converted, raw)) => {
-                self.builder.build_store(at, converted).unwrap();
+                atomic(self.builder.build_store(at, converted).unwrap())?;
                 Ok(raw)
             }
-            None => Ok(self.builder.build_load(element_type, at, "element").unwrap()),
+            None => {
+                let element = self.builder.build_load(element_type, at, "element").unwrap();
+                atomic(element.as_instruction_value().expect("a load"))?;
+                Ok(element)
+            }
         }
     }
 
@@ -1486,7 +1529,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// Cast the array local `name` once, here where it is bound (see
     /// `ArrayView`), in code that compiles array access inline.
-    pub(super) fn bind_array_view(&mut self, name: &str) {
+    pub(super) fn bind_array_view(&mut self, name: &str, private: bool) {
         if !self.prims_enabled() {
             return;
         }
@@ -1531,6 +1574,7 @@ impl<'ctx> CodeGen<'ctx> {
             cast: self.entry_alloca(bool_type, &format!("{name}_cast")),
             data: self.entry_alloca(ptr, &format!("{name}_data")),
             len: self.entry_alloca(i64_type, &format!("{name}_len")),
+            private,
         };
         self.builder.build_store(view.cast, cast.as_basic_value()).unwrap();
         self.builder.build_store(view.data, data_phi.as_basic_value()).unwrap();
@@ -2011,5 +2055,57 @@ impl<'ctx> CodeGen<'ctx> {
             Prim::Double => self.compile_to_double(expr),
             Prim::Boolean => Err("a boolean is not a hinted number".to_string()),
         }
+    }
+}
+
+/// The calls that read or write an array without keeping it.
+const ARRAY_OPS: [&str; 3] = ["aget", "aset", "alength"];
+
+/// Whether `expr` uses the local `name` only as the array of `aget`,
+/// `aset` or `alength`, in forms that run in this thread: not in a
+/// closure, a `go` block (whose body runs elsewhere, though it is no
+/// closure) or a definition; nowhere as a value. A form not known to run
+/// here may not mention it at all.
+fn only_indexed(name: &str, expr: &Expr) -> bool {
+    let is_name = |e: &Expr| match e {
+        Expr::Symbol(s) => s == name,
+        Expr::Hinted { expr, .. } => matches!(expr.as_ref(), Expr::Symbol(s) if s == name),
+        _ => false,
+    };
+    let rebinds = |bindings: &[(Pattern, Box<Expr>)]| {
+        bindings
+            .iter()
+            .any(|(pattern, _)| !matches!(pattern, Pattern::Symbol(s) if s != name && !ARRAY_OPS.contains(&s.as_str())))
+    };
+    match expr {
+        Expr::Symbol(s) => s != name,
+        Expr::Call { func, args, .. } if ARRAY_OPS.contains(&func.as_str()) => match args.split_first() {
+            Some((array, rest)) if is_name(array) => rest.iter().all(|arg| only_indexed(name, arg)),
+            _ => args.iter().all(|arg| only_indexed(name, arg)),
+        },
+        Expr::Call { func, .. } if func == name || func == super::go_plan::GO => !mentions_name(name, expr),
+        Expr::Call { args, .. } => args.iter().all(|arg| only_indexed(name, arg)),
+        Expr::Let { bindings, .. } | Expr::Loop { bindings, .. } if rebinds(bindings) => !mentions_name(name, expr),
+        Expr::Let { .. }
+        | Expr::Loop { .. }
+        | Expr::Recur { .. }
+        | Expr::If { .. }
+        | Expr::Do { .. }
+        | Expr::Hinted { .. }
+        | Expr::Throw { .. }
+        | Expr::Vector(_)
+        | Expr::Map(_)
+        | Expr::Set(_) => expr.children().into_iter().all(|child| only_indexed(name, child)),
+        _ => !mentions_name(name, expr),
+    }
+}
+
+/// Whether `expr` mentions the name `name` anywhere.
+fn mentions_name(name: &str, expr: &Expr) -> bool {
+    match expr {
+        Expr::Symbol(s) => s == name,
+        Expr::Call { func, .. } if func == name => true,
+        Expr::SetBang { target, .. } if target == name => true,
+        _ => expr.children().into_iter().any(|child| mentions_name(name, child)),
     }
 }

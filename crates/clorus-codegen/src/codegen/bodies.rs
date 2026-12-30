@@ -313,7 +313,7 @@ impl<'ctx> CodeGen<'ctx> {
                 if let Some(local) = self.variables.get_mut(name) {
                     local.array = Some(element);
                 }
-                self.bind_array_view(name);
+                self.bind_array_view(name, false);
             }
             // A parameter hinted `^R`, a record or type compiled here, is
             // known to be one: checked where its fields are read.

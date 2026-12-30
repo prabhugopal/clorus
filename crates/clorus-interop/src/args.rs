@@ -179,7 +179,7 @@ impl<'b, T: ArrayItem> FromArg<'b> for &'b mut [T] {
             return Err(Error::expected(T::ARRAY, value));
         };
         // SAFETY: `len` `T`s (see `ArrayItem`), live for the call.
-        let items = unsafe { std::slice::from_raw_parts(data as *const T, len) }.to_vec();
+        let items = unsafe { crate::collections::read_elements(data, len) };
         Ok(arg.hold_mut(WrittenBack { array: arg.raw, items }, |back| back.items.as_mut_slice()))
     }
 }
@@ -197,7 +197,7 @@ impl<T: ArrayItem> Drop for WrittenBack<T> {
         let value = unsafe { Value::from_raw(self.array) };
         if let Some((data, len)) = array_data(value, T::ELEMENT) {
             let n = len.min(self.items.len());
-            unsafe { std::ptr::copy_nonoverlapping(self.items.as_ptr(), data as *mut T, n) };
+            unsafe { crate::collections::write_elements(data, &self.items[..n]) };
         }
     }
 }

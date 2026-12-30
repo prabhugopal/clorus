@@ -38,10 +38,61 @@ pub(crate) fn array_data(value: Value<'_>, element: ArrayElement) -> Option<(*mu
     (!data.is_null()).then_some((data, len))
 }
 
-/// A byte array's bytes, borrowed with it; None for any other value.
-pub(crate) fn bytes_of<'a>(value: Value<'a>) -> Option<&'a [i8]> {
+/// A copy of `len` array elements at `data`, each read once, relaxed: the
+/// runtime's arrays are atomic cells, so a thread writing one while it is
+/// copied races definedly (the copy holds the old value or the new), as a
+/// plain copy could not.
+///
+/// # Safety
+///
+/// `data` holds `len` `T`s of an array of them (see `ArrayItem`), live
+/// for the copy.
+pub(crate) unsafe fn read_elements<T: ArrayItem>(data: *const std::ffi::c_void, len: usize) -> Vec<T> {
+    use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+    let at = |i: usize| unsafe { (data as *mut T).add(i) };
+    // SAFETY (each arm): the element's own atomic cell, of its size and
+    // alignment; its bits are a valid `T`, as only `T`s are stored there.
+    (0..len)
+        .map(|i| unsafe {
+            match size_of::<T>() {
+                1 => std::mem::transmute_copy(&AtomicU8::from_ptr(at(i) as *mut u8).load(Relaxed)),
+                2 => std::mem::transmute_copy(&AtomicU16::from_ptr(at(i) as *mut u16).load(Relaxed)),
+                4 => std::mem::transmute_copy(&AtomicU32::from_ptr(at(i) as *mut u32).load(Relaxed)),
+                8 => std::mem::transmute_copy(&AtomicU64::from_ptr(at(i) as *mut u64).load(Relaxed)),
+                _ => unreachable!("array items are 1, 2, 4 or 8 bytes"),
+            }
+        })
+        .collect()
+}
+
+/// Writes `items` to the array elements at `data`, each stored once,
+/// relaxed, as [`read_elements`] reads them.
+///
+/// # Safety
+///
+/// `data` holds at least `items.len()` `T`s of an array of them, live for
+/// the writes.
+pub(crate) unsafe fn write_elements<T: ArrayItem>(data: *mut std::ffi::c_void, items: &[T]) {
+    use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
+    for (i, item) in items.iter().enumerate() {
+        let at = unsafe { (data as *mut T).add(i) };
+        // SAFETY: as in `read_elements`; `T` is as large as the cell.
+        unsafe {
+            match size_of::<T>() {
+                1 => AtomicU8::from_ptr(at as *mut u8).store(std::mem::transmute_copy(item), Relaxed),
+                2 => AtomicU16::from_ptr(at as *mut u16).store(std::mem::transmute_copy(item), Relaxed),
+                4 => AtomicU32::from_ptr(at as *mut u32).store(std::mem::transmute_copy(item), Relaxed),
+                8 => AtomicU64::from_ptr(at as *mut u64).store(std::mem::transmute_copy(item), Relaxed),
+                _ => unreachable!("array items are 1, 2, 4 or 8 bytes"),
+            }
+        }
+    }
+}
+
+/// A copy of a byte array's bytes; None for any other value.
+pub(crate) fn bytes_of(value: Value<'_>) -> Option<Vec<i8>> {
     // SAFETY: i8s, as many as the array holds, live while `value` is.
-    array_data(value, ArrayElement::Byte).map(|(data, len)| unsafe { std::slice::from_raw_parts(data as *const i8, len) })
+    array_data(value, ArrayElement::Byte).map(|(data, len)| unsafe { read_elements(data, len) })
 }
 
 pub(crate) fn collect<'a, T: FromClorus<'a>>(value: Value<'a>, what: &str) -> Result<Vec<T>, Error> {
