@@ -1,0 +1,136 @@
+;; Counted loops over arrays, checked once before they run where every
+;; index is known in range, else at each access: either way a program
+;; sees the same results, the same errors after the same effects. Every
+;; expected value is what Clojure 1.12 printed, and this file runs
+;; unchanged on Clojure.
+(ns tests.language.test-loop-bounds
+  (:require [clojure.core.async :refer [go <!!]]))
+
+(def results (atom []))
+
+(defn note [label & values]
+  (swap! results conj [label (pr-str (vec values))]))
+
+(defn caught [f]
+  (try (f) (catch Exception _ :out-of-bounds)))
+
+(defn run-cases []
+  ;; In range: the copy without checks.
+  (let [a (long-array 5)]
+    (dotimes [i 5] (aset a i (* i i)))
+    (note "squares" (vec a)))
+  ;; Past the end: the writes before the failing one happen, then it fails.
+  (let [a (long-array 5) writes (atom 0)]
+    (note "past end" (caught #(dotimes [i 7] (aset a i i) (swap! writes inc))) @writes (vec a)))
+  ;; Before the start, from a base.
+  (let [^longs a (long-array [10 20 30]) base -1]
+    (note "before start" (caught #(dotimes [i 3] (aget a (+ base i))))))
+  ;; A base keeping every index in range, on either side of the counter.
+  (let [^longs a (long-array (range 10)) base 4]
+    (note "base" (vec (for [k [0 1]] (let [s (atom 0)] (dotimes [i 6] (swap! s + (aget a (if (zero? k) (+ base i) (+ i base))))) @s)))))
+  ;; A loop that never runs, its first index out of range.
+  (let [^longs a (long-array 2)]
+    (note "never runs" (loop [i 5 s 0] (if (< i 3) (recur (inc i) (+ s (aget a i))) s))))
+  ;; Bounded by the array's length.
+  (let [^doubles d (double-array [1.5 2.5 3.0])]
+    (note "areduce" (areduce d i s 0.0 (+ s (aget d i))) "amap" (vec (amap d i r (* 2.0 (aget d i))))))
+  ;; Nested: rows of a matrix, each indexed from its row's start.
+  (let [n 3 ^longs m (long-array (range 9)) ^longs rows (long-array n)]
+    (dotimes [i n] (dotimes [j n] (aset rows i (+ (aget rows i) (aget m (+ (* i n) j))))))
+    (note "rows" (vec rows)))
+  ;; An index bound by `let` in the loop.
+  (let [n 2 ^longs m (long-array [1 2 3 4]) ^longs out (long-array 4)]
+    (dotimes [i n] (dotimes [j n] (let [ij (+ (* i n) j)] (aset out ij (* 10 (aget m ij))))))
+    (note "let index" (vec out)))
+  ;; The counter bound again in the body: its accesses are checked.
+  (let [^longs a (long-array 3)]
+    (note "counter shadowed" (caught #(dotimes [i 3] (let [i (+ i 10)] (aget a i))))))
+  ;; The array bound again in the body: the inner one is checked.
+  (let [^longs a (long-array 3)]
+    (note "array shadowed" (caught #(dotimes [i 3] (let [a (long-array 1)] (aget a i))))))
+  ;; The bound past the end, the array smaller than the count.
+  (let [^doubles d (double-array 4)]
+    (note "bound past end" (caught #(dotimes [i 5] (aset d i 1.0))) (vec d)))
+  ;; A counter starting past zero, from a local.
+  (let [^longs a (long-array (range 6)) start 2 end 6]
+    (note "from start" (loop [i start s 0] (if (< i end) (recur (inc i) (+ s (aget a i))) s))))
+  ;; A closure in the loop reads the array: checked there.
+  (let [^longs a (long-array [7 8 9])]
+    (note "closure" (vec (for [i (range 3)] ((fn [] (aget a i)))))))
+  ;; An index beyond int's range is `(int x)`'s error, never another
+  ;; element, however the index arrives.
+  (let [^longs a (long-array 3) ^objects o (object-array 3) x 4294967297 d 4294967297.0
+        kind (fn [f] (try (f) (catch ArithmeticException _ :overflow) (catch IllegalArgumentException _ :out-of-range) (catch Exception _ :other)))]
+    (note "beyond int" (kind #(aget a x)) (kind #(aset a x 1)) (kind #(aget o x))
+             ;; A primitive double, read where it is bound (not in a closure).
+             (try (aget a d) (catch IllegalArgumentException _ :out-of-range))
+             (kind #(aget (identity a) x)) (kind #(aget a (identity x))) (kind #(aget a (identity d)))
+             (kind #(aget a (identity 1.0e30))) (vec a))
+    (note "double index" (aget a 1.9) (aget (long-array [5 6]) (identity 1.5))))
+  ;; `aset` converts its index before it evaluates its value, and checks
+  ;; bounds after.
+  (let [^longs a (long-array 3) u (long-array 3) x 4294967297
+        order (fn [f] (let [seen (atom [])] [(try (f #(do (swap! seen conj :value) 1)) (catch Exception _ :thrown)) @seen]))]
+    (note "aset order" (order #(aset a x (%))) (order #(aset a 5 (%))) (order #(aset u x (%))) (order #(aset a (identity x) (%)))))
+  ;; A body compiled twice, once per copy: closures, `case`, `try`, `letfn`,
+  ;; a `go` block and constants each work in either.
+  (doseq [n [3 4]]
+    (let [^longs a (long-array [1 2 3]) seen (atom [])]
+      (note "twice" n
+               (caught #(dotimes [i n]
+                          (let [v (aget a i)
+                                f (fn [x] (+ x v))]
+                            (letfn [(g [y] (* 2 y))]
+                              (swap! seen conj (case (int v) 1 :one 2 "two" [:many (f 0) (g v)])
+                                     (try (when (= v 2) (throw (ex-info "boom" {:v v}))) :fine
+                                          (catch clojure.lang.ExceptionInfo e (:v (ex-data e))))
+                                     (<!! (go (* 10 (aget a i)))))))))
+               @seen)))
+  ;; A function the plan relies on, or the counter, bound again in the body:
+  ;; those accesses and steps are what they say, and checked.
+  (let [^longs a (long-array [1 2 3 4])]
+    (note "shadowed +" (caught #(dotimes [i 4] (let [+ (fn [x y] (- x y))] (aget a (+ 2 i))))))
+    (note "shadowed aget" (vec (for [k [0]] (let [s (atom [])] (dotimes [i 4] (let [aget (fn [_ j] (* 10 j))] (swap! s conj (aget a (+ i 7))))) @s))))
+    (note "shadowed inc" (caught #(loop [i 0 s 0] (if (< i 4) (let [inc (fn [x] (- x 1))] (recur (inc i) (+ s (aget a i)))) s))))
+    (note "shadowed counter" (caught #(loop [i 1 s 0] (if (< i 4) (let [i (- i 2)] (recur (inc i) (+ s (aget a (+ i 1))))) s))))
+    (note "letfn step" (caught #(loop [i 1 s 0] (if (< i 4) (letfn [(f [x] x)] (recur (dec i) (+ s (aget a (f i))))) s))))
+    (note "letfn inc" (caught #(loop [i 0 s 0] (if (< i 4) (letfn [(inc [x] (- x 1))] (recur (inc i) (+ s (aget a i)))) s)))))
+  ;; Overflow in the base: the loop runs checked and fails as before.
+  (let [^longs a (long-array 3) big Long/MAX_VALUE]
+    (note "overflow" (try (dotimes [i 2] (aget a (+ big i))) (catch ArithmeticException _ :overflow) (catch Exception _ :other)))))
+
+(def expected
+  [["squares" "[[0 1 4 9 16]]"]
+   ["past end" "[:out-of-bounds 5 [0 1 2 3 4]]"]
+   ["before start" "[:out-of-bounds]"]
+   ["base" "[[39 39]]"]
+   ["never runs" "[0]"]
+   ["areduce" "[7.0 \"amap\" [3.0 5.0 6.0]]"]
+   ["rows" "[[3 12 21]]"]
+   ["let index" "[[10 20 30 40]]"]
+   ["counter shadowed" "[:out-of-bounds]"]
+   ["array shadowed" "[:out-of-bounds]"]
+   ["bound past end" "[:out-of-bounds [1.0 1.0 1.0 1.0]]"]
+   ["from start" "[14]"]
+   ["closure" "[[7 8 9]]"]
+   ["beyond int" "[:overflow :overflow :overflow :out-of-range :overflow :overflow :overflow :out-of-range [0 0 0]]"]
+   ["double index" "[0 6]"]
+   ["aset order" "[[:thrown []] [:thrown [:value]] [:thrown []] [:thrown []]]"]
+   ["twice" "[3 nil [:one :fine 10 \"two\" 2 20 [:many 3 6] :fine 30]]"]
+   ["twice" "[4 :out-of-bounds [:one :fine 10 \"two\" 2 20 [:many 3 6] :fine 30]]"]
+   ["shadowed +" "[:out-of-bounds]"]
+   ["shadowed aget" "[[[70 80 90 100]]]"]
+   ["shadowed inc" "[:out-of-bounds]"]
+   ["shadowed counter" "[:out-of-bounds]"]
+   ["letfn step" "[:out-of-bounds]"]
+   ["letfn inc" "[:out-of-bounds]"]
+   ["overflow" "[:overflow]"]])
+
+(defn -main [& _]
+  (run-cases)
+  (when-not (= (count @results) (count expected))
+    (throw (ex-info (str "expected " (count expected) " cases, got " (count @results)) {})))
+  (doseq [[[label actual] [_ wanted]] (map vector @results expected)]
+    (when-not (= actual wanted)
+      (throw (ex-info (str label ": expected " wanted ", got " actual) {}))))
+  (println "PASS" (count expected)))

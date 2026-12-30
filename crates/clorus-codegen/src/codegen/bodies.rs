@@ -715,6 +715,19 @@ impl<'ctx> CodeGen<'ctx> {
         want: Want,
     ) -> Result<Option<BasicValueEnum<'ctx>>, String> {
         self.check_local_hints(bindings)?;
+        match self.bounds_plan(bindings, body) {
+            Some(plan) => self.compile_versioned_loop(plan, bindings, body, want),
+            None => self.compile_loop_once(bindings, body, want),
+        }
+    }
+
+    /// `(loop [bindings] body)`, compiled once (see `compile_loop`).
+    pub(super) fn compile_loop_once(
+        &mut self,
+        bindings: &[(Pattern, Box<Expr>)],
+        body: &Expr,
+        want: Want,
+    ) -> Result<Option<BasicValueEnum<'ctx>>, String> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let function = self
             .builder

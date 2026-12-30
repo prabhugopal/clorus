@@ -121,6 +121,11 @@ impl<'ctx> CodeGen<'ctx> {
             self.module.add_function("clorus_array_cast_error", ptr.fn_type(&[ptr.into(), i64_type.into()], false), None);
             self.module.add_function("clorus_array_index_error", ptr.fn_type(&[i64_type.into(), i64_type.into()], false), None);
             self.declare_no_arg_value_fn("clorus_array_store_error");
+            // An index beyond int's range, as `(int x)` raises for it.
+            self.declare_no_arg_value_fn("clorus_int_overflow");
+            // A boxed index converted, as `(int i)` converts it.
+            self.declare_value_fn("clorus_array_index", 1);
+            self.module.add_function("clorus_int_out_of_range", ptr.fn_type(&[self.context.f64_type().into()], false), None);
         }
         // Math on doubles held unboxed (see primitives).
         {

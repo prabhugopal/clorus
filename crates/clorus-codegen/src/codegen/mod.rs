@@ -1,6 +1,7 @@
 mod arithmetic;
 mod arity;
 mod bodies;
+mod bounds;
 mod calls;
 mod checkpoint;
 pub use checkpoint::Checkpoint;
@@ -128,6 +129,10 @@ pub struct CodeGen<'ctx> {
     /// value's slot may hold a value their fields are not: a loop's, which
     /// a `recur` may pass any value. Their field reads read it first.
     checked_virtuals: std::collections::HashSet<usize>,
+    /// The `aget`/`aset` calls (by their arguments' address) compiled
+    /// without a bounds check: those of a loop copy whose ranges were
+    /// checked before it ran (see `bounds`).
+    unchecked_accesses: std::collections::HashSet<usize>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -276,6 +281,7 @@ impl<'ctx> CodeGen<'ctx> {
             record_fns: HashMap::new(),
             unbuilt_slots: std::collections::HashSet::new(),
             checked_virtuals: std::collections::HashSet::new(),
+            unchecked_accesses: std::collections::HashSet::new(),
             function_call_frames: Symbols::default(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),
@@ -884,6 +890,7 @@ impl<'ctx> CodeGen<'ctx> {
         ("__clorus_array_of_arrays", "clorus_array_of_arrays", 1),
         ("__clorus_aget", "clorus_aget", 2),
         ("__clorus_aset", "clorus_aset", 3),
+        ("__clorus_array_index", "clorus_array_index", 1),
         ("__clorus_aset_kind", "clorus_aset_kind", 4),
         ("__clorus_alength", "clorus_alength", 1),
         ("__clorus_aclone", "clorus_aclone", 1),
@@ -2980,6 +2987,14 @@ impl<'ctx> CodeGen<'ctx> {
                 }
                 if core == Some("mod") {
                     return self.compile_mod(args);
+                }
+                // `aset` of an array not known here (one that is compiles
+                // inline, as a primitive): as Clojure's inlined `aset`, its
+                // index is converted, as `(int i)` converts it, before its
+                // value is evaluated.
+                if core == Some("aset") && args.len() == 3 {
+                    let index = Expr::Call { func: "__clorus_array_index".to_string(), args: vec![args[1].clone()], pos: Pos::NONE };
+                    return self.compile_core_call("__clorus_aset", &[args[0].clone(), index, args[2].clone()]);
                 }
 
                 // A function that builds a record, inlined where the records

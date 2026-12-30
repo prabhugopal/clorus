@@ -1073,6 +1073,35 @@ pub unsafe extern "C" fn clorus_to_int(x: *mut Value) -> *mut Value {
     boxed_narrow(unsafe { integral(x, "int", i32::MIN as i64, i32::MAX as i64) }, crate::value::Narrow::Int)
 }
 
+/// `x`, a boxed array index, as Clojure's `aget` and `aset` take one: as
+/// `RT.intCast` of an object, a long first, then an int, so beyond int's
+/// range an error, never another element.
+///
+/// # Safety
+///
+/// `x` is a live value, borrowed.
+pub(crate) unsafe fn int_index(x: *mut Value) -> Result<i64, *mut Value> {
+    let n = unsafe { integral(x, "long", i64::MIN, i64::MAX) }?;
+    if i32::try_from(n).is_err() {
+        return Err(clorus_int_overflow());
+    }
+    Ok(n)
+}
+
+/// The error `(int n)` raises for a long `n` beyond int's range, as array
+/// access raises it for such an index.
+#[no_mangle]
+pub extern "C" fn clorus_int_overflow() -> *mut Value {
+    raise(Kind::Arithmetic, "integer overflow")
+}
+
+/// The error `(int d)` raises for a double `d` beyond int's range, as
+/// compiled array access raises it for such an index.
+#[no_mangle]
+pub extern "C" fn clorus_int_out_of_range(d: f64) -> *mut Value {
+    raise(Kind::IllegalArgument, &format!("Value out of range for int: {}", crate::string::format_double(d)))
+}
+
 /// `(short x)`. Borrows `x`.
 ///
 /// # Safety
