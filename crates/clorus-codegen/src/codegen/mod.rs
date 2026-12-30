@@ -1305,7 +1305,8 @@ impl<'ctx> CodeGen<'ctx> {
                     if let Some(local) = self.variables.get_mut(name) {
                         local.array = Some(element);
                     }
-                    self.bind_array_view(name);
+                    let private = self.makes_array(value_expr) && self.private_array(name, &bindings[k + 1..], body);
+                    self.bind_array_view(name, private);
                 }
                 if let (Some(record), Pattern::Symbol(name)) = (record, pattern) {
                     if let Some(local) = self.variables.get_mut(name) {
