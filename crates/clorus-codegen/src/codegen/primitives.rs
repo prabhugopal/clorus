@@ -686,6 +686,9 @@ impl<'ctx> CodeGen<'ctx> {
             }
             Expr::Call { func, args, .. } => {
                 let operator = self.inlined(func, &Scope::new()).map(str::to_string);
+                if let Some(op) = &operator {
+                    self.warn_if_boxed_math(op, args);
+                }
                 match operator {
                     Some(op) if self.infer_call(&op, args, &mut Scope::new()) != Ty::Object => {
                         self.compile_prim_call(&op, args, prim)
@@ -1243,17 +1246,52 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// What a top-level `(set! *unchecked-math* x)` sets the file's
     /// unchecked arithmetic to, when `x` is a literal (Clojure takes any
-    /// true value, `:warn-on-boxed` too); None for any other form.
-    pub(super) fn unchecked_math_setting(&self, expr: &Expr) -> Option<bool> {
+    /// true value, `:warn-on-boxed` too), and whether it is
+    /// `:warn-on-boxed`; None for any other form.
+    pub(super) fn unchecked_math_setting(&self, expr: &Expr) -> Option<(bool, bool)> {
         let Expr::SetBang { target, value } = expr else { return None };
         if self.global_name(target) != Self::mangle_symbol(Self::CORE_NAMESPACE, "*unchecked-math*") {
             return None;
         }
         match value.as_ref() {
-            Expr::Bool(on) => Some(*on),
-            Expr::Nil => Some(false),
-            Expr::Keyword(_) | Expr::Long(_) | Expr::Double(_) | Expr::BigNum(_) | Expr::String(_) | Expr::Regex(_) | Expr::Tagged { .. } => Some(true),
+            Expr::Bool(on) => Some((*on, false)),
+            Expr::Nil => Some((false, false)),
+            Expr::Keyword(k) => Some((true, k == "warn-on-boxed")),
+            Expr::Long(_) | Expr::Double(_) | Expr::BigNum(_) | Expr::String(_) | Expr::Regex(_) | Expr::Tagged { .. } => Some((true, false)),
             _ => None,
+        }
+    }
+
+    /// The math functions whose boxed calls `:warn-on-boxed` reports: the
+    /// ones Clojure reports, those that take numbers and nothing else
+    /// (`=`, `mod`, `compare` and the conversions are not among them).
+    const BOXED_MATH: &'static [&'static str] = &[
+        "+", "-", "*", "/", "<", ">", "<=", ">=", "==", "inc", "dec", "zero?", "pos?", "neg?", "abs", "num",
+        "quot", "rem", "min", "max", "+'", "-'", "*'", "inc'", "dec'", "unchecked-add", "unchecked-subtract",
+        "unchecked-multiply", "unchecked-inc", "unchecked-dec", "unchecked-negate", "bit-not", "bit-and", "bit-or",
+        "bit-xor", "bit-shift-left", "bit-shift-right", "unsigned-bit-shift-right",
+    ];
+
+    /// Under `:warn-on-boxed`, report a call of the core math function `op`
+    /// that boxes: one with an argument not known to be a primitive
+    /// number, so it is computed on objects (in part, as `(< ^long x y)`).
+    /// Each place is reported once, though a body can be compiled more
+    /// than once (a counted loop, an inlined function).
+    pub(super) fn warn_if_boxed_math(&mut self, op: &str, args: &[Expr]) {
+        if !self.reports_warnings || !self.namespace.warn_on_boxed || !Self::BOXED_MATH.contains(&op) {
+            return;
+        }
+        let kinds: Vec<Option<Prim>> = args.iter().map(|arg| self.ty(arg).number()).collect();
+        if kinds.iter().all(Option::is_some) {
+            return;
+        }
+        let kinds: Vec<String> =
+            kinds.iter().map(|kind| kind.map_or_else(|| "boxed".to_string(), |prim| prim.to_string())).collect();
+        let call = format!("({op} {})", kinds.join(" "));
+        let pos = self.position;
+        let place = if self.source_file.is_empty() { "NO_SOURCE_FILE".to_string() } else { self.source_file.clone() };
+        if self.boxed_math_reported.insert((place.clone(), pos.line, pos.column, call.clone())) {
+            eprintln!("Boxed math warning, {place}:{}:{} - call: {call}.", pos.line, pos.column);
         }
     }
 

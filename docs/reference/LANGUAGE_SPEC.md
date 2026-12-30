@@ -102,6 +102,14 @@ otherwise), and a number stored into a `float` array is rounded to the
 nearest float, which `aset` returns. `(float x)` and `(unchecked-float x)`
 round the same way, so a float is the same value however it was made,
 and the same value a Rust `f32` is.
+`(set! *unchecked-math* :warn-on-boxed)` makes the rest of its file's
+arithmetic unchecked and reports, as it is compiled, each math call on a
+boxed number, where Clojure reports one: the same calls (`+`, `<`, `inc`,
+`zero?`, `quot`, `bit-and` and the rest that take only numbers; not `=`,
+`mod` or `compare`), on stderr, as `Boxed math warning, src/main.clrs:6:17
+- call: (+ boxed boxed).`, naming each argument's kind (`long`, `double`
+or `boxed`) where Clojure names the Java method. `clorus run` reports them
+as it loads the file, and `clorus build` as it does.
 
 A `(def ^:const name value)` whose value is a literal, or arithmetic on
 literals and other constants, is compiled into the code that reads it, as

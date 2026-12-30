@@ -388,6 +388,8 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
 
     let context = Context::create();
     let mut codegen = CodeGen::new(&context, &manifest.package.name);
+    // Loading them printed their warnings.
+    codegen.without_warnings();
     // Recording the program's Rust calls as the session's compiler did.
     codegen.set_rust_bridge(session.bridge_hook());
 

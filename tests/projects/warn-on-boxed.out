@@ -1,0 +1,10 @@
+Boxed math warning, src/main.clrs:6:17 - call: (+ boxed boxed).
+Boxed math warning, src/main.clrs:7:25 - call: (* long boxed).
+Boxed math warning, src/main.clrs:13:18 - call: (< boxed long).
+3 6 14 true 5.5 [true 0] 3 2
+exit 0
+Boxed math warning, src/main.clrs:6:17 - call: (+ boxed boxed).
+Boxed math warning, src/main.clrs:7:25 - call: (* long boxed).
+Boxed math warning, src/main.clrs:13:18 - call: (< boxed long).
+3 6 14 true 5.5 [true 0] 3 2
+exit 0
