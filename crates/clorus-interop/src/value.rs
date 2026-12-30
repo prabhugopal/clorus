@@ -213,6 +213,16 @@ pub trait FromClorus<'a>: Sized {
         let long = unsafe { Owned::from_raw((api().long)(byte as i64)) };
         Self::from_clorus(unsafe { Value::from_raw(long.borrow().raw()) })
     }
+
+    /// When `Self` is laid out as a primitive array's elements are (an
+    /// `f32` as a `float-array`'s): which, so a slice of `Self` takes such
+    /// an array's elements as they are, in one copy, rather than each one
+    /// converted. Only this crate's numbers name one: an `ArrayLayout` is
+    /// made nowhere else.
+    #[doc(hidden)]
+    fn array_layout() -> Option<crate::collections::ArrayLayout> {
+        None
+    }
 }
 
 /// A Clorus value from a Rust value, as a function returning `Self` gives

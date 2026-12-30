@@ -158,9 +158,22 @@ from_arg_generic!(
     [A, B, C, D, E, F] (A, B, C, D, E, F),
 );
 
-/// A `&[T]` parameter: the items, collected for the call.
+/// A `&[T]` parameter: the items, collected for the call. Given a
+/// primitive array of `T`s (an `&[f32]` a `float-array`), its elements as
+/// they are, each read once rather than converted: a copy, so nothing
+/// Clorus does to the array during the call (a callback's `aset`) changes
+/// what Rust was lent.
 impl<'b, T: FromClorus<'b> + 'b> FromArg<'b> for &'b [T] {
     fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
+        if let Some(layout) = T::array_layout() {
+            if let Some((data, len)) = array_data(arg.value(), layout.0) {
+                // SAFETY: `T` is an array item laid out as the array's
+                // elements (only an array item names a layout), `len` of
+                // them live for the call.
+                let items: Vec<T> = unsafe { crate::collections::read_elements(data, len) };
+                return Ok(arg.hold(items, |items| items.as_slice()));
+            }
+        }
         let items = <Vec<T> as FromClorus<'b>>::from_clorus(arg.value())?;
         Ok(arg.hold(items, |items| items.as_slice()))
     }

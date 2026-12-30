@@ -32,6 +32,10 @@ macro_rules! integers {
                     None => fits(integer_text(value).ok_or_else(|| Error::expected(what, value))?),
                 }
             }
+
+            fn array_layout() -> Option<crate::collections::ArrayLayout> {
+                crate::collections::array_layout_of::<$t>()
+            }
         }
         impl IntoClorus for $t {
             /// A long, or a BigInt when it does not fit in one, as Clojure
@@ -66,6 +70,10 @@ impl<'a> FromClorus<'a> for u8 {
     fn from_byte(byte: i8) -> Result<Self, Error> {
         Ok(byte as u8)
     }
+
+    fn array_layout() -> Option<crate::collections::ArrayLayout> {
+        crate::collections::array_layout_of::<u8>()
+    }
 }
 
 impl IntoClorus for u8 {
@@ -85,6 +93,10 @@ macro_rules! floats {
                     Err(Error::expected("a number", value))
                 }
             }
+
+            fn array_layout() -> Option<crate::collections::ArrayLayout> {
+                crate::collections::array_layout_of::<$t>()
+            }
         }
         impl IntoClorus for $t {
             fn into_clorus(self) -> Result<Owned, Error> {
@@ -99,6 +111,10 @@ impl<'a> FromClorus<'a> for bool {
     /// Clojure's truth: nil and false are false, anything else true.
     fn from_clorus(value: Value<'a>) -> Result<Self, Error> {
         Ok(unsafe { (api().truthy)(value.raw) })
+    }
+
+    fn array_layout() -> Option<crate::collections::ArrayLayout> {
+        crate::collections::array_layout_of::<bool>()
     }
 }
 
@@ -116,6 +132,10 @@ impl<'a> FromClorus<'a> for char {
         } else {
             Err(Error::expected("a char", value))
         }
+    }
+
+    fn array_layout() -> Option<crate::collections::ArrayLayout> {
+        crate::collections::array_layout_of::<char>()
     }
 }
 

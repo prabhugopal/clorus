@@ -100,6 +100,23 @@ pub fn scale(xs: &mut [f64], by: f64) {
     }
 }
 
+/// Slices of each primitive array's elements, taken as they are.
+pub fn sum_f32(xs: &[f32]) -> f64 {
+    xs.iter().map(|x| *x as f64).sum()
+}
+
+pub fn sum_longs(xs: &[i64]) -> i64 {
+    xs.iter().sum()
+}
+
+pub fn count_true(xs: &[bool]) -> usize {
+    xs.iter().filter(|x| **x).count()
+}
+
+pub fn text_of(cs: &[char]) -> String {
+    cs.iter().collect()
+}
+
 /// Two arrays at once, one read and one written.
 pub fn copy_into(from: &[u8], to: &mut [u8]) -> usize {
     let n = from.len().min(to.len());

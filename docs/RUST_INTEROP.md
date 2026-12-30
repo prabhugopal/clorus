@@ -23,6 +23,12 @@ parentheses. So:
   the array it was given, as `InputStream.read(buf)` fills one:
   `@(.read-exact socket buf)` leaves the bytes read in `buf`, and
   `(String. buf)` is their text.
+- **Arrays of numbers are slices,** for kernels: a `&[f32]` given a
+  `float-array` (a `&[f64]` a `double-array`, and so on for each
+  primitive array) takes its elements as they are, in one copy, not each
+  converted, so a 1M-element dot product costs what Rust's does plus a
+  copy. Given anything else (a vector, or an array of another type), each
+  item is converted, as for a `Vec`.
 - **Errors are exceptions.** An `Err` is an exception thrown, saying the
   error; so is a panic. Neither ever unwinds into Clorus.
 - **Other Rust values are handles,** and Clojure's own functions work on
@@ -191,14 +197,19 @@ that made it, in the library that made it.
 
 A primitive array reaches a bridge as its kind (`Kind::Array`), walked as
 any collection, and through `Api::array_data` as its elements, laid out as
-a Rust slice of them. A `&mut [T]` parameter is lent a copy of them, which
-is written back to the array when the call ends: never the array's own
-elements, so passing one array as two arguments makes two copies, never
-two `&mut` to one place. Each element is an atomic cell in the runtime
-(compiled `aget`/`aset` are LLVM `unordered` accesses, the runtime's and
-the bridge's copies relaxed ones), so another thread writing the array
-while it is copied is a defined race, as in Java: the copy holds each
-element's old value or its new one.
+a Rust slice of them. A `&[T]` parameter given an array of `T`s is lent a
+copy of them, its elements read as they are rather than each converted
+(`FromClorus::array_layout` names the numbers laid out as an array's
+elements; no other type can). A `&mut [T]` parameter is lent a copy of
+them, which is written back to the array when the call ends. Never the
+array's own elements: Rust assumes nothing changes what a `&[T]` lends
+during the call and nothing else reaches what a `&mut [T]` does, which
+Clorus cannot promise (a callback or another thread may `aset` the array;
+one array may be two arguments), so a copy keeps every call sound. Each
+element is an atomic cell in the runtime (compiled `aget`/`aset` are LLVM
+`unordered` accesses, the runtime's and the bridge's copies relaxed ones),
+so another thread writing the array while it is copied is a defined race,
+as in Java: the copy holds each element's old value or its new one.
 
 A tuple of Rust values, which `IntoClorus` cannot convert whole, becomes a
 vector of its items only in adapters of calls the bridge has seen return
