@@ -93,6 +93,15 @@ so it fails where it always did, after the same effects. One difference
 from Clojure: a local a closure captures is boxed, so a `double` index
 read inside a closure is converted as a boxed one is, through `long`.
 
+`(set! *unchecked-math* :warn-on-boxed)` makes the rest of its file's
+arithmetic unchecked and reports, as it is compiled, each math call on a
+boxed number, where Clojure reports one: the same calls (`+`, `<`, `inc`,
+`zero?`, `quot`, `bit-and` and the rest that take only numbers; not `=`,
+`mod` or `compare`), on stderr, as `Boxed math warning, src/main.clrs:6:17
+- call: (+ boxed boxed).`, naming each argument's kind (`long`, `double`
+or `boxed`) where Clojure names the Java method. `clorus run` reports them
+as it loads the file, and `clorus build` as it does.
+
 A `(def ^:const name value)` whose value is a literal, or arithmetic on
 literals and other constants, is compiled into the code that reads it, as
 Clojure inlines constants. Redefining the var later doesn't change code

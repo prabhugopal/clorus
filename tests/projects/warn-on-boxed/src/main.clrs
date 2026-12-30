@@ -1,0 +1,25 @@
+(ns main)
+
+;; Each math call on a boxed number is reported as it is compiled.
+(set! *unchecked-math* :warn-on-boxed)
+
+(defn add [a b] (+ a b))
+(defn scale [^long a b] (* a b))
+(defn sum-squares ^long [^longs xs]
+  (loop [i 0 acc 0]
+    (if (< i (alength xs))
+      (recur (inc i) (+ acc (* (aget xs i) (aget xs i))))
+      acc)))
+(defn small? [x] (< x 3))
+(defn unboxed ^double [^double d ^long n] (+ d (* 2 n)))
+(defn not-math [x y] [(= x y) (mod x 2)])
+
+;; Unchecked without warnings, then checked: neither reports anything.
+(set! *unchecked-math* true)
+(defn quiet [a b] (+ a b))
+(set! *unchecked-math* false)
+(defn checked [a b] (- a b))
+
+(defn -main [& _]
+  (println (add 1 2) (scale 2 3) (sum-squares (long-array [1 2 3]))
+           (small? 1) (unboxed 1.5 2) (not-math 4 4) (quiet 1 2) (checked 5 3)))
