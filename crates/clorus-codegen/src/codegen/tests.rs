@@ -317,6 +317,69 @@
 
     /// The functions `function` calls, by name: the runtime's and compiled
     /// code's alike.
+    /// How many calls of `name` `function` makes in the blocks it reaches
+    /// when every inlined call's var check (see `inlining`) finds its var
+    /// unchanged.
+    fn calls_while_unchanged(function: FunctionValue<'_>, name: &str) -> usize {
+        let mut reached = std::collections::HashSet::new();
+        let mut todo = vec![function.get_first_basic_block().unwrap()];
+        while let Some(block) = todo.pop() {
+            if !reached.insert(block) {
+                continue;
+            }
+            let Some(end) = block.get_terminator() else { continue };
+            let successors: Vec<_> = (0..end.get_num_operands()).filter_map(|i| end.get_operand(i).and_then(|o| o.right())).collect();
+            let unchanged_check = end.get_num_operands() == 3
+                && end.get_operand(0).and_then(|o| o.left()).is_some_and(|c| c.get_name().to_string_lossy().starts_with("is_direct"));
+            if unchanged_check {
+                // `br %is_direct, %inline_direct, %inline_through_var`.
+                todo.extend(successors.iter().filter(|b| b.get_name().to_string_lossy().starts_with("inline_direct")));
+            } else {
+                todo.extend(successors);
+            }
+        }
+        reached
+            .iter()
+            .flat_map(|block| block.get_instructions())
+            .filter(|i| i.get_opcode() == inkwell::values::InstructionOpcode::Call)
+            .filter(|i| {
+                let callee = i.get_operand(i.get_num_operands() - 1).and_then(|o| o.left());
+                matches!(callee, Some(inkwell::values::BasicValueEnum::PointerValue(c)) if c.get_name().to_string_lossy() == name)
+            })
+            .count()
+    }
+
+    /// A loop whose bindings are records each `recur` passes another of,
+    /// made by inlined functions: with no var replaced, the only record it
+    /// builds is the one it returns, where it ends.
+    #[test]
+    fn test_loop_record_is_built_only_where_the_loop_ends() {
+        // Core is not loaded here: stand-ins for what `defrecord` calls.
+        let source = "(defn symbol [x] x)
+                      (defn str [a b] a)
+                      (defn name [x] x)
+                      (defrecord V3 [^double x ^double y ^double z])
+                      (defn v+ [^V3 a ^V3 b] (->V3 (+ (.-x a) (.-x b)) (+ (.-y a) (.-y b)) (+ (.-z a) (.-z b))))
+                      (defn v* [^V3 a ^double s] (->V3 (* (.-x a) s) (* (.-y a) s) (* (.-z a) s)))
+                      (defn integrate [^long n]
+                        (loop [i 0 pos (->V3 0 0 0) vel (->V3 1 0 0)]
+                          (if (< i n) (recur (inc i) (v+ pos (v* vel 0.5)) (v+ vel (->V3 0 -1 0))) pos)))";
+        let context = Context::create();
+        let mut codegen = CodeGen::new(&context, "loop_records");
+        let expressions = clorus_syntax::parse_and_expand(source).unwrap();
+        for (i, expression) in expressions.iter().enumerate() {
+            codegen.wrap_in_function(expression, &format!("entry{i}")).unwrap();
+        }
+        codegen.module.verify().unwrap();
+        let integrate = codegen
+            .module
+            .get_functions()
+            .find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with("integrate__raw"))
+            .expect("integrate is compiled");
+        assert_eq!(calls_while_unchanged(integrate, "clorus_record_from_slots"), 1, "{integrate}");
+        assert_eq!(calls_while_unchanged(integrate, "clorus_function_call"), 0, "{integrate}");
+    }
+
     fn all_calls(function: FunctionValue<'_>) -> std::collections::BTreeSet<String> {
         let mut called = std::collections::BTreeSet::new();
         for block in function.get_basic_block_iter() {
@@ -397,35 +460,7 @@
             .get_functions()
             .find(|f| f.count_basic_blocks() > 0 && f.get_name().to_string_lossy().ends_with("user_step"))
             .expect("step is compiled");
-        // The blocks reached when every var check finds its var unchanged.
-        let mut reached = std::collections::HashSet::new();
-        let mut todo = vec![step.get_first_basic_block().unwrap()];
-        while let Some(block) = todo.pop() {
-            if !reached.insert(block) {
-                continue;
-            }
-            let Some(end) = block.get_terminator() else { continue };
-            let successors: Vec<_> = (0..end.get_num_operands()).filter_map(|i| end.get_operand(i).and_then(|o| o.right())).collect();
-            let unchanged_check = end.get_num_operands() == 3
-                && end.get_operand(0).and_then(|o| o.left()).is_some_and(|c| c.get_name().to_string_lossy().starts_with("is_direct"));
-            if unchanged_check {
-                // `br %is_direct, %inline_direct, %inline_through_var`.
-                todo.extend(successors.iter().filter(|b| b.get_name().to_string_lossy().starts_with("inline_direct")));
-            } else {
-                todo.extend(successors);
-            }
-        }
-        let built = |name: &str| {
-            reached
-                .iter()
-                .flat_map(|block| block.get_instructions())
-                .filter(|i| i.get_opcode() == inkwell::values::InstructionOpcode::Call)
-                .filter(|i| {
-                    let callee = i.get_operand(i.get_num_operands() - 1).and_then(|o| o.left());
-                    matches!(callee, Some(inkwell::values::BasicValueEnum::PointerValue(c)) if c.get_name().to_string_lossy() == name)
-                })
-                .count()
-        };
+        let built = |name: &str| calls_while_unchanged(step, name);
         assert_eq!(built("clorus_record_from_slots"), 1, "{step}");
         assert_eq!(built("clorus_function_call"), 0, "the unchanged path calls no var: {step}");
         // A replaced var is called through.

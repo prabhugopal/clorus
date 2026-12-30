@@ -69,6 +69,11 @@ struct LoopContext<'ctx> {
     /// may have moved one out, clearing it); None to release the phis'
     /// values, as a function's parameters are.
     slots: Option<Vec<PointerValue<'ctx>>>,
+    /// Per binding, for one kept as a record's fields (see
+    /// `CodeGen::loop_record`): its record type, its fields' index in
+    /// `virtual_fields`, and the slots a `recur`'s new fields wait in until
+    /// every argument is computed.
+    virtuals: Vec<Option<(usize, usize, Vec<PointerValue<'ctx>>)>>,
 }
 
 /// Where a raised exception goes: store it in `slot`, branch to `block`.
@@ -119,6 +124,10 @@ pub struct CodeGen<'ctx> {
     /// The value slots of virtual records (see `records`): null unless
     /// something built the record, so released only when not null.
     unbuilt_slots: std::collections::HashSet<PointerValue<'ctx>>,
+    /// The virtual records (by their index in `virtual_fields`) whose
+    /// value's slot may hold a value their fields are not: a loop's, which
+    /// a `recur` may pass any value. Their field reads read it first.
+    checked_virtuals: std::collections::HashSet<usize>,
     /// Uniform call-frame adapters for compiler-generated functions.
     /// Direct calls keep using `functions`; values passed through locals or
     /// higher-order APIs use these adapters instead.
@@ -266,6 +275,7 @@ impl<'ctx> CodeGen<'ctx> {
             virtual_fields: Vec::new(),
             record_fns: HashMap::new(),
             unbuilt_slots: std::collections::HashSet::new(),
+            checked_virtuals: std::collections::HashSet::new(),
             function_call_frames: Symbols::default(),
             rust_calls: Default::default(),
             rust_calls_new: Vec::new(),

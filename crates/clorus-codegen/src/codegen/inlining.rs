@@ -255,6 +255,118 @@ impl<'ctx> CodeGen<'ctx> {
         self.inlinable_here(&function).then_some(Maker::Function(var, function))
     }
 
+    /// The record type `expr` makes, by its form alone: a call of a
+    /// constructor `->R` of a record whose fields are all primitive, or of a
+    /// function that builds one (see `RecordFn`). Whether its arguments are
+    /// numbers is decided where it is compiled (`compile_made_into`).
+    pub(super) fn makes_record(&self, expr: &Expr) -> Option<usize> {
+        let expr = match expr {
+            Expr::Hinted { expr, .. } => expr,
+            expr => expr,
+        };
+        let Expr::Call { func, args, .. } = expr else { return None };
+        if let Some(id) = self.constructor_of(func, args.len()) {
+            return Some(id);
+        }
+        let (var, _) = self.static_callee(func, args.len())?;
+        let function = self.record_fns.get(&var)?;
+        self.inlinable_here(function).then_some(function.record)
+    }
+
+    /// The record `expr` makes, kept as its fields where it can be: its
+    /// fields stored into `into` and null, or the record it made as a value
+    /// (a replaced function's result), owned. None when `expr` is not made
+    /// where it can be kept as fields (see `maker`), to compile as a value.
+    pub(super) fn compile_made_into(&mut self, expr: &Expr, into: &[PointerValue<'ctx>]) -> Result<Option<PointerValue<'ctx>>, String> {
+        let Some(maker) = self.maker(expr) else { return Ok(None) };
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let mark = self.temporaries.len();
+        let current = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("outside a function")?;
+        let done = self.context.append_basic_block(current, "made_done");
+        let mut incoming: Vec<(PointerValue<'ctx>, inkwell::basic_block::BasicBlock<'ctx>)> = Vec::new();
+        self.made_record(expr, maker, DEPTH, &mut |this, made| {
+            let value = match made {
+                Arg::Fields(_, fields) => {
+                    for (slot, field) in into.iter().zip(&fields) {
+                        this.builder.build_store(*slot, *field).unwrap();
+                    }
+                    ptr.const_null()
+                }
+                Arg::Object(value) => value,
+                Arg::Prim(..) => return Err("a record is made".into()),
+            };
+            this.release_arguments(mark)?;
+            if !this.terminated() {
+                incoming.push((value, this.builder.get_insert_block().ok_or("no block")?));
+                this.builder.build_unconditional_branch(done).unwrap();
+            }
+            Ok(())
+        })?;
+        self.builder.position_at_end(done);
+        if incoming.is_empty() {
+            self.builder.build_unreachable().unwrap();
+            let after = self.context.append_basic_block(current, "made_never");
+            self.builder.position_at_end(after);
+            return Ok(Some(ptr.const_null()));
+        }
+        let phi = self.builder.build_phi(ptr, "made").unwrap();
+        for (value, block) in &incoming {
+            phi.add_incoming(&[(value, *block)]);
+        }
+        Ok(Some(phi.as_basic_value().into_pointer_value()))
+    }
+
+    /// When `arg` is a local that is a virtual record of the type `id`: its
+    /// fields' index in `virtual_fields`, its value's slot, and whether that
+    /// slot is read first (a loop's, see `checked_virtuals`).
+    fn virtual_local(&self, arg: &Expr, id: usize) -> Option<(usize, PointerValue<'ctx>, bool)> {
+        let name = match arg {
+            Expr::Symbol(name) => name,
+            Expr::Hinted { expr, .. } => match expr.as_ref() {
+                Expr::Symbol(name) => name,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let local = self.variables.get(name)?;
+        let fields = local.fields.filter(|_| local.record == Some(id))?;
+        Some((fields, local.slot, self.checked_virtuals.contains(&fields)))
+    }
+
+    /// The virtual record local `local` (see `virtual_local`) as an
+    /// argument: its fields, or, for a loop's that holds a value, that
+    /// value, borrowed; `then` runs with it on each path.
+    fn virtual_argument(&mut self, id: usize, local: (usize, PointerValue<'ctx>, bool), then: Then<'_, 'ctx>) -> Result<(), String> {
+        let (fields, slot, checked) = local;
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let load_fields = |this: &mut CodeGen<'ctx>| -> Result<Vec<BasicValueEnum<'ctx>>, String> {
+            let prims = this.record_types[id].prims.clone();
+            this.virtual_fields[fields]
+                .clone()
+                .into_iter()
+                .zip(prims)
+                .map(|(slot, prim)| Ok(this.builder.build_load(this.prim_type(prim.ok_or("a primitive field")?), slot, "virtual_field").unwrap()))
+                .collect()
+        };
+        if !checked {
+            let values = load_fields(self)?;
+            return then(self, Arg::Fields(id, values));
+        }
+        let current = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("outside a function")?;
+        let as_fields = self.context.append_basic_block(current, "virtual_fields");
+        let as_object = self.context.append_basic_block(current, "virtual_object");
+        let value = self.builder.build_load(ptr, slot, "virtual_value").unwrap().into_pointer_value();
+        let unbuilt = self.builder.build_is_null(value, "unbuilt").unwrap();
+        self.builder.build_conditional_branch(unbuilt, as_fields, as_object).unwrap();
+        let pending = self.temporaries.clone();
+        self.builder.position_at_end(as_fields);
+        let values = load_fields(self)?;
+        then(self, Arg::Fields(id, values))?;
+        self.temporaries = pending;
+        self.builder.position_at_end(as_object);
+        then(self, Arg::Object(value))
+    }
+
     /// The record type a maker's record is.
     fn made(&self, maker: &Maker) -> usize {
         match maker {
@@ -277,7 +389,9 @@ impl<'ctx> CodeGen<'ctx> {
             return Ok(None);
         }
         let passed_made = function.params.iter().zip(args).any(|((_, param), arg)| match param {
-            Param::Record(id) => self.maker(arg).is_some_and(|maker| self.made(&maker) == *id),
+            Param::Record(id) => {
+                self.virtual_local(arg, *id).is_some() || self.maker(arg).is_some_and(|maker| self.made(&maker) == *id)
+            }
             Param::Prim(_) => false,
         });
         if !passed_made {
@@ -343,6 +457,14 @@ impl<'ctx> CodeGen<'ctx> {
                 let value = self.compile_as(arg, prim)?;
                 values.push(Arg::Prim(value, prim));
                 self.inline_arguments(function, args, i + 1, values, depth, then)
+            }
+            Param::Record(id) if self.virtual_local(arg, id).is_some() => {
+                let local = self.virtual_local(arg, id).ok_or("a virtual record")?;
+                self.virtual_argument(id, local, &mut |this, made| {
+                    let mut values = values.clone();
+                    values.push(made);
+                    this.inline_arguments(function, args, i + 1, values, depth, &mut *then)
+                })
             }
             Param::Record(id) => match self.maker(arg).filter(|maker| depth > 1 && self.made(maker) == id) {
                 Some(maker) => self.made_record(arg, maker, depth - 1, &mut |this, made| {

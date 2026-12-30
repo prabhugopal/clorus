@@ -245,8 +245,32 @@ records (below) address.
   from its fields, once, into the slot, which the `let` releases; the
   release is tested for null in place, so where nothing builds the record
   it folds away. Field reads keep reading the fields, which a record's
-  never change. Still to do: a `loop` whose accumulator is a record,
-  built only where the loop ends.
+  never change.
+- **Records kept as fields across a `loop`** (done): a loop binding to a
+  record that every `recur` passes another of, made by a constructor or
+  an inlined function, keeps it as its fields from one iteration to the
+  next:
+
+  ```clojure
+  (loop [i 0 pos (->V3 0 0 0) vel (->V3 1 0 0)]
+    (if (< i n)
+      (recur (inc i) (v+ pos (v* vel dt)) (v+ vel g))
+      pos))
+  ```
+
+  builds one record, `pos` where the loop ends: 1M steps take 6.3 ms,
+  against 113 ms before and 52 ms on Clojure. The binding's value's slot
+  is null while the record is its fields; a `recur` may pass a value
+  instead (a replaced `v+`'s result), which the slot then holds. So a
+  field read tests the slot first: the field while it is null, else the
+  value, read and checked as any value is, where Clojure reads it. A
+  `recur`'s new fields wait in their own slots until every argument is
+  computed, since a later argument may read the current ones. Any use
+  that needs the record builds it, once (`materialize`), as for a `let`.
+  `tests/language/test-loop-records.clrs` checks 16 cases against Clojure
+  1.12 (closures and `go` blocks capturing it, replaced functions, a
+  throw after it is built, nested loops); a codegen test checks that with
+  no var replaced the loop builds only the record it returns.
 - **Functions that build records, inlined** (done): `(v+ v (v* g dt))`,
   where `v+` and `v*` each return `(->V3 ...)` of arithmetic on their
   parameters' fields, computes `v*`'s result as three doubles and gives

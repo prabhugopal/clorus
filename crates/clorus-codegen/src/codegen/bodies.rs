@@ -355,6 +355,7 @@ impl<'ctx> CodeGen<'ctx> {
             recurred: recurred.clone(),
             function_params: Some(function_params),
             slots: None,
+            virtuals: vec![None; prims.len()],
         });
         let body = match (entry_kind, ret) {
             (Entry::Raw, Some(ret)) => self.compile_raw_return(arity.body, ret, body_ty),
@@ -737,20 +738,64 @@ impl<'ctx> CodeGen<'ctx> {
             vec![None; bindings.len()]
         };
 
+        // A binding to a record each `recur` passes another of is kept as
+        // its fields (see `loop_record`); its slots need distinct names.
+        let object_names: Vec<&String> = bindings
+            .iter()
+            .zip(&prims)
+            .filter(|(_, prim)| prim.is_none())
+            .filter_map(|((pattern, _), _)| match pattern {
+                Pattern::Symbol(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let named = object_names.len() == prims.iter().filter(|prim| prim.is_none()).count()
+            && object_names.iter().collect::<std::collections::HashSet<_>>().len() == object_names.len();
+        let kept: Vec<Option<usize>> = (0..bindings.len())
+            .map(|k| if named && prims[k].is_none() { self.loop_record(k, bindings, body) } else { None })
+            .collect();
+        // Each kept one's fields' slots, by its index in `virtual_fields`.
+        let mut kept_fields: Vec<Option<usize>> = vec![None; bindings.len()];
+
         // Each initial value gets an unwind handler once it is computed: a
         // raise in a later one releases the values computed so far.
         let mut inits: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(bindings.len());
         let mut init_unwinds = Vec::with_capacity(bindings.len());
-        for ((pattern, init), prim) in bindings.iter().zip(&prims) {
-            let value = match prim {
-                Some(prim) => self.compile_for_local(init, *prim)?,
-                None => {
+        for (k, ((pattern, init), prim)) in bindings.iter().zip(&prims).enumerate() {
+            let value = match (prim, kept[k]) {
+                (Some(prim), _) => self.compile_for_local(init, *prim)?,
+                (None, Some(id)) => {
+                    // Its fields, and its value: null while it is them.
+                    let name = match pattern {
+                        Pattern::Symbol(name) => name.clone(),
+                        _ => return Err("a kept loop record binds a symbol".into()),
+                    };
+                    let mut slots = Vec::new();
+                    for (field, prim) in self.record_types[id].fields.clone().iter().zip(self.record_types[id].prims.clone()) {
+                        slots.push(self.prim_slot(prim.ok_or("a primitive field")?, &format!("{name}.{field}")));
+                    }
+                    let value = match self.compile_made_into(init, &slots)? {
+                        Some(value) => value,
+                        None => {
+                            let value = self.compile_expr(init)?;
+                            self.retain_if_bare_symbol_alias(init, value)?;
+                            value
+                        }
+                    };
+                    self.virtual_fields.push(slots);
+                    let index = self.virtual_fields.len() - 1;
+                    self.checked_virtuals.insert(index);
+                    kept_fields[k] = Some(index);
+                    value.into()
+                }
+                (None, None) => {
                     let value = self.compile_expr(init)?;
                     self.retain_if_bare_symbol_alias(init, value)?;
                     value.into()
                 }
             };
             self.bind_loop_local(pattern, value, *prim)?;
+            self.keep_loop_record(pattern, kept[k], kept_fields[k]);
             inits.push(value);
             init_unwinds.push(self.push_exception_handler("loop_init_unwind"));
         }
@@ -783,6 +828,27 @@ impl<'ctx> CodeGen<'ctx> {
                     local.record = Some(*record);
                 }
             }
+        }
+        for (k, (pattern, _)) in bindings.iter().enumerate() {
+            self.keep_loop_record(pattern, kept[k], kept_fields[k]);
+            if let (Pattern::Symbol(name), Some(_)) = (pattern, kept[k]) {
+                let slot = self.variables[name].slot;
+                self.unbuilt_slots.insert(slot);
+            }
+        }
+        // Where a `recur`'s new fields wait.
+        let mut virtuals = Vec::with_capacity(bindings.len());
+        for (k, index) in kept_fields.iter().enumerate() {
+            virtuals.push(match (index, kept[k]) {
+                (Some(index), Some(id)) => {
+                    let mut waiting = Vec::new();
+                    for prim in self.record_types[id].prims.clone() {
+                        waiting.push(self.prim_slot(prim.ok_or("a primitive field")?, "recur_field"));
+                    }
+                    Some((id, *index, waiting))
+                }
+                _ => None,
+            });
         }
         // Each object binding is released from its slot, which a last read
         // (see `last_use`) clears when it moves the value out. Bindings that
@@ -820,6 +886,7 @@ impl<'ctx> CodeGen<'ctx> {
             recurred: Rc::new(Cell::new(false)),
             function_params: None,
             slots: slots.clone(),
+            virtuals,
         });
         let compiled = match want {
             Want::Object => self.compile_expr(body).map(|value| Some(value.into())),
@@ -838,8 +905,7 @@ impl<'ctx> CodeGen<'ctx> {
                 if let (Want::Object, Some(result)) = (want, result) {
                     self.retain_if_bare_symbol_alias(body, result.into_pointer_value())?;
                 }
-                let current = self.current_values(slots.as_deref(), &current);
-                self.release_all(&current)?;
+                self.release_current(slots.as_deref(), &current)?;
                 exits.push((result, self.builder.get_insert_block().unwrap()));
                 self.builder.build_unconditional_branch(loop_end).unwrap();
             }
@@ -849,8 +915,7 @@ impl<'ctx> CodeGen<'ctx> {
         self.variables = saved_variables;
         exited?;
         self.emit_unwind(unwind, loop_end, &mut incoming, |this| {
-            let current = this.current_values(slots.as_deref(), &current);
-            this.release_all(&current).expect("clorus_release is declared");
+            this.release_current(slots.as_deref(), &current).expect("clorus_release is declared");
         });
         for (count, init_unwind) in init_unwinds.into_iter().enumerate().rev() {
             let computed: Vec<PointerValue<'ctx>> = inits[..=count]
@@ -933,7 +998,16 @@ impl<'ctx> CodeGen<'ctx> {
 
         // Every new value is computed before any binding changes.
         let mut values: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(args.len());
-        for (arg, prim) in args.iter().zip(&target.prims) {
+        for (k, (arg, prim)) in args.iter().zip(&target.prims).enumerate() {
+            // A binding kept as a record's fields: the new record's fields
+            // wait until every argument is computed (later ones may read
+            // the current fields).
+            if let Some((_, _, waiting)) = &target.virtuals[k] {
+                if let Some(value) = self.compile_made_into(arg, waiting)? {
+                    values.push(value.into());
+                    continue;
+                }
+            }
             let value = match prim {
                 Some(prim) => self.compile_for_local(arg, *prim)?,
                 None => {
@@ -956,8 +1030,15 @@ impl<'ctx> CodeGen<'ctx> {
                 self.release_value(value)?;
             }
         }
-        let current = self.current_values(target.slots.as_deref(), &Self::object_values(&target.phi_nodes, &target.prims));
-        self.release_all(&current)?;
+        self.release_current(target.slots.as_deref(), &Self::object_values(&target.phi_nodes, &target.prims))?;
+        for (id, index, waiting) in target.virtuals.iter().flatten() {
+            let prims = self.record_types[*id].prims.clone();
+            for ((field, slot), prim) in waiting.iter().zip(self.virtual_fields[*index].clone()).zip(prims) {
+                let ty = self.prim_type(prim.ok_or("a primitive field")?);
+                let value = self.builder.build_load(ty, *field, "recur_field").unwrap();
+                self.builder.build_store(slot, value).unwrap();
+            }
+        }
 
         let block = self.builder.get_insert_block().unwrap();
         for (phi, value) in target.phi_nodes.iter().zip(&values) {
@@ -1074,6 +1155,32 @@ impl<'ctx> CodeGen<'ctx> {
             .iter()
             .map(|slot| self.builder.build_load(ptr, *slot, "loop_current").unwrap().into_pointer_value())
             .collect()
+    }
+
+    /// Release a loop's current object values (see `current_values`): a
+    /// kept record's (see `loop_record`) only when it holds one.
+    fn release_current(&self, slots: Option<&[PointerValue<'ctx>]>, values: &[PointerValue<'ctx>]) -> Result<(), String> {
+        let current = self.current_values(slots, values);
+        let Some(slots) = slots else { return self.release_all(&current) };
+        for (slot, value) in slots.iter().zip(current) {
+            if self.unbuilt_slots.contains(slot) {
+                self.release_if_built(value);
+            } else {
+                self.release_value(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Mark the loop local `pattern` binds as the record of the type `id`
+    /// kept as the fields `fields` (see `loop_record`), when it is one.
+    fn keep_loop_record(&mut self, pattern: &Pattern, id: Option<usize>, fields: Option<usize>) {
+        if let (Pattern::Symbol(name), Some(id), Some(fields)) = (pattern, id, fields) {
+            if let Some(local) = self.variables.get_mut(name) {
+                local.record = Some(id);
+                local.fields = Some(fields);
+            }
+        }
     }
 
     fn object_values(phi_nodes: &[PhiValue<'ctx>], prims: &[Option<Prim>]) -> Vec<PointerValue<'ctx>> {
