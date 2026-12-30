@@ -1,0 +1,73 @@
+(ns tests.language.test-float-int-arrays
+  "Arrays of floats and ints, read and written in place where their type is
+  known (^floats, ^ints, float-array, int-array), and through the runtime
+  where it isn't: the same values either way, as Clojure's. A float is the
+  double it widens to, so each case compares what arithmetic gives.")
+
+(def results (atom []))
+
+(defn note [label & values]
+  (swap! results conj [label (pr-str (vec values))]))
+
+(defn thrown? [f]
+  (try (f) false (catch Exception _ true)))
+
+(defn caught [f]
+  (try (f) (catch Exception e [:thrown (ex-message e)])))
+
+(defn sum-floats ^double [^floats xs]
+  (areduce xs i acc 0.0 (+ acc (aget xs i))))
+
+(defn sum-ints ^long [^ints xs]
+  (loop [i 0 acc 0]
+    (if (< i (alength xs))
+      (recur (inc i) (+ acc (aget xs i)))
+      acc)))
+
+(defn scale! [^floats xs ^double k]
+  (dotimes [i (alength xs)]
+    (aset xs i (* k (aget xs i))))
+  xs)
+
+(defn dot ^double [^floats a ^floats b]
+  (loop [i 0 acc 0.0]
+    (if (< i (alength a))
+      (recur (inc i) (+ acc (* (aget a i) (aget b i))))
+      acc)))
+
+(defn run-cases []
+  (let [f (float-array [0.1 0.2 0.3])
+        ^floats g (float-array 3)
+        i (int-array [1 2 2147483647])
+        ^ints j (int-array 2)
+        u (identity (float-array [0.1]))
+        v (identity (int-array 2))]
+    (note "float reads" (* (aget f 0) 3) (+ (aget f 1) (aget f 2)) (sum-floats f))
+    (note "int reads" (aget i 2) (+ (aget i 2) 1) (sum-ints i))
+    (note "float stores" (* (aset g 0 0.1) 3) (* (aset g 1 1.5) 2) (* (aget g 0) 3) (alength g))
+    (note "float rounds" (aset g 2 16777217.0) (aget g 2) (* 1 (aset g 2 1e300)))
+    (note "int stores" (aset j 0 7) (aset j 1 -2147483648) (vec j) (caught #(aset j 0 3000000000)))
+    (note "unknown arrays" (* (aget u 0) 3) (* (aset-float u 0 0.1) 3) (* (aget u 0) 3) (aset-int v 0 5) (aget v 0)
+          (caught #(aset-int v 1 3000000000)))
+    (note "loops" (* 1 (dot (float-array [1.5 2.5]) (float-array [2 4]))) (vec (scale! (float-array [1 2]) 0.5)))
+    (note "casts" (* (aget (floats (float-array [0.1])) 0) 3) (aget (ints (int-array [4])) 0)
+          (thrown? #(aget (floats (int-array 1)) 0)))))
+
+(def expected
+  [["float reads" "[0.30000000447034836 0.5000000149011612 0.6000000163912773]"]
+   ["int reads" "[2147483647 2147483648 2147483650]"]
+   ["float stores" "[0.30000000447034836 3.0 0.30000000447034836 3]"]
+   ["float rounds" "[1.6777216E7 1.6777216E7 ##Inf]"]
+   ["int stores" "[7 -2147483648 [7 -2147483648] [:thrown \"integer overflow\"]]"]
+   ["unknown arrays" "[0.30000000447034836 0.30000000000000004 0.30000000447034836 5 5 [:thrown \"integer overflow\"]]"]
+   ["loops" "[13.0 [0.5 1.0]]"]
+   ["casts" "[0.30000000447034836 4 true]"]])
+
+(defn -main [& _]
+  (run-cases)
+  (doseq [[[label actual] [_ wanted]] (map vector @results expected)]
+    (when (not= actual wanted)
+      (throw (ex-info (str label ": expected " wanted ", got " actual) {}))))
+  (when (not= (count @results) (count expected))
+    (throw (ex-info (str "cases: " (count @results) " expected " (count expected)) {})))
+  (println "PASS" (count expected)))

@@ -429,6 +429,8 @@ pub fn array_hint(tag: &str) -> Option<&'static str> {
     match tag {
         "longs" => Some("long"),
         "doubles" => Some("double"),
+        "ints" => Some("int"),
+        "floats" => Some("float"),
         _ => None,
     }
 }

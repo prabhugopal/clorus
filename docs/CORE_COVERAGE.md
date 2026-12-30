@@ -165,8 +165,12 @@ they are listed above, backed by native buffers.
   scales, text, exact division, `with-precision` rounding, `MathContext`
   and `RoundingMode`, and the methods Clojure code calls
   (`tests/language/test-bigdecimal.clrs`); their class is named
-  `BigDecimal`. There is no `Integer` or `Float` (an `int` or `float` is a
-  long or a double), and no `BigInteger`: `numerator`, `denominator` and
+  `BigDecimal`. There is no `Integer` or `Float`: an `int` is a long, and
+  a `float` (`(float x)`, a `float-array` element) is the double the float
+  widens to, exactly, so arithmetic on it gives Clojure's results
+  (`(* (float 0.1) 3)` is 0.30000000447034836), but it prints as that
+  double does (`0.10000000149011612` where Clojure prints a Float as
+  `0.1`). There is no `BigInteger`: `numerator`, `denominator` and
   a BigDecimal's `.unscaledValue` give a long when it fits, else a BigInt,
   where Clojure's give a BigInteger (printed without `N`). Reading a ratio with a zero denominator (`1/0`)
   is a read error; Clojure's reader throws the ArithmeticException.
