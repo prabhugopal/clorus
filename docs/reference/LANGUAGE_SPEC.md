@@ -102,6 +102,7 @@ otherwise), and a number stored into a `float` array is rounded to the
 nearest float, which `aset` returns. `(float x)` and `(unchecked-float x)`
 round the same way, so a float is the same value however it was made,
 and the same value a Rust `f32` is.
+
 `(set! *unchecked-math* :warn-on-boxed)` makes the rest of its file's
 arithmetic unchecked and reports, as it is compiled, each math call on a
 boxed number, where Clojure reports one: the same calls (`+`, `<`, `inc`,
@@ -110,6 +111,18 @@ boxed number, where Clojure reports one: the same calls (`+`, `<`, `inc`,
 - call: (+ boxed boxed).`, naming each argument's kind (`long`, `double`
 or `boxed`) where Clojure names the Java method. `clorus run` reports them
 as it loads the file, and `clorus build` as it does.
+
+Loops are vectorized (several elements per instruction) where that keeps
+their meaning, in `clorus run` as in a built program. An array a function
+makes and only indexes (`aget`, `aset`, `alength`) is read and written
+plainly, and its loops can vectorize. Any other array is read and written
+atomically, since another thread may reach it, and its loops don't
+vectorize. `^{:simd true :reassoc true}` on a `dotimes` or `areduce` lets
+its loop's floating-point `+ - *` be regrouped and nothing else, so a sum
+can be added in several lanes at once. That can change the result's last
+bits, and with them the result on another machine (a built program
+targets a generic CPU, `clorus run` this one). `^:simd` alone keeps their
+order, so it changes nothing yet.
 
 A `(def ^:const name value)` whose value is a literal, or arithmetic on
 literals and other constants, is compiled into the code that reads it, as
