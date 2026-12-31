@@ -2,7 +2,8 @@ name: Demos
 
 # Examples too slow for every pull request, run by hand (Actions → Demos →
 # Run workflow). gpui's first build, its own and the bridge's, takes about
-# 25 minutes.
+# 25 minutes; Snake's bridge, settling gpui's key and focus methods too,
+# about as long again.
 on:
   workflow_dispatch:
 
@@ -13,7 +14,7 @@ jobs:
   gpui:
     name: gpui demo, headless (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -59,3 +60,30 @@ jobs:
             'click nav-tasks -> page tasks, tasks done (1), count 0, text 1' \
             'history [0] top words ([the 4] [dog 2] [fox 2])' > "$RUNNER_TEMP/gpui.expected"
           diff "$RUNNER_TEMP/gpui.expected" "$RUNNER_TEMP/gpui.actual"
+
+      # Snake through gpui's test context: real key presses, sent to the
+      # focused view, and steps taken by hand, each checked by the game it
+      # left.
+      - name: Run Snake headless
+        working-directory: examples/snake
+        run: |
+          CLORUS_HOME="$GITHUB_WORKSPACE" ../../target/release/clorus run -- --headless 2>&1 | tee "$RUNNER_TEMP/snake.log"
+          grep -E '^(start|steps|key|restarted)' "$RUNNER_TEMP/snake.log" > "$RUNNER_TEMP/snake.actual"
+          printf '%s\n' \
+            'start -> head [6 7], length 3, score 0, food [13 12]' \
+            'steps 2 -> head [8 7], length 3, score 0, food [13 12]' \
+            'key left -> head [8 7], length 3, score 0, food [13 12]' \
+            'steps 1 -> head [9 7], length 3, score 0, food [13 12]' \
+            'key down -> head [9 7], length 3, score 0, food [13 12]' \
+            'steps 3 -> head [9 10], length 3, score 0, food [13 12]' \
+            'key right -> head [9 10], length 3, score 0, food [13 12]' \
+            'steps 4 -> head [13 10], length 3, score 0, food [13 12]' \
+            'key space -> head [13 10], length 3, score 0, food [13 12]' \
+            'key down -> head [13 10], length 3, score 0, food [13 12]' \
+            'steps 2 -> head [13 12], length 4, score 1, food [16 9]' \
+            'key up -> head [13 12], length 4, score 1, food [16 9]' \
+            'key right -> head [13 12], length 4, score 1, food [16 9]' \
+            'steps 20 -> head [19 12], length 4, score 1, food [16 9], over' \
+            'key space -> head [6 7], length 3, score 0, food [16 4]' \
+            'restarted -> head [6 7], length 3, score 0, food [16 4]' > "$RUNNER_TEMP/snake.expected"
+          diff "$RUNNER_TEMP/snake.expected" "$RUNNER_TEMP/snake.actual"
