@@ -1,0 +1,9 @@
+[package]
+name = "buffers-demo"
+version = "0.1.0"
+
+[build]
+entry = "src/main.clrs"
+
+[rust-dependencies]
+dsp = { path = "dsp" }
