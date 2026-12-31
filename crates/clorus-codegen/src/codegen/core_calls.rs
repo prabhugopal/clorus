@@ -48,6 +48,9 @@ impl<'ctx> CodeGen<'ctx> {
             let raw = self.compile_record_field(args)?;
             return self.box_prim(raw, prim);
         }
+        if func == "__clorus_field" {
+            self.record_rust_field(args);
+        }
         if let Some((runtime_name, arity)) = Self::runtime_primitive(func) {
             return self.compile_runtime_primitive(func, runtime_name, arity, args);
         }

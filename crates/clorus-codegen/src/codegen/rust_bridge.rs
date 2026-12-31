@@ -622,7 +622,35 @@ impl RustCall {
     pub fn is_method(&self) -> bool {
         self.method.is_some()
     }
+
+    /// A read of the public field `name` of a Rust value (`(.-key event)`
+    /// is `&event.key`): a method of no arguments, which the runtime finds
+    /// as `-key`, so a field and a method of one name stay apart.
+    pub fn field(name: &str) -> Self {
+        let mut call = Self::method(&format!("{FIELD_MARK}{name}"), 0);
+        call.path = rust_name(name);
+        call
+    }
+
+    /// Whether the call reads a field (see `field`).
+    pub fn is_field(&self) -> bool {
+        self.method_name().is_some_and(|m| m.starts_with(FIELD_MARK))
+    }
+
+    /// The call of `target`, a method as a call writes it (`value.name`),
+    /// with `args`; a field's, a reference to the field.
+    pub fn applied(&self, target: &str, args: &str) -> String {
+        if self.is_field() {
+            format!("(&{target})")
+        } else {
+            format!("{target}({args})")
+        }
+    }
 }
+
+/// What a field's name starts with as the runtime finds it (see
+/// `RustCall::field`), as `(.-key x)` writes it.
+pub const FIELD_MARK: char = '-';
 
 /// The prefix of the module the bridge holds a function written in Rust
 /// in (see `RustCall::inline`).
@@ -793,6 +821,23 @@ impl<'ctx> CodeGen<'ctx> {
     /// so what its closures return is what their code compiled to (see
     /// `closure_returns`); then its name, a constant, which is the call's
     /// own (see `RustCall::returning`) when its closures make it one.
+    /// `(.-name target)` of a value not known to be a record or type:
+    /// recorded for the bridge as a field of the Rust types that have it,
+    /// which the runtime reads when the value is one (see `RustCall::field`).
+    pub(super) fn record_rust_field(&mut self, args: &[Expr]) {
+        if self.rust_bridge.is_none() {
+            return;
+        }
+        let [target, Expr::Keyword(name)] = args else { return };
+        let name = name.trim_start_matches(':');
+        // A record's or type's field, the value hinted or bound to one.
+        if self.record_of(target, &super::primitives::Scope::new()).is_some_and(|id| self.record_types[id].fields.iter().any(|f| f == name)) {
+            return;
+        }
+        let pos = self.call_position();
+        self.record_rust_call(&RustCall::field(name), pos, None);
+    }
+
     pub(super) fn compile_rust_method_call(&mut self, args: &[Expr]) -> Option<Result<PointerValue<'ctx>, String>> {
         self.rust_bridge.as_ref()?;
         let [target, Expr::String(name), list @ Expr::Vector(arguments)] = args else { return None };

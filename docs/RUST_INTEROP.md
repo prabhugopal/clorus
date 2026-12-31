@@ -565,6 +565,18 @@ cached with the bridge (`methods.json`) until a dependency changes. The
 methods a bridge registers are those the program's own code calls,
 macros expanded in it included (`with-open`'s `.close`).
 
+**Fields.** `(.-x p)` reads a Rust value's public field, as it reads a
+record's: `&p.x`, settled as a method of no arguments is, so a field
+holding a `Vec<Point>` is a vector of points, one holding a `String` a
+string, and one holding a struct a handle of a copy of it, with that
+struct's methods and fields (`(.-key (.-keystroke event))` is gpui's
+`event.keystroke.key`). A struct that cannot be copied (not `Clone`) cannot
+be read out of the value holding it, which says so: "the field Route.path
+cannot be read: its value cannot be copied out ...". A
+field and a method of one name stay apart: `(.-len v)` is never `.len`.
+A value without the field, or whose field is private, raises "no field z
+in a geo::Point". A field is read, never set: a type's methods change it.
+
 ### Clojure's functions on Rust values
 
 `+`, `count`, `seq` and the rest of the table above are, to the bridge,

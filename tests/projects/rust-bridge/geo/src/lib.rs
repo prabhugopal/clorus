@@ -167,6 +167,28 @@ pub struct Path {
     pub points: Vec<Point>,
 }
 
+/// Fields holding structs: one copied out, one that cannot be.
+#[derive(Clone)]
+pub struct Segment {
+    pub from: Point,
+    pub to: Point,
+    pub label: String,
+}
+
+impl Segment {
+    pub fn new(label: &str, from: &Point, to: &Point) -> Segment {
+        Segment { from: from.clone(), to: to.clone(), label: label.to_string() }
+    }
+}
+
+pub struct Route {
+    pub path: Path,
+}
+
+pub fn route_of(segment: &Segment) -> Route {
+    Route { path: Path { points: vec![segment.from.clone(), segment.to.clone()] } }
+}
+
 impl PathBuilder {
     pub fn new() -> PathBuilder {
         PathBuilder { points: Vec::new() }

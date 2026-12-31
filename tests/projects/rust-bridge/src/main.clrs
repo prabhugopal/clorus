@@ -2,6 +2,7 @@
   (:rust [geo :as g]
          [geo::Point]
          [geo::PathBuilder]
+         [geo::Segment]
          [geo::Handlers]
          [std::collections::HashMap]
          [std::collections::BinaryHeap]
@@ -176,6 +177,14 @@
         (doseq [x (range 4)] (.push b (Point/new x 0.0)))
         (let [path (.build b)]
           (println "path" (.len path) (.length path))
+          ;; A Rust value's public fields, read as a record's are; a
+          ;; private one, or none, is no field.
+          (println "fields" (.-x (first (.points path))) (mapv str (.-points path))
+                   (try (.-z p) (catch Exception e (ex-message e)))
+                   (try (.-points b) (catch Exception e (ex-message e))))
+          (let [seg (Segment/new "s" (Point/new 1.0 2.0) (Point/new 4.0 6.0))]
+            (println "struct fields" (.-label seg) (.-y (.-to seg)) (.dist (.-from seg) (.-to seg))
+                     (try (.-path (g/route-of seg)) (catch Exception e (ex-message e)))))
           (println "taken" (try (.push b p) (catch Exception e (ex-message e)))))
         ;; A function taking a value that cannot be copied takes it too.
         (let [b2 (doto (PathBuilder/new) (.push p))]
