@@ -503,14 +503,18 @@ pub unsafe fn receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() ->
     slot_of::<T>(value).ok_or_else(|| lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value)))
 }
 
-/// The receiver of a method of a type with no lifetimes (`rustc` names it
-/// with none: the bridge calls this only then), whether a handle of it or
-/// one Rust lent Clorus code: a `T` that is `'static` borrows nothing a
-/// call's end frees.
+/// The receiver of a method, whether a handle of its type or a value Rust
+/// lent Clorus code. A type with lifetimes (`Context<'_, V>`) is only ever
+/// lent, for a call: its slot is reached while the call runs (the loan says
+/// when it has returned), whatever lifetimes `T` is named with here, since
+/// a type's key is the same whatever its lifetimes (see [`erased_type_id`]).
 ///
 /// # Safety
-/// `receiver` is a live value for the call; `T` has no lifetimes.
-pub unsafe fn lent_receiver<'a, T: 'static>(receiver: RawValue, _ty: impl FnOnce() -> T) -> Result<&'a Slot<T>, Error> {
+/// `receiver` is a live value for the call. When `T` has lifetimes, the
+/// method's value borrows none of them: the bridge refuses a method whose
+/// value `rustc` names with lifetimes, so nothing the call lent is kept
+/// past it.
+pub unsafe fn lent_receiver<'a, T>(receiver: RawValue, _ty: impl FnOnce() -> T) -> Result<&'a Slot<T>, Error> {
     let value = unsafe { Value::from_raw(receiver) };
     any_slot_of::<T>(value).ok_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value))
 }

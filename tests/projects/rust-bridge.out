@@ -21,17 +21,17 @@
    Compiling Rust bridge (40 adapters)
     Checking Rust traits the program reifies (2)
     Checking Rust functions used as values (3)
-   Compiling Rust bridge (115 adapters)
-    Checking Rust calls generic in their arguments (54)
+   Compiling Rust bridge (119 adapters)
+    Checking Rust calls generic in their arguments (58)
     Checking Rust calls generic in their arguments (2)
-   Compiling Rust bridge (115 adapters)
-    Checking Rust methods (58 on 107 types)
-    Checking Rust methods (58 on 199 types)
-    Checking Rust methods (58 on 216 types)
-    Checking Rust methods (58 on 225 types)
-    Checking Rust methods (58 on 228 types)
-    Checking Rust methods (58 on 232 types)
-   Compiling Rust bridge (224 adapters)
+   Compiling Rust bridge (119 adapters)
+    Checking Rust methods (62 on 110 types)
+    Checking Rust methods (62 on 217 types)
+    Checking Rust methods (62 on 234 types)
+    Checking Rust methods (62 on 245 types)
+    Checking Rust methods (62 on 248 types)
+    Checking Rust methods (62 on 253 types)
+   Compiling Rust bridge (251 adapters)
 traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
 trait collections 14.0 14.0 [shape circle shape] 9.0 -0.0 a dot of area 1 geo::total_area: argument 1 must be a collection of reifies of geo::Shape
@@ -55,6 +55,7 @@ returned calls [ok] [local] [same]
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
 lent 10 42 303 at 2.5 the geo::Counter was lent to Clorus code by a call that has returned, so it is gone the geo::Counter is lent as & by the call, so it cannot be changed
 lent passed 10 42 geo::bump_counter: argument 1: the geo::Counter is lent as & by the call, so it cannot be changed geo::read_counter: argument 1: the geo::Counter was lent to Clorus code by a call that has returned, so it is gone geo::consume_counter: argument 1: the geo::Counter is lent to Clorus code by the call running, so Rust takes it by reference, never by value geo::scope_count: argument 1: the geo::Scope<'_> is lent to Clorus code by the call running, and its type borrows for that call, so it cannot be passed to Rust
+lent methods 3 Scope<'_>.narrower returns a value that borrows what it is called on or given, which Clorus cannot hold, and it is neither a future Clorus could await during the call nor an iterator whose items it could copy out the geo::Scope<'_> was lent to Clorus code by a call that has returned, so it is gone 10 Labeled<'_>.label_ref: its value borrows from the Labeled<'_> Rust lends Clorus code for a call, so it cannot be kept past that call
 crates loaded 1
 lent copyable 6 41
 caught by Rust panicked: after catching (true)
@@ -103,6 +104,7 @@ returned calls [ok] [local] [same]
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
 lent 10 42 303 at 2.5 the geo::Counter was lent to Clorus code by a call that has returned, so it is gone the geo::Counter is lent as & by the call, so it cannot be changed
 lent passed 10 42 geo::bump_counter: argument 1: the geo::Counter is lent as & by the call, so it cannot be changed geo::read_counter: argument 1: the geo::Counter was lent to Clorus code by a call that has returned, so it is gone geo::consume_counter: argument 1: the geo::Counter is lent to Clorus code by the call running, so Rust takes it by reference, never by value geo::scope_count: argument 1: the geo::Scope<'_> is lent to Clorus code by the call running, and its type borrows for that call, so it cannot be passed to Rust
+lent methods 3 Scope<'_>.narrower returns a value that borrows what it is called on or given, which Clorus cannot hold, and it is neither a future Clorus could await during the call nor an iterator whose items it could copy out the geo::Scope<'_> was lent to Clorus code by a call that has returned, so it is gone 10 Labeled<'_>.label_ref: its value borrows from the Labeled<'_> Rust lends Clorus code for a call, so it cannot be kept past that call
 crates loaded 1
 lent copyable 6 41
 caught by Rust panicked: after catching (true)
@@ -148,6 +150,7 @@ returned calls [ok] [local] [same]
 closure errors [inside {:x 1}] geo::twice: argument 1, a function, returned a value Rust cannot take: expected an integer (i64), got the string "no" geo::twice: argument 1: expected a function, got the long 5
 lent 10 42 303 at 2.5 the geo::Counter was lent to Clorus code by a call that has returned, so it is gone the geo::Counter is lent as & by the call, so it cannot be changed
 lent passed 10 42 geo::bump_counter: argument 1: the geo::Counter is lent as & by the call, so it cannot be changed geo::read_counter: argument 1: the geo::Counter was lent to Clorus code by a call that has returned, so it is gone geo::consume_counter: argument 1: the geo::Counter is lent to Clorus code by the call running, so Rust takes it by reference, never by value geo::scope_count: argument 1: the geo::Scope<'_> is lent to Clorus code by the call running, and its type borrows for that call, so it cannot be passed to Rust
+lent methods 3 Scope<'_>.narrower returns a value that borrows what it is called on or given, which Clorus cannot hold, and it is neither a future Clorus could await during the call nor an iterator whose items it could copy out the geo::Scope<'_> was lent to Clorus code by a call that has returned, so it is gone 10 Labeled<'_>.label_ref: its value borrows from the Labeled<'_> Rust lends Clorus code for a call, so it cannot be kept past that call
 crates loaded 1
 lent copyable 6 41
 caught by Rust panicked: after catching (true)
@@ -203,11 +206,11 @@ exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (225 adapters)
-    Checking Rust methods (58 on 233 types)
-    Checking Rust methods (58 on 234 types)
-   Compiling Rust bridge (226 adapters)
-   Compiling Rust bridge (226 adapters)
+   Compiling Rust bridge (252 adapters)
+    Checking Rust methods (62 on 254 types)
+    Checking Rust methods (62 on 255 types)
+   Compiling Rust bridge (253 adapters)
+   Compiling Rust bridge (253 adapters)
     Checking Rust functions used as values (1)
 error: geo::shout is generic, so it cannot be a value: Clorus finds its argument types at a call; call it in a function, as #(rust/geo::shout %)
   --> src/main.clrs:95:23
@@ -218,26 +221,26 @@ exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (227 adapters)
+   Compiling Rust bridge (254 adapters)
 error: geo::by_pointer: argument 1 is a Rust function pointer (`fn(i64) -> i64`), which cannot hold a Clorus function; call it from Rust code written with rust/defn
-   --> src/main.clrs:168:31
+   --> src/main.clrs:178:31
     |
-168 |     (println "boxed closures" (g/by-pointer inc) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
+178 |     (println "boxed closures" (g/by-pointer inc) (g/boxed-on-thread #(* % 10)) (g/by-ref #(* % 2))
     |                               ^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
 error: std::iter::zip: argument 1 is hinted `Vec<i64`, which is not a Rust type
-   --> src/main.clrs:209:21
+   --> src/main.clrs:219:21
     |
-209 |                (vec (rust/std::iter::zip ^"Vec<i64" [1 2] ^"Vec<String>" ["a" "b"]))
+219 |                (vec (rust/std::iter::zip ^"Vec<i64" [1 2] ^"Vec<String>" ["a" "b"]))
     |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (227 adapters)
+   Compiling Rust bridge (254 adapters)
 error: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
    --> src/main.clrs:110:20
     |

@@ -387,7 +387,8 @@ pub fn consume_counter(counter: Counter) -> i64 {
 }
 
 /// A value lent with a lifetime: one passed on could outlive what it
-/// borrows, so only its methods are reached.
+/// borrows, so only its methods are reached, and only those whose value
+/// keeps none of its lifetimes.
 pub struct Scope<'a> {
     counter: &'a mut Counter,
 }
@@ -399,6 +400,49 @@ pub fn with_scope(f: impl Fn(&mut Scope<'_>) -> i64) -> i64 {
 
 pub fn scope_count(scope: &Scope<'_>) -> i64 {
     scope.counter.get()
+}
+
+impl<'a> Scope<'a> {
+    pub fn count(&self) -> i64 {
+        self.counter.get()
+    }
+    pub fn bump(&mut self, by: i64) {
+        self.counter.bump(by);
+    }
+    /// A scope borrowing this one: its value keeps the lent lifetime.
+    pub fn narrower(&mut self) -> Scope<'_> {
+        Scope { counter: self.counter }
+    }
+}
+
+/// A value lent with a lifetime of what it borrows, not of the call: a
+/// method may return what it borrows, as long as that lives.
+pub struct Labeled<'a> {
+    label: &'a str,
+}
+
+/// What a `Labeled` borrows, not `Clone`: one kept past the call would
+/// point at what the call frees.
+pub struct LabelRef<'a>(&'a str);
+
+impl LabelRef<'_> {
+    pub fn len(&self) -> i64 {
+        self.0.len() as i64
+    }
+}
+
+impl<'a> Labeled<'a> {
+    pub fn size(&self) -> i64 {
+        self.label.len() as i64
+    }
+    pub fn label_ref(&self) -> LabelRef<'a> {
+        LabelRef(self.label)
+    }
+}
+
+pub fn with_labeled(f: impl Fn(&Labeled<'_>) -> i64) -> i64 {
+    let label = String::from("lent label");
+    f(&Labeled { label: &label })
 }
 
 /// A trait whose method is lent a value.

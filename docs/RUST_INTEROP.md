@@ -1031,6 +1031,15 @@ value itself, for as long as the call into Clorus runs.
   one parameter could take it with longer lifetimes than it was lent for
   ("the geo::Scope<'_> is lent to Clorus code by the call running, and
   its type borrows for that call, so it cannot be passed to Rust").
+- **A value whose type has lifetimes has its methods all the same,**
+  while its call runs (`(.bump s 2)` on a `&mut Scope<'_>`, gpui's
+  `Context<'_, V>`), except one whose value keeps those lifetimes, which
+  would outlive the call: one returning a borrow of the value is refused
+  as any such method is, and one returning a value of a type with the
+  lent lifetimes in it (`fn label_ref(&self) -> LabelRef<'a>`) is an
+  `:illegal-argument` error ("Labeled<'_>.label_ref: its value borrows
+  from the Labeled<'_> Rust lends Clorus code for a call, so it cannot be
+  kept past that call").
 
 A function Rust calls back from C or Objective-C code (a GUI toolkit's
 event loop) cannot unwind through it: an exception it does not catch is
