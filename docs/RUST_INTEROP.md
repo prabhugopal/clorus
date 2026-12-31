@@ -1024,6 +1024,13 @@ value itself, for as long as the call into Clorus runs.
   future) and used later, it is an `:illegal-state` error saying so,
   never a use of memory Rust has freed; the same for one passed to a
   callback that runs later (an async one's). It is never taken by value.
+- **It is passed on to Rust as Rust passes it on,** while its call runs:
+  to a parameter taking `&T` or `&mut T` (`(g/bump-counter c 5)`, gpui's
+  `(.focus handle window cx)`), lent `&mut` to either, lent `&` to `&T`
+  only. A value whose type has lifetimes (gpui's `Context<'_, V>`) is not:
+  one parameter could take it with longer lifetimes than it was lent for
+  ("the geo::Scope<'_> is lent to Clorus code by the call running, and
+  its type borrows for that call, so it cannot be passed to Rust").
 
 A function Rust calls back from C or Objective-C code (a GUI toolkit's
 event loop) cannot unwind through it: an exception it does not catch is

@@ -373,6 +373,34 @@ pub fn peek_counter(f: impl Fn(&Counter) -> i64) -> i64 {
     f(&counter) + 1
 }
 
+/// What a lent value is passed on to, as Rust passes it on.
+pub fn bump_counter(counter: &mut Counter, by: i64) {
+    counter.bump(by);
+}
+
+pub fn read_counter(counter: &Counter) -> i64 {
+    counter.get()
+}
+
+pub fn consume_counter(counter: Counter) -> i64 {
+    counter.get()
+}
+
+/// A value lent with a lifetime: one passed on could outlive what it
+/// borrows, so only its methods are reached.
+pub struct Scope<'a> {
+    counter: &'a mut Counter,
+}
+
+pub fn with_scope(f: impl Fn(&mut Scope<'_>) -> i64) -> i64 {
+    let mut counter = Counter { n: 1 };
+    f(&mut Scope { counter: &mut counter })
+}
+
+pub fn scope_count(scope: &Scope<'_>) -> i64 {
+    scope.counter.get()
+}
+
 /// A trait whose method is lent a value.
 pub trait Tool {
     fn apply(&self, counter: &mut Counter) -> i64;

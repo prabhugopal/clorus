@@ -144,6 +144,17 @@
                (g/with-counter (fn [c] (reset! kept c)))
                (try (.get @kept) (catch Exception e (ex-message e))))
              (try (g/peek-counter (fn [c] (.bump c 1) 0)) (catch Exception e (ex-message e))))
+    ;; A lent value passed on to Rust, as Rust passes it: by &mut, by &;
+    ;; a value lent by & is not passed as &mut, one kept past its call is
+    ;; gone, none is passed by value, and one whose type has lifetimes is
+    ;; not passed at all.
+    (println "lent passed" (g/with-counter (fn [c] (g/bump-counter c 5))) (g/peek-counter (fn [c] (g/read-counter c)))
+             (try (g/peek-counter (fn [c] (g/bump-counter c 1) 0)) (catch Exception e (ex-message e)))
+             (let [kept (atom nil)]
+               (g/with-counter (fn [c] (reset! kept c)))
+               (try (g/read-counter @kept) (catch Exception e (ex-message e))))
+             (try (g/with-counter (fn [c] (g/consume-counter c))) (catch Exception e (ex-message e)))
+             (try (g/with-scope (fn [s] (g/scope-count s))) (catch Exception e (ex-message e))))
     ;; The project's crates are loaded once, however many bridge libraries
     ;; the program grew to by now.
     (println "crates loaded" (g/loads))
