@@ -462,7 +462,16 @@ The adapters a project has called are kept in `target/clorus-bridge`
 them), so the next run starts with the same bridge and finds it in the
 cache. What probing settled holds while what settled it does: the same
 Clorus, `Cargo.lock` and local crates' sources (`settled-by` keeps their
-key). A newer Clorus, or a changed crate, settles each call again. A call `rustc` rejects is a compile error at the call, in `rustc`'s
+key). A newer Clorus, or a changed crate, settles each call again.
+
+The crates a bridge depends on are compiled once for every project: Cargo
+builds them in Clorus's cache (`rust-build`, under `CLORUS_CACHE_DIR`), so
+a second project depending on gpui checks and links the gpui the first
+compiled, in seconds, instead of compiling it again. Each project's own
+bridge library is still in its `target`. Past 8 GB the directory starts
+afresh, and a part no build has used for a day is removed.
+
+A call `rustc` rejects is a compile error at the call, in `rustc`'s
 words:
 
 ```

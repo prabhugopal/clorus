@@ -873,8 +873,8 @@ pub(crate) fn settling_key(dependencies: &BTreeMap<String, RustDependency>, targ
     if let Ok(executable) = executable {
         hasher.update(format!("clorus {} {:?}\n", executable.len(), executable.modified().ok()).as_bytes());
     }
-    if let Ok(lock) = fs::read(bridge_dir(target).join("Cargo.lock")) {
-        hasher.update(&lock);
+    if let Some(lock) = crate::layout::unlocated_lock(&bridge_dir(target)) {
+        hasher.update(lock.as_bytes());
     }
     crate::local_packages::fingerprint(dependencies, &bridge_dir(target), &mut hasher);
     hasher.finalize().to_hex()[..16].to_string()

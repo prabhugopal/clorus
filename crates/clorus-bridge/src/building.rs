@@ -234,6 +234,12 @@ pub(crate) fn cargo_with(dependencies: &BTreeMap<String, RustDependency>, dir: &
         let mut cargo = Command::new("cargo");
         cargo.args(own).current_dir(dir);
         cargo.env("CARGO_TARGET_DIR", dir.join("target")).env_remove("CARGO_BUILD_TARGET_DIR");
+        // What is compiled on the way, in one directory every project
+        // shares (see `shared_build_dir`); else beside the output.
+        match shared_build_dir() {
+            Some(build) => cargo.env("CARGO_BUILD_BUILD_DIR", build),
+            None => cargo.env_remove("CARGO_BUILD_BUILD_DIR"),
+        };
         // Built for the macOS version the executable is linked for, C and
         // assembly in crates too (see `macos_deployment_target`).
         if let Some(version) = clorus::toolchain::macos_deployment_target() {
@@ -253,6 +259,79 @@ pub(crate) fn cargo_with(dependencies: &BTreeMap<String, RustDependency>, dir: &
         }
     }
     run(false)
+}
+
+/// A generation of the shared build directory past which a new one starts.
+const BUILD_GENERATION_ABOVE: u64 = 8 << 30;
+
+/// How long an older generation is kept after a build last used it, so a
+/// build running beside one that starts a new generation is never left
+/// without its directory.
+const BUILD_GENERATION_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Where Cargo compiles a bridge's dependencies and the bridge, for every
+/// project: Clorus's cache's `rust-build` (see
+/// `clorus::toolchain::cache_dir`), so a project depending on a crate
+/// another has built (gpui) checks and builds it as the other left it,
+/// in seconds, and `rustc` holds no copy of it in memory. Cargo keys each
+/// compiled crate by everything it is built with and locks the directory
+/// while it builds. None when there is no cache.
+///
+/// The directory is in generations, each trimmed whole: once the newest
+/// takes more than `BUILD_GENERATION_ABOVE`, builds start the next, and a
+/// generation no build has used in `BUILD_GENERATION_KEPT` is removed.
+/// Settled once a process.
+pub(crate) fn shared_build_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| clorus::toolchain::cache_dir().and_then(|cache| build_generation(&cache.join("rust-build"), BUILD_GENERATION_ABOVE, BUILD_GENERATION_KEPT))).clone()
+}
+
+/// The generation of the shared build directory at `root` to build in
+/// (see `shared_build_dir`), marked used now, older unused ones removed:
+/// a new one once the newest takes more than `above` bytes, and those no
+/// build used in `kept` gone.
+fn build_generation(root: &Path, above: u64, kept: std::time::Duration) -> Option<PathBuf> {
+    let generations = || -> Vec<(u64, PathBuf)> {
+        let mut found: Vec<(u64, PathBuf)> = fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| Some((entry.file_name().to_str()?.parse().ok()?, entry.path())))
+            .collect();
+        found.sort();
+        found
+    };
+    let mut newest = generations().last().map_or(0, |(n, _)| *n);
+    if generations().last().is_some_and(|(_, dir)| tree_size(dir) > above) {
+        newest += 1;
+    }
+    let dir = root.join(newest.to_string());
+    fs::create_dir_all(&dir).ok()?;
+    fs::write(dir.join(USED), b"").ok()?;
+    for (n, old) in generations() {
+        let used = fs::metadata(old.join(USED)).and_then(|m| m.modified()).ok();
+        if n != newest && used.is_none_or(|t| t.elapsed().is_ok_and(|age| age > kept)) {
+            let _ = fs::remove_dir_all(old);
+        }
+    }
+    Some(dir)
+}
+
+/// The file whose time says when a build last used its generation.
+const USED: &str = "used";
+
+/// The bytes the files under `dir` take.
+fn tree_size(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(t) if t.is_dir() => tree_size(&entry.path()),
+            Ok(t) if t.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Whether Cargo, run `--offline`, failed for want of what it would fetch.
@@ -277,8 +356,8 @@ pub(crate) fn dependencies_key(spec: &BridgeSpec, dir: &Path, cargo_toml: &str) 
     hasher.update(format!("bridge-abi {}\n", clorus_interop::ABI_VERSION).as_bytes());
     hasher.update(rust_compiler_version(dir)?.as_bytes());
     hasher.update(unlocated(spec, cargo_toml).as_bytes());
-    if let Ok(lock) = fs::read(dir.join("Cargo.lock")) {
-        hasher.update(&lock);
+    if let Some(lock) = crate::layout::unlocated_lock(dir) {
+        hasher.update(lock.as_bytes());
     }
     crate::local_packages::fingerprint(&spec.dependencies, dir, &mut hasher);
     // The boundary crate is a path dependency too: a Clorus whose
@@ -418,6 +497,29 @@ pub(crate) fn copy_atomically(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shared_build_directory_starts_a_generation_when_full_and_drops_unused_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let first = build_generation(root.path(), 100, day).unwrap();
+        assert_eq!(first, root.path().join("0"));
+        // Used again while it holds no more than the limit.
+        fs::write(first.join("crate.rlib"), [0u8; 50]).unwrap();
+        assert_eq!(build_generation(root.path(), 100, day).unwrap(), first);
+        // Past it, builds start the next; the full one is kept a while.
+        fs::write(first.join("other.rlib"), [0u8; 100]).unwrap();
+        let second = build_generation(root.path(), 100, day).unwrap();
+        assert_eq!(second, root.path().join("1"));
+        assert!(first.exists());
+        // Unused that long, it is removed; the newest never is.
+        let old = std::time::SystemTime::now() - 2 * day;
+        fs::File::options().write(true).open(first.join(USED)).unwrap().set_modified(old).unwrap();
+        fs::File::options().write(true).open(second.join(USED)).unwrap().set_modified(old).unwrap();
+        assert_eq!(build_generation(root.path(), 100, day).unwrap(), second);
+        assert!(!first.exists());
+        assert!(second.exists());
+    }
 
     /// Waiting for a command with something to do meanwhile gives what
     /// `Command::output` gives, and does it while the command runs.

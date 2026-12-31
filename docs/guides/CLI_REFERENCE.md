@@ -244,7 +244,7 @@ and leaves an existing contract alone.
 | `CLORUS_HOME` | Another installation (`lib/` and `stdlib/`) to use when the one `clorus` belongs to lacks them. Not needed normally: an installed `clorus`, or one in a build tree, finds its own. |
 | `CLORUS_STDLIB` | A standard library directory to use instead of the installation's. |
 | `CLORUS_RUNTIME_LIB` | The runtime archive `build` links, instead of the installation's. |
-| `CLORUS_CACHE_DIR` | Where compiled code is cached (default: the system cache directory: `~/Library/Caches/clorus` on macOS, `~/.cache/clorus` on Linux). Each cache trims itself. |
+| `CLORUS_CACHE_DIR` | Where compiled code is cached (default: the system cache directory: `~/Library/Caches/clorus` on macOS, `~/.cache/clorus` on Linux), and where Cargo compiles the crates Rust interop depends on, once for every project (`rust-build`). Each cache trims itself. |
 | `CLORUS_TARGET_DIR` | Where `build` writes (default `target/`). |
 | `CLORUS_ENTRY_FILE` | Run or build this file instead of the manifest's entry. |
 | `CLORUS_TIMING` | Print how long each phase of a build took. |
