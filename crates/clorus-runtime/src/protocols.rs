@@ -349,9 +349,11 @@ pub unsafe extern "C" fn clorus_field(val: *mut Value, field: *mut Value) -> *mu
             };
         }
     }
-crate::error::raise(crate::error::Kind::IllegalArgument,
-        &format!("no field {name} in {}", crate::error::described(val)),
-    )
+    // A Rust value's public field, which the bridge gives it as `-name`.
+    if let Some(result) = unsafe { crate::host::host_of(val) }.and_then(|object| unsafe { object.method(val, &format!("-{name}"), &[]) }) {
+        return result;
+    }
+    crate::error::raise(crate::error::Kind::IllegalArgument, &format!("no field {name} in {}", crate::error::described(val)))
 }
 
 /// Is `val` an instance of the type whose empty instance is `prototype`?

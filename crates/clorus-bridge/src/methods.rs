@@ -298,8 +298,10 @@ pub(super) struct Methods {
 const MOST_ROUNDS: usize = 8;
 
 /// Codes of the errors that say a type has no such method, or none taking
-/// that many arguments.
-const ABSENT: &[&str] = &["E0599", "E0061"];
+/// that many arguments; or no such field a program can read: none
+/// (`E0609`, `E0610` of a number), a private one (`E0616`), or a method of
+/// the name (`E0615`).
+const ABSENT: &[&str] = &["E0599", "E0061", "E0609", "E0610", "E0615", "E0616"];
 
 
 pub(super) fn file(target: &Path) -> PathBuf {
@@ -328,6 +330,7 @@ struct SettledWay {
     /// The candidate it is a method of.
     receiver: usize,
     target: String,
+    field: bool,
     uses: String,
     arity: usize,
     open: Vec<usize>,
@@ -337,7 +340,8 @@ struct SettledWay {
 impl SettledWay {
     /// The call's value.
     fn value(&self) -> String {
-        settled_call(&self.open, &self.types, format!("{}({})", self.target, typed_arguments(self.arity, &self.open, &self.types).join(", ")))
+        let args = typed_arguments(self.arity, &self.open, &self.types).join(", ");
+        settled_call(&self.open, &self.types, if self.field { format!("(&{})", self.target) } else { format!("{}({args})", self.target) })
     }
 
     /// `expr` with the traits in scope.
@@ -368,7 +372,7 @@ impl Methods {
             // A method of a trait is typed with the trait in scope.
             let uses: String = self.traits_of(&call.symbol, *candidate).iter().map(|t| format!("#[allow(unused_imports)] use {t} as _; ")).collect();
             for types in all_types {
-                ways.push(SettledWay { receiver: *candidate, target: format!("{of}.{}", call.method_path()), uses: uses.clone(), arity: call.arity, open: open.clone(), types: types.clone() });
+                ways.push(SettledWay { receiver: *candidate, target: format!("{of}.{}", call.method_path()), field: call.is_field(), uses: uses.clone(), arity: call.arity, open: open.clone(), types: types.clone() });
             }
         }
         ways
@@ -586,7 +590,7 @@ fn entry_source(
     };
     let invoke = |types: &[String]| {
         let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
-        returning.returned(&settled_call(open, types, format!("{}.{}({})", receiver.on_slot(call, &label), call.method_path(), args.join(", "))), call.tuple)
+        returning.returned(&settled_call(open, types, call.applied(&format!("{}.{}", receiver.on_slot(call, &label), call.method_path()), &args.join(", "))), call.tuple)
     };
     let body = if open.is_empty() {
         invoke(&[] as &[String])
@@ -688,22 +692,17 @@ fn refused_source(name: &str, call: &clorus::RustCall, type_name: &str, message:
 /// rejects it with `ABSENT`'s errors when not.
 fn exists_source(name: &str, call: &clorus::RustCall, expr: &str, traits: &[String]) -> String {
     let args: Vec<&str> = (0..call.arity).map(|_| "clorus_interop::never()").collect();
+    // A method is called through `receiver!`, so a stream value has its
+    // stream's methods too. Only "no such method" (`ABSENT`) says a method
+    // is absent: one taking `self`, which a reference cannot give, is
+    // there, and is probed as its ways of taking the value are. One of
+    // Clojure's functions is the value's own, called on it.
+    let of = if call.is_clojure_function() { returned_of(expr) } else { through(call, format!("&mut {}", returned_of(expr))) };
     format!(
         "#[allow(unreachable_code, unused)]\nfn {name}() {{\n    \
-         {in_scope}let _ = {of}.{method}({args});\n}}\n",
+         {in_scope}let _ = {called};\n}}\n",
         in_scope = in_scope(traits),
-        // A method is called through `receiver!`, so a stream value has
-        // its stream's methods too. Only "no such method" (`ABSENT`) says a
-        // method is absent: one taking `self`, which a reference cannot
-        // give, is there, and is probed as its ways of taking the value
-        // are. One of Clojure's functions is the value's own, called on it.
-        of = if call.is_clojure_function() {
-            returned_of(expr)
-        } else {
-            through(call, format!("&mut {}", returned_of(expr)))
-        },
-        method = call.path,
-        args = args.join(", "),
+        called = call.applied(&format!("{of}.{}", call.path), &args.join(", ")),
     )
 }
 
@@ -772,6 +771,9 @@ fn named(found: Option<&str>) -> Named {
 /// Why a method that is there cannot be called, from what `rustc` said of
 /// each way of calling it.
 fn refusal(call: &clorus::RustCall, type_name: &str, said: &[&Rejected], walked: bool) -> String {
+    if call.is_field() && (walked || said.iter().any(|r| r.borrows())) {
+        return field_refusal(&format!("{type_name}.{}", call.path));
+    }
     if walked || said.iter().any(|r| r.borrows()) {
         return borrowing_refusal(&format!("{type_name}.{}", call.path), walked);
     }
@@ -1146,7 +1148,9 @@ impl BridgeHost {
                 }
             }
             let settled = settled.unwrap_or_else(|| {
-                let message = if walked || borrowed {
+                let message = if call.is_field() && (walked || borrowed) {
+                    field_refusal(&format!("{type_name}.{}", call.path))
+                } else if walked || borrowed {
                     borrowing_refusal(&format!("{type_name}.{}", call.path), walked)
                 } else {
                     format!(

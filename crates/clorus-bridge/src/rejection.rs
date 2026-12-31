@@ -35,6 +35,12 @@ impl Returning {
 /// Why a call whose value borrows what it was given cannot be returned:
 /// `who` names the call, `walked` says whether it was tried used during
 /// the call.
+/// Why the field `who` (`Route.path`) cannot be read: its value is borrowed
+/// from the value it is a field of, and cannot be copied out.
+pub(crate) fn field_refusal(who: &str) -> String {
+    format!("the field {who} cannot be read: its value cannot be copied out (its type is not Clone), and Clorus cannot hold a reference into the value it is a field of")
+}
+
 pub(crate) fn borrowing_refusal(who: &str, walked: bool) -> String {
     let not_items =
         if walked { ", and it is neither a future Clorus could await during the call nor an iterator whose items it could copy out" } else { "" };
