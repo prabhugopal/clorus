@@ -432,6 +432,29 @@ pub fn slot_of<'a, T: 'static>(value: Value<'a>) -> Option<&'a Slot<T>> {
     any_slot_of::<T>(value).filter(|slot| slot.loan.is_none())
 }
 
+/// The lent types with no lifetimes, by type key (see [`lent_passable`]).
+static PASSABLE: Mutex<std::collections::BTreeSet<u64>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// Let a value of the type `ty` returns that Rust lends Clorus code for a
+/// call (gpui's `&mut App`) be passed to another Rust call taking `&T` or
+/// `&mut T` while its call runs, as Rust passes it on: the bridge says so
+/// of each lent type `rustc` names with no lifetimes (`ty` is never
+/// called). One with lifetimes (`Context<'_, V>`) never is: its type key
+/// is the same whatever its lifetimes (see [`erased_type_id`]), so a
+/// parameter of the type with longer ones would find it.
+pub fn lent_passable<T>(_ty: impl FnOnce() -> T) {
+    PASSABLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(type_key::<T>());
+}
+
+/// The slot of a `T` a handle holds, or of one Rust lends Clorus code
+/// whose type may be passed on (see [`lent_passable`]): what a `&T` or
+/// `&mut T` parameter takes.
+pub(crate) fn passed_slot_of<'a, T: 'static>(value: Value<'a>) -> Option<&'a Slot<T>> {
+    any_slot_of::<T>(value).filter(|slot| {
+        slot.loan.is_none() || PASSABLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&type_key::<T>())
+    })
+}
+
 pub(crate) fn any_slot_of<'a, T>(value: Value<'a>) -> Option<&'a Slot<T>> {
     let object = unsafe { (api().handle_of)(value.raw, type_key::<T>()) };
     // SAFETY: a handle of `T`'s type key holds a `Slot<T>` (see `handle`).
@@ -439,17 +462,14 @@ pub(crate) fn any_slot_of<'a, T>(value: Value<'a>) -> Option<&'a Slot<T>> {
 }
 
 /// Why `value` cannot be passed where Rust takes a `T` (or a reference to
-/// one): it is a `T` Rust lent Clorus code for a call, which is reached as
-/// the receiver of its methods only.
+/// one): it is a `T` Rust lent Clorus code for a call, which Rust takes
+/// only by reference, and only when its type has no lifetimes (see
+/// [`lent_passable`]).
 pub(crate) fn lent_refused<T>(value: Value<'_>) -> Option<Error> {
     any_slot_of::<T>(value).filter(|slot| slot.loan.is_some()).map(|_| {
-        Error::new(
-            ErrorKind::IllegalState,
-            format!(
-                "the {} is lent to Clorus code by the call running, so only its methods can be called on it, not passed to Rust",
-                std::any::type_name::<T>()
-            ),
-        )
+        let passable = PASSABLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&type_key::<T>());
+        let why = if passable { "so Rust takes it by reference, never by value" } else { "and its type borrows for that call, so it cannot be passed to Rust" };
+        Error::new(ErrorKind::IllegalState, format!("the {} is lent to Clorus code by the call running, {why}", std::any::type_name::<T>()))
     })
 }
 

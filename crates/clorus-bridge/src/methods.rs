@@ -525,6 +525,15 @@ impl Methods {
                 ));
             }
         }
+        // A value Rust lends a closure, of a type with no lifetimes, may be
+        // passed on to Rust as `&T` or `&mut T` (gpui's `&mut App`).
+        let mut passable = BTreeSet::new();
+        for (k, candidate) in self.candidates.iter().enumerate() {
+            let Some(type_name) = self.handle_name(k) else { continue };
+            if candidate.expr.contains("clorus_interop::lent_slot()") && !has_lifetimes(type_name) && passable.insert(type_name.to_string()) {
+                registrations.push(format!("clorus_interop::lent_passable(|| clorus_interop::returned_type!({}));", candidate.expr));
+            }
+        }
         (entries, registrations)
     }
 }

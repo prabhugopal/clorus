@@ -258,7 +258,7 @@ pub(crate) fn owned_for_reference<T: 'static>(value: Value<'_>) -> Option<Result
 impl<'b, T: 'static> FromArg<'b> for &'b T {
     fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
         let value = arg.value();
-        if let Some(slot) = slot_of::<T>(value) {
+        if let Some(slot) = passed_slot_of::<T>(value) {
             let borrow = slot.read()?;
             return Ok(arg.hold(borrow, |borrow| &**borrow));
         }
@@ -274,7 +274,7 @@ impl<'b, T: 'static> FromArg<'b> for &'b T {
 impl<'b, T: 'static> FromArg<'b> for &'b mut T {
     fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
         let value = arg.value();
-        let Some(slot) = slot_of::<T>(value) else {
+        let Some(slot) = passed_slot_of::<T>(value) else {
             return Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value)));
         };
         let borrow = slot.write()?;
