@@ -159,6 +159,10 @@ pub const COLLECTED_KIND: &str = "Collected:";
 /// those besides the ways of any value (see `CodeGen::value_source`).
 pub const RETURNED_KIND: &str = "Returned:";
 
+/// The kind of a function (see `Known::Callable`), as the bridge's
+/// closure ways name what they take.
+pub const CALLABLE_KIND: &str = "Callable";
+
 /// A kind of value that is not a collection, as the runtime names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scalar {
@@ -170,14 +174,16 @@ pub(super) enum Scalar {
 
 /// The kind of value an expression is whenever its code runs, where the
 /// compiler can tell: a scalar, or a vector or set whose items are all of
-/// one scalar kind (`None`: an empty one); or what a Rust call returned,
-/// by its place in `CodeGen::returned_calls`. Its text is as
-/// `RustCall::known` holds it (see `CodeGen::known_text`): `Long`,
-/// `Collected:Long`, `Collected:`, `Returned:clorus_rs_…`.
+/// one scalar kind (`None`: an empty one); a function (an `fn` form,
+/// which Rust takes only as a closure); or what a Rust call returned, by
+/// its place in `CodeGen::returned_calls`. Its text is as `RustCall::known`
+/// holds it (see `CodeGen::known_text`): `Long`, `Collected:Long`,
+/// `Collected:`, `Callable`, `Returned:clorus_rs_…`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Known {
     Scalar(Scalar),
     Collected(Option<Scalar>),
+    Callable,
     Returned(usize),
 }
 
@@ -224,6 +230,7 @@ impl<'ctx> CodeGen<'ctx> {
                 let local = self.variables.get(name)?;
                 local.known.or_else(|| local.prim.map(|prim| Known::Scalar(prim.into())))
             }
+            Expr::Fn { .. } => Some(Known::Callable),
             _ => self.known_scalar(expr).map(Known::Scalar),
         }
     }
@@ -237,7 +244,7 @@ impl<'ctx> CodeGen<'ctx> {
             Expr::Bool(_) => Some(Scalar::Bool),
             Expr::Symbol(_) => match self.known_kind(expr)? {
                 Known::Scalar(kind) => Some(kind),
-                Known::Collected(_) | Known::Returned(_) => None,
+                Known::Collected(_) | Known::Callable | Known::Returned(_) => None,
             },
             Expr::Hinted { .. } | Expr::Vector(_) | Expr::Set(_) => None,
             _ => match self.ty(expr) {
@@ -253,6 +260,7 @@ impl<'ctx> CodeGen<'ctx> {
             Known::Scalar(kind) => kind.to_string(),
             Known::Collected(None) => COLLECTED_KIND.to_string(),
             Known::Collected(Some(kind)) => format!("{COLLECTED_KIND}{kind}"),
+            Known::Callable => CALLABLE_KIND.to_string(),
             Known::Returned(at) => format!("{RETURNED_KIND}{}", self.returned_calls[at]),
         }
     }
@@ -1234,9 +1242,10 @@ mod tests {
         let returned: Vec<Option<&Returned>> = news.iter().map(|c| c.returns.first().map(|r| &r.returned)).collect();
         assert!(returned.contains(&Some(&Returned::Call(flex.symbol.clone()))), "{returned:?}");
         assert!(returned.contains(&Some(&Returned::Type("Vec<u8>".to_string()))), "{returned:?}");
-        // One whose value is not known is the plain call, by the name the
-        // program calls it by.
-        assert!(news.iter().any(|c| c.returns.is_empty() && c.method.as_deref() == Some("new")));
+        // One whose value is not known says only that it is given a
+        // function, which Rust takes only as a closure.
+        let untold = news.iter().find(|c| c.returns.is_empty()).expect("the call whose closure says nothing");
+        assert_eq!(untold.known, vec![(1, CALLABLE_KIND.to_string())]);
         assert!(news.iter().filter(|c| !c.returns.is_empty()).all(|c| c.method.as_deref().is_some_and(|m| m.starts_with("new#"))));
     }
 
