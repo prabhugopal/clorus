@@ -25,7 +25,7 @@ pub(crate) fn write_crate(spec: &BridgeSpec, dir: &Path) -> Result<Written, Stri
     }
     let uses = resolve_uses(spec, dir)?;
     let deps_toml = deps_cargo_toml(spec, uses)?;
-    write_if_changed(&dir.join("deps/Cargo.toml"), &deps_toml)?;
+    write_if_changed(&dir.join("deps/Cargo.toml"), &located(&deps_toml, dir))?;
     write_if_changed(&dir.join("deps/src/lib.rs"), &deps_lib_rs(spec))?;
     let deps_key = dependencies_key(spec, dir, &deps_toml)?;
     let libstd = toolchain_libraries(dir)?;
@@ -34,7 +34,7 @@ pub(crate) fn write_crate(spec: &BridgeSpec, dir: &Path) -> Result<Written, Stri
     write_if_changed(&dir.join("deps/build.rs"), &build_rs(&deps_linking))?;
     let cargo_toml = cargo_toml(spec, uses)?;
     let (lib_rs, lines) = lib_rs(spec, uses);
-    write_if_changed(&dir.join("Cargo.toml"), &cargo_toml)?;
+    write_if_changed(&dir.join("Cargo.toml"), &located(&cargo_toml, dir))?;
     let run_paths = [libstd, kept_deps_dir(dir, &deps_key)];
     let adapters_linking = Linking { when: Some("shared"), run_paths: &run_paths, install_name: None, lenient: false };
     write_if_changed(&dir.join("build.rs"), &build_rs(&adapters_linking))?;
@@ -55,8 +55,8 @@ pub(crate) fn resolve_uses(spec: &BridgeSpec, dir: &Path) -> Result<Uses, String
             return Ok(uses);
         }
     }
-    write_if_changed(&dir.join("Cargo.toml"), &plain.0)?;
-    write_if_changed(&dir.join("deps/Cargo.toml"), &plain.1)?;
+    write_if_changed(&dir.join("Cargo.toml"), &located(&plain.0, dir))?;
+    write_if_changed(&dir.join("deps/Cargo.toml"), &located(&plain.1, dir))?;
     write_if_changed(&dir.join("deps/src/lib.rs"), &deps_lib_rs(spec))?;
     if !dir.join("src/lib.rs").is_file() {
         write_if_changed(&dir.join("src/lib.rs"), &lib_rs(spec, Uses::default()).0)?;
@@ -66,10 +66,48 @@ pub(crate) fn resolve_uses(spec: &BridgeSpec, dir: &Path) -> Result<Uses, String
     if !output.status.success() {
         return Err(format!("cannot resolve the Rust dependencies: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
-    let lock = fs::read_to_string(dir.join("Cargo.lock")).map_err(|e| format!("cannot read the bridge's Cargo.lock: {e}"))?;
+    let lock = unlocated_lock(dir).ok_or("cannot read the bridge's Cargo.lock")?;
     let uses = Uses::of(&lock);
     write_json(&kept, &(stamp, uses));
     Ok(uses)
+}
+
+/// The package names, in Cargo's eyes, of the two crates generated in the
+/// bridge directory `dir`: their names (`CRATE`, `DEPS_CRATE`) marked with
+/// where they are. Cargo knows a package at the root of its workspace by
+/// its name and path in it, the same in every project; and every project
+/// builds in one directory (see `shared_build_dir`), where one project's
+/// adapters would be taken for another's. Their libraries keep the plain
+/// names (`[lib] name`).
+fn located_names(dir: &Path) -> [(String, String); 2] {
+    let at = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mark = blake3::hash(at.to_string_lossy().as_bytes()).to_hex()[..12].to_string();
+    [CRATE, DEPS_CRATE].map(|name| (format!("\"{name}\""), format!("\"{name}_{mark}\"")))
+}
+
+/// A generated manifest as it is written in `dir`: its package, and the
+/// bridge's dependency on the dependency library, by located name (see
+/// `located_names`). What the manifest says otherwise is as generated,
+/// which keys what was settled and built.
+pub(crate) fn located(manifest: &str, dir: &Path) -> String {
+    let mut text = manifest.to_string();
+    for (plain, at) in located_names(dir) {
+        for key in ["[package]\nname = ", "package = "] {
+            text = text.replace(&format!("{key}{plain}"), &format!("{key}{at}"));
+        }
+    }
+    text
+}
+
+/// The bridge's `Cargo.lock` in `dir`, the generated packages by their
+/// plain names (see `located_names`): what keys what was settled, the same
+/// for a copy of the project anywhere.
+pub(crate) fn unlocated_lock(dir: &Path) -> Option<String> {
+    let mut lock = fs::read_to_string(dir.join("Cargo.lock")).ok()?;
+    for (plain, at) in located_names(dir) {
+        lock = lock.replace(&at, &plain);
+    }
+    Some(lock)
 }
 
 /// What the project's crates use, as `resolve_uses` last found it.
@@ -162,6 +200,7 @@ pub(crate) fn cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, String
     let mut dependencies = dependencies_table(spec, uses)?;
     let mut deps_spec = toml::Table::new();
     deps_spec.insert("path".into(), toml::Value::String("deps".into()));
+    deps_spec.insert("package".into(), toml::Value::String(DEPS_CRATE.into()));
     deps_spec.insert("optional".into(), toml::Value::Boolean(true));
     dependencies.insert(DEPS_CRATE.into(), toml::Value::Table(deps_spec));
     let dependencies = dependencies_section(dependencies)?;
@@ -170,7 +209,7 @@ pub(crate) fn cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, String
          [package]\nname = \"{CRATE}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
          # Not part of any Cargo workspace the project sits in; the dependency\n\
          # library (`deps`) is a member of its own.\n[workspace]\n\n\
-         [lib]\ncrate-type = [\"dylib\"]\n\n\
+         [lib]\nname = \"{CRATE}\"\ncrate-type = [\"dylib\"]\n\n\
          [features]\n# Linking the dependency library, as the JIT loads the bridge.\nshared = [\"dep:{DEPS_CRATE}\"]\n\n\
          [profile.release]\n# A panic is an exception Clorus catches, never an abort.\npanic = \"unwind\"\n\n\
          {dependencies}"
@@ -183,7 +222,7 @@ pub(crate) fn deps_cargo_toml(spec: &BridgeSpec, uses: Uses) -> Result<String, S
     Ok(format!(
         "# Generated by clorus from Clorus.toml: edit that instead.\n\
          [package]\nname = \"{DEPS_CRATE}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
-         [lib]\ncrate-type = [\"dylib\"]\n\n\
+         [lib]\nname = \"{DEPS_CRATE}\"\ncrate-type = [\"dylib\"]\n\n\
          {dependencies}"
     ))
 }
@@ -315,6 +354,28 @@ pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The generated crates are their own packages in each directory, so
+    /// projects sharing a build directory never take each other's; their
+    /// lock reads the same anywhere.
+    #[test]
+    fn the_generated_crates_are_named_by_where_they_are() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let spec = BridgeSpec::default();
+        let manifest = cargo_toml(&spec, Uses::default()).unwrap();
+        let (in_a, in_b) = (located(&manifest, a.path()), located(&manifest, b.path()));
+        assert_ne!(in_a, in_b);
+        for text in [&in_a, &in_b] {
+            assert!(!text.contains(&format!("[package]\nname = \"{CRATE}\"")) && !text.contains(&format!("package = \"{DEPS_CRATE}\"")), "{text}");
+            assert!(text.contains(&format!("[lib]\nname = \"{CRATE}\"")), "{text}");
+        }
+        let deps = located(&deps_cargo_toml(&spec, Uses::default()).unwrap(), a.path());
+        assert!(deps.contains(&format!("[lib]\nname = \"{DEPS_CRATE}\"")) && !deps.contains(&format!("[package]\nname = \"{DEPS_CRATE}\"")), "{deps}");
+        let [(_, bridge), (_, library)] = located_names(a.path());
+        let lock = format!("[[package]]\nname = {bridge}\ndependencies = [{library}]\n");
+        fs::write(a.path().join("Cargo.lock"), &lock).unwrap();
+        assert_eq!(unlocated_lock(a.path()).unwrap(), format!("[[package]]\nname = \"{CRATE}\"\ndependencies = [\"{DEPS_CRATE}\"]\n"));
+    }
 
     /// Every Rust file Clorus generates allows lints, so a build with
     /// `-D warnings` (a CI's `RUSTFLAGS`) still builds it: an attribute
