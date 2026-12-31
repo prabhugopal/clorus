@@ -467,11 +467,8 @@ impl Methods {
                 } else {
                     exprs.push((expr, Some(call.symbol.clone()), None));
                 }
-                // And the values its closures are lent, and what they deref to.
-                for expr in lent_exprs(&call.target(), call.arity, open, &types) {
-                    in_call.push(deref_candidate(&expr));
-                    exprs.push((expr, None, None));
-                }
+                // And the values its closures are lent.
+                exprs.extend(lent_exprs(&call.target(), call.arity, open, &types).into_iter().map(|expr| (expr, None, None)));
             }
         }
         let giving_data = |call: &clorus::RustCall| {
@@ -482,11 +479,7 @@ impl Methods {
                 let from = Some((way.receiver, call.symbol.clone()));
                 exprs.push((way.scoped(way.value()), Some(call.symbol.clone()), from.clone()));
                 // And the values its closures are lent (`run`'s `&mut App`).
-                for expr in lent_exprs(&way.target, call.arity, &way.open, &way.types) {
-                    let expr = way.scoped(expr);
-                    in_call.push(deref_candidate(&expr));
-                    exprs.push((expr, None, from.clone()));
-                }
+                exprs.extend(lent_exprs(&way.target, call.arity, &way.open, &way.types).into_iter().map(|e| (way.scoped(e), None, from.clone())));
             }
             for way in self.ways_returning(call, Returning::InCall).into_iter().filter(|way| self.reaches(call, way.receiver)) {
                 in_call.extend(
@@ -494,8 +487,11 @@ impl Methods {
                 );
             }
         }
+        // What each value Rust lends Clorus code derefs to: a closure's, a
+        // reify's method's (gpui's `render`'s `Context<'_, V>`).
+        let derefs: Vec<Candidate> = exprs.iter().filter(|(expr, ..)| expr.contains(LENT)).map(|(expr, ..)| deref_candidate(expr)).collect();
         let whole = exprs.into_iter().map(|(expr, of, from)| Candidate { expr, name: None, of, in_call: InCall::No, from, borrows: false, passes: false });
-        for candidate in whole.chain(in_call) {
+        for candidate in whole.chain(in_call).chain(derefs) {
             if !self.candidates.iter().any(|c| c.expr == candidate.expr) {
                 self.candidates.push(candidate);
             }
@@ -570,7 +566,7 @@ impl Methods {
         let mut passable = BTreeSet::new();
         for (k, candidate) in self.candidates.iter().enumerate() {
             let Some(type_name) = self.handle_name(k) else { continue };
-            if candidate.expr.contains("clorus_interop::lent_slot()") && !has_lifetimes(type_name) && passable.insert(type_name.to_string()) {
+            if candidate.expr.contains(LENT) && !has_lifetimes(type_name) && passable.insert(type_name.to_string()) {
                 registrations.push(format!("clorus_interop::lent_passable(|| clorus_interop::returned_type!({}));", candidate.expr));
             }
         }
@@ -728,6 +724,9 @@ fn in_scope(traits: &[String]) -> String {
 /// Whether `rustc` names a type with lifetimes (`Context<'_, V>`): a value
 /// that borrows. `'static` borrows nothing (`impl Stream<Item = Greeter> +
 /// Send + 'static`), so is none.
+/// In the expression of a value Rust lends Clorus code, and of no other.
+const LENT: &str = "clorus_interop::lent_slot()";
+
 const DEREF_OF: &str = "clorus_interop::deref_of(clorus_interop::returned_type!(";
 
 /// The candidate for what the value of `lent`, an expression of a value

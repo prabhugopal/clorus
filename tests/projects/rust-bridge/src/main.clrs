@@ -9,6 +9,7 @@
          [geo::Shape]
          [geo::Source]
          [geo::Tool]
+         [geo::Lens]
          [geo::Gauge]
          [geo::View]
          [geo::Badge]
@@ -160,6 +161,7 @@
     ;; by & is not changed, and one kept past its call is gone.
     (println "lent deref" (g/with-scope (fn [s] (g/bump-counter s 5) (g/read-counter s)))
              (g/peek-scope (fn [s] (g/read-counter s)))
+             (g/use-lens (reify Lens (look [this s] (g/bump-counter s 3) (g/read-counter s))))
              (try (g/peek-scope (fn [s] (g/bump-counter s 1) 0)) (catch Exception e (ex-message e)))
              (let [kept (atom nil)]
                (g/with-scope (fn [s] (reset! kept s) 0))

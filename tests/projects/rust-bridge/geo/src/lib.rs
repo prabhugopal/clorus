@@ -474,6 +474,18 @@ pub fn use_tool(tool: impl Tool) -> i64 {
     tool.apply(&mut counter) * 100 + counter.n
 }
 
+/// A trait whose method is lent a value with a lifetime (as gpui's
+/// `render` is lent `Context<'_, V>`), passed where what it derefs to is
+/// taken.
+pub trait Lens {
+    fn look(&self, scope: &mut Scope<'_>) -> i64;
+}
+
+pub fn use_lens(lens: impl Lens) -> i64 {
+    let mut counter = Counter { n: 1 };
+    lens.look(&mut Scope { counter: &mut counter }) * 100 + counter.n
+}
+
 /// Parts of a view, of types only Rust makes.
 #[derive(Clone)]
 pub struct Badge {
