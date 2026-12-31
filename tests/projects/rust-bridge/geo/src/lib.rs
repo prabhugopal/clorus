@@ -388,14 +388,33 @@ pub fn consume_counter(counter: Counter) -> i64 {
 
 /// A value lent with a lifetime: one passed on could outlive what it
 /// borrows, so only its methods are reached, and only those whose value
-/// keeps none of its lifetimes.
+/// keeps none of its lifetimes; and, as Rust derefs it (as gpui's
+/// `Context<'_, V>` to `App`), it is passed where a `Counter` is taken.
 pub struct Scope<'a> {
     counter: &'a mut Counter,
+}
+
+impl std::ops::Deref for Scope<'_> {
+    type Target = Counter;
+    fn deref(&self) -> &Counter {
+        self.counter
+    }
+}
+
+impl std::ops::DerefMut for Scope<'_> {
+    fn deref_mut(&mut self) -> &mut Counter {
+        self.counter
+    }
 }
 
 pub fn with_scope(f: impl Fn(&mut Scope<'_>) -> i64) -> i64 {
     let mut counter = Counter { n: 1 };
     f(&mut Scope { counter: &mut counter })
+}
+
+pub fn peek_scope(f: impl Fn(&Scope<'_>) -> i64) -> i64 {
+    let mut counter = Counter { n: 41 };
+    f(&Scope { counter: &mut counter })
 }
 
 pub fn scope_count(scope: &Scope<'_>) -> i64 {
@@ -453,6 +472,18 @@ pub trait Tool {
 pub fn use_tool(tool: impl Tool) -> i64 {
     let mut counter = Counter { n: 1 };
     tool.apply(&mut counter) * 100 + counter.n
+}
+
+/// A trait whose method is lent a value with a lifetime (as gpui's
+/// `render` is lent `Context<'_, V>`), passed where what it derefs to is
+/// taken.
+pub trait Lens {
+    fn look(&self, scope: &mut Scope<'_>) -> i64;
+}
+
+pub fn use_lens(lens: impl Lens) -> i64 {
+    let mut counter = Counter { n: 1 };
+    lens.look(&mut Scope { counter: &mut counter }) * 100 + counter.n
 }
 
 /// Parts of a view, of types only Rust makes.

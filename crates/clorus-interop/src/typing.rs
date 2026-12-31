@@ -105,6 +105,16 @@ pub fn item_of<I: IntoIterator>(_items: I) -> I::Item {
     unreachable!("names a type; never called")
 }
 
+/// What `value` derefs to, for code that is type-checked and never run: the
+/// type a value Rust lends Clorus code may be passed as (see
+/// [`lent_deref`]), whose name `rustc` gives.
+pub fn deref_of<T: std::ops::DerefMut>(_value: T) -> T::Target
+where
+    T::Target: Sized,
+{
+    unreachable!("names a type; never called")
+}
+
 /// The value `f` returns, for code that is type-checked and never run.
 pub fn type_of<T>(_f: impl FnOnce() -> T) -> T {
     unreachable!("names a type; never called")

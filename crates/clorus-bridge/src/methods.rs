@@ -144,6 +144,10 @@ struct Candidate {
     /// method's value that borrows from what the method was called on.
     #[serde(default, skip_serializing_if = "is_false")]
     borrows: bool,
+    /// For what a lent value derefs to: whether `rustc` named it with no
+    /// lifetimes, so the lent value may be passed where it is taken.
+    #[serde(default, skip_serializing_if = "is_false")]
+    passes: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -164,6 +168,11 @@ enum InCall {
     Value,
     /// An item of its tuple: one when its type has no lifetimes.
     Item,
+    /// What a value Rust lends Clorus code derefs to (gpui's `Context<'_,
+    /// V>`'s `App`): never a type of the program's values, but, with no
+    /// lifetimes, what the lent value may be passed as (see
+    /// `clorus_interop::lent_deref`).
+    Deref,
 }
 
 impl InCall {
@@ -405,7 +414,7 @@ impl Methods {
     fn value_borrows(&self, receiver: usize, symbol: &str) -> bool {
         self.candidates
             .iter()
-            .filter(|c| c.in_call != InCall::Value && c.from.as_ref().is_some_and(|(k, s)| *k == receiver && s == symbol))
+            .filter(|c| !matches!(c.in_call, InCall::Value | InCall::Deref) && c.from.as_ref().is_some_and(|(k, s)| *k == receiver && s == symbol))
             .any(|c| c.borrows || c.name.is_none())
     }
 
@@ -478,8 +487,11 @@ impl Methods {
                 );
             }
         }
-        let whole = exprs.into_iter().map(|(expr, of, from)| Candidate { expr, name: None, of, in_call: InCall::No, from, borrows: false });
-        for candidate in whole.chain(in_call) {
+        // What each value Rust lends Clorus code derefs to: a closure's, a
+        // reify's method's (gpui's `render`'s `Context<'_, V>`).
+        let derefs: Vec<Candidate> = exprs.iter().filter(|(expr, ..)| expr.contains(LENT)).map(|(expr, ..)| deref_candidate(expr)).collect();
+        let whole = exprs.into_iter().map(|(expr, of, from)| Candidate { expr, name: None, of, in_call: InCall::No, from, borrows: false, passes: false });
+        for candidate in whole.chain(in_call).chain(derefs) {
             if !self.candidates.iter().any(|c| c.expr == candidate.expr) {
                 self.candidates.push(candidate);
             }
@@ -554,8 +566,15 @@ impl Methods {
         let mut passable = BTreeSet::new();
         for (k, candidate) in self.candidates.iter().enumerate() {
             let Some(type_name) = self.handle_name(k) else { continue };
-            if candidate.expr.contains("clorus_interop::lent_slot()") && !has_lifetimes(type_name) && passable.insert(type_name.to_string()) {
+            if candidate.expr.contains(LENT) && !has_lifetimes(type_name) && passable.insert(type_name.to_string()) {
                 registrations.push(format!("clorus_interop::lent_passable(|| clorus_interop::returned_type!({}));", candidate.expr));
+            }
+        }
+        // And one that derefs to a type with no lifetimes, where that is
+        // taken (gpui's `Context<'_, V>` as `&mut App`).
+        for candidate in self.candidates.iter().filter(|c| c.in_call == InCall::Deref && c.passes) {
+            if let Some(lent) = lent_of_deref(&candidate.expr) {
+                registrations.push(format!("clorus_interop::lent_deref(|| clorus_interop::returned_type!({lent}));"));
             }
         }
         (entries, registrations)
@@ -682,8 +701,8 @@ fn entry_source(
 /// vector. Each that a value is not (an iterator's output) names no type.
 fn in_call_exprs(value: &str) -> [Candidate; 3] {
     [
-        Candidate { expr: format!("clorus_interop::output_of({value})"), name: None, of: None, in_call: InCall::No, from: None, borrows: false },
-        Candidate { expr: value.to_string(), name: None, of: None, in_call: InCall::Value, from: None, borrows: false },
+        Candidate { expr: format!("clorus_interop::output_of({value})"), name: None, of: None, in_call: InCall::No, from: None, borrows: false, passes: false },
+        Candidate { expr: value.to_string(), name: None, of: None, in_call: InCall::Value, from: None, borrows: false, passes: false },
         Candidate {
             expr: format!("clorus_interop::item_of(clorus_interop::returned_type!({value}))"),
             name: None,
@@ -691,6 +710,7 @@ fn in_call_exprs(value: &str) -> [Candidate; 3] {
             in_call: InCall::Item,
             from: None,
             borrows: false,
+            passes: false,
         },
     ]
 }
@@ -704,6 +724,22 @@ fn in_scope(traits: &[String]) -> String {
 /// Whether `rustc` names a type with lifetimes (`Context<'_, V>`): a value
 /// that borrows. `'static` borrows nothing (`impl Stream<Item = Greeter> +
 /// Send + 'static`), so is none.
+/// In the expression of a value Rust lends Clorus code, and of no other.
+const LENT: &str = "clorus_interop::lent_slot()";
+
+const DEREF_OF: &str = "clorus_interop::deref_of(clorus_interop::returned_type!(";
+
+/// The candidate for what the value of `lent`, an expression of a value
+/// Rust lends Clorus code, derefs to.
+fn deref_candidate(lent: &str) -> Candidate {
+    Candidate { expr: format!("{DEREF_OF}{lent}))"), name: None, of: None, in_call: InCall::Deref, from: None, borrows: false, passes: false }
+}
+
+/// The lent value's expression of a [`deref_candidate`]'s.
+fn lent_of_deref(expr: &str) -> Option<&str> {
+    expr.strip_prefix(DEREF_OF)?.strip_suffix("))")
+}
+
 fn has_lifetimes(type_name: &str) -> bool {
     type_name.split('\'').skip(1).any(|after| {
         let lifetime: String = after.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -1029,18 +1065,23 @@ impl BridgeHost {
             let found = rejected.get(&format!("clorus_witness_t{k}")).and_then(|r| r.found.as_deref());
             let whole = !rejected.contains_key(&format!("clorus_witness_t{k}_whole"));
             let mut name = if whole { named(found) } else { Named::Not };
+            if self.methods.candidates[*k].in_call == InCall::Deref {
+                self.methods.candidates[*k].passes = matches!(&name, Named::Handle(type_name) if !has_lifetimes(type_name));
+                self.methods.candidates[*k].name = Some(Named::Not);
+                continue;
+            }
             self.methods.candidates[*k].borrows = matches!(&name, Named::Handle(type_name) if has_lifetimes(type_name));
             if let Named::Handle(type_name) = &name {
                 if let Some(items) = tuple_items(type_name) {
                     let expr = self.methods.candidates[*k].expr.clone();
                     let in_call = match self.methods.candidates[*k].in_call {
                         InCall::No => InCall::No,
-                        InCall::Value | InCall::Item => InCall::Item,
+                        InCall::Value | InCall::Item | InCall::Deref => InCall::Item,
                     };
                     for i in 0..items {
                         let item = format!("(clorus_interop::returned_type!({expr})).{i}");
                         if !self.methods.candidates.iter().any(|c| c.expr == item) {
-                            self.methods.candidates.push(Candidate { expr: item, name: None, of: None, in_call, from: Some((*k, String::new())), borrows: false });
+                            self.methods.candidates.push(Candidate { expr: item, name: None, of: None, in_call, from: Some((*k, String::new())), borrows: false, passes: false });
                         }
                     }
                     // Its call returns its items as a vector: a generic
@@ -1290,6 +1331,7 @@ mod tests {
             in_call: InCall::No,
             from: from.map(|(k, m)| (k, m.to_string())),
             borrows: false,
+            passes: false,
         };
         let mut id = clorus::RustCall::method("id", 1);
         let flex = clorus::RustCall::method("flex", 0);
@@ -1322,6 +1364,16 @@ mod tests {
         assert!(!whole.contains("let _: ()"), "no error of its own: {whole}");
         // Every never() typed: nothing left to infer.
         assert_eq!(whole_source("w_whole", "geo::Point::new(clorus_interop::never::<i64>())"), None);
+    }
+
+    #[test]
+    fn a_lent_value_is_asked_what_it_derefs_to() {
+        let lent = "{ let lent = clorus_interop::lent_slot(); let _ = || g::with_scope(move |x1| { clorus_interop::lend_type(lent, x1); 0 }); clorus_interop::lent_type(lent) }";
+        let deref = deref_candidate(lent);
+        assert_eq!(deref.in_call, InCall::Deref);
+        assert_eq!(deref.from, None, "never a method's value, so never one that borrows from it");
+        assert_eq!(lent_of_deref(&deref.expr), Some(lent));
+        assert_eq!(lent_of_deref(lent), None);
     }
 
     #[test]

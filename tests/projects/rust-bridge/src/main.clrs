@@ -9,6 +9,7 @@
          [geo::Shape]
          [geo::Source]
          [geo::Tool]
+         [geo::Lens]
          [geo::Gauge]
          [geo::View]
          [geo::Badge]
@@ -147,7 +148,7 @@
     ;; A lent value passed on to Rust, as Rust passes it: by &mut, by &;
     ;; a value lent by & is not passed as &mut, one kept past its call is
     ;; gone, none is passed by value, and one whose type has lifetimes is
-    ;; not passed at all.
+    ;; not passed as itself.
     (println "lent passed" (g/with-counter (fn [c] (g/bump-counter c 5))) (g/peek-counter (fn [c] (g/read-counter c)))
              (try (g/peek-counter (fn [c] (g/bump-counter c 1) 0)) (catch Exception e (ex-message e)))
              (let [kept (atom nil)]
@@ -155,6 +156,16 @@
                (try (g/read-counter @kept) (catch Exception e (ex-message e))))
              (try (g/with-counter (fn [c] (g/consume-counter c))) (catch Exception e (ex-message e)))
              (try (g/with-scope (fn [s] (g/scope-count s))) (catch Exception e (ex-message e))))
+    ;; A value lent with lifetimes is passed as what it derefs to (as
+    ;; gpui's Context where &mut App is taken), by &mut and by &; one lent
+    ;; by & is not changed, and one kept past its call is gone.
+    (println "lent deref" (g/with-scope (fn [s] (g/bump-counter s 5) (g/read-counter s)))
+             (g/peek-scope (fn [s] (g/read-counter s)))
+             (g/use-lens (reify Lens (look [this s] (g/bump-counter s 3) (g/read-counter s))))
+             (try (g/peek-scope (fn [s] (g/bump-counter s 1) 0)) (catch Exception e (ex-message e)))
+             (let [kept (atom nil)]
+               (g/with-scope (fn [s] (reset! kept s) 0))
+               (try (g/read-counter @kept) (catch Exception e (ex-message e)))))
     ;; A value lent with lifetimes: its methods are called while its call
     ;; runs, changing what it borrows; one whose value keeps the lifetime is
     ;; refused, and the value kept past its call is gone.
