@@ -139,6 +139,15 @@ struct Candidate {
     /// applies a method to make it (see `clorus::RustCall::sites`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<(usize, String)>,
+    /// Whether `rustc` named its type with lifetimes (`Scope<'_>`), before
+    /// it was found to be another candidate's type or no handle's: a
+    /// method's value that borrows from what the method was called on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    borrows: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A candidate from a call that uses its value during the call (see
@@ -389,6 +398,17 @@ impl Methods {
         self.traits.get(call).and_then(|t| t.get(&k)).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Whether the value method `symbol` returns on candidate `receiver`
+    /// borrows from it, or is not known not to: the value of a method on a
+    /// type with lifetimes whose value has them too (see `Candidate`). A
+    /// value used during the call (its items walked) is not kept.
+    fn value_borrows(&self, receiver: usize, symbol: &str) -> bool {
+        self.candidates
+            .iter()
+            .filter(|c| c.in_call != InCall::Value && c.from.as_ref().is_some_and(|(k, s)| *k == receiver && s == symbol))
+            .any(|c| c.borrows || c.name.is_none())
+    }
+
     fn handle_name(&self, candidate: usize) -> Option<&str> {
         match &self.candidates[candidate].name {
             Some(Named::Handle(name)) => Some(name),
@@ -458,7 +478,7 @@ impl Methods {
                 );
             }
         }
-        let whole = exprs.into_iter().map(|(expr, of, from)| Candidate { expr, name: None, of, in_call: InCall::No, from });
+        let whole = exprs.into_iter().map(|(expr, of, from)| Candidate { expr, name: None, of, in_call: InCall::No, from, borrows: false });
         for candidate in whole.chain(in_call) {
             if !self.candidates.iter().any(|c| c.expr == candidate.expr) {
                 self.candidates.push(candidate);
@@ -496,13 +516,17 @@ impl Methods {
                 let source = match settled {
                     Settled::Absent => continue,
                     // A type with lifetimes (`Context<'_, V>`) is one Rust
-                    // lends for a call: its methods are reached only through
-                    // a closure no lifetime escapes, which is not yet.
-                    Settled::Entry { .. } if has_lifetimes(type_name) => refused_source(
+                    // lends for a call, reached only while the call runs; a
+                    // method whose value keeps its lifetimes (`Scope<'_>`)
+                    // would outlive the call.
+                    Settled::Entry { .. } if has_lifetimes(type_name) && self.value_borrows(*candidate, &call.symbol) => refused_source(
                         &name,
                         call,
                         type_name,
-                        &format!("{}.{}: the value borrows from the call that lent it, and calling its methods from Clorus is not supported yet", type_name, call.path),
+                        &format!(
+                            "{type_name}.{}: its value borrows from the {type_name} Rust lends Clorus code for a call, so it cannot be kept past that call",
+                            call.path
+                        ),
                     ),
                     Settled::Entry { receiver, open, types, returning, .. } => entry_source(
                         &name,
@@ -658,14 +682,15 @@ fn entry_source(
 /// vector. Each that a value is not (an iterator's output) names no type.
 fn in_call_exprs(value: &str) -> [Candidate; 3] {
     [
-        Candidate { expr: format!("clorus_interop::output_of({value})"), name: None, of: None, in_call: InCall::No, from: None },
-        Candidate { expr: value.to_string(), name: None, of: None, in_call: InCall::Value, from: None },
+        Candidate { expr: format!("clorus_interop::output_of({value})"), name: None, of: None, in_call: InCall::No, from: None, borrows: false },
+        Candidate { expr: value.to_string(), name: None, of: None, in_call: InCall::Value, from: None, borrows: false },
         Candidate {
             expr: format!("clorus_interop::item_of(clorus_interop::returned_type!({value}))"),
             name: None,
             of: None,
             in_call: InCall::Item,
             from: None,
+            borrows: false,
         },
     ]
 }
@@ -1004,6 +1029,7 @@ impl BridgeHost {
             let found = rejected.get(&format!("clorus_witness_t{k}")).and_then(|r| r.found.as_deref());
             let whole = !rejected.contains_key(&format!("clorus_witness_t{k}_whole"));
             let mut name = if whole { named(found) } else { Named::Not };
+            self.methods.candidates[*k].borrows = matches!(&name, Named::Handle(type_name) if has_lifetimes(type_name));
             if let Named::Handle(type_name) = &name {
                 if let Some(items) = tuple_items(type_name) {
                     let expr = self.methods.candidates[*k].expr.clone();
@@ -1014,7 +1040,7 @@ impl BridgeHost {
                     for i in 0..items {
                         let item = format!("(clorus_interop::returned_type!({expr})).{i}");
                         if !self.methods.candidates.iter().any(|c| c.expr == item) {
-                            self.methods.candidates.push(Candidate { expr: item, name: None, of: None, in_call, from: Some((*k, String::new())) });
+                            self.methods.candidates.push(Candidate { expr: item, name: None, of: None, in_call, from: Some((*k, String::new())), borrows: false });
                         }
                     }
                     // Its call returns its items as a vector: a generic
@@ -1263,6 +1289,7 @@ mod tests {
             of: None,
             in_call: InCall::No,
             from: from.map(|(k, m)| (k, m.to_string())),
+            borrows: false,
         };
         let mut id = clorus::RustCall::method("id", 1);
         let flex = clorus::RustCall::method("flex", 0);
