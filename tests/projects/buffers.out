@@ -1,0 +1,27 @@
+   Compiling buffers-demo v0.1.0
+    Finished parsing in Ns
+     Running `src/main.clrs`
+   Compiling Rust bridge (10 adapters)
+    Checking Rust methods (11 on 10 types)
+on buffers {:clean-rms 0.8789, :correlation -1.1382, :noise-rms 0.1719, :peak 1.0000}
+on arrays  {:clean-rms 0.8789, :correlation -1.1382, :noise-rms 0.1719, :peak 1.0000}
+the same true
+&mut and & the buffer of 3 floats is lent as &mut to a Rust call this thread is in
+unchanged [1.0 2.0 3.0]
+dot with itself 14.0
+count 8 element 2 1.0000
+as a seq [0.00 0.71 1.00 0.71 0.00 -0.71 -1.00 -0.71]
+largest, by reduce in Clorus 1.0000
+copied out, kept 1.0000 buffer now 0.0
+exit 0
+on buffers {:clean-rms 0.8789, :correlation -1.1382, :noise-rms 0.1719, :peak 1.0000}
+on arrays  {:clean-rms 0.8789, :correlation -1.1382, :noise-rms 0.1719, :peak 1.0000}
+the same true
+&mut and & the buffer of 3 floats is lent as &mut to a Rust call this thread is in
+unchanged [1.0 2.0 3.0]
+dot with itself 14.0
+count 8 element 2 1.0000
+as a seq [0.00 0.71 1.00 0.71 0.00 -0.71 -1.00 -0.71]
+largest, by reduce in Clorus 1.0000
+copied out, kept 1.0000 buffer now 0.0
+exit 0

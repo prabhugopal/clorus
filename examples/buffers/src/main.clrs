@@ -1,0 +1,88 @@
+;; Buffers: memory Rust owns, lent to Rust's slice parameters instead of
+;; copied. A Clorus array is copied each time a Rust function takes it as
+;; a slice, since Clorus code may write it at any time; a buffer made by
+;; `rust/buffer` is lent as it is, `&[f32]` shared and `&mut [f32]`
+;; exclusively, with Rust's borrow rules checked as it is lent.
+;;
+;; The kernels (dsp/src/lib.rs) are plain Rust over slices. The same
+;; pipeline runs on buffers and on arrays, with the same results:
+;;
+;;   clorus run              ; the pipeline, Rust's rules, and reading a buffer
+;;   clorus run -- --time    ; the pipeline timed on buffers and on arrays
+(ns main
+  (:rust [dsp :as dsp]))
+
+(def n 1000000)
+
+(defn pipeline
+  "A noisy sine, smoothed, and the noise taken out: ten Rust calls on two
+  slices of n floats, `signal` and `clean`, buffers or arrays."
+  [signal clean]
+  (dsp/fill-sine signal 5.0)
+  (dsp/add-noise signal 0.3 42)
+  (dsp/smooth clean signal 64)        ; clean: &mut, signal: & in one call
+  (dsp/subtract signal clean)         ; signal is now the noise alone
+  (let [noise (dsp/rms signal)]
+    (dsp/scale clean 2.0)
+    (dsp/offset clean -0.5)
+    (dsp/clamp clean -1.0 1.0)
+    {:clean-rms (dsp/rms clean)
+     :noise-rms noise
+     :peak (dsp/max-abs clean)
+     :correlation (dsp/dot clean signal)}))
+
+(defn shown [results]
+  (into (sorted-map) (map (fn [[k v]] [k (format "%.4f" v)])) results))
+
+(defn ms [f]
+  (let [start (System/nanoTime)]
+    (f)
+    (/ (- (System/nanoTime) start) 1e6)))
+
+(defn median-ms [runs f]
+  (let [times (sort (repeatedly runs #(ms f)))]
+    (nth times (quot runs 2))))
+
+(defn same-results []
+  (let [on-buffers (pipeline (rust/buffer :float n) (rust/buffer :float n))
+        on-arrays (pipeline (float-array n) (float-array n))]
+    (println "on buffers" (shown on-buffers))
+    (println "on arrays " (shown on-arrays))
+    (println "the same" (= on-buffers on-arrays))))
+
+(defn rusts-rules []
+  (let [b (rust/buffer :float [1 2 3])
+        also-b b]
+    ;; One buffer lent &mut and & in one call is refused before Rust runs,
+    ;; however many names it has.
+    (println "&mut and &"
+             (try (dsp/subtract b also-b) (catch IllegalStateException e (ex-message e))))
+    (println "unchanged" (vec b))
+    ;; Lent & twice is fine: shared borrows.
+    (println "dot with itself" (dsp/dot b b))))
+
+(defn read-in-clorus []
+  (let [b (rust/buffer :float 8)]
+    (dsp/fill-sine b 1.0)
+    (println "count" (count b) "element 2" (format "%.4f" (nth b 2)))
+    (println "as a seq" (mapv #(format "%.2f" %) b))
+    (println "largest, by reduce in Clorus" (format "%.4f" (reduce max b)))
+    (let [copy (float-array b)]
+      (dsp/scale b 0.0)
+      (println "copied out, kept" (format "%.4f" (aget copy 2)) "buffer now" (nth b 2)))))
+
+(defn timed []
+  (let [runs 21
+        bs [(rust/buffer :float n) (rust/buffer :float n)]
+        as [(float-array n) (float-array n)]]
+    (println (format "pipeline on %d floats, median of %d runs" n runs))
+    (println (format "  buffers %8.2f ms" (median-ms runs #(apply pipeline bs))))
+    (println (format "  arrays  %8.2f ms (each call copies its slices)"
+                     (median-ms runs #(apply pipeline as))))))
+
+(defn -main [& args]
+  (if (some #{"--time"} args)
+    (timed)
+    (do (same-results)
+        (rusts-rules)
+        (read-in-clorus))))
