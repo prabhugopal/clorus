@@ -4,7 +4,7 @@
    Compiling Rust bridge (8 adapters)
     Checking Rust calls generic in their arguments (1)
    Compiling Rust bridge (8 adapters)
-    Checking Rust methods (11 on 9 types)
+    Checking Rust methods (11 on 10 types)
 same memory each call true
 sum 6.0
 scaled in place [2.0 4.0 6.0]

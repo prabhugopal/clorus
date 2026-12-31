@@ -1031,6 +1031,13 @@ value itself, for as long as the call into Clorus runs.
   one parameter could take it with longer lifetimes than it was lent for
   ("the geo::Scope<'_> is lent to Clorus code by the call running, and
   its type borrows for that call, so it cannot be passed to Rust").
+- **It is passed as what it derefs to,** as Rust's deref coercion passes
+  it, where Rust takes `&` or `&mut` of that: gpui's `Context<'_, V>` where
+  `&mut App` is taken (`(.focus handle window cx)` in `render`), lent
+  `&mut` to either, lent `&` to `&` only. Whatever its own lifetimes, the
+  type it derefs to is passed only when `rustc` names it with none, so
+  nothing the call lent outlives it; one kept past its call is gone, as
+  any lent value is.
 - **A value whose type has lifetimes has its methods all the same,**
   while its call runs (`(.bump s 2)` on a `&mut Scope<'_>`, gpui's
   `Context<'_, V>`), except one whose value keeps those lifetimes, which

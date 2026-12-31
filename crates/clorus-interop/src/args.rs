@@ -253,14 +253,95 @@ pub(crate) fn owned_for_reference<T: 'static>(value: Value<'_>) -> Option<Result
     None
 }
 
+/// How a value Rust lends Clorus code is passed where Rust takes what it
+/// derefs to (gpui's `Context<'_, V>` where `&mut App` is taken): the
+/// borrow of its slot, kept for the call, and the target it lends.
+type DerefFn = unsafe fn(RawValue, bool) -> Option<Result<(Kept, *mut c_void), Error>>;
+
+/// The lent types that deref to a type with no lifetimes, by that type's
+/// key (see [`lent_deref`]).
+static DEREFS: Mutex<Vec<(u64, DerefFn)>> = Mutex::new(Vec::new());
+
+/// Let a value of the type `ty` returns that Rust lends Clorus code for a
+/// call be passed, while its call runs, where Rust takes `&` or `&mut` of
+/// what it derefs to, as Rust's deref coercion passes it (gpui's
+/// `Context<'_, V>` where `&mut App` is taken): the bridge says so of each
+/// lent type whose `Deref::Target` `rustc` names with no lifetimes, so
+/// nothing it lends outlives the call (`ty` is never called). Its own
+/// lifetimes do not matter: `deref` is the same code whatever they are.
+pub fn lent_deref<T: std::ops::DerefMut>(_ty: impl FnOnce() -> T)
+where
+    T::Target: Sized,
+{
+    let mut derefs = DEREFS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry: (u64, DerefFn) = (type_key::<T::Target>(), deref_lent::<T>);
+    if !derefs.iter().any(|(key, f)| *key == entry.0 && std::ptr::fn_addr_eq(*f, entry.1)) {
+        derefs.push(entry);
+    }
+}
+
+/// The target of a `T` Rust lent Clorus code, borrowed `&mut` if `mutable`
+/// else `&`, if `raw` is one whose call runs; with the slot's borrow, which
+/// the [`Arg`] keeps for the call.
+///
+/// # Safety
+/// `raw` is live for the call, and the borrow is dropped before it ends.
+unsafe fn deref_lent<T: std::ops::DerefMut>(raw: RawValue, mutable: bool) -> Option<Result<(Kept, *mut c_void), Error>>
+where
+    T::Target: Sized,
+{
+    fn kept<H>(held: H) -> (Kept, *mut H) {
+        let raw: *mut H = Box::into_raw(Box::new(held));
+        let erased: *mut dyn Held = raw;
+        // SAFETY: as in `Arg::keep`: what is held borrows only the
+        // argument's value, and is dropped with the `Arg`.
+        (Kept(unsafe { std::mem::transmute::<*mut dyn Held, *mut (dyn Held + 'static)>(erased) }), raw)
+    }
+    let slot = any_slot_of::<T>(unsafe { Value::from_raw(raw) }).filter(|slot| slot.loan.is_some())?;
+    Some(if mutable {
+        slot.write().map(|borrow| {
+            let (held, borrow) = kept(borrow);
+            // SAFETY: `borrow` lives in `held`, never moved, until the call ends.
+            (held, unsafe { &mut **borrow }.deref_mut() as *mut T::Target as *mut c_void)
+        })
+    } else {
+        slot.read().map(|borrow| {
+            let (held, borrow) = kept(borrow);
+            // SAFETY: as above.
+            (held, unsafe { &**borrow }.deref() as *const T::Target as *mut c_void)
+        })
+    })
+}
+
+/// A `T`, borrowed `&mut` if `mutable` else `&`, that `value` derefs to: a
+/// value Rust lent Clorus code (see [`lent_deref`]), its borrow kept by
+/// `arg` for the call.
+fn deref_target<T: 'static>(arg: &Arg, mutable: bool) -> Option<Result<*mut T, Error>> {
+    let derefs: Vec<DerefFn> = {
+        let derefs = DEREFS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        derefs.iter().filter(|(key, _)| *key == type_key::<T>()).map(|(_, f)| *f).collect()
+    };
+    derefs.into_iter().find_map(|f| unsafe { f(arg.raw, mutable) }).map(|found| {
+        found.map(|(held, target)| {
+            arg.held.borrow_mut().push(held);
+            target as *mut T
+        })
+    })
+}
+
 /// A `&T` parameter: a handle of a `T`, its value borrowed `&` for the call;
-/// or, for a type with a Clojure meaning, a value converted for it.
+/// a value Rust lent Clorus code that derefs to a `T`; or, for a type with
+/// a Clojure meaning, a value converted for it.
 impl<'b, T: 'static> FromArg<'b> for &'b T {
     fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
         let value = arg.value();
         if let Some(slot) = passed_slot_of::<T>(value) {
             let borrow = slot.read()?;
             return Ok(arg.hold(borrow, |borrow| &**borrow));
+        }
+        if let Some(target) = deref_target::<T>(arg, false) {
+            // SAFETY: the borrow it is reached by is kept until `arg` drops.
+            return Ok(unsafe { &*target? });
         }
         match owned_for_reference::<T>(value) {
             Some(made) => Ok(arg.hold(made?, |made| &**made)),
@@ -270,11 +351,15 @@ impl<'b, T: 'static> FromArg<'b> for &'b T {
 }
 
 /// A `&mut T` parameter: a handle of a `T`, its value borrowed `&mut` for
-/// the call.
+/// the call; or a value Rust lent Clorus code that derefs to a `T`.
 impl<'b, T: 'static> FromArg<'b> for &'b mut T {
     fn from_arg(arg: &'b Arg) -> Result<Self, Error> {
         let value = arg.value();
         let Some(slot) = passed_slot_of::<T>(value) else {
+            if let Some(target) = deref_target::<T>(arg, true) {
+                // SAFETY: the `&mut` borrow it is reached by is kept until `arg` drops.
+                return Ok(unsafe { &mut *target? });
+            }
             return Err(lent_refused::<T>(value).unwrap_or_else(|| Error::expected(&format!("a {}", std::any::type_name::<T>()), value)));
         };
         let borrow = slot.write()?;
