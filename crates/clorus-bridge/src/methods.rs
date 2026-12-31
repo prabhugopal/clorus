@@ -740,6 +740,12 @@ fn in_call_exprs(value: &str) -> [Candidate; 3] {
     ]
 }
 
+/// The name of the probe of argument `i` of method `symbol`, on candidate
+/// `k` passed as `receiver` says, as its `j`th way alone (a handle type).
+fn like_alone(symbol: &str, k: usize, receiver: Receiver, i: usize, j: usize) -> String {
+    format!("{symbol}_t{k}_{}_like{i}_{j}", receiver.tag())
+}
+
 /// The imports a method of `traits` needs, at the start of a function
 /// body: each trait in scope under no name, as nothing else uses it.
 fn in_scope(traits: &[String]) -> String {
@@ -1170,6 +1176,35 @@ impl BridgeHost {
         let way = |call: &clorus::RustCall, k: usize, receiver: Receiver, types: &[String]| {
             self.methods.again.get(&(call.symbol.clone(), k)).map_or(Way::Checked, |again| again.way(receiver, types, &likes))
         };
+        // Each handle type a generic argument may be (`LIKE`), first on its
+        // own: the method called on a value of its type, the argument of
+        // that type and the others left for `rustc` to infer, never an
+        // adapter. A combination passing one `rustc` refuses so is refused
+        // with it, unprobed: most of the program's types are not what a
+        // generic argument takes (gpui's `px` takes `Into<DefiniteLength>`),
+        // and an adapter costs `rustc` many times what a call does.
+        let mut alone = BTreeMap::new();
+        for ((call, k, said), passing) in methods.iter().zip(&passings) {
+            let of = returned_of(&self.methods.candidates[*k].expr);
+            let uses = in_scope(self.methods.traits_of(&call.symbol, *k));
+            for ((receiver, rejected), passing) in receivers(call).iter().zip(said).zip(passing) {
+                let open = rejected.passed();
+                if open.is_empty() || rejected.open.len() > MOST_PROBED {
+                    continue;
+                }
+                for i in &open {
+                    for (j, (_, ty)) in ways_at(*i, passing).into_iter().enumerate().filter(|(_, (_, ty))| ty.starts_with(LIKE)) {
+                        let name = like_alone(&call.symbol, *k, *receiver, *i, j);
+                        let args = with_hints(call, &[*i], typed_arguments(call.arity, &[*i], &[ty.as_str()]), true);
+                        let target = call.applied(&format!("{}.{}", receiver.typed(call, &of), call.method_path()), &args.join(", "));
+                        alone.insert(name.clone(), format!("#[allow(dead_code, unused)]\nfn {name}() {{\n        {uses}let _ = {target};\n}}\n"));
+                    }
+                }
+            }
+        }
+        let alone = if alone.is_empty() { BTreeMap::new() } else { check(spec, &alone, &self.target)? };
+        // Why each combination left unprobed is refused, by its probe's name.
+        let mut unprobed: BTreeMap<String, Rejected> = BTreeMap::new();
         let mut probes = BTreeMap::new();
         for ((call, k, said), passing) in methods.iter().zip(&passings) {
             let expr = &self.methods.candidates[*k].expr;
@@ -1179,17 +1214,38 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > MOST_PROBED {
                     continue;
                 }
+                // The handle types `rustc` refused on their own, by argument.
+                let refused_alone: BTreeMap<(usize, String), &Rejected> = open
+                    .iter()
+                    .flat_map(|i| ways_at(*i, passing).into_iter().enumerate().map(move |(j, (_, ty))| (*i, j, ty)))
+                    .filter_map(|(i, j, ty)| alone.get(&like_alone(&call.symbol, *k, *receiver, i, j)).filter(|said| rules_out(said)).map(|said| ((i, ty), said)))
+                    .collect();
                 for (i, (_, types)) in combinations(&open, passing).into_iter().enumerate() {
                     if way(call, *k, *receiver, &types) != Way::Checked {
                         continue;
                     }
                     let name = format!("{}_t{k}_{}_c{i}", call.symbol, receiver.tag());
+                    if let Some(said) = open.iter().zip(&types).find_map(|(i, ty)| refused_alone.get(&(*i, ty.clone()))) {
+                        // Why, and nothing of the arguments it left to infer.
+                        let why = Rejected {
+                            open: BTreeSet::new(),
+                            copied: BTreeSet::new(),
+                            statics: BTreeSet::new(),
+                            wrapped: BTreeMap::new(),
+                            pointers: BTreeMap::new(),
+                            more_collections: false,
+                            ..(*said).clone()
+                        };
+                        unprobed.insert(name, why);
+                        continue;
+                    }
                     let types: Vec<Vec<String>> = vec![types];
                     probes.insert(name.clone(), entry_source(&name, call, "?", expr, *receiver, (&open, &types), returning, false, self.methods.traits_of(&call.symbol, *k)));
                 }
             }
         }
-        let refused = check(spec, &probes, &self.target)?;
+        let mut refused = check(spec, &probes, &self.target)?;
+        refused.extend(unprobed);
         // Those no way settles whose probes found more arguments to settle.
         let mut wider = Vec::new();
         for ((call, k, said), passing) in methods.iter().zip(&passings) {
