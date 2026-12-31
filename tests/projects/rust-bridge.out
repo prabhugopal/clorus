@@ -14,24 +14,24 @@
     Checking Rust calls generic in their arguments (11)
     Checking Rust calls generic in their arguments (1)
    Compiling Rust bridge (29 adapters)
-    Checking Rust methods (25 on 22 types)
-    Checking Rust methods (25 on 36 types)
+    Checking Rust methods (25 on 23 types)
+    Checking Rust methods (25 on 37 types)
     Checking Rust methods (25 on 38 types)
     Checking Rust methods (25 on 43 types)
    Compiling Rust bridge (40 adapters)
     Checking Rust traits the program reifies (3)
     Checking Rust functions used as values (3)
-   Compiling Rust bridge (125 adapters)
-    Checking Rust calls generic in their arguments (62)
+   Compiling Rust bridge (127 adapters)
+    Checking Rust calls generic in their arguments (64)
     Checking Rust calls generic in their arguments (2)
-   Compiling Rust bridge (125 adapters)
-    Checking Rust methods (62 on 141 types)
-    Checking Rust methods (62 on 267 types)
-    Checking Rust methods (62 on 286 types)
-    Checking Rust methods (62 on 298 types)
+   Compiling Rust bridge (127 adapters)
+    Checking Rust methods (62 on 162 types)
+    Checking Rust methods (62 on 181 types)
+    Checking Rust methods (62 on 278 types)
+    Checking Rust methods (62 on 292 types)
     Checking Rust methods (62 on 303 types)
     Checking Rust methods (62 on 308 types)
-   Compiling Rust bridge (264 adapters)
+   Compiling Rust bridge (266 adapters)
 traits 4.0 a shape of area 4 a circle of area 9 9.0 shape circle 3
 trait errors 13.0 geo::area_of: argument 1 must be a reify of geo::Shape [boom {:at :area}] geo::Shape::area: the reify's method returned a value Rust cannot take: expected a number, got the string "big"
 trait collections 14.0 14.0 [shape circle shape] 9.0 -0.0 a dot of area 1 geo::total_area: argument 1 must be a collection of reifies of geo::Shape
@@ -209,11 +209,11 @@ exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (265 adapters)
+   Compiling Rust bridge (267 adapters)
     Checking Rust methods (62 on 309 types)
     Checking Rust methods (62 on 310 types)
-   Compiling Rust bridge (266 adapters)
-   Compiling Rust bridge (266 adapters)
+   Compiling Rust bridge (268 adapters)
+   Compiling Rust bridge (268 adapters)
     Checking Rust functions used as values (1)
 error: geo::shout is generic, so it cannot be a value: Clorus finds its argument types at a call; call it in a function, as #(rust/geo::shout %)
   --> src/main.clrs:96:23
@@ -224,7 +224,7 @@ exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (267 adapters)
+   Compiling Rust bridge (269 adapters)
 error: geo::by_pointer: argument 1 is a Rust function pointer (`fn(i64) -> i64`), which cannot hold a Clorus function; call it from Rust code written with rust/defn
    --> src/main.clrs:189:31
     |
@@ -243,7 +243,7 @@ exit 1
    Compiling rust-bridge v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (267 adapters)
+   Compiling Rust bridge (269 adapters)
 error: geo::volume cannot be called with 1 argument: cannot find function `volume` in crate `geo`
    --> src/main.clrs:111:20
     |

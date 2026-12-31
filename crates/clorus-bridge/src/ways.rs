@@ -172,7 +172,7 @@ pub(crate) const ARG_NEW: &str = "clorus_interop::Arg::new(a";
 /// Fn(i64) -> i64`): a function, or what Clojure calls as one. Its "types"
 /// are closures of each number of parameters, `CLOSURE` and the number;
 /// `rustc` keeps the one the function's bound takes.
-pub(crate) const CALLABLE: (&str, &str) = ("Callable", "a function");
+pub(crate) const CALLABLE: (&str, &str) = (clorus::CALLABLE_KIND, "a function");
 
 /// The "type" a function is passed as: a closure calling it, of the
 /// number of parameters that follows.
@@ -759,6 +759,19 @@ mod narrowing_tests {
         assert!(longs.iter().all(|(kind, _)| *kind == COLLECTED || *kind == ANY_KIND), "{longs:?}");
         let empty = kinds_at("Collected:");
         assert_eq!(empty.iter().filter(|(kind, _)| *kind == COLLECTED).count(), COLLECTED_AS.len());
+        // A function, only as a closure: never as each type found (gpui's
+        // `open_window` given an `fn`, tried as every handle type).
+        let function = {
+            let passing = Passing {
+                likes: vec!["div()".to_string(), "badge()".to_string()],
+                known: BTreeMap::from([(1, clorus::CALLABLE_KIND.to_string())]),
+                ..Passing::default()
+            };
+            ways_at(1, &passing)
+        };
+        assert!(function.iter().all(|(kind, _)| *kind == CALLABLE.0 || *kind == ANY_KIND), "{function:?}");
+        assert!(function.iter().any(|(_, ty)| ty.starts_with(CLOSURE)));
+        assert!(!function.iter().any(|(_, ty)| ty.starts_with(LIKE)));
     }
 
     /// Each collection way is its own arm, guarded by its items' kind; an

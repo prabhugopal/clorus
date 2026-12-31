@@ -19,7 +19,7 @@ mod quotes;
 mod records;
 mod inlining;
 mod rust_bridge;
-pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, COLLECTED_KIND, RETURNED_KIND, RETURNING_MARK};
+pub use rust_bridge::{ClosureReturn, Returned, RustBridgeHook, RustCall, RustCallError, CALLABLE_KIND, COLLECTED_KIND, RETURNED_KIND, RETURNING_MARK};
 mod symbols;
 #[cfg(test)]
 mod tests;

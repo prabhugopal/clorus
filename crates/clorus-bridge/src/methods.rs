@@ -236,12 +236,26 @@ impl Settled {
         }
     }
 
-    /// What probing it again tries (see `missed`): only the types found
-    /// since; the ways it took already, kept.
-    fn again(&self) -> Again {
+    /// Whether a generic argument of it may take a reify of a way found
+    /// since it was settled: as `missed`, whatever types were found.
+    fn may_take_reifies(&self) -> bool {
         match self {
-            Settled::Entry { tried, types, receiver, .. } => Again { since: tried.unwrap_or(0), receiver: Some(*receiver), kept: types.clone() },
-            Settled::Refused { tried, .. } => Again { since: tried.unwrap_or(0), receiver: None, kept: Vec::new() },
+            Settled::Entry { open, .. } => !open.is_empty(),
+            Settled::Refused { tried, .. } => tried.is_some(),
+            Settled::Absent => false,
+        }
+    }
+
+    /// What probing it again tries (see `missed`): only the types found
+    /// since, and the ways of passing a reify in `newer`; the ways it took
+    /// already, kept.
+    fn again(&self, newer: &[String]) -> Again {
+        let newer = newer.to_vec();
+        match self {
+            Settled::Entry { tried, types, receiver, .. } => {
+                Again { since: tried.unwrap_or(0), receiver: Some(*receiver), kept: types.clone(), newer }
+            }
+            Settled::Refused { tried, .. } => Again { since: tried.unwrap_or(0), receiver: None, kept: Vec::new(), newer },
             Settled::Absent => Again::default(),
         }
     }
@@ -257,6 +271,8 @@ struct Again {
     since: usize,
     receiver: Option<Receiver>,
     kept: Vec<Vec<String>>,
+    /// The ways of passing a reify found since (see `Methods::newer`).
+    newer: Vec<String>,
 }
 
 /// How a way of passing a method's arguments is had when probing it.
@@ -278,7 +294,7 @@ impl Again {
         let newer = likes.get(self.since..).unwrap_or(&[]);
         if self.receiver == Some(receiver) && self.kept.iter().any(|kept| kept == types) {
             Way::Kept
-        } else if types.iter().any(|ty| ty.strip_prefix(LIKE).is_some_and(|expr| newer.iter().any(|n| n == expr))) {
+        } else if types.iter().any(|ty| ty.strip_prefix(LIKE).is_some_and(|expr| newer.iter().any(|n| n == expr)) || self.newer.contains(ty)) {
             Way::Checked
         } else {
             Way::Refused
@@ -296,6 +312,15 @@ type Found = (String, Option<String>, Option<(usize, String)>);
 pub(super) struct Methods {
     /// What the dependencies were when these were settled.
     key: String,
+    /// The ways of passing a reify they were settled with (see
+    /// `traits::ways`): one found later is tried as a type found later is.
+    #[serde(default)]
+    reified: Vec<String>,
+    /// The ways of passing a reify found since the methods were settled,
+    /// that a method taking a generic argument is probed again with: only
+    /// while settling.
+    #[serde(skip)]
+    newer: Vec<String>,
     /// Only ever added to while `key` holds: entries are named by index.
     candidates: Vec<Candidate>,
     /// By method call (its symbol), then candidate.
@@ -877,11 +902,18 @@ impl BridgeHost {
             return Ok(());
         }
         let spec = self.function_spec();
-        // A new reify is a new way of passing an argument: settled again.
-        let key = format!("{} {}", dependencies_key(&spec, &bridge_dir(&self.target), &cargo_toml(&spec, super::Uses::default())?)?, self.reified_ways().join(" "));
-        if self.methods.key != key {
+        let key = dependencies_key(&spec, &bridge_dir(&self.target), &cargo_toml(&spec, super::Uses::default())?)?;
+        // A new reify is a new way of passing an argument: what a generic
+        // argument of a method settled before may take, which it is probed
+        // again with (see `Settled::may_take_reifies`). One gone, its ways
+        // perhaps taken, has all settled again.
+        let reified = self.reified_ways();
+        if self.methods.key != key || self.methods.reified.iter().any(|way| !reified.contains(way)) {
             self.methods = Methods { key, ..Methods::default() };
+        } else {
+            self.methods.newer = reified.iter().filter(|way| !self.methods.reified.contains(way)).cloned().collect();
         }
+        self.methods.reified = reified;
         let functions = self.function_calls();
         // The types reifies' methods are lent.
         let mut lent = traits::lent_exprs(&self.settled_reifies());
@@ -940,12 +972,14 @@ impl BridgeHost {
                 let likes = self.likes().len();
                 let mut missed = false;
                 let mut again = BTreeMap::new();
+                // The ways of passing a reify found since: tried once.
+                let newer = std::mem::take(&mut self.methods.newer);
                 for (symbol, by_type) in self.methods.settled.iter_mut() {
                     by_type.retain(|k, settled| {
-                        let missing = settled.missed(likes);
+                        let missing = settled.missed(likes) || (!newer.is_empty() && settled.may_take_reifies());
                         if missing {
                             present.insert((symbol.clone(), *k));
-                            again.insert((symbol.clone(), *k), settled.again());
+                            again.insert((symbol.clone(), *k), settled.again(&newer));
                             missed = true;
                         }
                         !missing
@@ -1278,7 +1312,7 @@ mod tests {
         let like = |e: &str| format!("{LIKE}{e}");
         let likes: Vec<String> = ["point()", "div()", "badge()"].map(String::from).to_vec();
         // Tried with the first two; took a `Point`, called on `&mut`.
-        let again = Again { since: 2, receiver: Some(Receiver::Exclusive), kept: vec![vec![like("point()")]] };
+        let again = Again { since: 2, receiver: Some(Receiver::Exclusive), kept: vec![vec![like("point()")]], newer: Vec::new() };
         let exclusive = |types: &[String]| again.way(Receiver::Exclusive, types, &likes);
         assert_eq!(exclusive(&[like("point()")]), Way::Kept, "taken before, not checked again");
         assert_eq!(exclusive(&[like("div()")]), Way::Refused, "refused before, with no type since");
@@ -1297,8 +1331,32 @@ mod tests {
             sourced: Vec::new(),
             tried: None,
         }
-        .again();
+        .again(&[]);
         assert_eq!(whole.way(Receiver::Shared, &[like("point()")], &likes), Way::Checked);
+    }
+
+    #[test]
+    fn a_method_settled_before_a_reify_was_found_is_tried_with_it_only() {
+        let like = |e: &str| format!("{LIKE}{e}");
+        let likes: Vec<String> = ["point()", "div()"].map(String::from).to_vec();
+        let tool = traits::ways(&["geo::Tool".to_string()]);
+        let gauge = traits::ways(&["geo::Gauge".to_string()]);
+        let entry = |open: Vec<usize>| Settled::Entry {
+            receiver: Receiver::Shared,
+            open,
+            types: vec![vec![tool[0].clone()]],
+            returning: Returning::Kept,
+            sourced: Vec::new(),
+            tried: Some(2),
+        };
+        assert!(entry(vec![1]).may_take_reifies(), "a generic argument");
+        assert!(!entry(Vec::new()).may_take_reifies(), "no generic argument a reify could be");
+        assert!(!Settled::Absent.may_take_reifies(), "no such method, whatever is passed");
+        // Tried with every type, and `Tool`'s reifies; `Gauge`'s found since.
+        let again = entry(vec![1]).again(&gauge);
+        assert_eq!(again.way(Receiver::Shared, &[tool[0].clone()], &likes), Way::Kept, "taken before");
+        assert_eq!(again.way(Receiver::Shared, &[like("div()")], &likes), Way::Refused, "refused before");
+        assert_eq!(again.way(Receiver::Shared, &[gauge[0].clone()], &likes), Way::Checked, "a reify found since");
     }
 
     #[test]
