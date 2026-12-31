@@ -1,11 +1,19 @@
-;; gpui called as it is, the whole UI written in Clorus: a learning
-;; checklist with a header, a progress bar and task rows. A click on a row
-;; toggles it in an atom; gpui renders the view again.
+;; Clorus Lab: gpui called as it is, the whole UI written in Clorus. One
+;; window, a sidebar of three pages, and all their state in one atom:
+;;
+;;   Tasks    a checklist; a click toggles a task
+;;   Counter  buttons stepping a number, its history drawn as bars
+;;   Words    the most common words of a text, counted by plain Clojure
+;;            and drawn by gpui; a button picks the next text
+;;
+;; A click changes the atom; gpui renders the view again from it.
 ;;
 ;;   clorus run                 ; a window
 ;;   clorus run -- --headless   ; the same view in gpui's test context:
-;;                              ; clicks two rows and prints the counts
+;;                              ; clicks through every page, printing what
+;;                              ; each click changed
 (ns main
+  (:require [clojure.string :as str])
   (:rust [gpui :as g]
          [gpui::Render]
          [gpui::Div]
@@ -19,6 +27,7 @@
 (def ink 0x192941)
 (def mute 0x657289)
 (def accent 0x5349d9)
+(def page-bg 0xf1f4f9)
 
 ;; Building blocks: plain functions returning gpui elements.
 
@@ -30,10 +39,13 @@
        (.line-height (g/px (+ size 7.0)))
        (.text-color (g/rgb color))
        (.font-weight (if bold? FontWeight/BOLD FontWeight/NORMAL))
-       (.child text))))
+       (.child (str text)))))
 
 (defn row []
   (-> (g/div) (.flex) (.flex-row) (.items-center)))
+
+(defn column []
+  (-> (g/div) (.flex) (.flex-col)))
 
 (defn block [w h color radius]
   (-> (g/div) (.w (g/px w)) (.h (g/px h)) (.bg (g/rgb color)) (.rounded (g/px radius))))
@@ -41,113 +53,223 @@
 (defn centered [element]
   (-> element (.flex) (.items-center) (.justify-center)))
 
-;; The tasks, as data.
+(defn children
+  "`parent` with each of `elements` as a child."
+  [parent elements]
+  (reduce (fn [p e] (.child p e)) parent elements))
+
+(defn clickable
+  "`element`, clicked by `on-click`, found by tests as `name`."
+  [element name on-click]
+  (-> element
+      (.id name)
+      (.debug-selector (fn [] name))
+      (.cursor-pointer)
+      (.on-click (fn [event window cx]
+                   (on-click)
+                   (.refresh window)))))
+
+(defn button [name text on-click]
+  (-> (centered (row)) (.h (g/px 40.0)) (.px (g/px 18.0)) (.rounded (g/px 10.0))
+      (.bg (g/rgb accent))
+      (.hover (fn [style] (.bg style (g/rgb 0x463cc4))))
+      (.child (label text 15.0 0xffffff true))
+      (clickable name on-click)))
+
+(defn card [& elements]
+  (children (-> (column) (.w-full) (.p (g/px 22.0)) (.gap (g/px 14.0)) (.rounded (g/px 16.0)) (.bg (g/rgb 0xffffff)))
+            elements))
+
+(defn heading [title subtitle]
+  (-> (column) (.gap (g/px 4.0))
+      (.child (label title 30.0 ink true))
+      (.child (label subtitle 15.0 mute))))
+
+;; The state: one atom, changed only by these functions.
 
 (def tasks
   [{:name "GPUI" :symbol "G" :bg 0xffe8dd :fg 0xba4929 :about "Create a window and render a view"}
    {:name "Tokio" :symbol "T" :bg 0xe6e5ff :fg 0x5447bc :about "Run an asynchronous task"}
    {:name "Serde" :symbol "S" :bg 0xd9f2ed :fg 0x117762 :about "Convert a data structure to JSON"}])
 
-;; The view's parts.
+(def texts
+  ["It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness"
+   "The quick brown fox jumps over the lazy dog, and the lazy dog sleeps while the fox runs"
+   "Code is data and data is code, so a macro is a function from code to code"])
+
+(def initial {:page :tasks :done #{0} :count 0 :history [0] :text 0})
+
+(defn toggle-task [state i]
+  (update state :done #(if (% i) (disj % i) (conj % i))))
+
+(defn step [state by]
+  (let [n (+ (:count state) by)]
+    (-> state
+        (assoc :count n)
+        (update :history #(vec (take-last 12 (conj % n)))))))
+
+(defn reset-count [state]
+  (assoc state :count 0 :history [0]))
+
+(defn next-text [state]
+  (update state :text #(mod (inc %) (count texts))))
+
+(defn top-words
+  "The `n` most common words of `text`, most common first, as [word count]."
+  [text n]
+  (->> (str/split (str/lower-case text) #"[^a-z]+")
+       (remove str/blank?)
+       frequencies
+       (sort-by (fn [[word k]] [(- k) word]))
+       (take n)))
+
+;; The pages.
+
+(defn task-row [state i {:keys [name symbol bg fg about]}]
+  (let [done? (contains? (:done state) i)]
+    (-> (row) (.w-full) (.h (g/px 80.0)) (.px (g/px 22.0)) (.justify-between)
+        (.rounded (g/px 16.0)) (.bg (g/rgb 0xffffff))
+        (.hover (fn [style] (.bg style (g/rgb 0xfafaff))))
+        (.child (-> (row) (.gap (g/px 18.0))
+                    (.child (.child (centered (block 46.0 46.0 bg 13.0)) (label symbol 21.0 fg true)))
+                    (.child (-> (column) (.gap (g/px 3.0))
+                                (.child (label name 18.0 ink true))
+                                (.child (label about 14.0 mute))))))
+        (.child (-> (row) (.gap (g/px 12.0))
+                    (.child (label (if done? "Done" "To do") 14.0 (if done? 0x187658 mute) true))
+                    (.child (if done?
+                              (.child (centered (block 26.0 26.0 0x238562 8.0)) (label "✓" 17.0 0xffffff true))
+                              (.child (centered (block 26.0 26.0 0xcbd3e2 8.0)) (block 22.0 22.0 0xffffff 6.0))))))
+        (clickable (str "task-" i) #(swap! (:atom state) toggle-task i)))))
+
+(defn tasks-page [state]
+  (let [finished (count (:done state))
+        total (count tasks)]
+    (-> (column) (.gap (g/px 16.0)) (.w-full)
+        (.child (-> (row) (.w-full) (.justify-between)
+                    (.child (heading "Learning queue" "Select a task to update your progress."))
+                    (.child (-> (row) (.gap (g/px 7.0))
+                                (.child (label (str finished " of " total) 15.0 accent true))
+                                (.child (label "complete" 15.0 mute))))))
+        (.child (-> (row) (.w-full) (.gap (g/px 14.0))
+                    (.child (.child (block 560.0 10.0 0xdfe4ee 5.0)
+                                    (block (* 560.0 (/ finished total)) 10.0 accent 5.0)))
+                    (.child (label (str (quot (* 100 finished) total) "%") 14.0 accent true))))
+        (.child (children (-> (column) (.gap (g/px 12.0)) (.w-full))
+                          (map-indexed #(task-row state %1 %2) tasks))))))
+
+(defn bars
+  "`values` as vertical bars, the tallest `height` high; a negative one in red."
+  [values height]
+  (let [most (max 1 (apply max (map abs values)))]
+    (children (-> (row) (.items-end) (.gap (g/px 8.0)) (.h (g/px height)))
+              (for [v values]
+                (block 30.0 (max 4.0 (* height (/ (abs v) most))) (if (neg? v) 0xe0475b accent) 6.0)))))
+
+(defn counter-page [state]
+  (let [a (:atom state)]
+    (-> (column) (.gap (g/px 16.0)) (.w-full)
+        (.child (heading "Counter" "Each step is kept; the last twelve are drawn."))
+        (.child (card (-> (row) (.gap (g/px 24.0))
+                          (.child (label (:count state) 56.0 ink true))
+                          (.child (-> (row) (.gap (g/px 10.0))
+                                      (.child (button "minus" "−" #(swap! a step -1)))
+                                      (.child (button "plus" "+" #(swap! a step 1)))
+                                      (.child (button "plus-five" "+5" #(swap! a step 5)))
+                                      (.child (button "reset" "Reset" #(swap! a reset-count))))))
+                      (bars (:history state) 120.0))))))
+
+(defn words-page [state]
+  (let [text (nth texts (:text state))
+        words (top-words text 6)
+        most (second (first words))]
+    (-> (column) (.gap (g/px 16.0)) (.w-full)
+        (.child (heading "Words" "The most common words, counted with frequencies."))
+        (.child (card (label (str "“" text "”") 15.0 mute)
+                      (children (-> (column) (.gap (g/px 10.0)))
+                                (for [[word k] words]
+                                  (-> (row) (.gap (g/px 14.0))
+                                      (.child (-> (g/div) (.w (g/px 110.0)) (.child (label word 16.0 ink true))))
+                                      (.child (block (* 420.0 (/ k most)) 22.0 0x8f87ef 6.0))
+                                      (.child (label k 15.0 mute true)))))
+                      (-> (row) (.child (button "next-text" "Next text" #(swap! (:atom state) next-text)))))))))
+
+(def pages
+  [{:page :tasks :title "Tasks" :view tasks-page}
+   {:page :counter :title "Counter" :view counter-page}
+   {:page :words :title "Words" :view words-page}])
+
+;; The frame: a header, the sidebar, and the page chosen.
 
 (defn header []
-  (-> (row) (.w-full) (.h (g/px 68.0)) (.px (g/px 40.0)) (.justify-between) (.bg (g/rgb 0x17243b))
+  (-> (row) (.w-full) (.h (g/px 64.0)) (.px (g/px 28.0)) (.justify-between) (.bg (g/rgb 0x17243b))
       (.child (-> (row) (.gap (g/px 12.0))
                   (.child (.child (centered (block 34.0 34.0 0xf67644 10.0)) (label "λ" 25.0 0xffffff true)))
-                  (.child (label "Clorus" 21.0 0xffffff true))
+                  (.child (label "Clorus Lab" 21.0 0xffffff true))
                   (.child (label "/" 19.0 0x748199))
                   (.child (label "Rust interop" 15.0 0xc9d4e7))))
       (.child (-> (row) (.gap (g/px 9.0))
                   (.child (block 8.0 8.0 0x60deb1 4.0))
                   (.child (label "gpui" 13.0 0xe1e7f4 true))))))
 
-(defn intro [title finished total]
-  (-> (row) (.justify-between) (.w-full) (.h (g/px 70.0))
-      (.child (-> (g/div) (.flex) (.flex-col) (.gap (g/px 4.0))
-                  (.child (label title 30.0 ink true))
-                  (.child (label "Select a task to update your progress." 15.0 mute))))
-      (.child (-> (row) (.gap (g/px 7.0))
-                  (.child (label (str finished " of " total) 15.0 accent true))
-                  (.child (label "complete" 15.0 mute))))))
+(defn sidebar [state]
+  (children (-> (column) (.w (g/px 190.0)) (.h-full) (.p (g/px 16.0)) (.gap (g/px 6.0)) (.bg (g/rgb 0xe6eaf2)))
+            (for [{:keys [page title]} pages]
+              (let [chosen? (= page (:page state))]
+                (-> (row) (.h (g/px 40.0)) (.px (g/px 14.0)) (.rounded (g/px 10.0))
+                    (.bg (g/rgb (if chosen? 0xffffff 0xe6eaf2)))
+                    (.hover (fn [style] (.bg style (g/rgb 0xf6f7fb))))
+                    (.child (label title 15.0 (if chosen? accent ink) chosen?))
+                    (clickable (str "nav-" (name page)) #(swap! (:atom state) assoc :page page)))))))
 
-(defn progress [finished total]
-  (-> (row) (.w-full) (.gap (g/px 14.0)) (.h (g/px 24.0))
-      (.child (.child (block 660.0 10.0 0xdfe4ee 5.0)
-                      (block (* 660.0 (/ finished total)) 10.0 accent 5.0)))
-      (.child (label (str (quot (* 100 finished) total) "%") 14.0 accent true))))
+(defn describe
+  "What a test prints of the state."
+  [{:keys [page done count text]}]
+  (str "page " (name page) ", tasks done " (sort done) ", count " count ", text " text))
 
-(defn check-box [done?]
-  (if done?
-    (.child (centered (block 26.0 26.0 0x238562 8.0)) (label "✓" 17.0 0xffffff true))
-    (.child (centered (block 26.0 26.0 0xcbd3e2 8.0)) (block 22.0 22.0 0xffffff 6.0))))
+;; The view: a Clorus type implementing gpui's Render, drawn from the atom.
 
-(defn task-row [i {:keys [name symbol bg fg about]} done? on-click]
-  (-> (row) (.w-full) (.h (g/px 86.0)) (.px (g/px 22.0)) (.justify-between)
-      (.rounded (g/px 16.0)) (.bg (g/rgb 0xffffff))
-      (.id i)
-      (.debug-selector (fn [] (str "task-" i)))
-      (.cursor-pointer)
-      (.hover (fn [style] (.bg style (g/rgb 0xfafaff))))
-      (.child (-> (row) (.gap (g/px 18.0))
-                  (.child (.child (centered (block 46.0 46.0 bg 13.0)) (label symbol 21.0 fg true)))
-                  (.child (-> (g/div) (.flex) (.flex-col) (.gap (g/px 3.0))
-                              (.child (label name 18.0 ink true))
-                              (.child (label about 14.0 mute))))))
-      (.child (-> (row) (.gap (g/px 12.0))
-                  (.child (label (if done? "Done" "To do") 14.0 (if done? 0x187658 mute) true))
-                  (.child (check-box done?))))
-      (.on-click on-click)))
-
-(defn toggle [done i]
-  (swap! done #(if (% i) (disj % i) (conj % i))))
-
-;; The view: a Clorus type implementing gpui's Render.
-
-(deftype Checklist [title done]
+(deftype Lab [state]
   Render
   (^Div render [this window cx]
-    (let [finished (count @done)
-          total (count tasks)]
-      (println "render:" finished "of" total)
-      (-> (g/div) (.size-full) (.flex) (.flex-col) (.bg (g/rgb 0xf1f4f9))
+    (let [s (assoc @state :atom state)
+          view (:view (first (filter #(= (:page %) (:page s)) pages)))]
+      (println "render:" (describe s))
+      (-> (column) (.size-full) (.bg (g/rgb page-bg))
           (.child (header))
-          (.child (-> (g/div) (.flex) (.flex-col) (.px (g/px 40.0)) (.pt (g/px 26.0)) (.gap (g/px 16.0))
-                      (.child (intro title finished total))
-                      (.child (progress finished total))
-                      (.child (reduce (fn [list [i task]]
-                                        (.child list (task-row i task (contains? @done i)
-                                                               (fn [event window cx]
-                                                                 (toggle done i)
-                                                                 (println "clicked" (:name task) "->" (count @done) "of" total)
-                                                                 (.refresh window)))))
-                                      (-> (g/div) (.flex) (.flex-col) (.gap (g/px 12.0)) (.w-full))
-                                      (map-indexed vector tasks)))))))))
+          (.child (-> (row) (.flex-1) (.items-start) (.w-full)
+                      (.child (sidebar s))
+                      (.child (-> (column) (.flex-1) (.p (g/px 28.0))
+                                  (.child (view s))))))))))
 
-(defn open [app done]
+(defn open [app state]
   (.open-window app (WindowOptions/default)
-                (fn [window cx] (.new cx (fn [_] (Checklist. "Learning queue" done))))))
+                (fn [window cx] (.new cx (fn [_] (Lab. state))))))
 
-;; Headless: gpui's test context, its clicks found by the rows' selectors.
+;; Headless: gpui's test context, its clicks found by the elements' names.
 
-(defn click [v selector]
-  (println "click" selector)
+(defn click [v state selector]
   (.simulate-click v (.center (.debug-bounds v selector)) (Modifiers/default))
-  (.run-until-parked v))
+  (.run-until-parked v)
+  (println "click" selector "->" (describe @state)))
 
-(defn headless [done]
+(defn headless [state]
   (let [cx (TestAppContext/single)]
-    (.update cx (fn [app] (open app done)))
+    (.update cx (fn [app] (open app state)))
     (.run-until-parked cx)
     (let [v (VisualTestContext/from-window (first (.windows cx)) cx)]
-      (click v "task-1")
-      (click v "task-0")
-      (println "done:" (sort @done)))))
+      (doseq [selector ["task-1" "task-0"
+                        "nav-counter" "plus" "plus" "plus-five" "minus" "reset"
+                        "nav-words" "next-text"
+                        "nav-tasks"]]
+        (click v state selector))
+      (println "history" (:history @state) "top words" (top-words (nth texts (:text @state)) 3)))))
 
 (defn -main [& args]
-  (let [done (atom #{0})]
+  (let [state (atom initial)]
     (if (some #{"--headless"} args)
-      (headless done)
+      (headless state)
       (.run (platform/application)
             (fn [app]
-              (open app done)
+              (open app state)
               (.activate app true))))))

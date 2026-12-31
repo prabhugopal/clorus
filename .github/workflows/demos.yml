@@ -38,13 +38,24 @@ jobs:
         run: cargo build --release --workspace
 
       # The same view the window shows, driven through gpui's test context:
-      # two rows clicked, each click rendering the view again.
+      # every page visited and its buttons clicked, each click checked by
+      # the state it left. (How often gpui renders per click is its own.)
       - name: Run the gpui demo headless
         working-directory: examples/gpui
         run: |
           CLORUS_HOME="$GITHUB_WORKSPACE" ../../target/release/clorus run -- --headless 2>&1 | tee "$RUNNER_TEMP/gpui.log"
-          grep -E '^(render|click|clicked|done)' "$RUNNER_TEMP/gpui.log" > "$RUNNER_TEMP/gpui.actual"
-          printf '%s\n' 'render: 1 of 3' 'click task-1' 'render: 1 of 3' 'clicked Tokio -> 2 of 3' \
-            'render: 2 of 3' 'click task-0' 'render: 2 of 3' 'clicked GPUI -> 1 of 3' \
-            'render: 1 of 3' 'done: (1)' > "$RUNNER_TEMP/gpui.expected"
+          grep -E '^(click|history)' "$RUNNER_TEMP/gpui.log" > "$RUNNER_TEMP/gpui.actual"
+          printf '%s\n' \
+            'click task-1 -> page tasks, tasks done (0 1), count 0, text 0' \
+            'click task-0 -> page tasks, tasks done (1), count 0, text 0' \
+            'click nav-counter -> page counter, tasks done (1), count 0, text 0' \
+            'click plus -> page counter, tasks done (1), count 1, text 0' \
+            'click plus -> page counter, tasks done (1), count 2, text 0' \
+            'click plus-five -> page counter, tasks done (1), count 7, text 0' \
+            'click minus -> page counter, tasks done (1), count 6, text 0' \
+            'click reset -> page counter, tasks done (1), count 0, text 0' \
+            'click nav-words -> page words, tasks done (1), count 0, text 0' \
+            'click next-text -> page words, tasks done (1), count 0, text 1' \
+            'click nav-tasks -> page tasks, tasks done (1), count 0, text 1' \
+            'history [0] top words ([the 4] [dog 2] [fox 2])' > "$RUNNER_TEMP/gpui.expected"
           diff "$RUNNER_TEMP/gpui.expected" "$RUNNER_TEMP/gpui.actual"
