@@ -1,8 +1,9 @@
 # Examples
 
 Each is a project: `cd` into it and `clorus run`, or `clorus build` for an
-executable. The first seven are Clojure alone, as real Clojure runs them; the rest
-call Rust. The test suite runs each one (`tests/projects/`), but
+executable. The first seven are Clojure alone, as real Clojure runs them;
+`field-lab` is Clorus alone, with no Rust of its own; the rest call Rust.
+The test suite runs each one (`tests/projects/`), but
 `clojurust`, which fetches its crates from GitHub, and `gpui` and `snake`,
 whose first builds take about 25 minutes each: the Demos workflow runs them
 headless, by hand.
@@ -16,6 +17,7 @@ headless, by hand.
 | [`macros`](macros) | Code as data: macros with syntax-quote and generated names, `macroexpand-1`; errors carrying data through `try`, `catch` and `finally` |
 | [`word-count`](word-count) | A small command-line tool: the most common words in a file, with `clojure.java.io`, `clojure.string` and `frequencies` |
 | [`channels`](channels) | core.async: go blocks, `alts!`, a transducing pipeline |
+| [`field-lab`](field-lab) | A linear model and a small neural network trained by gradient descent on three 2D datasets, backpropagation and all in Clorus over double arrays (`^doubles` hints, `areduce`, a `^:simd` update loop). `clorus run` writes `clorus-field.html`, a page replaying every fourth epoch's decision boundary; `clorus run -- --live` serves it from `clorus.http` to retrain on points you add |
 | [`rust-interop`](rust-interop) | Calling a Rust crate of the project's own: functions, methods, `Option` and `Result`, `rust/try`, `:only`/`:rename`, inline Rust |
 | [`async-demo`](async-demo) | Async Rust on smol called as it is: `async fn`s return Clorus futures, run at once; a stream of Rust values whose items keep their methods; one Rust value changed from many threads |
 | [`serde`](serde) | serde's format crates called as they are, with no wrapper crate: Clorus data to JSON, TOML and RON and back, a round trip through each, and their parse errors |
