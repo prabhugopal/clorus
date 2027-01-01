@@ -741,9 +741,9 @@ fn in_call_exprs(value: &str) -> [Candidate; 3] {
 }
 
 /// The name of the probe of argument `i` of method `symbol`, on candidate
-/// `k` passed as `receiver` says, as its `j`th way alone (a handle type).
-fn like_alone(symbol: &str, k: usize, receiver: Receiver, i: usize, j: usize) -> String {
-    format!("{symbol}_t{k}_{}_like{i}_{j}", receiver.tag())
+/// `k` passed as `receiver` says, as its `j`th way alone.
+fn way_alone(symbol: &str, k: usize, receiver: Receiver, i: usize, j: usize) -> String {
+    format!("{symbol}_t{k}_{}_way{i}_{j}", receiver.tag())
 }
 
 /// The imports a method of `traits` needs, at the start of a function
@@ -1176,13 +1176,14 @@ impl BridgeHost {
         let way = |call: &clorus::RustCall, k: usize, receiver: Receiver, types: &[String]| {
             self.methods.again.get(&(call.symbol.clone(), k)).map_or(Way::Checked, |again| again.way(receiver, types, &likes))
         };
-        // Each handle type a generic argument may be (`LIKE`), first on its
-        // own: the method called on a value of its type, the argument of
-        // that type and the others left for `rustc` to infer, never an
-        // adapter. A combination passing one `rustc` refuses so is refused
-        // with it, unprobed: most of the program's types are not what a
-        // generic argument takes (gpui's `px` takes `Into<DefiniteLength>`),
-        // and an adapter costs `rustc` many times what a call does.
+        // Each way a generic argument may be passed, first on its own: the
+        // method called on a value of its type, the argument so and the
+        // others left for `rustc` to infer, never an adapter. A combination
+        // passing one `rustc` refuses so is refused with it, unprobed: most
+        // ways are not what a generic argument takes (gpui's `px` takes
+        // `Into<DefiniteLength>`, of the program's hundreds of types and
+        // closures returning each), and an adapter costs `rustc` many times
+        // what a call does. An argument passed as a copy has no ways.
         let mut alone = BTreeMap::new();
         for ((call, k, said), passing) in methods.iter().zip(&passings) {
             let of = returned_of(&self.methods.candidates[*k].expr);
@@ -1192,9 +1193,9 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > MOST_PROBED {
                     continue;
                 }
-                for i in &open {
-                    for (j, (_, ty)) in ways_at(*i, passing).into_iter().enumerate().filter(|(_, (_, ty))| ty.starts_with(LIKE)) {
-                        let name = like_alone(&call.symbol, *k, *receiver, *i, j);
+                for i in open.iter().filter(|i| !passing.copied.contains(i)) {
+                    for (j, (_, ty)) in ways_at(*i, passing).into_iter().enumerate() {
+                        let name = way_alone(&call.symbol, *k, *receiver, *i, j);
                         let args = with_hints(call, &[*i], typed_arguments(call.arity, &[*i], &[ty.as_str()]), true);
                         let target = call.applied(&format!("{}.{}", receiver.typed(call, &of), call.method_path()), &args.join(", "));
                         alone.insert(name.clone(), format!("#[allow(dead_code, unused)]\nfn {name}() {{\n        {uses}let _ = {target};\n}}\n"));
@@ -1214,11 +1215,11 @@ impl BridgeHost {
                 if open.is_empty() || rejected.open.len() > MOST_PROBED {
                     continue;
                 }
-                // The handle types `rustc` refused on their own, by argument.
+                // The ways `rustc` refused on their own, by argument.
                 let refused_alone: BTreeMap<(usize, String), &Rejected> = open
                     .iter()
                     .flat_map(|i| ways_at(*i, passing).into_iter().enumerate().map(move |(j, (_, ty))| (*i, j, ty)))
-                    .filter_map(|(i, j, ty)| alone.get(&like_alone(&call.symbol, *k, *receiver, i, j)).filter(|said| rules_out(said)).map(|said| ((i, ty), said)))
+                    .filter_map(|(i, j, ty)| alone.get(&way_alone(&call.symbol, *k, *receiver, i, j)).filter(|said| rules_out(said)).map(|said| ((i, ty), said)))
                     .collect();
                 for (i, (_, types)) in combinations(&open, passing).into_iter().enumerate() {
                     if way(call, *k, *receiver, &types) != Way::Checked {
