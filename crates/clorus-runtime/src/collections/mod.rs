@@ -344,6 +344,7 @@ pub unsafe extern "C" fn clorus_list_of(values: *const *mut Value, count: u32) -
 }
 
 /// A set of the `count` values at `items`: a set literal. Borrows them.
+/// Two equal values are an IllegalArgumentException, as in Clojure.
 ///
 /// # Safety
 ///
@@ -351,14 +352,48 @@ pub unsafe extern "C" fn clorus_list_of(values: *const *mut Value, count: u32) -
 #[no_mangle]
 pub unsafe extern "C" fn clorus_set_of(values: *const *mut Value, count: u32) -> *mut Value {
     unsafe {
-        build_from(crate::set::clorus_set_empty(), items(values, count), 1, |set, item| {
+        without_duplicates(crate::set::clorus_set_empty(), items(values, count), 1, |set, item| {
             crate::set::clorus_set_conj(set, item[0])
         })
     }
 }
 
+/// As `build_from`, for a literal: a key twice in it (equal as `=` says)
+/// is Clojure's IllegalArgumentException, "Duplicate key: k".
+unsafe fn without_duplicates(
+    empty: *mut Value,
+    values: &[*mut Value],
+    width: usize,
+    add: impl Fn(*mut Value, &[*mut Value]) -> *mut Value,
+) -> *mut Value {
+    let mut collection = empty;
+    for group in values.chunks_exact(width) {
+        let next = add(collection, group);
+        let grew = unsafe { crate::value::clorus_is_exception(next) || clorus_count(next) > clorus_count(collection) };
+        unsafe { crate::value::clorus_release(collection) };
+        if !grew {
+            unsafe { crate::value::clorus_release(next) };
+            return unsafe { duplicate_key(group[0]) };
+        }
+        collection = next;
+        if unsafe { crate::value::clorus_is_exception(collection) } {
+            break;
+        }
+    }
+    collection
+}
+
+/// Clojure's error for a literal with `key` (borrowed) in it twice.
+unsafe fn duplicate_key(key: *mut Value) -> *mut Value {
+    match unsafe { crate::string::str_of(key) } {
+        Ok(text) => crate::error::raise(crate::error::Kind::IllegalArgument, &format!("Duplicate key: {text}")),
+        Err(e) => e,
+    }
+}
+
 /// A map of the `count` key-value pairs at `items` (keys and values
-/// alternating): a map literal. Borrows them.
+/// alternating): a map literal. Borrows them. Two equal keys are an
+/// IllegalArgumentException, as in Clojure.
 ///
 /// # Safety
 ///
@@ -366,8 +401,16 @@ pub unsafe extern "C" fn clorus_set_of(values: *const *mut Value, count: u32) ->
 /// null when `count` is 0.
 #[no_mangle]
 pub unsafe extern "C" fn clorus_map_of(values: *const *mut Value, count: u32) -> *mut Value {
+    // A small one is an array map, made at once rather than one assoc (and
+    // one map) per entry.
+    if count as usize <= crate::map::ARRAY_MAP_LIMIT {
+        return match unsafe { crate::map::ClorusHashMap::array_map_of(items(values, count * 2)) } {
+            Ok(map) => Value::from_ptr(ValueTag::HashMap, map as *mut u8),
+            Err(key) => unsafe { duplicate_key(key) },
+        };
+    }
     unsafe {
-        build_from(crate::map::clorus_map_empty(), items(values, count * 2), 2, |map, entry| {
+        without_duplicates(crate::map::clorus_map_empty(), items(values, count * 2), 2, |map, entry| {
             crate::map::clorus_map_assoc(map, entry[0], entry[1])
         })
     }

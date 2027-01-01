@@ -1105,6 +1105,10 @@ impl<'ctx> CodeGen<'ctx> {
         let values = exprs.map(|expr| self.compile_argument(expr)).collect::<Result<Vec<_>, _>>()?;
         let collection = self.call_with_values(constructor, &values, count)?;
         self.release_arguments(mark)?;
+        // A map or set literal with a key twice throws.
+        if constructor != "clorus_vector_of" {
+            self.raise_if_exception(collection);
+        }
         Ok(collection)
     }
 

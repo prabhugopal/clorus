@@ -21,8 +21,8 @@ measurement named beside it.
       by `scripts/core-coverage.sh`.)*
 - [ ] Each implemented var has parity cases run against JVM Clojure on both
       engines: normal use, the `nil`/empty cases, and the error cases.
-      *(The [parity suite](../tests/parity/README.md) checks 304
-      expressions, not 304 distinct vars. It covers lazy error timing, bounded
+      *(The [parity suite](../tests/parity/README.md) checks 310
+      expressions, not 310 distinct vars. It covers lazy error timing, bounded
       ranges, metadata (quoted data's too) and collection edge cases. Per-var
       coverage of nil, empty and error cases is incomplete.)*
 - [ ] Printing (`str`, `pr-str`, `println`, `prn`) matches Clojure for every

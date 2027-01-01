@@ -638,6 +638,21 @@ impl ClorusHashMap {
         Self::array_map(Vec::new(), type_info)
     }
 
+    /// An array map of the key and value pairs in `items` (borrowed), in
+    /// their order, made at once; or, when two keys are equal, the first
+    /// key found again (borrowed), and no map. For no more than
+    /// `ARRAY_MAP_LIMIT` pairs.
+    pub(crate) unsafe fn array_map_of(items: &[*mut Value]) -> Result<*mut Self, *mut Value> {
+        debug_assert!(items.len() / 2 <= ARRAY_MAP_LIMIT);
+        let pairs: Vec<(*mut Value, *mut Value)> = items.as_chunks::<2>().0.iter().map(|&[key, val]| (key, val)).collect();
+        for (i, (key, _)) in pairs.iter().enumerate() {
+            if pairs[..i].iter().any(|(k, _)| *k == *key || unsafe { crate::value::clorus_equals(*k, *key) }) {
+                return Err(*key);
+            }
+        }
+        Ok(Self::array_map(unsafe { retained(pairs.into_iter()) }, None))
+    }
+
     /// An empty map that is always hashed: the map under a set.
     pub(crate) fn empty_hashed() -> *mut Self {
         Self::trie_map(null_mut(), 0, None, true)
