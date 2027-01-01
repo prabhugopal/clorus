@@ -1,13 +1,19 @@
-//! Checking a batch of probes on several cores. `rustc` type-checks a
-//! crate on one thread, and a probe it rejects is the slow part (what it
-//! says of a method a type lacks is looked for in every crate's traits),
-//! so a large batch is split into parts checked at once: copies of the
-//! bridge crate, each with its share of the probes and the others' lines
-//! left blank, so what `rustc` says of each is at the line, in the file
-//! (`src/lib.rs`), it has in the whole. Cargo still runs the check, the
-//! dependencies as it builds them: it runs `rustc` for the bridge crate
-//! through the host's executable (`RUSTC_WORKSPACE_WRAPPER`), which checks
-//! the parts (`as_rustc_wrapper`) and says what they said, once each.
+//! Checking probes against the dependencies the bridge is built with, on
+//! several cores. Cargo runs `rustc` for the bridge crate through the
+//! host's executable (`RUSTC_WORKSPACE_WRAPPER`, see `as_rustc_wrapper`),
+//! for two things:
+//!
+//! - A check is a release build whose bridge crate is only type-checked
+//!   (its `--emit` without `link`): the dependencies are compiled once,
+//!   as the bridge build that follows uses them, not once more only for
+//!   their metadata as `cargo check` compiles them.
+//! - `rustc` type-checks a crate on one thread, and a probe it rejects is
+//!   the slow part (what it says of a method a type lacks is looked for
+//!   in every crate's traits), so a large batch is split into parts
+//!   checked at once: copies of the bridge crate, each with its share of
+//!   the probes and the others' lines left blank, so what `rustc` says of
+//!   each is at the line, in the file (`src/lib.rs`), it has in the
+//!   whole; said once each.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -17,9 +23,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+/// Set for the Cargo run of a check, for the wrapper.
+const PROBING_ENV: &str = "CLORUS_PROBING";
+
 /// Where the parts of a check are (one directory each, as `0`, `1`, ...),
-/// for the wrapper: set only for the `cargo check` that has them.
+/// for the wrapper: set only for a check that has them.
 const PARTS_ENV: &str = "CLORUS_PROBE_PARTS";
+
+/// What the bridge crate is given in a check, past Cargo's own arguments:
+/// a configuration no build has, so Cargo keeps what a check leaves apart
+/// from what a build of the same source does.
+pub(crate) const PROBING_ARGS: &[&str] = &["--cfg", "clorus_probe", "--check-cfg", "cfg(clorus_probe)"];
 
 /// The directory, in the bridge crate's, the parts are written to.
 const PARTS_DIR: &str = "probe-parts";
@@ -48,35 +62,51 @@ pub fn check_in_parallel_with(executable: PathBuf) {
     let _ = WRAPPER.set(executable);
 }
 
-/// How many parts `probes` probes are checked in.
-fn parts_for(probes: usize) -> usize {
-    if WRAPPER.get().is_none() || std::env::var_os("RUSTC_WORKSPACE_WRAPPER").is_some_and(|w| !w.is_empty()) {
-        return 1;
-    }
-    let most = std::env::var("CLORUS_PROBE_JOBS").ok().and_then(|n| n.parse().ok()).filter(|n: &usize| *n > 0).unwrap_or_else(|| {
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        MOST_PARTS.min(cores.div_ceil(2)).max(1)
-    });
-    (probes / FEWEST_PER_PART).clamp(1, most)
+/// The wrapper Cargo runs `rustc` through for a check: none without the
+/// host's executable, or with the user's own `RUSTC_WORKSPACE_WRAPPER`.
+fn wrapper() -> Option<&'static PathBuf> {
+    WRAPPER.get().filter(|_| std::env::var_os("RUSTC_WORKSPACE_WRAPPER").is_none_or(|w| w.is_empty()))
 }
 
-/// Write the parts of a check of `lib_rs` in the bridge crate at `dir`,
-/// when its `probes` (among the adapters at `lines`) are enough for more
-/// than one: the environment Cargo is run with for them, else none (and
-/// no parts left from an earlier check).
-pub(crate) fn write_parts(dir: &Path, lib_rs: &str, lines: &[(usize, usize, String)], probes: &[&String]) -> Result<Vec<(&'static str, OsString)>, String> {
+/// The most parts a batch can be checked in: 1 when checks cannot be
+/// split (see `wrapper`).
+pub(crate) fn most_parts() -> usize {
+    if wrapper().is_none() {
+        return 1;
+    }
+    std::env::var("CLORUS_PROBE_JOBS").ok().and_then(|n| n.parse().ok()).filter(|n: &usize| *n > 0).unwrap_or_else(|| {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        MOST_PARTS.min(cores.div_ceil(2)).max(1)
+    })
+}
+
+/// How many parts `probes` probes are checked in.
+fn parts_for(probes: usize) -> usize {
+    (probes / FEWEST_PER_PART).clamp(1, most_parts())
+}
+
+/// Prepare a check of `lib_rs` in the bridge crate at `dir` through the
+/// wrapper: its parts written, when its `probes` (among the adapters at
+/// `lines`) are enough for more than one (and none left from an earlier
+/// check). The environment Cargo is run with, given `PROBING_ARGS`; none
+/// without a wrapper, the check then `cargo check`.
+pub(crate) fn probing(dir: &Path, lib_rs: &str, lines: &[(usize, usize, String)], probes: &[&String]) -> Result<Option<Vec<(&'static str, OsString)>>, String> {
     let root = dir.join(PARTS_DIR);
     if root.exists() {
         fs::remove_dir_all(&root).map_err(|e| format!("cannot remove {}: {e}", root.display()))?;
     }
+    let Some(wrapper) = wrapper() else { return Ok(None) };
+    let mut env = vec![("RUSTC_WORKSPACE_WRAPPER", wrapper.clone().into_os_string()), (PROBING_ENV, OsString::from("1"))];
     let parts = parts_for(probes.len());
-    let Some(wrapper) = WRAPPER.get().filter(|_| parts > 1) else { return Ok(Vec::new()) };
-    for (part, source) in split(lib_rs, lines, probes, parts).into_iter().enumerate() {
-        let src = root.join(part.to_string()).join("src");
-        fs::create_dir_all(&src).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
-        fs::write(src.join("lib.rs"), source).map_err(|e| format!("cannot write {}: {e}", src.display()))?;
+    if parts > 1 {
+        for (part, source) in split(lib_rs, lines, probes, parts).into_iter().enumerate() {
+            let src = root.join(part.to_string()).join("src");
+            fs::create_dir_all(&src).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
+            fs::write(src.join("lib.rs"), source).map_err(|e| format!("cannot write {}: {e}", src.display()))?;
+        }
+        env.push((PARTS_ENV, root.into_os_string()));
     }
-    Ok(vec![("RUSTC_WORKSPACE_WRAPPER", wrapper.clone().into_os_string()), (PARTS_ENV, root.into_os_string())])
+    Ok(Some(env))
 }
 
 /// Remove the parts of the last check of the bridge crate at `dir`.
@@ -108,22 +138,52 @@ fn split(lib_rs: &str, lines: &[(usize, usize, String)], probes: &[&String], par
         .collect()
 }
 
-/// When Cargo ran this process as the `rustc` wrapper of a check with
-/// parts (see `write_parts`): run `rustc` as asked, the bridge crate's as
-/// its parts, and the exit code to end with. None for any other start.
-/// A host that lets checks be split calls it before anything else.
+/// When Cargo ran this process as the `rustc` wrapper of a check (see
+/// `probing`): run `rustc` as asked, the bridge crate's type-checked only,
+/// as its parts when it has them, and the exit code to end with. None for
+/// any other start. A host that lets checks run through it calls it
+/// before anything else.
 pub fn as_rustc_wrapper() -> Option<i32> {
-    let parts = PathBuf::from(std::env::var_os(PARTS_ENV)?);
+    std::env::var_os(PROBING_ENV)?;
     let mut args = std::env::args_os().skip(1);
     let rustc = args.next()?;
     let args: Vec<OsString> = args.collect();
     let bridge = args.windows(2).any(|pair| pair[0] == "--crate-name" && pair[1] == crate::CRATE);
-    // An argument file would hold the output directory out of reach.
+    // An argument file would hold the output directory and what is
+    // emitted out of reach: checked as Cargo asked, built in full.
     let by_file = args.iter().any(|a| a.to_string_lossy().starts_with('@'));
-    if !bridge || by_file || !parts.join("0").is_dir() {
+    if !bridge || by_file {
         return Some(passed_on(Command::new(&rustc).args(&args)));
     }
-    Some(in_parts(&rustc, &args, &parts))
+    let args = type_checked(args);
+    match std::env::var_os(PARTS_ENV).map(PathBuf::from).filter(|parts| parts.join("0").is_dir()) {
+        Some(parts) => Some(in_parts(&rustc, &args, &parts)),
+        None => Some(passed_on(Command::new(&rustc).args(&args))),
+    }
+}
+
+/// `args` with what they emit made what a check does: the crate's
+/// metadata and what else they asked for but code (`link`, `obj`, ...).
+fn type_checked(mut args: Vec<OsString>) -> Vec<OsString> {
+    let checked = |kinds: &str| {
+        let mut kept: Vec<&str> = kinds.split(',').filter(|kind| matches!(kind.split('=').next(), Some("dep-info" | "metadata"))).collect();
+        if !kept.iter().any(|kind| kind.starts_with("metadata")) {
+            kept.push("metadata");
+        }
+        kept.join(",")
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].to_string_lossy().into_owned();
+        if let Some(kinds) = arg.strip_prefix("--emit=") {
+            args[i] = OsString::from(format!("--emit={}", checked(kinds)));
+        } else if arg == "--emit" && i + 1 < args.len() {
+            args[i + 1] = OsString::from(checked(&args[i + 1].to_string_lossy()));
+            i += 1;
+        }
+        i += 1;
+    }
+    args
 }
 
 /// `rustc` run as Cargo asked: its exit code, or `KILLED` said if a signal
@@ -208,5 +268,13 @@ mod tests {
         assert_eq!(parts[0], format!("header\nfn base() {{}}\nfn p1() {{\n}}\n{ten}\nfn p3() {{}}\n"));
         assert_eq!(parts[1], format!("header\nfn base() {{}}\n{nine}\n \nfn p2() {{}}\n{ten}\n"));
         assert!(parts.iter().all(|part| part.len() == lib_rs.len() && part.lines().count() == lib_rs.lines().count()));
+    }
+
+    #[test]
+    fn a_check_emits_metadata_and_never_code() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(type_checked(args(&["--crate-name", "x", "--emit=dep-info,link", "-C", "opt-level=3"])), args(&["--crate-name", "x", "--emit=dep-info,metadata", "-C", "opt-level=3"]));
+        assert_eq!(type_checked(args(&["--emit", "link,obj=a.o"])), args(&["--emit", "metadata"]));
+        assert_eq!(type_checked(args(&["--emit=dep-info=x.d,metadata"])), args(&["--emit=dep-info=x.d,metadata"]));
     }
 }
