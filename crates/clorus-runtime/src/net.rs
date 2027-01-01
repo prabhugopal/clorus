@@ -199,20 +199,24 @@ fn port_of(val: *mut Value) -> Result<u16, *mut Value> {
     }
 }
 
-/// `(listen port)`: a server socket bound to port on every interface (port
-/// 0 for any free port).
+/// `(listen host port)`: a server socket bound to port on host's address
+/// (`"127.0.0.1"` for this machine alone, `"0.0.0.0"` for every
+/// interface; port 0 for any free port).
 ///
 /// # Safety
 ///
-/// `port` is a live value, borrowed: see the [calling
+/// `host` and `port` are live values, borrowed: see the [calling
 /// convention](crate#calling-convention).
 #[no_mangle]
-pub unsafe extern "C" fn clorus_tcp_listen(port: *mut Value) -> *mut Value {
+pub unsafe extern "C" fn clorus_tcp_listen(host: *mut Value, port: *mut Value) -> *mut Value {
+    let Some(host_name) = (unsafe { string_arg(host) }) else {
+        return error::cast(host, "String");
+    };
     let port = match port_of(port) {
         Ok(port) => port,
         Err(e) => return e,
     };
-    match TcpListener::bind(("0.0.0.0", port)).and_then(|l| Ok((l.local_addr()?, l))) {
+    match TcpListener::bind((host_name, port)).and_then(|l| Ok((l.local_addr()?, l))) {
         Ok((addr, listener)) => host_value(ServerSocket { listener: Mutex::new(Some(Arc::new(listener))), addr }),
         Err(e) => io_error("BindException", e),
     }

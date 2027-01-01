@@ -92,5 +92,13 @@
     (assert-eq "served concurrently" (< elapsed 1200) true)
     (http/stop-server slow)
 
+    ;; A server listens on this machine alone unless asked for another
+    ;; address: :host "0.0.0.0" is every interface.
+    (assert-eq "loopback by default" (boolean (str/includes? (str listener) "addr=127.0.0.1")) true)
+    (def everywhere (http/start-server 0 handler {:host "0.0.0.0"}))
+    (assert-eq ":host binds that address" (boolean (str/includes? (str everywhere) "addr=0.0.0.0")) true)
+    (http/stop-server everywhere)
+    (assert-eq "net/listen is loopback too" (let [s (net/listen 0)] (try (boolean (str/includes? (str s) "addr=127.0.0.1")) (finally (net/close s)))) true)
+
     (http/stop-server listener)
     (println "HTTP server end-to-end test passed!")))
