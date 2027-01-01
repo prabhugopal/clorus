@@ -79,9 +79,10 @@ pub fn build_static(spec: &BridgeSpec, target: &Path) -> Result<crate::native::S
     Ok(crate::native::StaticLibrary { path: kept, native })
 }
 
-/// The most probes one `cargo check` is given (`CLORUS_PROBE_BATCH`
-/// overrides it): `rustc`'s memory grows with the code it checks, so more
-/// are checked in several runs, one after another.
+/// The most probes one `rustc` is given (`CLORUS_PROBE_BATCH` overrides
+/// it): its memory grows with the code it checks, so more are checked in
+/// several runs. A `cargo check` is given as many for each part it is
+/// split into (see `parallel`), each part's `rustc` no more than these.
 pub(crate) const PROBE_BATCH: usize = 512;
 
 /// The probe batch size: `CLORUS_PROBE_BATCH`, else `PROBE_BATCH`.
@@ -91,11 +92,12 @@ fn probe_batch() -> usize {
 
 /// Type-check `probes` beside `spec`'s adapters: the probes `rustc`
 /// rejects, with what it said of each. Checked in batches of at most
-/// `probe_batch()` probes, so `rustc`'s memory stays bounded; a batch whose
-/// `rustc` was killed (as for want of memory) is checked again as two
-/// halves, and an answer is only ever what `rustc` said in full.
+/// `probe_batch()` probes for each part a check is split into, so each
+/// `rustc`'s memory stays bounded; a batch whose `rustc` was killed (as
+/// for want of memory) is checked again as two halves, and an answer is
+/// only ever what `rustc` said in full.
 pub fn check(spec: &BridgeSpec, probes: &BTreeMap<String, String>, target: &Path) -> Result<BTreeMap<String, Rejected>, String> {
-    let batch = probe_batch();
+    let batch = probe_batch() * crate::parallel::most_parts();
     // A probe that is not Rust (a type in it made of what `rustc` said,
     // say) is rejected without asking: in a check, it could stop `rustc`
     // before it type-checks the others (an unclosed delimiter does), and
@@ -144,8 +146,16 @@ fn check_once(spec: &BridgeSpec, probes: &[(&String, &String)], target: &Path) -
     let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters, registrations: Vec::new() };
     let Written { lib_rs, lines, .. } = write_crate(&probing, &dir)?;
     let names: Vec<&String> = probes.iter().map(|(name, _)| *name).collect();
-    let parts = crate::parallel::write_parts(&dir, &lib_rs, &lines, &names)?;
-    let output = cargo_in(&spec.dependencies, &dir, &["check", "--release", "--lib", "--message-format=json"], &parts);
+    // Through the wrapper, a release build of which the bridge crate is
+    // only type-checked (see `parallel`); else a `cargo check`.
+    let output = match crate::parallel::probing(&dir, &lib_rs, &lines, &names)? {
+        Some(env) => {
+            let mut args = vec!["rustc", "--release", "--lib", "--message-format=json", "--"];
+            args.extend(crate::parallel::PROBING_ARGS);
+            cargo_in(&spec.dependencies, &dir, &args, &env)
+        }
+        None => cargo_in(&spec.dependencies, &dir, &["check", "--release", "--lib", "--message-format=json"], &[]),
+    };
     crate::parallel::remove_parts(&dir);
     let output = output?;
     keep_probes(&lib_rs, &output.stdout);
