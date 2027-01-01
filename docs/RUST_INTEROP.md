@@ -430,7 +430,12 @@ compiled once, as the bridge build after the checks uses them, where
 alone. Cargo runs `rustc` through `clorus` for the bridge crate alone,
 which turns its build into a check and splits it into parts; under a
 `RUSTC_WORKSPACE_WRAPPER` of the user's own, checks are `cargo check`s,
-each batch whole.
+each batch whole. The wrapper also records how Cargo ran `rustc` for the
+bridge crate: the checks after it in the same run, of a bridge crate with
+the same manifest, run `rustc` so themselves, without Cargo, which would
+spend a second or more on each finding every dependency up to date. A
+check so run that fails for a reason no probe accounts for (a dependency
+gone from the build directory) is checked again through Cargo.
 
 An argument whose kind the compiler knows is probed only as its kind: the
 call gets an adapter of its own, passing a vector of integers only as

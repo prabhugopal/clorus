@@ -14,6 +14,11 @@
 //!   the probes and the others' lines left blank, so what `rustc` says of
 //!   each is at the line, in the file (`src/lib.rs`), it has in the
 //!   whole; said once each.
+//!
+//! The wrapper also records how Cargo ran `rustc` for the bridge crate
+//! (`Recorded`): the checks after the first, of a crate with the same
+//! manifest, run it so, without Cargo, which would spend about a second
+//! each finding every dependency up to date.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -25,6 +30,14 @@ use std::sync::OnceLock;
 
 /// Set for the Cargo run of a check, for the wrapper.
 const PROBING_ENV: &str = "CLORUS_PROBING";
+
+/// Where the wrapper writes how Cargo ran `rustc` for the bridge crate
+/// (see `Recorded`): set for the Cargo run of a check.
+const RECORD_ENV: &str = "CLORUS_PROBE_RECORD";
+
+/// The file, in the bridge crate's directory, a check's `rustc` is
+/// recorded to.
+const RECORD_FILE: &str = "probe-rustc.json";
 
 /// Where the parts of a check are (one directory each, as `0`, `1`, ...),
 /// for the wrapper: set only for a check that has them.
@@ -95,8 +108,13 @@ pub(crate) fn probing(dir: &Path, lib_rs: &str, lines: &[(usize, usize, String)]
     if root.exists() {
         fs::remove_dir_all(&root).map_err(|e| format!("cannot remove {}: {e}", root.display()))?;
     }
+    let _ = fs::remove_file(dir.join(RECORD_FILE));
     let Some(wrapper) = wrapper() else { return Ok(None) };
-    let mut env = vec![("RUSTC_WORKSPACE_WRAPPER", wrapper.clone().into_os_string()), (PROBING_ENV, OsString::from("1"))];
+    let mut env = vec![
+        ("RUSTC_WORKSPACE_WRAPPER", wrapper.clone().into_os_string()),
+        (PROBING_ENV, OsString::from("1")),
+        (RECORD_ENV, dir.join(RECORD_FILE).into_os_string()),
+    ];
     let parts = parts_for(probes.len());
     if parts > 1 {
         for (part, source) in split(lib_rs, lines, probes, parts).into_iter().enumerate() {
@@ -156,10 +174,88 @@ pub fn as_rustc_wrapper() -> Option<i32> {
         return Some(passed_on(Command::new(&rustc).args(&args)));
     }
     let args = type_checked(args);
+    if let (Some(file), Some(recorded)) = (std::env::var_os(RECORD_ENV), Recorded::of(&rustc, &args)) {
+        if let Ok(json) = serde_json::to_vec(&recorded) {
+            let _ = fs::write(file, json);
+        }
+    }
     match std::env::var_os(PARTS_ENV).map(PathBuf::from).filter(|parts| parts.join("0").is_dir()) {
         Some(parts) => Some(in_parts(&rustc, &args, &parts)),
         None => Some(passed_on(Command::new(&rustc).args(&args))),
     }
+}
+
+/// How Cargo ran `rustc` for the bridge crate in a check, its emit made a
+/// check's: the arguments, directory, and what Cargo sets in its
+/// environment for a crate (its package's variables, `OUT_DIR`, where
+/// libraries are found), never the rest of it.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Recorded {
+    rustc: String,
+    args: Vec<String>,
+    dir: String,
+    env: Vec<(String, String)>,
+}
+
+impl Recorded {
+    fn of(rustc: &OsString, args: &[OsString]) -> Option<Recorded> {
+        let text = |s: &OsString| s.to_str().map(str::to_string);
+        let set_by_cargo = |name: &str| {
+            name.starts_with("CARGO_PKG_")
+                || name.starts_with("CARGO_MANIFEST_")
+                || matches!(
+                    name,
+                    "CARGO" | "CARGO_CRATE_NAME" | "CARGO_PRIMARY_PACKAGE" | "CARGO_RUSTC_CURRENT_DIR" | "OUT_DIR" | "PATH" | "DYLD_FALLBACK_LIBRARY_PATH" | "DYLD_LIBRARY_PATH" | "LD_LIBRARY_PATH"
+                )
+        };
+        Some(Recorded {
+            rustc: text(rustc)?,
+            args: args.iter().map(text).collect::<Option<_>>()?,
+            dir: std::env::current_dir().ok()?.to_str()?.to_string(),
+            env: std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).filter(|(k, _)| set_by_cargo(k)).collect(),
+        })
+    }
+
+    /// Read what the wrapper of the last Cargo run of a check in the
+    /// bridge crate at `dir` recorded, if it did.
+    pub(crate) fn read(dir: &Path) -> Option<Recorded> {
+        serde_json::from_slice(&fs::read(dir.join(RECORD_FILE)).ok()?).ok()
+    }
+
+    /// Run `rustc` as recorded, through the wrapper, with the parts `env`
+    /// (from `probing`) names: what it said as Cargo would have said it,
+    /// each message `rustc` gave as Cargo's `compiler-message` on stdout.
+    pub(crate) fn run(&self, env: &[(&'static str, OsString)], waiting: Option<fn()>) -> std::io::Result<std::process::Output> {
+        let wrapper = wrapper().ok_or_else(|| std::io::Error::other("no rustc wrapper"))?;
+        let mut command = Command::new(wrapper);
+        command.arg(&self.rustc).args(&self.args).current_dir(&self.dir).envs(self.env.iter().map(|(k, v)| (k, v)));
+        command.env_remove(PARTS_ENV).env_remove(RECORD_ENV).envs(env.iter().filter(|(k, _)| *k != RECORD_ENV).map(|(k, v)| (k, v)));
+        let output = crate::building::output_while(&mut command, waiting)?;
+        let (stdout, stderr) = as_cargo_says(&output.stderr);
+        Ok(std::process::Output { status: output.status, stdout, stderr })
+    }
+}
+
+/// What `rustc` said on stderr (`--error-format=json`) as Cargo says it:
+/// each diagnostic as a `compiler-message` line for stdout; what is not
+/// JSON (the wrapper's own lines) for stderr; the rest (artifacts,
+/// unused crates) dropped.
+fn as_cargo_says(said: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (mut stdout, mut stderr) = (String::new(), String::new());
+    for line in String::from_utf8_lossy(said).lines() {
+        match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(message) if message["$message_type"] == "diagnostic" => {
+                stdout.push_str(&serde_json::json!({ "reason": "compiler-message", "message": message }).to_string());
+                stdout.push('\n');
+            }
+            Ok(_) => {}
+            Err(_) => {
+                stderr.push_str(line);
+                stderr.push('\n');
+            }
+        }
+    }
+    (stdout.into_bytes(), stderr.into_bytes())
 }
 
 /// `args` with what they emit made what a check does: the crate's
@@ -268,6 +364,21 @@ mod tests {
         assert_eq!(parts[0], format!("header\nfn base() {{}}\nfn p1() {{\n}}\n{ten}\nfn p3() {{}}\n"));
         assert_eq!(parts[1], format!("header\nfn base() {{}}\n{nine}\n \nfn p2() {{}}\n{ten}\n"));
         assert!(parts.iter().all(|part| part.len() == lib_rs.len() && part.lines().count() == lib_rs.lines().count()));
+    }
+
+    #[test]
+    fn what_rustc_said_is_said_as_cargo_says_it() {
+        let said = concat!(
+            r#"{"$message_type":"diagnostic","message":"no method","level":"error","spans":[]}"#, "\n",
+            r#"{"$message_type":"artifact","artifact":"x.rmeta","emit":"metadata"}"#, "\n",
+            "clorus: rustc was killed by a signal\n",
+        );
+        let (stdout, stderr) = as_cargo_says(said.as_bytes());
+        let line: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(line["reason"], "compiler-message");
+        assert_eq!(line["message"]["level"], "error");
+        assert_eq!(String::from_utf8(stdout).unwrap().lines().count(), 1);
+        assert_eq!(String::from_utf8(stderr).unwrap(), format!("{KILLED}\n"));
     }
 
     #[test]
