@@ -128,8 +128,15 @@ impl<'ctx> Loader<'ctx> {
 
     /// Add what has been compiled since the last flush to the session, and
     /// take the pending forms, compiled, to run in order (`run_forms`).
+    /// The Rust adapters their code calls are built first.
     pub fn take_pending(&mut self, codegen: &mut CodeGen<'ctx>) -> Result<Vec<Form>, String> {
-        self.add_pending(codegen)?;
+        self.take_pending_binding(codegen, Binding::Now)
+    }
+
+    /// `take_pending`, the Rust adapters their code calls built as
+    /// `binding` says.
+    pub fn take_pending_binding(&mut self, codegen: &mut CodeGen<'ctx>, binding: Binding) -> Result<Vec<Form>, String> {
+        self.add_pending(codegen, binding)?;
         std::mem::take(&mut self.pending).iter().map(|symbol| self.function::<Form>(symbol)).collect()
     }
 
@@ -155,14 +162,20 @@ impl<'ctx> Loader<'ctx> {
         Ok(unsafe { std::mem::transmute_copy(&address) })
     }
 
-    fn add_pending(&mut self, codegen: &mut CodeGen<'ctx>) -> Result<(), String> {
+    fn add_pending(&mut self, codegen: &mut CodeGen<'ctx>, binding: Binding) -> Result<(), String> {
         if !codegen.has_definitions() {
             return Ok(());
         }
         // The Rust adapters this code calls are built and loaded first, so
-        // their symbols resolve.
-        codegen.prepare_rust_calls()?;
+        // their symbols resolve; or, at a flush only so a macro can run,
+        // each one no bridge has yet is bound when it is first called.
+        if binding == Binding::Now {
+            codegen.prepare_rust_calls()?;
+        }
         let module = codegen.take_module(&format!("clorus_load_{}", self.modules.len()));
+        if binding == Binding::AtFirstCall && !bind_at_first_call(&module, codegen) {
+            codegen.prepare_rust_calls()?;
+        }
         if std::env::var_os("CLORUS_DUMP_IR").is_some() {
             use std::io::Write;
             if let Ok(mut file) =
@@ -211,6 +224,149 @@ impl<'ctx> Loader<'ctx> {
 
 /// A top-level form, compiled: called, it returns the form's value.
 pub type Form = unsafe extern "C" fn() -> *mut u8;
+
+/// When the Rust adapters code calls are built, as the code is added to
+/// the session.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Binding {
+    /// Before the code is added: their symbols resolve as it is, and a
+    /// call the bridge cannot build is the load's error there.
+    Now,
+    /// When one is first called, for code that runs only so the forms
+    /// after it compile (so a macro can run): most such code defines
+    /// functions and calls no Rust, and building the bridge once for
+    /// every form a macro expands would build it once a form.
+    AtFirstCall,
+}
+
+thread_local! {
+    /// Why a Rust adapter could not be bound on its first call, as the
+    /// load reports it (see `take_unbound`).
+    static UNBOUND: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Why a Rust adapter code called could not be bound since this was last
+/// asked, if one could not: the bridge could not build it.
+pub fn take_unbound() -> Option<String> {
+    UNBOUND.with(|unbound| unbound.borrow_mut().take())
+}
+
+/// The function binding an adapter on its first call: builds the adapters
+/// the running program calls (see `Program::prepare_rust`) unless one with
+/// this name is loaded, then the adapter's address; null when it cannot
+/// be built, saying why (`UNBOUND`).
+extern "C" fn clorus_jit_bind_adapter(name: *const std::ffi::c_char) -> *mut std::ffi::c_void {
+    // SAFETY: the stub passes its adapter's name, a NUL-terminated constant.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+    let found = || inkwell::support::search_for_address_of_symbol(&name).map(|address| address as *mut std::ffi::c_void);
+    if let Some(address) = found() {
+        return address;
+    }
+    let why = match crate::program::prepare_rust() {
+        Ok(()) => match found() {
+            Some(address) => return address,
+            None => format!("{name}: the Rust bridge was built without this adapter"),
+        },
+        Err(message) => message,
+    };
+    UNBOUND.with(|unbound| unbound.borrow_mut().get_or_insert(why).clone());
+    std::ptr::null_mut()
+}
+
+/// What a call of an adapter that could not be bound returns: the error
+/// why, raised.
+extern "C" fn clorus_jit_unbound_adapter(name: *const std::ffi::c_char) -> *mut Value {
+    // SAFETY: as in `clorus_jit_bind_adapter`.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+    let why = UNBOUND.with(|unbound| unbound.borrow().clone()).unwrap_or_else(|| format!("{name} could not be built"));
+    clorus_runtime::error::raise(clorus_runtime::error::Kind::Compile, &why)
+}
+
+/// Turn each Rust adapter `module` declares that no loaded bridge defines
+/// into a stub of the module's own, which binds it on its first call
+/// (`clorus_jit_bind_adapter`) and calls it, as a dynamic linker's lazy
+/// binding does: the address found is kept, so later calls cost a load
+/// and a branch. False, changing nothing, when one returns no value (which
+/// a failed binding could not be returned as).
+fn bind_at_first_call(module: &Module<'_>, codegen: &CodeGen<'_>) -> bool {
+    use inkwell::module::Linkage;
+    use inkwell::values::{BasicMetadataValueEnum, BasicValue};
+    let unbound: Vec<_> = module
+        .get_functions()
+        .filter(|f| f.count_basic_blocks() == 0)
+        .filter(|f| {
+            let name = f.get_name().to_string_lossy();
+            codegen.is_rust_adapter(&name) && inkwell::support::search_for_address_of_symbol(&name).is_none()
+        })
+        .collect();
+    if unbound.is_empty() {
+        return true;
+    }
+    if unbound.iter().any(|f| !f.get_type().get_return_type().is_some_and(|ty| ty.is_pointer_type())) {
+        return false;
+    }
+    let context = module.get_context();
+    let ptr = context.ptr_type(inkwell::AddressSpace::default());
+    let declare = |name: &str| {
+        module.get_function(name).unwrap_or_else(|| module.add_function(name, ptr.fn_type(&[ptr.into()], false), None))
+    };
+    let bind = declare("clorus_jit_bind_adapter");
+    let failed = declare("clorus_jit_unbound_adapter");
+    let builder = context.create_builder();
+    for function in unbound {
+        let name = function.get_name().to_string_lossy().into_owned();
+        function.as_global_value().set_name(&format!("{name}.bind"));
+        function.set_linkage(Linkage::Internal);
+        let slot = module.add_global(ptr, None, &format!("{name}.bound"));
+        slot.set_linkage(Linkage::Internal);
+        slot.set_initializer(&ptr.const_null());
+        let entry = context.append_basic_block(function, "entry");
+        let binding = context.append_basic_block(function, "bind");
+        let bound = context.append_basic_block(function, "bound");
+        let calling = context.append_basic_block(function, "call");
+        let failing = context.append_basic_block(function, "failed");
+        let build = || -> Result<(), inkwell::builder::BuilderError> {
+            builder.position_at_end(entry);
+            let known = builder.build_load(ptr, slot.as_pointer_value(), "known")?.into_pointer_value();
+            let load = known.as_instruction_value().expect("a load is an instruction");
+            load.set_atomic_ordering(inkwell::AtomicOrdering::Monotonic).expect("a load may be atomic");
+            load.set_alignment(8).expect("a load has an alignment");
+            let unknown = builder.build_is_null(known, "unknown")?;
+            builder.build_conditional_branch(unknown, binding, calling)?;
+
+            builder.position_at_end(binding);
+            let symbol = builder.build_global_string_ptr(&name, &format!("{name}.name"))?.as_pointer_value();
+            let found = builder
+                .build_call(bind, &[symbol.into()], "found")?
+                .try_as_basic_value()
+                .left()
+                .expect("binding returns an address")
+                .into_pointer_value();
+            let missing = builder.build_is_null(found, "missing")?;
+            builder.build_conditional_branch(missing, failing, bound)?;
+
+            builder.position_at_end(bound);
+            let store = builder.build_store(slot.as_pointer_value(), found)?;
+            store.set_atomic_ordering(inkwell::AtomicOrdering::Monotonic).expect("a store may be atomic");
+            store.set_alignment(8).expect("a store has an alignment");
+            builder.build_unconditional_branch(calling)?;
+
+            builder.position_at_end(calling);
+            let target = builder.build_phi(ptr, "adapter")?;
+            target.add_incoming(&[(&known, entry), (&found, bound)]);
+            let arguments: Vec<BasicMetadataValueEnum> = function.get_param_iter().map(Into::into).collect();
+            let result = builder.build_indirect_call(function.get_type(), target.as_basic_value().into_pointer_value(), &arguments, "result")?;
+            builder.build_return(Some(&result.try_as_basic_value().left().expect("an adapter returns a value")))?;
+
+            builder.position_at_end(failing);
+            let raised = builder.build_call(failed, &[symbol.into()], "raised")?.try_as_basic_value().left().expect("returns a value");
+            builder.build_return(Some(&raised))?;
+            Ok(())
+        };
+        build().expect("the stub's instructions are well formed");
+    }
+    true
+}
 
 /// Run `forms` in order. Returns what the last evaluates to (nil when there
 /// is none); an exception nothing caught ends the run, as in Clojure.
@@ -316,7 +472,12 @@ fn verify(module: &Module) -> Result<(), String> {
 fn register_runtime_symbols() {
     static REGISTERED: std::sync::Once = std::sync::Once::new();
     REGISTERED.call_once(|| {
-        for (symbol, address) in clorus_runtime::keep_alive::runtime_symbols() {
+        // And the functions binding a Rust adapter on its first call.
+        let binding: [(&'static str, *const ()); 2] = [
+            ("clorus_jit_bind_adapter", clorus_jit_bind_adapter as *const ()),
+            ("clorus_jit_unbound_adapter", clorus_jit_unbound_adapter as *const ()),
+        ];
+        for (symbol, address) in clorus_runtime::keep_alive::runtime_symbols().into_iter().chain(binding) {
             let name = std::ffi::CString::new(symbol).expect("a runtime symbol has no NUL");
             // SAFETY: LLVM copies the name; the address is a function of
             // this process, live for as long as it runs.

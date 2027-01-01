@@ -747,6 +747,12 @@ impl<'ctx> CodeGen<'ctx> {
         })
     }
 
+    /// Whether `symbol` names an adapter into Rust the program calls: one
+    /// the bridge defines, which compiled code only declares.
+    pub fn is_rust_adapter(&self, symbol: &str) -> bool {
+        self.rust_calls.contains_key(symbol)
+    }
+
     /// Every adapter the program calls, for a build ahead of time to link.
     pub fn rust_calls(&self) -> Vec<RustCall> {
         self.rust_calls.values().cloned().collect()

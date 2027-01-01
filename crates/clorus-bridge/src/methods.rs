@@ -986,6 +986,13 @@ impl BridgeHost {
                         if missing {
                             present.insert((symbol.clone(), *k));
                             again.insert((symbol.clone(), *k), settled.again(&newer));
+                            // Its value borrows what it is called on: the
+                            // ways it keeps return its items, as the ways
+                            // found now do (`scaled_coords`, generic, of a
+                            // `Point`, probed again once a type is found).
+                            if matches!(settled, Settled::Entry { returning: Returning::InCall, .. }) {
+                                walking.insert((symbol.clone(), *k));
+                            }
                             missed = true;
                         }
                         !missing

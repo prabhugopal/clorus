@@ -1,14 +1,11 @@
    Compiling pest-demo v0.1.0
     Finished parsing in Ns
      Running `src/main.clrs`
-   Compiling Rust bridge (1 adapters)
-    Checking Rust methods (11 on 1 types)
-    Checking Rust methods (11 on 4 types)
    Compiling Rust bridge (3 adapters)
-   Compiling Rust bridge (5 adapters)
     Checking Rust calls generic in their arguments (1)
-   Compiling Rust bridge (5 adapters)
-    Checking Rust methods (11 on 8 types)
+   Compiling Rust bridge (3 adapters)
+    Checking Rust methods (11 on 5 types)
+    Checking Rust methods (11 on 7 types)
     Checking Rust methods (11 on 10 types)
     Checking Rust methods (11 on 12 types)
     Checking Rust methods (11 on 15 types)

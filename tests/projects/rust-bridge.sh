@@ -33,3 +33,13 @@ $CLORUS run; echo "exit $?"
 mv src/main.clrs.bak src/main.clrs
 sed -i.bak 's#(g/sum \[1 2 3 4\])#(g/volume 1)#' src/main.clrs
 $CLORUS run; echo "exit $?"
+mv src/main.clrs.bak src/main.clrs
+# A Rust call made as the file loads, in a form run so the macro of the
+# form after it can expand: its adapter is built when it is first called;
+# one that cannot be built is the error at its call.
+sed -i.bak 's#^(defn area-sum#(println "at load" (g/sum [1 2]))\
+(defn area-sum#' src/main.clrs
+$CLORUS run; echo "exit $?"
+sed -i.loaded 's#(g/sum \[1 2\]))#(g/volume 2))#' src/main.clrs
+$CLORUS run; echo "exit $?"
+mv src/main.clrs.bak src/main.clrs
