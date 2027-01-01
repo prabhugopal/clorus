@@ -144,20 +144,50 @@ fn check_once(spec: &BridgeSpec, probes: &[(&String, &String)], target: &Path) -
     let mut adapters = spec.adapters.clone();
     adapters.extend(probes.iter().map(|(name, source)| ((*name).clone(), (*source).clone())));
     let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters, registrations: Vec::new() };
-    let Written { lib_rs, lines, .. } = write_crate(&probing, &dir)?;
+    let Written { cargo_toml, lib_rs, lines, deps_key } = write_crate(&probing, &dir)?;
     let names: Vec<&String> = probes.iter().map(|(name, _)| *name).collect();
+    let manifest = format!("{cargo_toml}\n{deps_key}");
+    let recorded = || RECORDED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // Through the wrapper, a release build of which the bridge crate is
-    // only type-checked (see `parallel`); else a `cargo check`.
-    let output = match crate::parallel::probing(&dir, &lib_rs, &lines, &names)? {
-        Some(env) => {
-            let mut args = vec!["rustc", "--release", "--lib", "--message-format=json", "--"];
-            args.extend(crate::parallel::PROBING_ARGS);
-            cargo_in(&spec.dependencies, &dir, &args, &env)
-        }
-        None => cargo_in(&spec.dependencies, &dir, &["check", "--release", "--lib", "--message-format=json"], &[]),
+    // only type-checked (see `parallel`): run as Cargo last ran it for a
+    // crate with this manifest, else by Cargo. Without the wrapper, a
+    // `cargo check`.
+    let probing = crate::parallel::probing(&dir, &lib_rs, &lines, &names)?;
+    // Looked up apart: the lock is taken again to record a new run.
+    let known = recorded().get(&dir).filter(|(of, _)| *of == manifest).map(|(_, run)| run.clone());
+    let (output, direct) = match probing {
+        Some(env) => match known {
+            Some(run) => {
+                let waiting = *WHILE_WAITING.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+                (run.run(&env, waiting).map_err(|e| cannot_run("rustc", &e)), true)
+            }
+            None => {
+                let mut args = vec!["rustc", "--release", "--lib", "--message-format=json", "--"];
+                args.extend(crate::parallel::PROBING_ARGS);
+                let output = cargo_in(&spec.dependencies, &dir, &args, &env);
+                if let Some(run) = crate::parallel::Recorded::read(&dir) {
+                    recorded().insert(dir.clone(), (manifest.clone(), run));
+                }
+                (output, false)
+            }
+        },
+        None => (cargo_in(&spec.dependencies, &dir, &["check", "--release", "--lib", "--message-format=json"], &[]), false),
     };
     crate::parallel::remove_parts(&dir);
-    let output = output?;
+    // What a run without Cargo said of no probe (a dependency gone from
+    // the build directory, say) is asked of Cargo, which builds again
+    // what it must.
+    let again = |error: String| {
+        if direct {
+            recorded().remove(&dir);
+            return check_once(spec, probes, target);
+        }
+        Err(error)
+    };
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => return again(error),
+    };
     keep_probes(&lib_rs, &output.stdout);
     if output.status.success() {
         return Ok(Checked::Said(BTreeMap::new()));
@@ -167,10 +197,15 @@ fn check_once(spec: &BridgeSpec, probes: &[(&String, &String)], target: &Path) -
     }
     let error = rejected(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr), &lib_rs, &lines);
     if error.adapters.is_empty() {
-        return Err(error.to_string());
+        return again(error.to_string());
     }
     Ok(Checked::Said(error.adapters.into_iter().filter(|(name, _)| probes.iter().any(|(probe, _)| *probe == name)).collect()))
 }
+
+/// How Cargo last ran `rustc` for a check of the bridge crate in each
+/// directory, and the manifest (and dependency library) it had then: the
+/// checks after it, of the same, run it so (see `parallel::Recorded`).
+static RECORDED: std::sync::Mutex<BTreeMap<PathBuf, (String, crate::parallel::Recorded)>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// Whether Cargo, or the `rustc` it ran, was killed by a signal: Cargo by
 /// its own signal, `rustc` by what Cargo says of it ("process didn't exit
@@ -203,7 +238,7 @@ pub fn while_waiting_for_cargo(waiting: Option<fn()>) {
 /// `command`'s output, as `Command::output` gives it, calling `waiting`
 /// until it exits when there is one. Its output is read as it comes, on
 /// threads of its own, so a full pipe never stops it.
-fn output_while(command: &mut Command, waiting: Option<fn()>) -> std::io::Result<std::process::Output> {
+pub(crate) fn output_while(command: &mut Command, waiting: Option<fn()>) -> std::io::Result<std::process::Output> {
     let Some(waiting) = waiting else { return command.output() };
     use std::process::Stdio;
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
