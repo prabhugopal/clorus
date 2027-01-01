@@ -1,0 +1,30 @@
+(ns tests.language.test-quoted-metadata)
+
+;; Quoted data keeps the metadata it was read with, as Clojure's reader
+;; gives it: ^meta on any form, a list's place as :line and :column (the
+;; place of its ^ when it has one), stacked ^ merged inner first, and the
+;; metadata itself as data. A macro is given its forms the same way.
+;; Each value here is what Clojure 1.12 gives for this file.
+
+(defn check [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defmacro meta-of [form] (meta form))
+
+(defn -main [& _]
+  (check "vector" (meta '^:flag [42]) {:flag true})
+  (check "symbol" (meta '^:flag token) {:flag true})
+  (check "nested" (meta (first '[^:flag [1]])) {:flag true})
+  (check "list place" (meta '(x y)) {:line 19 :column 30})
+  (check "list with ^" (meta '^:flag (x y)) {:line 20 :column 31 :flag true})
+  (check "explicit :line wins" (meta '^{:line 99} (x y)) {:line 99 :column 39})
+  (check "inner list" (meta (second '(a (b c)))) {:line 22 :column 41})
+  (check "stacked, inner first" (vec (keys (meta '^:a ^:b [1]))) [:b :a])
+  (check "outer value wins" (meta '^{:x 1} ^{:x 2 :y 3} [1]) {:x 1 :y 3})
+  (check "tag is the symbol" (meta (quote ^String sym)) {:tag 'String})
+  (check "metadata is data" (meta '^{:x (inc 1) :y [a b]} [1]) {:x '(inc 1) :y '[a b]})
+  (check "equal without meta" (= '^:flag [1] [1]) true)
+  (check "macro form" (meta-of ^:flag (x y)) {:line 28 :column 32 :flag true})
+  (check "macro form place" (meta-of (x y)) {:line 29 :column 38})
+  (println "quoted metadata test passed"))

@@ -28,7 +28,35 @@ impl<'ctx> CodeGen<'ctx> {
         match expr {
             Expr::Symbol(name) => self.quoted_symbol(name),
             Expr::Vector(items) => self.quoted_collection("clorus_vector_of", items),
-            Expr::List(items, ..) => self.quoted_collection("clorus_list_of", items),
+            // A list's place in the source is its :line and :column, as
+            // Clojure's reader gives a list (and a macro is given it).
+            Expr::List(items, at) => {
+                let list = self.quoted_collection("clorus_list_of", items)?;
+                let place = Self::place(*at);
+                if place.is_empty() { Ok(list) } else { self.quoted_with_meta(list, place) }
+            }
+            // ^meta form: the form with that metadata, merged into a list's
+            // place (explicit keys win), as Clojure's reader merges them.
+            Expr::QuotedMeta { expr: inner, metadata } => match inner.as_ref() {
+                Expr::List(items, at) => {
+                    let list = self.quoted_collection("clorus_list_of", items)?;
+                    // Its place, each key given its explicit value, then
+                    // the other explicit keys: Clojure's order.
+                    let mut entries: Vec<(Expr, Expr)> = Self::place(*at)
+                        .into_iter()
+                        .map(|(k, v)| match metadata.iter().find(|(m, _)| *m == k) {
+                            Some((_, given)) => (k, given.clone()),
+                            None => (k, v),
+                        })
+                        .collect();
+                    entries.extend(metadata.iter().filter(|(m, _)| !entries.iter().any(|(k, _)| k == m)).cloned().collect::<Vec<_>>());
+                    self.quoted_with_meta(list, entries)
+                }
+                form => {
+                    let value = self.compile_quoted(form)?;
+                    self.quoted_with_meta(value, metadata.clone())
+                }
+            },
             Expr::Set(items) => self.quoted_collection("clorus_set_of", items),
             Expr::Map(entries) => {
                 let mark = self.temporaries.len();
@@ -75,6 +103,28 @@ impl<'ctx> CodeGen<'ctx> {
             .left()
             .unwrap()
             .into_pointer_value())
+    }
+
+    /// A list's `:line` and `:column` at `at`: none where its place is
+    /// not known.
+    fn place(at: clorus_syntax::pos::Pos) -> Vec<(Expr, Expr)> {
+        if !at.is_known() {
+            return Vec::new();
+        }
+        vec![(Expr::Keyword("line".into()), Expr::Long(at.line.into())), (Expr::Keyword("column".into()), Expr::Long(at.column.into()))]
+    }
+
+    /// `value` (owned, consumed) with the quoted map of `entries` as its
+    /// metadata. Owned.
+    fn quoted_with_meta(&mut self, value: PointerValue<'ctx>, entries: Vec<(Expr, Expr)>) -> Result<PointerValue<'ctx>, String> {
+        let mark = self.temporaries.len();
+        self.hold_temporary(value);
+        let meta = self.compile_quoted(&Expr::Map(entries))?;
+        self.hold_temporary(meta);
+        let with_meta = self.module.get_function("clorus_with_meta").ok_or("clorus_with_meta not declared")?;
+        let with = self.builder.build_call(with_meta, &[value.into(), meta.into()], "quoted_with_meta").unwrap().try_as_basic_value().left().unwrap().into_pointer_value();
+        self.release_arguments(mark)?;
+        Ok(with)
     }
 
     /// The collection `constructor` makes of `items`, quoted.

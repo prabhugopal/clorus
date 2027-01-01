@@ -2374,6 +2374,24 @@ impl Parser {
                 }
                 Ok(Expr::Map(items.chunks(2).map(|kv| (kv[0].clone(), kv[1].clone())).collect()))
             }
+            // ^meta form within quoted data is the form with that
+            // metadata, as Clojure's reader gives it.
+            // Its metadata is data too: `^String x` is tagged the symbol.
+            Token::Meta(_) => {
+                let mut metadata = Vec::new();
+                while matches!(self.current_token(), Token::Meta(_)) {
+                    self.advance();
+                    let given = match self.parse_datum()? {
+                        Expr::Keyword(k) => vec![(Expr::Keyword(k), Expr::Bool(true))],
+                        tag @ (Expr::Symbol(_) | Expr::String(_)) => vec![(Expr::Keyword("tag".into()), tag)],
+                        Expr::Map(entries) => entries,
+                        _ => return Err("Metadata must be Symbol, Keyword, String or Map".into()),
+                    };
+                    Self::add_outer_metadata(&mut metadata, given);
+                }
+                let form = self.parse_datum()?;
+                Ok(Expr::QuotedMeta { expr: Box::new(form), metadata })
+            }
             // @x within quoted data is (clojure.core/deref x).
             Token::Deref(_) => {
                 self.advance();

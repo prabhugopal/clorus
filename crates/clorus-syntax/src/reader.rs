@@ -542,17 +542,23 @@ impl<'r> Reader<'r> {
                 let mut gensyms = HashMap::new();
                 self.syntax_quote(&form, &mut gensyms)?
             }
-            Token::Meta(_) => {
+            Token::Meta(at) => {
+                let at: Pos = at.into();
                 let meta = match self.read()? {
                     Form::Keyword(k) => Form::Map(vec![(Form::Keyword(k), Form::Bool(true))]),
                     tag @ (Form::Symbol(_) | Form::String(_)) => Form::Map(vec![(Form::Keyword("tag".into()), tag)]),
                     map @ Form::Map(_) => map,
                     _ => return Err("Metadata must be Symbol, Keyword, String or Map".into()),
                 };
-                let form = self.read()?;
-                match form {
-                    Form::Meta { meta: inner, form } => Form::Meta { meta: Box::new(merge_meta(meta, *inner)), form },
-                    form => Form::Meta { meta: Box::new(meta), form: Box::new(form) },
+                // A list with metadata is where its `^` is, as Clojure's
+                // reader places it (its :line and :column).
+                let placed = |form: Box<Form>| match *form {
+                    Form::List(items, _) if at.is_known() => Box::new(Form::List(items, at)),
+                    form => Box::new(form),
+                };
+                match self.read()? {
+                    Form::Meta { meta: inner, form } => Form::Meta { meta: Box::new(merge_meta(meta, *inner)), form: placed(form) },
+                    form => Form::Meta { meta: Box::new(meta), form: placed(Box::new(form)) },
                 }
             }
             Token::ShorthandFnStart(at) => self.shorthand_fn(at.into())?,
@@ -810,15 +816,19 @@ fn is_call(items: &[Form], name: &str) -> bool {
         && matches!(&items[0], Form::Symbol(s) if s == name || s.strip_prefix(CORE).and_then(|r| r.strip_prefix('/')) == Some(name))
 }
 
+/// `^outer ^inner form`'s metadata, as Clojure's reader makes it: the
+/// inner map with the outer's entries assoc'ed in (the outer's values win,
+/// a new key goes last).
 fn merge_meta(outer: Form, inner: Form) -> Form {
     match (outer, inner) {
-        (Form::Map(mut a), Form::Map(b)) => {
-            for (k, v) in b {
-                if !a.iter().any(|(existing, _)| *existing == k) {
-                    a.push((k, v));
+        (Form::Map(a), Form::Map(mut b)) => {
+            for (k, v) in a {
+                match b.iter_mut().find(|(existing, _)| *existing == k) {
+                    Some(entry) => entry.1 = v,
+                    None => b.push((k, v)),
                 }
             }
-            Form::Map(a)
+            Form::Map(b)
         }
         (outer, _) => outer,
     }
@@ -973,13 +983,14 @@ impl Form {
             Form::Meta { meta, form } => {
                 out.push(Token::Meta(s));
                 match meta.as_ref() {
-                    // The analyzer reads a tag symbol as data, as `^T` gives it.
+                    // The analyzer reads a tag symbol as data, as `^T` gives it
+                    // (in quoted data, where all is data, it is as it is).
                     Form::Map(entries) => {
                         out.push(Token::LBrace(s));
                         for (k, v) in entries {
                             k.tokens(out, data);
                             match (k, v) {
-                                (Form::Keyword(key), Form::Symbol(_)) if key == "tag" => {
+                                (Form::Keyword(key), Form::Symbol(_)) if key == "tag" && !data => {
                                     quote(v.clone()).tokens(out, data)
                                 }
                                 _ => v.tokens(out, data),
@@ -1226,7 +1237,10 @@ mod tests {
         assert_eq!(one("::k"), ":my.ns/k");
         assert_eq!(one("::str/k"), ":clojure.string/k");
         assert_eq!(one("^:private x"), "^{:private true} x");
-        assert_eq!(one("^String ^:dynamic x"), "^{:tag String :dynamic true} x");
+        // Stacked: the inner map with the outer's entries assoc'ed in, as
+        // Clojure's reader gives {:dynamic true, :tag String}.
+        assert_eq!(one("^String ^:dynamic x"), "^{:dynamic true :tag String} x");
+        assert_eq!(one("^{:tag A} ^{:tag B :private true} x"), "^{:tag A :private true} x");
         assert_eq!(one("^\"T\" x"), "^{:tag \"T\"} x");
         assert_eq!(one("#\"a.b\""), "#\"a.b\"");
         assert_eq!(one("clojure.string/join"), "clojure.string/join");

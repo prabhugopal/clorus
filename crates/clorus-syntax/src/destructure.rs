@@ -376,7 +376,8 @@ pub fn lower(expr: Expr) -> Expr {
         | Expr::Ns { .. }
         | Expr::Require { .. }
         // Quoted forms are data, not code.
-        | Expr::Quote { .. } => expr,
+        | Expr::Quote { .. }
+        | Expr::QuotedMeta { .. } => expr,
 
         Expr::List(items, pos) => Expr::List(lower_all(items), pos),
         Expr::Vector(items) => Expr::Vector(lower_all(items)),

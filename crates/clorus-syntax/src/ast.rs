@@ -155,6 +155,13 @@ pub enum Expr {
         expr: Box<Expr>,
     },
 
+    /// A form read with metadata (`^:flag [1]`) in quoted data, and only
+    /// there: the form as data, its metadata the map given.
+    QuotedMeta {
+        expr: Box<Expr>,
+        metadata: Vec<(Expr, Expr)>,
+    },
+
     /// Deref: @my-atom or (deref my-atom)
     /// Dereferences an atom/ref to get its current value
     /// Example: @counter => current value of counter atom
@@ -566,6 +573,7 @@ impl Expr {
             | Expr::Bool(_)
             | Expr::Nil
             | Expr::Quote { .. }
+            | Expr::QuotedMeta { .. }
             | Expr::Var { .. }
             | Expr::Declare { .. }
             | Expr::Use { .. }

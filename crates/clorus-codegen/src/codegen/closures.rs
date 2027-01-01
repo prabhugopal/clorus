@@ -266,7 +266,7 @@ impl<'ctx> CodeGen<'ctx> {
             }
             // Quoted data is never evaluated, so the symbols in it are not
             // references. (Syntax-quote is expanded by the reader into calls.)
-            Expr::Quote { .. } => {}
+            Expr::Quote { .. } | Expr::QuotedMeta { .. } => {}
             // Compile-time-only / no embedded runtime expressions: nothing to capture.
             Expr::Long(_)
             | Expr::Double(_)

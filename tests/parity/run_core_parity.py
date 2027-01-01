@@ -132,6 +132,12 @@ def parse_args():
         default="jit,aot",
         help="Comma-separated Clorus engines to run: jit,aot (default: jit,aot)",
     )
+    parser.add_argument(
+        "--cases",
+        type=Path,
+        default=CASES_FILE,
+        help="JSON corpus to run instead of core_cases.json",
+    )
     return parser.parse_args()
 
 
@@ -145,18 +151,21 @@ def main():
     if not Path(CLORUS_BIN).exists():
         print(f"ERROR: CLORUS_BIN not found: {CLORUS_BIN}")
         return 2
-    if not CASES_FILE.exists():
-        print(f"ERROR: cases file not found: {CASES_FILE}")
+    if not args.cases.exists():
+        print(f"ERROR: cases file not found: {args.cases}")
         return 2
 
-    with CASES_FILE.open() as f:
+    with args.cases.open() as f:
         cases = json.load(f)
+    if not isinstance(cases, list) or not cases:
+        print(f"ERROR: expected a nonempty list of cases in {args.cases}")
+        return 2
 
     print("====================================")
     print("  CLOJURE CORE PARITY (SMOKE SET)")
     print("====================================")
     print(f"clorus: {CLORUS_BIN}")
-    print(f"cases:  {CASES_FILE}")
+    print(f"cases:  {args.cases}")
     print(f"engines: {', '.join(engines)}")
     print("")
 
