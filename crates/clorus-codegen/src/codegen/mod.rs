@@ -2740,6 +2740,8 @@ impl<'ctx> CodeGen<'ctx> {
                 // Quote prevents evaluation - return the expression as data
                 self.compile_quoted(expr)
             }
+            // Only ever inside quoted data, which it is.
+            Expr::QuotedMeta { .. } => self.compile_quoted(expr),
 
             Expr::Try {
                 body,

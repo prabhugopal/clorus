@@ -2030,8 +2030,12 @@
    (range start end 1))
   ([start end step]
    (cond
-     (= step 0) (if (= start end) () (repeat start))
-     (long-range? start end step) (__clorus_long_range start end step)
+     (long-range? start end step)
+     (if (= step 0) (if (= start end) () (repeat start)) (__clorus_long_range start end step))
+     ;; As Clojure's Range: its bounds are compared when it is made, so
+     ;; (range nil) throws at once; empty, then a zero step repeats start.
+     (or (and (pos? step) (> start end)) (and (neg? step) (> end start)) (== start end)) ()
+     (zero? step) (repeat start)
      :else (range-bounded start end step))))
 
 (defn repeatedly

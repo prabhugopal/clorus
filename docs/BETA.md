@@ -17,13 +17,14 @@ measurement named beside it.
 ### 1. Core behaves like Clojure, measured against Clojure
 - [x] Every `clojure.core` var that is meaningful without the JVM is
       implemented, and the JVM-only ones are listed, each with its reason.
-      *(619 present, 0 missing, 60 excluded: `CORE_COVERAGE.md`, measured
+      *(627 present, 0 missing, 52 excluded: `CORE_COVERAGE.md`, measured
       by `scripts/core-coverage.sh`.)*
 - [ ] Each implemented var has parity cases run against JVM Clojure on both
       engines: normal use, the `nil`/empty cases, and the error cases.
-      *(`tests/parity/` has 99 per-var cases; beyond them, each new test
-      file runs unchanged on Clojure 1.12 as well as on both engines, but not
-      every var has its nil, empty and error cases yet.)*
+      *(The [parity suite](../tests/parity/README.md) checks 304
+      expressions, not 304 distinct vars. It covers lazy error timing, bounded
+      ranges, metadata (quoted data's too) and collection edge cases. Per-var
+      coverage of nil, empty and error cases is incomplete.)*
 - [ ] Printing (`str`, `pr-str`, `println`, `prn`) matches Clojure for every
       value kind. *(Matches for every literal the reader reads; records,
       types and host objects not yet compared one by one.)*

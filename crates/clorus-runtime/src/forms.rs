@@ -116,6 +116,29 @@ impl Values<'_> {
                 map
             }
             Form::Meta { meta, form } => {
+                // Merged into a list's place (explicit keys win), as
+                // Clojure's reader merges them.
+                let merged;
+                let meta = match (form.as_ref(), meta.as_ref()) {
+                    (Form::List(_, pos), Form::Map(entries)) if self.positions && pos.is_known() => {
+                        let place = [("line", pos.line), ("column", pos.column)];
+                        // Its place, each key given its explicit value,
+                        // then the other explicit keys: Clojure's order.
+                        let mut all: Vec<(Form, Form)> = place
+                            .iter()
+                            .map(|(key, n)| {
+                                let key = Form::Keyword((*key).into());
+                                let value = entries.iter().find(|(k, _)| *k == key).map_or(Form::Long(i64::from(*n)), |(_, v)| v.clone());
+                                (key, value)
+                            })
+                            .collect();
+                        let given: Vec<(Form, Form)> = entries.iter().filter(|(k, _)| !all.iter().any(|(key, _)| key == k)).cloned().collect();
+                        all.extend(given);
+                        merged = Form::Map(all);
+                        &merged
+                    }
+                    (_, meta) => meta,
+                };
                 let (value, meta) = (self.convert(form, thrown), self.convert(meta, thrown));
                 let with = unsafe { crate::var::clorus_with_meta(value, meta) };
                 crate::value::release_all([value, meta]);

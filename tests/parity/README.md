@@ -24,17 +24,18 @@ python3 tests/parity/run_core_parity.py --engines aot
 
 ## Scope
 
-- Uses `tests/parity/core_cases.json` as the source of expressions.
-- Runs each expression in:
-  - Clojure (`clj`)
-  - Clorus JIT (`clorus run`)
-  - Clorus AOT (`clorus run --aot`)
-- Compares printed value equality (`pr-str` in Clojure vs `=>` value from Clorus).
+The default corpus is `core_cases.json`. The runner evaluates each expression
+on JVM Clojure (`clj` or `clojure`), then checks the result with `=` on both
+Clorus engines using the JVM's `pr-str` output as the expected literal.
+Use small, deterministic results. Bound infinite inputs with `take`.
+To check printing, return the string produced by `pr-str` or `str` explicitly.
 
-## Notes
+For timing-sensitive errors, use separate cases for construction and first
+use. For example, `(map inc 5)` and `(filter odd? 5)` both return without
+throwing; asking for the first item raises `IllegalArgumentException`.
+Catch the specific exception and return a keyword so the comparison checks
+the error kind without relying on host-specific messages. Never return the
+lazy value itself for a construction test: the reference printer forces it.
 
-- This is intentionally a pure-expression contract suite; add cases
-  incrementally. Namespace/module and exception behavior belongs in the
-  dual-engine `.clrs` integration tests because those cases need files and
-  process-level setup.
-- Exclude JVM interop and host-specific behavior from this harness.
+`--cases FILE` runs another corpus, in the same format, instead of
+`core_cases.json`.
