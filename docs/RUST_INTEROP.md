@@ -464,6 +464,12 @@ cache. What probing settled holds while what settled it does: the same
 Clorus, `Cargo.lock` and local crates' sources (`settled-by` keeps their
 key). A newer Clorus, or a changed crate, settles each call again.
 
+A run settles and builds the calls once the program has loaded, all
+together, before `-main`, rather than once for every form. A form that
+calls Rust as the file loads (`(def window (g/open ...))`) builds the calls
+compiled so far when it first makes one. A call that cannot be built is
+the error at the call either way.
+
 The crates a bridge depends on are compiled once for every project: Cargo
 builds them in Clorus's cache (`rust-build`, under `CLORUS_CACHE_DIR`), so
 a second project depending on gpui checks and links the gpui the first

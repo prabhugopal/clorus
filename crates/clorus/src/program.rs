@@ -86,6 +86,23 @@ thread_local! {
     static RUNNING: std::cell::Cell<*const ()> = const { std::cell::Cell::new(std::ptr::null()) };
 }
 
+/// Build the Rust adapters this thread's running program has compiled
+/// calls of, as a flush builds them: for an adapter bound on its first call
+/// (see `load::Binding`), which code running as the program loads made.
+pub(crate) fn prepare_rust() -> Result<(), String> {
+    let running = RUNNING.with(|running| running.get());
+    if running.is_null() {
+        return Err("a Rust function was called on a thread other than the one loading the program, before the program had loaded".to_string());
+    }
+    // SAFETY: as in `evaluate`: set only while the program runs compiled
+    // code on this thread.
+    let program = unsafe { &*(running as *const Program) };
+    let Ok(mut codegen) = program.codegen.try_borrow_mut() else {
+        return Err("a Rust function was called while the program was compiling".to_string());
+    };
+    codegen.prepare_rust_calls()
+}
+
 /// The evaluator `eval` uses (see `clorus_runtime::eval`): this thread's
 /// running program, which compiled the code calling it.
 fn evaluate(input: clorus_runtime::eval::Input) -> *mut Value {
@@ -825,10 +842,22 @@ impl<'ctx> Program<'ctx> {
     }
 
     /// Flush, leaving an error for the caller to place (`locate`): a macro
-    /// about to run, inside the form being loaded.
+    /// about to run, inside the form being loaded. The Rust adapters the
+    /// forms call are bound when first called (see `load::Binding`), so a
+    /// file whose forms call none as they load builds the bridge once,
+    /// when it has loaded, not once for every form a macro expands; one
+    /// that cannot be built is the load's error, as it is at any flush.
     fn flush_unplaced(&self) -> Result<Owned, String> {
-        let forms = self.take_pending()?;
-        self.running(|| crate::load::run_forms(&forms))
+        let forms = {
+            let mut codegen = self.codegen.borrow_mut();
+            self.loader.borrow_mut().take_pending_binding(&mut codegen, crate::load::Binding::AtFirstCall)?
+        };
+        crate::load::take_unbound();
+        let result = self.running(|| crate::load::run_forms(&forms));
+        match crate::load::take_unbound() {
+            Some(why) => Err(why),
+            None => result,
+        }
     }
 
     fn take_pending(&self) -> Result<Vec<crate::load::Form>, String> {
