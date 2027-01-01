@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f5f6f2">
+<title>Field Lab · Clorus</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#f5f6f2;--ink:#152e29;--muted:#536863;--line:#dce3dd;--green:#11644b;--paper:#fff;--accent:#c4fa85;--violet:#b9aaff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 'DM Sans',Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit;cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:none;background:none;padding:0;font-weight:600;touch-action:manipulation}
+button:hover{filter:brightness(.96);background-color:#e3eee6}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #eb8848;outline-offset:3px}
+svg{display:block;flex:none}
+.frame{max-width:1160px;width:92%;margin:auto}
+header{border-bottom:1px solid var(--line);background:#fff}
+nav,.row,.brand,.tools,.tabs,.plotLegend,.options{display:flex;align-items:center}
+nav,.row{justify-content:space-between;gap:14px}
+nav{height:72px}
+.brand{font-size:23px;font-weight:740;letter-spacing:-1px;gap:10px}
+.brand span{font-size:17px;letter-spacing:-.45px;font-weight:500;color:var(--muted);border-left:1px solid #d6ded8;padding-left:17px;margin-left:6px}
+.tools{gap:23px;font-size:14px}
+#info{padding:7px;border-radius:8px}
+#mode{display:flex;align-items:center;gap:8px;color:var(--green);font-weight:600;font-size:13px}
+#mode:before,.tag:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#319565}
+h1,h2,p{margin:0}h1{font-size:clamp(28px,3.25vw,41px);line-height:1.12;letter-spacing:-.051em;font-weight:700}
+.intro{margin:32px 0 23px;align-items:flex-end}
+.intro p{color:var(--muted);font-size:16px;line-height:1.5;margin-top:8px;letter-spacing:-.16px}
+.tabs,.options{border:1px solid #d9e1da;padding:4px;gap:4px;border-radius:13px;background:#e9ede8}
+.tabs button,.options button{font-size:14px;padding:0 15px;height:37px;border-radius:9px;color:#52635d;white-space:nowrap;flex:1}
+.tabs button[aria-pressed=true],.options button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 4px #203c301f}
+.tabs button svg,.options button svg{width:19px;height:19px}
+main{display:grid;grid-template-columns:minmax(0,1.68fr) minmax(340px,1fr);gap:23px;align-items:stretch}
+.field{position:relative;display:flex;flex-direction:column;min-width:0;background:#112822;border-radius:21px;overflow:hidden;color:white}
+.plotLegend{position:absolute;top:17px;left:17px;z-index:1;padding:9px 14px;gap:16px;font-size:13px;font-weight:600;color:#fbfffe;background:#081c25c9;backdrop-filter:blur(8px);border:1px solid #ffffff25;border-radius:11px;pointer-events:none}
+.plotLegend span{display:flex;align-items:center;gap:7px}
+.circle{width:10px;height:10px;background:var(--accent);border-radius:100%}.diamond{height:9px;width:9px;transform:rotate(45deg);background:var(--violet);margin:0 1px}
+.plot{position:relative;flex:1;min-height:380px}
+#map{display:block;position:absolute;width:100%;height:100%;cursor:crosshair;touch-action:manipulation}
+.legendbar{display:flex;align-items:center;justify-content:space-between;gap:9px;padding:14px 19px;min-height:54px;font-size:13px;color:#d4e2df;background:#12231f}
+#probe{font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:9px}
+#probe svg{color:var(--accent)}
+.check{display:flex;align-items:center;gap:7px;cursor:pointer;white-space:nowrap}
+.check input{width:15px;height:15px;accent-color:var(--accent);margin:0}
+.panel{background:white;border:1px solid var(--line);border-radius:21px;padding:23px 25px;box-shadow:0 2px 5px #1b362006;min-width:0}
+h2,.heading{font-size:16px;font-weight:680;letter-spacing:-.32px}
+.options{margin:11px 0 10px;border:none;background:#f0f3ef;border-radius:12px}
+.options button{padding:0 8px;height:39px;font-size:14px}
+.options button[aria-pressed=true]{background:#153d32;color:white}
+.options svg,.tabs svg{stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#architecture,.sub{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.stat{font-size:14px;font-weight:570;color:var(--muted)}
+.value{display:block;color:var(--ink);font-size:clamp(32px,3.25vw,42px);letter-spacing:-1.9px;margin:3px 0 2px;line-height:1.18; font-weight:650;font-variant-numeric:tabular-nums}
+.value small{font-size:.65em;letter-spacing:-1px}
+.curve{margin:21px 0 4px}
+#history{display:block;width:100%;height:85px;margin:7px 0 3px}
+.axis{font-size:12px;color:#65756f}
+input[type=range]{width:100%;margin:12px 0 16px;display:block;height:18px;accent-color:#166147}
+.actions{display:flex;gap:10px}
+.actions button{height:46px;border-radius:11px;font-size:15px}
+#play{flex:1;background:var(--accent);color:#14372b}
+#play:hover{background:#b0ed6a}
+#play svg,#reset svg{width:17px;height:17px}
+#reset{border:1px solid #d7e0d8;padding:0 16px}
+#epoch{font-weight:600;font-variant-numeric:tabular-nums}
+.foot{display:flex;gap:11px;align-items:flex-start;padding:18px 2px 25px;font-size:14px;color:var(--muted)}
+.foot svg{margin-top:1px;color:var(--green)}
+.foot strong{color:var(--ink)}
+#editor{padding:11px 16px;background:#12231f;color:#fff;flex-wrap:wrap;gap:5px}
+#editor button{border-radius:7px;padding:7px 9px;background:#ffffff13;color:#eee;font-size:13px}
+#editor button[aria-pressed=true]{background:#f7faf6;color:#15372b}
+#editor button:disabled{opacity:.45}
+#editor #fit{background:var(--accent);color:var(--ink)}
+#status{font-size:14px;color:#8f3726}
+[hidden]{display:none!important}
+dialog{border:0;border-radius:21px;max-width:min(445px,92vw);padding:28px;box-shadow:0 20px 80px #0c1a2130;color:var(--ink);background:white}
+dialog::backdrop{background:#0b201ed1}
+dialog h2{font-size:23px}dialog p{font-size:15px;color:var(--muted);margin:15px 0}
+dialog button{border-radius:9px;padding:8px 15px;background:#e6efe8}
+@media(min-width:1000px) and (min-height:880px){.plot{min-height:520px}.panel{display:flex;flex-direction:column;justify-content:space-between}.intro{margin:46px 0 30px}}
+@media(max-width:960px){.intro{flex-direction:column;align-items:flex-start;gap:16px;margin:24px 0 18px}.panel{padding:20px}main{gap:15px;grid-template-columns:minmax(0,1fr) minmax(310px,.76fr)}.legendbar{font-size:12px;padding:14px;flex-wrap:wrap}.plotLegend{top:10px;left:10px}.tabs button{height:32px}}
+@media(max-width:760px){.frame{width:94%;max-width:595px}main{display:flex;flex-direction:column;gap:13px}.plot{flex:none;min-height:0;aspect-ratio:1.12}.tabs{width:100%}.tabs button{padding:0 6px;font-size:13px;height:33px}.tools{gap:9px}.brand{font-size:20px;gap:6px}.brand span{font-size:15px;margin-left:3px;padding-left:10px}nav{height:58px}#info span{display:none}.intro{margin:18px 0 13px;gap:14px}.intro p{font-size:14px;margin-top:5px}.plotLegend{padding:5px 10px;gap:12px;font-size:11px}.legendbar{min-height:43px;padding:10px 12px;gap:4px}.field,.panel{border-radius:15px}.panel{display:flex;flex-direction:column;padding:16px 17px}.stats{order:1}.playback{order:2}.curve{order:3;margin:17px 0 0}.model{order:0;margin-bottom:15px}hr{display:none}#history{height:62px}.value{font-size:31px}.options{margin:7px 0 6px}.options button{height:33px}.playback{margin-top:14px}.foot{font-size:13px}.sub,#architecture{font-size:12px}.actions button{height:41px}input[type=range]{margin:8px 0 12px}#probe{gap:5px}#probe svg{display:none}.check{gap:5px}#mode{font-size:11px}}
+@media(max-width:389px){.brand span{display:none}.tabs button{font-size:12px;gap:5px}.options button{font-size:13px}#probe{font-size:11px}.legendbar{font-size:11px}.check input{width:13px;height:13px}}
+</style>
+</head>
+<body>
+<header><nav class="frame">
+<div class="brand">Clorus<span>Field Lab</span></div>
+<div class="tools"><span id="mode"></span><button id="info" aria-label="How it works"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 1 1 4.2 2.4c-1 .5-1.4 1-1.4 2.5M12 16v1"/></svg><span>How it works</span></button></div>
+</nav></header>
+<div class="frame">
+<div class="row intro">
+<div><h1>Decision boundaries</h1><p>Switch models and watch how they separate two classes of points.</p></div>
+<div class="tabs" role="group" aria-label="Dataset">
+<button data-set="0"><svg viewBox="0 0 22 22"><circle cx="11" cy="11" r="8.5"/><circle cx="11" cy="11" r="4"/></svg>Rings</button>
+<button data-set="1"><svg viewBox="0 0 22 22"><path d="M2 12a6 6 0 0 1 12 0M8 10a6 6 0 0 0 12 0"/></svg>Moons</button>
+<button data-set="2"><svg viewBox="0 0 22 22"><circle cx="6" cy="6" r="2.5"/><circle cx="16" cy="16" r="2.5"/><path d="m13 3 6 6m0-6-6 6M3 13l6 6m0-6-6 6"/></svg>XOR</button>
+</div>
+</div>
+<main>
+<section class="field" aria-label="Prediction field">
+<div class="plot"><canvas id="map" tabindex="0" role="img" aria-label="Predicted classes. Move the pointer, tap or use arrow keys to inspect a prediction."></canvas>
+<div class="plotLegend"><span><i class="circle"></i>Class A</span><span><i class="diamond"></i>Class B</span></div></div>
+<div class="legendbar"><span id="probe"></span><label class="check"><input type="checkbox" id="held">Show test points</label></div>
+<div id="editor" class="row" hidden><button data-tool="-1">Probe</button><button data-tool="0"><i class="circle"></i>Add A</button><button data-tool="1"><i class="diamond"></i>Add B</button><button id="undo">Undo</button><button id="fit">Retrain</button></div>
+</section>
+<section class="panel" aria-label="Model and training controls">
+<div class="model"><h2>Model</h2>
+<div class="options" role="group" aria-label="Model">
+<button data-model="0"><svg viewBox="0 0 22 22"><path d="M3 17 19 5"/><circle fill="currentColor" cx="5" cy="8" r="1.4"/><circle fill="currentColor" cx="16" cy="15" r="1.4"/></svg>Linear</button>
+<button data-model="1"><svg viewBox="0 0 22 22"><path d="M5 6 11 4 17 11 11 18 5 16 11 11 5 6M5 16 11 4M5 6l6 12m0-7h6" stroke-width="1"/><g fill="currentColor"><circle cx="5" cy="6" r="1.5"/><circle cx="5" cy="16" r="1.5"/><circle cx="11" cy="4" r="1.5"/><circle cx="11" cy="11" r="1.5"/><circle cx="11" cy="18" r="1.5"/><circle cx="17" cy="11" r="1.5"/></g></svg>Neural net</button>
+</div>
+<div id="architecture"></div></div>
+<hr>
+<div class="stats" aria-live="off">
+<div><div class="stat">Test accuracy</div><output id="accuracy" class="value"></output><div id="hits" class="sub"></div></div>
+<div><div class="stat">Training loss</div><output id="loss" class="value"></output><div class="sub">Cross-entropy</div></div>
+</div>
+<div class="curve"><div class="row"><span class="heading">Loss curve</span><span class="sub" id="size"></span></div>
+<canvas id="history" aria-label="Training loss versus epoch"></canvas><div class="row axis"><span>0</span><span>120</span><span>240 epochs</span></div></div>
+<hr>
+<div class="playback">
+<div class="row"><span class="heading">Epoch</span><output id="epoch"></output></div>
+<input aria-label="Training epoch" type="range" min="0" max="240" step="4" value="240" id="slider">
+<div class="actions"><button id="play">Play training</button><button id="reset" title="Return to epoch zero and restore the dataset"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v6h6M3 10a9 9 0 1 1 2.4 8"/></svg>Reset</button></div>
+</div>
+</section>
+</main>
+<div id="status" role="status"></div>
+<div class="foot"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 10v7M12 6v2"/></svg><span id="tip"></span></div>
+</div>
+<dialog id="help">
+<div class="row"><h2>How it works</h2><button id="close">Close</button></div>
+<p id="engine"></p>
+<p><b>Read the map.</b> Circles and diamonds are the labels. The color under each point is the model’s prediction. The white contour marks a 50:50 split. Tap a location to see the two estimated probabilities. They are not calibrated confidence intervals.</p>
+<p><b>Compare fairly.</b> Both models see the same training examples. The 48 test points are held out; turn them on to see outlined shapes. An orange halo means the prediction was wrong.</p>
+<p><b>Watch the loss.</b> Each epoch uses all training points for one gradient update. A lower training loss need not give a higher test score. Move the slider to inspect every fourth epoch.</p>
+<p id="more"></p>
+</dialog>
+<script>
+const runs=/*CLORUS_RUNS*/null;
+// Inference for the canvas only. Gradients and updates are in src/main.clrs.
+const $=id=>document.getElementById(id), all=sel=>[...document.querySelectorAll(sel)];
+const live=runs[0].length===2, map=$('map'), chart=$('history');
+const base=document.createElement('canvas'), heat=document.createElement('canvas');
+const hints=[
+ 'A single straight line cannot put one class inside the other. Try Linear, then switch back at the same epoch.',
+ 'Compare the loss curves. Can a lower training loss give the same number of correct test predictions?',
+ 'The opposite corners share a label. See how many separate regions the network learns.'
+];
+const scope='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="7"/><path d="M12 1v7m0 8v7M1 12h7m8 0h7"/></svg>';
+let fitted=96, set=0, model=1, idx=60, timer=null, tool=-1, points=[], frames=[], cursor=null, revision=0;
+let xsize=0,ysize=0,scale=1, cache=new Map(), busy=false;
+const buttonLabel=()=>{ $('play').innerHTML=timer?
+  '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M4 3h4v14H4zm8 0h4v14h-4z"/></svg>Pause':
+  '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M5 3q0-2 2-1l11 7q1.5 1 0 2L7 18q-2 1-2-1z"/></svg>'+(idx===60?'Replay training':idx?'Resume':'Play training') };
+function prob(x,y,w){
+ let z=w[0];
+ if(w.length===3)z+=x*w[1]+y*w[2];
+ else for(let i=1;i<w.length;i+=4) z+=w[i+3]*Math.tanh(x*w[i]+y*w[i+1]+w[i+2]);
+ return 1/(1+Math.exp(-z));
+}
+function sized(c){
+ let r=c.getBoundingClientRect(),d=Math.min(2,window.devicePixelRatio||1);
+ c.width=Math.round(r.width*d);c.height=Math.round(r.height*d);
+ const g=c.getContext('2d');g.scale(d,d);return [g,r.width,r.height,d];
+}
+function drawField(w){
+ const [g,W,H,d]=sized(map); xsize=W;ysize=H;scale=Math.min(W,H)/2;
+ const nw=Math.ceil(W/2),nh=Math.ceil(H/2),h=heat.getContext('2d');
+ heat.width=nw;heat.height=nh;
+ const pixels=h.createImageData(nw,nh), px=pixels.data,cols=new Float64Array(nw);
+ // A small, interpolated probability grid. Draw a thin p=0.5 contour.
+ g.beginPath();
+ let prev=0, nwCorner=0;
+ // Interpolate the 50% boundary between grid cells instead of
+ // rounding positions to the nearest heatmap pixel.
+ function section(i,j,a,b,c,d){
+   const u=(i-.5)*W/nw,v=(j-.5)*H/nh,dx=W/nw,dy=H/nh;
+   let edges=0;
+   function hit(x,y){
+     if(++edges%2)g.moveTo(x,y);else g.lineTo(x,y);
+   }
+   if((a>=.5)!==(b>=.5))hit(u-dx+dx*(.5-a)/(b-a),v-dy);
+   if((b>=.5)!==(c>=.5))hit(u,v-dy+dy*(.5-b)/(c-b));
+   if((c>=.5)!==(d>=.5))hit(u-dx+dx*(.5-d)/(c-d),v);
+   if((d>=.5)!==(a>=.5))hit(u-dx,v-dy+dy*(.5-a)/(d-a));
+ }
+ for(let j=0;j<nh;j++){
+   for(let i=0;i<nw;i++){
+     const x=((i+.5)/nw-.5)*W/scale, y=(.5-(j+.5)/nh)*H/scale;
+     const p=prob(x,y,w),k=4*(j*nw+i),a=Math.abs(2*p-1),b=p>=.5;
+     const m=1-Math.pow(1-a,1.8);
+     px[k]=19+(b?66:4)*m;px[k+1]=32+(b?38:90)*m;px[k+2]=40+(b?121:49)*m;px[k+3]=255;
+     if(i&&j&&(b!==(prev>=.5)||b!==(cols[i]>=.5)||b!==(nwCorner>=.5)))section(i,j,nwCorner,cols[i],p,prev);
+     nwCorner=cols[i];prev=p;cols[i]=p;
+   }
+ }
+ h.putImageData(pixels,0,0);
+ g.drawImage(heat,0,0,W,H);g.strokeStyle='#f2fff5da';g.lineWidth=1.65;g.lineJoin='round';g.stroke();
+ for(let i=-4;i<=4;i++){
+   let x=W/2+i*scale/4,y=H/2+i*scale/4;
+   g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.moveTo(0,y);g.lineTo(W,y);
+   g.strokeStyle=i?'#eefaff1b':'#eefaff45';g.lineWidth=i?.8:1;g.stroke();
+ }
+ g.fillStyle='#ffffff38';
+ for(let i=-4;i<=4;i++)for(let j=-4;j<=4;j++)g.fillRect(W/2+i*scale/4-1,H/2+j*scale/4-1,2,2);
+ function marker([x,y,c],test){
+   const u=W/2+x*scale,v=H/2-y*scale,r=(test?3.9:5.6)*Math.min(1.15,scale/205);
+   const wrong=(prob(x,y,w)>=.5)!==!!c;
+   if(test&&wrong){g.beginPath();g.arc(u,v,r+3,0,Math.PI*2);g.strokeStyle='#ffad68';g.lineWidth=1.8;g.stroke()}
+   g.save();g.translate(u,v);g.beginPath();
+   if(c){g.rotate(Math.PI/4);g.rect(-r*.88,-r*.88,r*1.76,r*1.76)}
+   else g.arc(0,0,r,0,Math.PI*2);
+   const color=c?'#c6baff':'#c5ff84';
+   g.fillStyle=test?'#0d1a25':color;g.strokeStyle=test?color:'#081b21';g.lineWidth=test?1.8:1.45;
+   g.fill();g.stroke();g.restore();
+ }
+ points.forEach(p=>marker(p,false));
+ if($('held').checked)runs[set][1].forEach(p=>marker(p,true));
+ base.width=map.width;base.height=map.height;base.getContext('2d').drawImage(map,0,0);
+ probe();
+}
+function probe(){
+ const g=map.getContext('2d');g.save();g.resetTransform();g.drawImage(base,0,0);g.restore();
+ if(!cursor||!frames.length){$('probe').innerHTML=scope+(tool<0?'Tap the map to predict':'Tap to add class '+(tool?'B':'A'));return}
+ const [x,y]=cursor,u=xsize/2+x*scale,v=ysize/2-y*scale;
+ const p=prob(x,y,frames[idx][2]),pct=Math.round(100*p);
+ $('probe').innerHTML=scope+'A '+(100-pct)+'% &nbsp; / &nbsp; B '+pct+'%';
+ g.beginPath();g.arc(u,v,10,0,2*Math.PI);g.moveTo(u-15,v);g.lineTo(u+15,v);g.moveTo(u,v-15);g.lineTo(u,v+15);
+ g.strokeStyle='#fff';g.lineWidth=1.5;g.stroke();
+}
+function historyPlot(){
+ const [g,W,H]=sized(chart), cap=Math.max(.05,...frames.map(f=>f[0]))*1.06;
+ const x=i=>5+(W-10)*i/60, y=i=>H-4-(H-9)*frames[i][0]/cap;
+ g.strokeStyle='#dce4de';g.lineWidth=1;g.setLineDash([3,4]);
+ for(let i=0;i<3;i++){g.beginPath();g.moveTo(0,H-4-i*(H-9)/2);g.lineTo(W,H-4-i*(H-9)/2);g.stroke()}
+ g.setLineDash([]);g.beginPath();g.moveTo(x(0),y(0));
+ for(let i=1;i<=idx;i++)g.lineTo(x(i),y(i));
+ g.strokeStyle='#138265';g.lineWidth=2.6;g.lineJoin='round';g.stroke();
+ const grad=g.createLinearGradient(0,0,0,H);grad.addColorStop(0,'#42c69966');grad.addColorStop(1,'#42c69909');
+ g.lineTo(x(idx),H-3);g.lineTo(5,H-3);g.closePath();g.fillStyle=grad;g.fill();
+ g.beginPath();g.arc(x(idx),y(idx),4,0,Math.PI*2);g.fillStyle='#0d795e';g.fill();
+}
+function paint(){
+ if(!frames.length)return;
+ const [loss,hits,w]=frames[idx], n=runs[set][1].length, pct=100*hits/n;
+ $('accuracy').innerHTML=(Number.isInteger(pct)?pct:pct.toFixed(1))+'<small>%</small>';
+ $('loss').textContent=loss.toFixed(3);$('hits').textContent=hits+' of '+n+' correct';
+ $('epoch').textContent=idx*4+' / 240';$('slider').value=idx*4;
+ $('size').textContent=fitted+' training points';
+ $('architecture').textContent=model?'2 inputs → 8 tanh units → 1 output':'2 inputs → 1 output · logistic regression';
+ const edited=live&&points.length!==runs[set][0].length,dirty=live&&points.length!==fitted;
+ $('undo').disabled=!edited||busy;$('fit').disabled=!dirty||busy;
+ all('[data-set],[data-model],[data-tool]').forEach(b=>{
+  const {set:s,model:m,tool:t}=b.dataset;
+  b.setAttribute('aria-pressed',s!=null?+s===set:m!=null?+m===model:+t===tool);
+ });
+ $('tip').innerHTML=dirty?'<strong>Edited data.</strong> Select Retrain to fit your points. The test set stays fixed.':
+ edited?'<strong>Custom run.</strong> Use Undo to remove the newest point or switch datasets to restore the original samples.':'<strong>Try this.</strong> '+hints[set];
+ drawField(w);historyPlot();buttonLabel();
+}
+function stop(){clearInterval(timer);timer=null;buttonLabel()}
+function play(){
+ if(timer){stop();return}
+ if(idx>=60)idx=0;
+ timer=setInterval(()=>{idx++;if(idx===60)stop();paint()},83);
+ paint();
+}
+function lock(v){busy=v;all('[data-model],[data-set],[data-tool],#undo,#fit,#play,#slider,#reset').forEach(b=>b.disabled=v)}
+async function loadRun(animate=false){
+ stop();const id=++revision;
+ const tag=JSON.stringify([set,model,points]);
+ $('status').textContent='';
+ if(!live){frames=runs[set][2+model]}
+ else if(cache.has(tag))frames=cache.get(tag);
+ else{
+   lock(true);$('status').textContent='Clorus is training on '+points.length+' points…';
+   try{
+     const reply=await fetch('/fit',{method:'POST',headers:{'X-Field-Lab':'1'},body:[set,model,...points.map(p=>p.join(','))].join(';')});
+     if(!reply.ok)throw Error('Model request failed.');
+     const f=await reply.json();
+     if(f.length!==61)throw Error('Missing epochs.');
+     if(id!==revision)return;
+     cache.set(tag,f);if(cache.size>16)cache.delete(cache.keys().next().value);
+     frames=f;
+   }catch(e){
+     $('status').textContent='Could not train. Check the Clorus process and reload this page.';
+     lock(false);$('play').disabled=true;$('slider').disabled=true;
+     return;
+   }
+   lock(false);$('status').textContent='';
+ }
+ fitted=points.length;
+ if(animate){idx=0;play()}else paint();
+}
+function change(k){
+ set=k;points=runs[set][0].slice();cursor=null;pinned=false;tool=-1;loadRun()
+}
+all('[data-set]').forEach(b=>b.onclick=()=>change(+b.dataset.set));
+all('[data-model]').forEach(b=>b.onclick=()=>{model=+b.dataset.model;loadRun()});
+all('[data-tool]').forEach(b=>b.onclick=()=>{tool=+b.dataset.tool;cursor=null;paint()});
+$('play').onclick=play;
+$('slider').oninput=e=>{stop();idx=Math.round(+e.target.value/4);paint()};
+$('held').onchange=paint;
+$('reset').onclick=()=>{idx=0;$('held').checked=false;change(set)};
+$('info').onclick=()=>{stop();$('help').showModal()};
+$('close').onclick=()=>$('help').close();
+function locate(ev){
+ const r=map.getBoundingClientRect();
+ return [(ev.clientX-r.left-xsize/2)/scale,(ysize/2-ev.clientY+r.top)/scale];
+}
+map.onpointermove=e=>{if(!busy&&tool<0&&e.pointerType==='mouse'&&!e.buttons){pinned=false;cursor=locate(e);probe()}};
+map.onpointerleave=e=>{if(e.pointerType==='mouse'&&!pinned){cursor=null;probe()}};
+let pinned=false;
+map.onclick=e=>{
+ if(busy||!frames.length)return;
+ const p=locate(e);
+ if(tool<0){cursor=p;pinned=true;probe();return}
+ if(Math.max(...p.map(Math.abs))>1){$('status').textContent='Place new points inside the central square.';return}
+ if(points.length>=160){$('status').textContent='Up to 160 training points. Use Undo or Reset.';return}
+ stop();points.push([...p,tool]);$('status').textContent='New point added. Retrain to update the model.';paint();
+};
+map.onkeydown=e=>{
+ if(!frames.length||busy)return;
+ const d={ArrowDown:[0,-1],ArrowUp:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];
+ if(d){e.preventDefault();cursor=d.map((u,i)=>Math.max(-1,Math.min(1,(cursor||[0,0])[i]+u*.05)));probe()}
+};
+$('undo').onclick=()=>{if(points.length>runs[set][0].length){points.pop();idx=60;$('status').textContent='';loadRun()}};
+$('fit').onclick=()=>{cursor=null;tool=-1;loadRun(true)};
+$('mode').textContent=live?'Clorus live':'Clorus replay';
+$('engine').textContent=live?'Clorus trains locally on your CPU. Add points of either class and choose Retrain. The browser draws the saved steps from the latest run.':'You are viewing real Clorus training runs, saved every four epochs. The browser uses those weights to draw the map. It does not run the Clorus compiler.';
+$('more').textContent=live?'Training is deterministic. Each model starts over when you edit and retrain. Reset removes edits.':'For your own training points, run clorus run -- --live in the source project. This file works entirely offline.';
+$('editor').hidden=!live;
+new ResizeObserver(()=>{if(frames.length)paint()}).observe(map);
+change(0);
+</script></body></html>

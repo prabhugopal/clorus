@@ -1,0 +1,20 @@
+Rings 96 training, 48 held out
+Linear loss 0.6981033758454588 -> 0.6931446541264591 test correct 24 / 48
+MLP loss 0.8404264182142418 -> 0.1227190089392653 test correct 48 / 48
+Moons 96 training, 48 held out
+Linear loss 0.5991875128785051 -> 0.2689101227607174 test correct 42 / 48
+MLP loss 0.3847433275901185 -> 0.19758816985282338 test correct 42 / 48
+XOR 96 training, 48 held out
+Linear loss 0.7014793635693978 -> 0.6931327805594797 test correct 24 / 48
+MLP loss 0.883043285468197 -> 0.03976498919817442 test correct 48 / 48
+Open clorus-field.html in your browser.
+exit 0
+page as committed
+Rings 3 weights: 24 / 48
+Rings 33 weights: 48 / 48
+Moons 3 weights: 42 / 48
+Moons 33 weights: 42 / 48
+XOR 3 weights: 24 / 48
+XOR 33 weights: 48 / 48
+PASS: all 366 snapshots match the model, loss and held-out score.
+exit 0

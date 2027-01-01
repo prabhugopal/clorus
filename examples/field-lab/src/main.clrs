@@ -1,0 +1,182 @@
+;; Field Lab - a linear classifier and a tiny multilayer perceptron.
+;; Everything from dataset generation to backpropagation lives in Clorus.
+(ns main
+  (:require [clojure.math :as m]
+            [clojure.string :as str]
+            [clorus.http :as http]))
+
+;; Three small, repeatable experiments. Each class contributes 48 training
+;; and 24 separate test points. The test set never enters gradient!.
+(defn point [kind i c phase]
+  (let [t (/ (+ i phase) 48.0)
+        a (* 6.28318530718 t)
+        j (* 0.088 (m/sin (+ (* t 137.0) (* c 3.2))))
+        k (* 0.073 (m/cos (+ (* t 101.0) (* c 1.7))))
+        r (+ (if (zero? c) 0.335 0.79) j)]
+    (case kind
+      0 [(* r (m/cos a)) (* r (m/sin a)) c]
+      1 (let [p (* 3.14159265359 t)
+              x (+ -0.5 (m/cos p))
+              y (+ -0.26 (m/sin p))
+              s (if (zero? c) 1.0 -1.0)]
+          [(+ (* s x 0.59) j) (+ (* s y 0.93) k) c])
+      2 (let [s (if (even? i) 1.0 -1.0)
+              v (if (zero? c) s (- s))]
+          [(* s (+ 0.54 (* 0.32 (m/cos (* 3.0 a))) j))
+           (* v (+ 0.54 (* 0.29 (m/sin (* 5.0 a))) k)) c]))))
+
+(defn samples [kind test?]
+  (vec (for [i (range 0 48 (if test? 2 1)) c [0 1]]
+         (point kind i c (if test? 0.46 0.0)))))
+
+;; Layout: bias followed by [wx wy hidden-bias output-weight] per unit.
+;; For a linear model there are only [bias wx wy]. Fixed initialization
+;; means the same experiment can be replayed exactly.
+(defn initial [width]
+  (if (zero? width)
+    (double-array [0.0 0.28 -0.36])
+    (double-array
+      (cons 0.0 (for [i (range (* width 4))]
+                  (* (case (mod i 4) 0 1.6 1 1.6 2 0.8 0.55)
+                     (m/sin (* (+ i 11.0) 73.51))))))))
+
+(defn sigmoid ^double [^double z]
+  (/ 1.0 (+ 1.0 (m/exp (- z)))))
+
+(defn predict ^double [^doubles w ^double x ^double y ^doubles hidden]
+  (if (== (alength w) 3)
+    (sigmoid (+ (aget w 0) (* x (aget w 1)) (* y (aget w 2))))
+    (do
+      (dotimes [j (alength hidden)]
+        (let [i (+ 1 (* 4 j))]
+          (aset hidden j (m/tanh (+ (* x (aget w i)) (* y (aget w (+ i 1))) (aget w (+ i 2)))))))
+      (sigmoid (areduce hidden j z (aget w 0)
+                 (+ z (* (aget hidden j) (aget w (+ 4 (* 4 j))))))))))
+
+(defn add! [^doubles g ^long i ^double v]
+  (aset g i (+ (aget g i) v)))
+
+(defn gradient!
+  "One pass over the entire training set. For sigmoid + binary cross
+  entropy the derivative with respect to the logit is p - label."
+  [^doubles w ^doubles g ^doubles data ^doubles hidden]
+  (let [n (quot (alength data) 3)]
+    (dotimes [s n]
+      (let [q (* 3 s)
+            x (aget data q) y (aget data (inc q))
+            err (- (predict w x y hidden) (aget data (+ q 2)))]
+        (add! g 0 err)
+        (if (== 3 (alength w))
+          (do (add! g 1 (* err x)) (add! g 2 (* err y)))
+          (dotimes [j (alength hidden)]
+            (let [i (+ 1 (* 4 j)) a (aget hidden j)
+                  d (* err (aget w (+ i 3)) (- 1.0 (* a a)))]
+              (add! g i (* d x))
+              (add! g (+ i 1) (* d y))
+              (add! g (+ i 2) d)
+              (add! g (+ i 3) (* err a)))))))))
+
+(defn update-weights!
+  "No loop-carried dependencies; only private, distinct arrays are used."
+  [^doubles w ^doubles g ^double step]
+  ^:simd (dotimes [i (alength w)]
+           (aset w i (- (aget w i) (* step (aget g i))))
+           (aset g i 0.0)))
+
+(defn loss ^double [^doubles w ^doubles data ^doubles h]
+  (let [n (quot (alength data) 3)]
+    (loop [s 0 acc 0.0]
+      (if (< s n)
+        (let [i (* 3 s) p (predict w (aget data i) (aget data (inc i)) h)
+              ptrue (if (== 1.0 (aget data (+ i 2))) p (- 1.0 p))]
+          (recur (inc s) (- acc (m/log (max 1e-15 ptrue)))))
+        (/ acc n)))))
+
+(defn correct [w test h]
+  (count (filter (fn [[x y label]] (= label (if (>= (predict w x y h) 0.5) 1 0))) test)))
+
+(defn train [points test width epochs]
+  (let [w (initial width) g (double-array (alength w))
+        data (double-array (mapcat identity points))
+        h (double-array width) rate (/ 0.8 (count points))]
+    (loop [epoch 0 frames []]
+      (let [out (if (zero? (mod epoch 4))
+                  (conj frames [(loss w data h) (correct w test h) (vec w)])
+                  frames)]
+        (if (< epoch epochs)
+          (do (gradient! w g data h)
+              (update-weights! w g rate)
+              (recur (inc epoch) out))
+          out)))))
+
+(defn experiment [k]
+  (let [points (samples k false) test (samples k true)]
+    [points test (train points test 0 240) (train points test 8 240)]))
+
+;; The browser receives numbers and nested arrays only. No user strings
+;; enter this encoder. Training-set edits never change the test points.
+(defn json [x]
+  (if (vector? x) (str "[" (str/join "," (map json x)) "]") (str x)))
+
+(defn page [data]
+  (str/replace (slurp "view.html") "/*CLORUS_RUNS*/null" data))
+
+(defn report [kind [points test line net]]
+  (println (nth ["Rings" "Moons" "XOR"] kind) (count points) "training," (count test) "held out")
+  (doseq [[name frames] [["Linear" line] ["MLP" net]]]
+    (let [[l0 _ _] (first frames) [l1 hits _] (last frames)]
+      (println name "loss" l0 "->" l1 "test correct" hits "/" (count test))
+      (when-not (and (= 61 (count frames)) (< l1 l0)
+                     (or (not= name "MLP") (>= hits 38)))
+        (throw (ex-info "Training check failed" {:dataset kind :model name}))))))
+
+(defn export! [check?]
+  (let [runs (mapv (fn [k] (let [r (experiment k)] (report k r) r)) (range 3))]
+    (when-not check?
+      (spit "clorus-field.html" (page (json runs)))
+      (println "Open clorus-field.html in your browser."))))
+
+;; In live mode a request is 'dataset;model;x,y,label;...'. No eval,
+;; file paths from clients or dependencies on a JSON reader.
+(defn read-point [line]
+  (let [[a b c :as fields] (str/split line #",")
+        x (parse-double a) y (parse-double b) l (parse-long c)]
+    (when (and (= 3 (count fields)) x y (<= -1.0 x 1.0) (<= -1.0 y 1.0)
+               (or (= l 0) (= l 1)))
+      [x y l])))
+
+(defn fit [body]
+  (when (<= 5 (count body) 10000)
+    (let [[index model & rows] (str/split body #";")
+          k (parse-long index)]
+      (when (and k (<= 0 k 2) (#{"0" "1"} model) (<= 2 (count rows) 160))
+        (let [points (mapv read-point rows)]
+          (when (and (every? some? points) (= 2 (count (set (map last points)))))
+            (train points (samples k true) (if (= model "1") 8 0) 240)))))))
+
+(defn response [status mime body]
+  {:status status :headers {"Content-Type" mime "Cache-Control" "no-store"
+                            "X-Content-Type-Options" "nosniff"} :body body})
+
+(defn serve! []
+  (let [host "127.0.0.1:8787" url (str "http://" host)
+        html (page (json (mapv (fn [k] [(samples k false) (samples k true)]) (range 3))))
+        handler (fn [{:keys [uri body headers request-method]}]
+                  (cond
+                    (not= host (get headers "host")) (response 404 "text/plain" "Use the printed URL.")
+                    (and (= request-method :get) (= uri "/")) (response 200 "text/html; charset=utf-8" html)
+                    (and (= request-method :post) (= uri "/fit")
+                         (= url (get headers "origin")) (= "1" (get headers "x-field-lab")))
+                    (if-let [frames (try (fit body) (catch Exception _ nil))]
+                      (response 200 "application/json" (json frames))
+                      (response 400 "text/plain" "Use 2-160 points with both labels."))
+                    :else (response 404 "text/plain" "Not found")))
+        listener (http/start-server 8787 handler)]
+    (println "Field Lab:" (str url "/") " | Ctrl+C to stop")
+    (loop [] (Thread/sleep 60000) (recur))))
+
+(defn -main [& args]
+  (case (first args)
+    "--live" (serve!)
+    "--check" (export! true)
+    (export! false)))
