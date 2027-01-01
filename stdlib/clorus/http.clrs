@@ -146,16 +146,22 @@
 (defn start-server
   "Start an HTTP server on port, calling handler (a function of a Ring
   request map to a response map) for every request, each connection on a
-  thread of its own. Returns the server, for stop-server."
-  [port handler]
-  (let [server (net/listen port)]
-    (future
-      (loop []
-        ;; Stopping the server makes accept throw, which ends the loop.
-        (when-let [conn (try (net/accept server) (catch java.net.SocketException _ nil))]
-          (future (serve-connection conn handler))
-          (recur))))
-    server))
+  thread of its own. Returns the server, for stop-server.
+
+  It listens on this machine's loopback address alone (127.0.0.1): only
+  programs on the same machine reach it. Options: :host, the address to
+  listen on instead (\"0.0.0.0\" for every interface, reachable from the
+  network)."
+  ([port handler] (start-server port handler {}))
+  ([port handler opts]
+   (let [server (net/listen (:host opts "127.0.0.1") port)]
+     (future
+       (loop []
+         ;; Stopping the server makes accept throw, which ends the loop.
+         (when-let [conn (try (net/accept server) (catch java.net.SocketException _ nil))]
+           (future (serve-connection conn handler))
+           (recur))))
+     server)))
 
 (defn stop-server
   "Stop a server started with start-server: it accepts no more

@@ -42,10 +42,13 @@ read or accept waiting on it.</pre>
 
 ```clojure
 (listen port)
+(listen host port)
 ```
 
-<pre class="docstring">A server socket listening on port, on every interface; port 0 takes
-any free port ((.getLocalPort server) gives it).</pre>
+<pre class="docstring">A server socket listening on port: on this machine's loopback address
+alone (127.0.0.1) unless host names the address to listen on
+("0.0.0.0" for every interface). Port 0 takes any free port
+((.getLocalPort server) gives it).</pre>
 
 ## `read`
 

@@ -930,7 +930,7 @@ impl<'ctx> CodeGen<'ctx> {
         // runtime's (merge, interleave, interpose), have their own lowering;
         // keys and vals are core.clrs functions, which check the argument.
         // TCP sockets, which clorus.net is written on.
-        ("__clorus_tcp_listen", "clorus_tcp_listen", 1),
+        ("__clorus_tcp_listen", "clorus_tcp_listen", 2),
         ("__clorus_tcp_connect", "clorus_tcp_connect", 2),
         ("__clorus_tcp_accept", "clorus_tcp_accept", 1),
         ("__clorus_tcp_read", "clorus_tcp_read", 2),

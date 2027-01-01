@@ -35,11 +35,17 @@ of a request map to a response map.
 
 ```clojure
 (start-server port handler)
+(start-server port handler opts)
 ```
 
 <pre class="docstring">Start an HTTP server on port, calling handler (a function of a Ring
 request map to a response map) for every request, each connection on a
-thread of its own. Returns the server, for stop-server.</pre>
+thread of its own. Returns the server, for stop-server.
+
+It listens on this machine's loopback address alone (127.0.0.1): only
+programs on the same machine reach it. Options: :host, the address to
+listen on instead ("0.0.0.0" for every interface, reachable from the
+network).</pre>
 
 ## `stop-server`
 
