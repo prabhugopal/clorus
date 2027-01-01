@@ -415,7 +415,14 @@ on its own, the other left for `rustc` to infer, and only the pairs where
 neither was rejected are checked together. Probes are checked in batches
 (512 by default, `CLORUS_PROBE_BATCH` to change it), so a call with many
 candidates does not need one `rustc` holding all of them in memory; a
-batch whose `rustc` is killed is checked again in halves.
+batch whose `rustc` is killed is checked again in halves. `rustc` checks
+a crate on one core, and the probes it rejects are the slow part, so a
+large batch is checked as up to four parts at once (`CLORUS_PROBE_JOBS`
+to change it, 1 to check batches whole): copies of the bridge crate, each
+with its share of the probes and the rest of its lines left blank, so
+what `rustc` says of a probe is at the line it has in the whole. Cargo
+runs the check as before, running `rustc` through `clorus` for the bridge
+crate alone.
 
 An argument whose kind the compiler knows is probed only as its kind: the
 call gets an adapter of its own, passing a vector of integers only as

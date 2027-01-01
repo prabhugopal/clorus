@@ -143,7 +143,11 @@ fn check_once(spec: &BridgeSpec, probes: &[(&String, &String)], target: &Path) -
     adapters.extend(probes.iter().map(|(name, source)| ((*name).clone(), (*source).clone())));
     let probing = BridgeSpec { dependencies: spec.dependencies.clone(), adapters, registrations: Vec::new() };
     let Written { lib_rs, lines, .. } = write_crate(&probing, &dir)?;
-    let output = cargo(spec, &dir, &["check", "--release", "--lib", "--message-format=json"])?;
+    let names: Vec<&String> = probes.iter().map(|(name, _)| *name).collect();
+    let parts = crate::parallel::write_parts(&dir, &lib_rs, &lines, &names)?;
+    let output = cargo_in(&spec.dependencies, &dir, &["check", "--release", "--lib", "--message-format=json"], &parts);
+    crate::parallel::remove_parts(&dir);
+    let output = output?;
     keep_probes(&lib_rs, &output.stdout);
     if output.status.success() {
         return Ok(Checked::Said(BTreeMap::new()));
@@ -169,7 +173,7 @@ pub(crate) fn killed(status: &std::process::ExitStatus, stderr: &str) -> bool {
             return true;
         }
     }
-    stderr.lines().any(|line| line.contains("didn't exit successfully") && line.contains("(signal: "))
+    stderr.lines().any(|line| (line.contains("didn't exit successfully") && line.contains("(signal: ")) || line.contains(crate::parallel::KILLED))
 }
 
 /// What a thread waiting for Cargo does meanwhile (see
@@ -228,11 +232,16 @@ pub(crate) fn cargo(spec: &BridgeSpec, dir: &Path, args: &[&str]) -> Result<std:
 
 /// `cargo args…` in `dir`, for a bridge of `dependencies` (see [`cargo`]).
 pub(crate) fn cargo_with(dependencies: &BTreeMap<String, RustDependency>, dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    cargo_in(dependencies, dir, args, &[])
+}
+
+/// `cargo args…` as [`cargo_with`] runs it, with `env` set for it too.
+fn cargo_in(dependencies: &BTreeMap<String, RustDependency>, dir: &Path, args: &[&str], env: &[(&str, std::ffi::OsString)]) -> Result<std::process::Output, String> {
     let run = |offline: bool| {
         // Cargo's own flags go before a `--`, after which are rustc's.
         let (own, passed) = args.split_at(args.iter().position(|a| *a == "--").unwrap_or(args.len()));
         let mut cargo = Command::new("cargo");
-        cargo.args(own).current_dir(dir);
+        cargo.args(own).current_dir(dir).envs(env.iter().map(|(k, v)| (k, v)));
         cargo.env("CARGO_TARGET_DIR", dir.join("target")).env_remove("CARGO_BUILD_TARGET_DIR");
         // What is compiled on the way, in one directory every project
         // shares (see `shared_build_dir`); else beside the output.
