@@ -159,6 +159,14 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Cargo runs this executable as `rustc` to check a batch of Rust
+    // probes in parts at once (see `clorus_bridge::check_in_parallel_with`).
+    if let Some(code) = clorus_bridge::as_rustc_wrapper() {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        clorus_bridge::check_in_parallel_with(executable);
+    }
     let cli = Cli::parse();
     clorus_cli::status::set_quiet(cli.quiet);
 
