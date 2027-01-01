@@ -1,7 +1,8 @@
 //! Persistent HashMap implementation for Clorus
 //!
 //! A hash array mapped trie (HAMT): 32-way branching (5 bits of the key's
-//! hash per level), path copying for updates, structural sharing between
+//! hash per level), each node storing only its taken slots behind a
+//! bitmap, as Clojure's; path copying for updates, structural sharing between
 //! versions. Same shape as `PersistentVector`'s trie, keyed by hash instead
 //! of index. `assoc`/`dissoc` never mutate an existing map -- every update
 //! returns a new map, and unrelated subtrees are shared (refcounted) rather
@@ -106,27 +107,110 @@ unsafe fn lookup_child(child: Child, hash: u64, key: *mut Value, level: u32) -> 
     }
 }
 
-/// Internal trie node: 32 slots, each empty / a single entry / a child node
-/// / a collision bucket.
+/// Internal trie node, as Clojure's `BitmapIndexedNode`: bit `i` of
+/// `bitmap` says slot `i` (the 5 hash bits at this level) is taken, and
+/// only taken slots are stored, in slot order, right after the header in
+/// the same allocation. A slot holds an entry, a child node or a
+/// collision bucket; `cap` is how many fit before the node must grow.
+#[repr(C)]
 struct MapNode {
     refcount: AtomicU64,
-    children: [Child; BRANCHING],
+    bitmap: u32,
+    cap: u32,
+}
+
+#[inline]
+fn bit(idx: usize) -> u32 {
+    1 << idx
+}
+
+/// Where slot `bit` is stored among a node's children. A full node's
+/// children are its slots, as in Clojure's `ArrayNode`; the shortcut skips
+/// the population count, which x86-64's baseline does without an
+/// instruction for.
+#[inline]
+fn position(bitmap: u32, bit: u32) -> usize {
+    if bitmap == u32::MAX {
+        return bit.trailing_zeros() as usize;
+    }
+    (bitmap & (bit - 1)).count_ones() as usize
 }
 
 impl MapNode {
-    fn new() -> *mut Self {
-        Box::into_raw(Box::new(MapNode {
-            refcount: AtomicU64::new(1),
-            children: [Child::Empty; BRANCHING],
-        }))
+    fn layout(cap: u32) -> std::alloc::Layout {
+        let children = std::alloc::Layout::array::<Child>(cap as usize).expect("map node layout");
+        let (layout, offset) = std::alloc::Layout::new::<MapNode>().extend(children).expect("map node layout");
+        debug_assert_eq!(offset, Self::CHILDREN);
+        layout.pad_to_align()
     }
 
-    unsafe fn clone_node(node: *const Self) -> *mut Self {
-        let new_node = Self::new();
-        for i in 0..BRANCHING {
-            unsafe { (*new_node).children[i] = (*node).children[i] };
+    /// A node for the slots in `bitmap`, with room for `cap` children, its
+    /// children not yet written: the caller writes all of them.
+    fn alloc(bitmap: u32, cap: u32) -> *mut Self {
+        debug_assert!(bitmap.count_ones() <= cap && cap as usize <= BRANCHING);
+        let layout = Self::layout(cap);
+        let node = unsafe { std::alloc::alloc(layout) }.cast::<MapNode>();
+        if node.is_null() {
+            std::alloc::handle_alloc_error(layout);
         }
-        new_node
+        unsafe { node.write(MapNode { refcount: AtomicU64::new(1), bitmap, cap }) };
+        node
+    }
+
+    /// A node holding `children`, owned, at the slots in `bitmap`.
+    fn of(bitmap: u32, children: &[Child]) -> *mut Self {
+        debug_assert_eq!(bitmap.count_ones() as usize, children.len());
+        let node = Self::alloc(bitmap, children.len() as u32);
+        unsafe { std::ptr::copy_nonoverlapping(children.as_ptr(), Self::base(node), children.len()) };
+        node
+    }
+
+    /// A node whose one child, owned, sits at slot `idx`.
+    fn single(idx: usize, child: Child) -> *mut Self {
+        Self::of(bit(idx), &[child])
+    }
+
+    /// Where the children start: right after the header, aligned for them.
+    const CHILDREN: usize = std::mem::size_of::<MapNode>().next_multiple_of(std::mem::align_of::<Child>());
+
+    #[inline]
+    unsafe fn base(node: *mut Self) -> *mut Child {
+        unsafe { node.cast::<u8>().add(Self::CHILDREN).cast::<Child>() }
+    }
+
+    #[inline]
+    unsafe fn children<'a>(node: *mut Self) -> &'a [Child] {
+        unsafe { std::slice::from_raw_parts(Self::base(node), (*node).bitmap.count_ones() as usize) }
+    }
+
+    #[inline]
+    unsafe fn children_mut<'a>(node: *mut Self) -> &'a mut [Child] {
+        unsafe { std::slice::from_raw_parts_mut(Self::base(node), (*node).bitmap.count_ones() as usize) }
+    }
+
+    /// The child at slot `idx`, if it is taken.
+    #[inline]
+    unsafe fn child(node: *mut Self, idx: usize) -> Option<Child> {
+        let b = bit(idx);
+        let bitmap = unsafe { (*node).bitmap };
+        (bitmap & b != 0).then(|| unsafe { *Self::base(node).add(position(bitmap, b)) })
+    }
+
+    /// Frees the node's memory, its children untouched.
+    unsafe fn free(node: *mut Self) {
+        let layout = Self::layout(unsafe { (*node).cap });
+        unsafe { std::alloc::dealloc(node.cast(), layout) };
+    }
+
+    /// A copy of `node` sharing its children, each retained.
+    unsafe fn shared_copy(node: *mut Self, cap: u32) -> *mut Self {
+        let children = unsafe { Self::children(node) };
+        let copy = Self::alloc(unsafe { (*node).bitmap }, cap.max(children.len() as u32));
+        unsafe { std::ptr::copy_nonoverlapping(children.as_ptr(), Self::base(copy), children.len()) };
+        for &child in children {
+            unsafe { retain_child(child) };
+        }
+        copy
     }
 }
 
@@ -153,10 +237,10 @@ unsafe fn release_node(node: *mut MapNode) {
         return;
     }
     if crate::value::last_reference(unsafe { &(*node).refcount }) {
-        for i in 0..BRANCHING {
-            unsafe { release_child((*node).children[i]) };
+        for &child in unsafe { MapNode::children(node) } {
+            unsafe { release_child(child) };
         }
-        drop(unsafe { Box::from_raw(node) });
+        unsafe { MapNode::free(node) };
     }
 }
 
@@ -177,8 +261,8 @@ unsafe fn collect_node(node: *mut MapNode, out: &mut Vec<(*mut Value, *mut Value
     if node.is_null() {
         return;
     }
-    for i in 0..BRANCHING {
-        unsafe { collect_child((*node).children[i], out) };
+    for &child in unsafe { MapNode::children(node) } {
+        unsafe { collect_child(child, out) };
     }
 }
 
@@ -186,8 +270,8 @@ unsafe fn lookup(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
     if node.is_null() {
         return None;
     }
-    let idx = level_index(hash, level);
-    unsafe { lookup_child((*node).children[idx], hash, key, level) }
+    let child = unsafe { MapNode::child(node, level_index(hash, level)) }?;
+    unsafe { lookup_child(child, hash, key, level) }
 }
 
 /// Build the subtree distinguishing two different keys that collided at
@@ -211,24 +295,21 @@ unsafe fn build_branch_for_two(
 
     let idx1 = level_index(hash1, level);
     let idx2 = level_index(hash2, level);
-    let node = MapNode::new();
-
     if idx1 == idx2 {
         let child = unsafe { build_branch_for_two(k1, v1, hash1, k2, v2, hash2, level + 1) };
-        unsafe { (*node).children[idx1] = child };
-    } else {
-        unsafe { crate::value::clorus_retain(k2) };
-        unsafe { crate::value::clorus_retain(v2) };
-        unsafe { (*node).children[idx1] = Child::Entry(k1, v1) };
-        unsafe { (*node).children[idx2] = Child::Entry(k2, v2) };
+        return Child::Node(MapNode::single(idx1, child));
     }
-
-    Child::Node(node)
+    unsafe { crate::value::clorus_retain(k2) };
+    unsafe { crate::value::clorus_retain(v2) };
+    let (first, second) = (Child::Entry(k1, v1), Child::Entry(k2, v2));
+    let children = if idx1 < idx2 { [first, second] } else { [second, first] };
+    Child::Node(MapNode::of(bit(idx1) | bit(idx2), &children))
 }
 
 /// Persistently insert/update `key` -> `val` starting at `node` (may be
 /// null for an empty subtree). Returns the new subtree root; `is_new_key`
-/// is set to true iff this insert grew the map's count.
+/// is set to true iff this insert grew the map's count. `node` is not
+/// changed: the new node shares its other children.
 unsafe fn insert(
     node: *mut MapNode,
     level: u32,
@@ -238,51 +319,55 @@ unsafe fn insert(
     is_new_key: &mut bool,
 ) -> *mut MapNode {
     let idx = level_index(hash, level);
-    let new_node = if node.is_null() {
-        MapNode::new()
-    } else {
-        unsafe { MapNode::clone_node(node) }
-    };
-    let existing = if node.is_null() {
-        Child::Empty
-    } else {
-        unsafe { (*node).children[idx] }
+    let Some(existing) = (if node.is_null() { None } else { unsafe { MapNode::child(node, idx) } }) else {
+        unsafe { crate::value::clorus_retain(key) };
+        unsafe { crate::value::clorus_retain(val) };
+        *is_new_key = true;
+        if node.is_null() {
+            return MapNode::single(idx, Child::Entry(key, val));
+        }
+        // A new slot: the node grows by one child.
+        let (bitmap, b) = (unsafe { (*node).bitmap }, bit(idx));
+        let at = position(bitmap, b);
+        let old = unsafe { MapNode::children(node) };
+        let grown = MapNode::alloc(bitmap | b, old.len() as u32 + 1);
+        let base = unsafe { MapNode::base(grown) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(old.as_ptr(), base, at);
+            base.add(at).write(Child::Entry(key, val));
+            std::ptr::copy_nonoverlapping(old.as_ptr().add(at), base.add(at + 1), old.len() - at);
+        }
+        for &child in old {
+            unsafe { retain_child(child) };
+        }
+        return grown;
     };
 
-    match existing {
-        Child::Empty => {
-            unsafe { crate::value::clorus_retain(key) };
-            unsafe { crate::value::clorus_retain(val) };
-            unsafe { (*new_node).children[idx] = Child::Entry(key, val) };
-            *is_new_key = true;
-        }
+    let replacement = match existing {
+        Child::Empty => unreachable!("a taken slot holds a child"),
         Child::Entry(k, v) => {
             if unsafe { crate::value::clorus_equals(k, key) } {
                 // The key already there stays, as in Clojure; only the
-                // value is replaced. new_node's slot is its own, so it
+                // value is replaced. The new node's slot is its own, so it
                 // takes its own references; `node`, untouched, keeps and
                 // will release its (k, v).
                 unsafe { crate::value::clorus_retain(k) };
                 unsafe { crate::value::clorus_retain(val) };
-                unsafe { (*new_node).children[idx] = Child::Entry(k, val) };
                 *is_new_key = false;
+                Child::Entry(k, val)
             } else {
-                // k, v are being duplicated from node's slot into a second,
-                // independent branch reachable from new_node -- node still
-                // owns its own reference, so this duplication needs its own
-                // retain (build_branch_for_two already retains key/val).
+                // k, v are duplicated from node's slot into a second,
+                // independent branch -- node still owns its own reference,
+                // so this needs its own retain (build_branch_for_two
+                // already retains key/val).
                 unsafe { crate::value::clorus_retain(k) };
                 unsafe { crate::value::clorus_retain(v) };
                 let existing_hash = unsafe { crate::hash::clorus_hash(k) };
-                unsafe { (*new_node).children[idx] =
-                    build_branch_for_two(k, v, existing_hash, key, val, hash, level + 1) };
                 *is_new_key = true;
+                unsafe { build_branch_for_two(k, v, existing_hash, key, val, hash, level + 1) }
             }
         }
-        Child::Node(child) => {
-            let new_child = unsafe { insert(child, level + 1, hash, key, val, is_new_key) };
-            unsafe { (*new_node).children[idx] = Child::Node(new_child) };
-        }
+        Child::Node(child) => Child::Node(unsafe { insert(child, level + 1, hash, key, val, is_new_key) }),
         Child::Collision(bucket) => {
             let bucket_ref = unsafe { &*bucket };
             let mut found = false;
@@ -306,37 +391,45 @@ unsafe fn insert(
                 unsafe { crate::value::clorus_retain(val) };
                 new_entries.push((key, val));
             }
-            unsafe { (*new_node).children[idx] = Child::Collision(CollisionNode::new(bucket_ref.hash, new_entries)) };
             *is_new_key = !found;
+            Child::Collision(CollisionNode::new(bucket_ref.hash, new_entries))
         }
-    }
-
-    if !node.is_null() {
-        for i in 0..BRANCHING {
-            if i == idx {
-                continue;
-            }
-            unsafe { retain_child((*new_node).children[i]) };
-        }
-    }
-
-    new_node
+    };
+    unsafe { with_replaced(node, idx, replacement) }
 }
 
-/// `node`, owned (null for an empty subtree), made safe to change: itself
-/// when no other map shares it, else a copy, sharing its children, with the
-/// reference to `node` given up.
-unsafe fn unshared_node(node: *mut MapNode) -> *mut MapNode {
-    if node.is_null() {
-        return MapNode::new();
+/// A copy of `node` with the taken slot `idx` holding `replacement`,
+/// owned, and sharing the other children, each retained.
+unsafe fn with_replaced(node: *mut MapNode, idx: usize, replacement: Child) -> *mut MapNode {
+    let bitmap = unsafe { (*node).bitmap };
+    let at = position(bitmap, bit(idx));
+    let old = unsafe { MapNode::children(node) };
+    let copy = MapNode::of(bitmap, old);
+    for (i, &child) in old.iter().enumerate() {
+        if i != at {
+            unsafe { retain_child(child) };
+        }
     }
+    unsafe { MapNode::children_mut(copy)[at] = replacement };
+    copy
+}
+
+/// `node`, owned, made safe to change: itself when no other map shares it,
+/// else a copy, sharing its children, with the reference to `node` given
+/// up. The result has room for at least `cap` children.
+unsafe fn unshared_node(node: *mut MapNode, cap: u32) -> *mut MapNode {
     if unsafe { (*node).refcount.load(Ordering::Acquire) } == 1 {
-        return node;
+        if unsafe { (*node).cap } >= cap {
+            return node;
+        }
+        // Sole owner, but full: the children move to a bigger node.
+        let children = unsafe { MapNode::children(node) };
+        let grown = MapNode::alloc(unsafe { (*node).bitmap }, cap);
+        unsafe { std::ptr::copy_nonoverlapping(children.as_ptr(), MapNode::base(grown), children.len()) };
+        unsafe { MapNode::free(node) };
+        return grown;
     }
-    let copy = unsafe { MapNode::clone_node(node) };
-    for i in 0..BRANCHING {
-        unsafe { retain_child((*copy).children[i]) };
-    }
+    let copy = unsafe { MapNode::shared_copy(node, cap) };
     unsafe { release_node(node) };
     copy
 }
@@ -355,16 +448,35 @@ unsafe fn insert_mut(
     val: *mut Value,
     is_new_key: &mut bool,
 ) -> *mut MapNode {
-    let node = unsafe { unshared_node(node) };
     let idx = level_index(hash, level);
-    let slot = unsafe { &mut (*node).children[idx] };
+    if node.is_null() {
+        unsafe { crate::value::clorus_retain(key) };
+        unsafe { crate::value::clorus_retain(val) };
+        *is_new_key = true;
+        return MapNode::alloc_single_with_room(idx, Child::Entry(key, val));
+    }
+    let b = bit(idx);
+    if unsafe { (*node).bitmap } & b == 0 {
+        // A new slot. A node a transient grows gets room to spare, as
+        // Clojure's editable nodes, so the next new slots fit in place.
+        let len = unsafe { (*node).bitmap }.count_ones();
+        let node = unsafe { unshared_node(node, room_for(len + 1)) };
+        let bitmap = unsafe { (*node).bitmap };
+        let at = position(bitmap, b);
+        let base = unsafe { MapNode::base(node) };
+        unsafe { std::ptr::copy(base.add(at), base.add(at + 1), len as usize - at) };
+        unsafe { crate::value::clorus_retain(key) };
+        unsafe { crate::value::clorus_retain(val) };
+        unsafe { base.add(at).write(Child::Entry(key, val)) };
+        unsafe { (*node).bitmap = bitmap | b };
+        *is_new_key = true;
+        return node;
+    }
+    let node = unsafe { unshared_node(node, 0) };
+    let at = position(unsafe { (*node).bitmap }, b);
+    let slot = unsafe { &mut MapNode::children_mut(node)[at] };
     match *slot {
-        Child::Empty => {
-            unsafe { crate::value::clorus_retain(key) };
-            unsafe { crate::value::clorus_retain(val) };
-            *slot = Child::Entry(key, val);
-            *is_new_key = true;
-        }
+        Child::Empty => unreachable!("a taken slot holds a child"),
         Child::Entry(k, v) => {
             if unsafe { crate::value::clorus_equals(k, key) } {
                 unsafe { crate::value::clorus_retain(val) };
@@ -408,6 +520,20 @@ unsafe fn insert_mut(
     node
 }
 
+/// Room for `len` children and some to spare, for a node a transient grows.
+fn room_for(len: u32) -> u32 {
+    (len * 2).clamp(4, BRANCHING as u32)
+}
+
+impl MapNode {
+    /// `single`, with room to grow, for a transient.
+    fn alloc_single_with_room(idx: usize, child: Child) -> *mut Self {
+        let node = Self::alloc(bit(idx), room_for(1));
+        unsafe { Self::base(node).write(child) };
+        node
+    }
+}
+
 /// Persistently remove `key` from the subtree `node`. Returns `None` when
 /// the key is absent (the subtree is unchanged and nothing is allocated),
 /// else the new subtree, owned by the caller: `Child::Empty` when nothing
@@ -418,8 +544,8 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
         return None;
     }
     let idx = level_index(hash, level);
-    let replacement = match unsafe { (*node).children[idx] } {
-        Child::Empty => return None,
+    let replacement = match unsafe { MapNode::child(node, idx) }? {
+        Child::Empty => unreachable!("a taken slot holds a child"),
         Child::Entry(k, _) => {
             if !unsafe { crate::value::clorus_equals(k, key) } {
                 return None;
@@ -451,39 +577,35 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
             }
         }
     };
+    let (bitmap, b) = (unsafe { (*node).bitmap }, bit(idx));
+    let at = position(bitmap, b);
+    let old = unsafe { MapNode::children(node) };
     // Collapse as Clojure does: a node left empty disappears, and a node
     // left with a single entry gives the entry to its parent (an entry may
     // sit at any level: lookups compare keys). A subtree never moves up, as
     // its slots are indexed by its own level's hash bits.
-    let remaining = (0..BRANCHING)
-        .map(|i| if i == idx { replacement } else { unsafe { (*node).children[i] } })
-        .filter(|c| !matches!(c, Child::Empty))
-        .count();
-    if remaining == 0 {
-        return Some(Child::Empty);
-    }
-    if remaining == 1 {
-        let only = (0..BRANCHING)
-            .map(|i| if i == idx { replacement } else { unsafe { (*node).children[i] } })
-            .find(|c| !matches!(c, Child::Empty))
-            .unwrap_or(Child::Empty);
-        if let Child::Entry(..) = only {
-            if !matches!(replacement, Child::Entry(..)) {
-                unsafe { retain_child(only) };
+    if matches!(replacement, Child::Empty) {
+        match old.len() {
+            1 => return Some(Child::Empty),
+            2 => {
+                let only = old[1 - at];
+                if let Child::Entry(..) = only {
+                    unsafe { retain_child(only) };
+                    return Some(only);
+                }
             }
-            return Some(only);
+            _ => {}
         }
-    }
-    let new_node = MapNode::new();
-    for i in 0..BRANCHING {
-        if i == idx {
-            unsafe { (*new_node).children[i] = replacement };
-        } else {
-            unsafe { (*new_node).children[i] = (*node).children[i] };
-            unsafe { retain_child((*node).children[i]) };
+        let kept: Vec<Child> = old.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, &c)| c).collect();
+        for &child in &kept {
+            unsafe { retain_child(child) };
         }
+        return Some(Child::Node(MapNode::of(bitmap & !b, &kept)));
     }
-    Some(Child::Node(new_node))
+    if old.len() == 1 && matches!(replacement, Child::Entry(..)) {
+        return Some(replacement);
+    }
+    Some(Child::Node(unsafe { with_replaced(node, idx, replacement) }))
 }
 
 /// A copy of `entries` with every key and value retained: the entries of a
@@ -893,8 +1015,7 @@ impl ClorusHashMap {
             // One entry left: it is the whole map. A hashed map keeps it in
             // a root node, at its slot.
             Some(Child::Entry(k, v)) if hashed => {
-                let root = MapNode::new();
-                unsafe { (*root).children[level_index(crate::hash::clorus_hash(k), 0)] = Child::Entry(k, v) };
+                let root = MapNode::single(level_index(unsafe { crate::hash::clorus_hash(k) }, 0), Child::Entry(k, v));
                 Self::trie_map(root, 1, type_info, true)
             }
             Some(Child::Entry(k, v)) => Self::array_map(vec![(k, v)], type_info),
@@ -1489,17 +1610,101 @@ mod tests {
     }
 
     #[test]
+    fn trie_versions_match_a_model_and_balance_references() {
+        // Random persistent inserts and removals and transient inserts,
+        // each applied to a random earlier version: every version must keep
+        // its own entries, and once all are released every key and value
+        // must be back to the one reference the test holds.
+        use std::collections::BTreeMap;
+        let keys: Vec<*mut Value> = (0..700).map(|i| Value::string(&format!("k{i}"))).collect();
+        let vals: Vec<*mut Value> = (0..5).map(|i| Value::string(&format!("v{i}"))).collect();
+        let hashes: Vec<u64> = keys.iter().map(|&k| unsafe { crate::hash::clorus_hash(k) }).collect();
+        let mut versions: Vec<(*mut MapNode, BTreeMap<usize, usize>)> = vec![(null_mut(), BTreeMap::new())];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for step in 0..6000 {
+            let from = if step % 3 == 0 { next(versions.len()) } else { versions.len() - 1 };
+            let (root, model) = (versions[from].0, versions[from].1.clone());
+            let (k, v) = (next(keys.len()), next(vals.len()));
+            let mut new_model = model.clone();
+            let new_root = match next(3) {
+                0 => {
+                    let mut is_new = false;
+                    let r = unsafe { insert(root, 0, hashes[k], keys[k], vals[v], &mut is_new) };
+                    assert_eq!(is_new, !model.contains_key(&k));
+                    new_model.insert(k, v);
+                    r
+                }
+                1 => {
+                    // A transient edit of a version still shared with the
+                    // list: it must copy, not change, what it shares.
+                    if !root.is_null() {
+                        unsafe { (*root).refcount.fetch_add(1, Ordering::Relaxed) };
+                    }
+                    let mut is_new = false;
+                    let r = unsafe { insert_mut(root, 0, hashes[k], keys[k], vals[v], &mut is_new) };
+                    assert_eq!(is_new, !model.contains_key(&k));
+                    new_model.insert(k, v);
+                    r
+                }
+                _ => match unsafe { remove(root, 0, hashes[k], keys[k]) } {
+                    None => {
+                        assert!(!model.contains_key(&k));
+                        if !root.is_null() {
+                            unsafe { (*root).refcount.fetch_add(1, Ordering::Relaxed) };
+                        }
+                        root
+                    }
+                    Some(rest) => {
+                        new_model.remove(&k);
+                        match rest {
+                            Child::Empty => null_mut(),
+                            Child::Node(n) => n,
+                            Child::Entry(ek, ev) => {
+                                let idx = level_index(unsafe { crate::hash::clorus_hash(ek) }, 0);
+                                MapNode::single(idx, Child::Entry(ek, ev))
+                            }
+                            Child::Collision(_) => unreachable!("no collisions among these keys"),
+                        }
+                    }
+                },
+            };
+            versions.push((new_root, new_model));
+            if step % 500 == 0 || step == 5999 {
+                for (root, model) in &versions {
+                    let mut entries = Vec::new();
+                    unsafe { collect_node(*root, &mut entries) };
+                    assert_eq!(entries.len(), model.len());
+                    for (i, &key) in keys.iter().enumerate() {
+                        let found = unsafe { lookup(*root, 0, hashes[i], key) };
+                        assert_eq!(found, model.get(&i).map(|&v| vals[v]));
+                    }
+                }
+            }
+        }
+        for (root, _) in versions {
+            unsafe { release_node(root) };
+        }
+        for &value in keys.iter().chain(&vals) {
+            unsafe { assert_eq!(crate::value::header_of(value).refcount(), 1) };
+            unsafe { crate::value::clorus_release(value) };
+        }
+    }
+
+    #[test]
     fn dissoc_from_a_collision_bucket() {
         // Keys that collide at every trie level: drive `remove` through a
         // bucket directly.
         let (k1, v1, k2, v2) = (Value::long(1), Value::long(10), Value::long(2), Value::long(20));
         let bucket = CollisionNode::new(7, unsafe { retained([(k1, v1), (k2, v2)].into_iter()) });
-        let mut node = MapNode::new();
-        unsafe { (*node).children[0] = Child::Collision(bucket) };
+        let mut node = MapNode::single(0, Child::Collision(bucket));
         for _ in 0..MAX_LEVELS {
-            let parent = MapNode::new();
-            unsafe { (*parent).children[0] = Child::Node(node) };
-            node = parent;
+            node = MapNode::single(0, Child::Node(node));
         }
         // The one entry left in the bucket moves up to the root's parent:
         // every node on the way held nothing else.
