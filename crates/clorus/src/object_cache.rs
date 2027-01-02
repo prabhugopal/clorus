@@ -24,6 +24,8 @@ use llvm_sys::prelude::LLVMModuleRef;
 unsafe extern "C" {
     fn clorus_object_cache_attach(engine: LLVMExecutionEngineRef, dir: *const c_char, key: *const c_char) -> *mut c_void;
     fn clorus_object_cache_prepare(cache: *mut c_void, module: LLVMModuleRef) -> bool;
+    fn clorus_object_cache_prepare_named(cache: *mut c_void, module: LLVMModuleRef, name: *const c_char) -> bool;
+    fn clorus_object_cache_key(cache: *mut c_void, module: LLVMModuleRef, out: *mut c_char, size: usize) -> usize;
     fn clorus_object_cache_free(cache: *mut c_void);
 }
 
@@ -60,6 +62,23 @@ impl ObjectCache {
     pub(crate) fn prepare(&self, module: &Module) -> bool {
         // SAFETY: a live cache and module; the cache only reads the module.
         unsafe { clorus_object_cache_prepare(self.0, module.as_mut_ptr()) }
+    }
+
+    /// Key `module` by `key`, one `key` gave for a module with the same IR,
+    /// without hashing it; whether its object is cached.
+    pub(crate) fn prepare_named(&self, module: &Module, key: &str) -> bool {
+        let Ok(key) = CString::new(key) else { return self.prepare(module) };
+        // SAFETY: a live cache and module, and a NUL-terminated name.
+        unsafe { clorus_object_cache_prepare_named(self.0, module.as_mut_ptr(), key.as_ptr()) }
+    }
+
+    /// The key `module` is prepared with, until its object is loaded or
+    /// stored.
+    pub(crate) fn key(&self, module: &Module) -> Option<String> {
+        let mut out = [0u8; 256];
+        // SAFETY: a live cache and module; `out` holds `out.len()` bytes.
+        let len = unsafe { clorus_object_cache_key(self.0, module.as_mut_ptr(), out.as_mut_ptr().cast(), out.len()) };
+        (len > 0).then(|| String::from_utf8_lossy(&out[..len]).into_owned())
     }
 }
 

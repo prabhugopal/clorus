@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bump when what is stored changes meaning without the compiler binary
 /// changing (it always changes with the compiler otherwise).
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 /// The loaded standard library.
 #[derive(Serialize, Deserialize)]
@@ -44,6 +44,9 @@ pub(crate) struct LoadedStdlib {
     /// ended one wherever a macro had to run, and the machine code cached
     /// for a module is reused only by the same module.
     pub module_ends: Vec<usize>,
+    /// The object cache key each of those modules had, so loading from
+    /// this cache finds their machine code without hashing their IR.
+    pub module_keys: Vec<crate::load::ModuleKey>,
     /// The numbers the next gensyms had once it loaded: a syntax-quote
     /// one (`x#`, numbered as the reader reads) and a `gensym` call's.
     /// Loading from this cache reads and expands nothing, so it restores

@@ -26,6 +26,7 @@
 #include "llvm/IR/Module.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 using namespace llvm;
@@ -43,6 +44,29 @@ public:
     bool Cached = sys::fs::exists(Path);
     Keys[M] = std::move(Path);
     return Cached;
+  }
+
+  /// Key `M` by `Name`, the key an earlier `prepare` gave a module with the
+  /// same IR (see `nameOf`). Returns whether its object is cached. A name
+  /// made under another cache key (another LLVM, CPU or optimization
+  /// level, as a cache directory shared between machines has) is not this
+  /// cache's: `M` is keyed by its IR instead.
+  bool prepareNamed(const Module *M, StringRef Name) {
+    if (!Name.starts_with(saltPrefix()))
+      return prepare(M);
+    SmallString<256> Path(Dir);
+    sys::path::append(Path, Name);
+    bool Cached = sys::fs::exists(Path);
+    Keys[M] = std::move(Path);
+    return Cached;
+  }
+
+  /// The name of the key `M` is prepared with, empty if it is not.
+  StringRef nameOf(const Module *M) const {
+    auto Found = Keys.find(M);
+    if (Found == Keys.end())
+      return StringRef();
+    return sys::path::filename(Found->second);
   }
 
   void notifyObjectCompiled(const Module *M, MemoryBufferRef Obj) override {
@@ -97,6 +121,16 @@ public:
   }
 
 private:
+  /// How this cache's entry names begin: its key's hash and a dash.
+  std::string saltPrefix() const {
+    uint64_t Salt = xxh3_64bits(ArrayRef<uint8_t>(
+        reinterpret_cast<const uint8_t *>(Key.data()), Key.size()));
+    char Prefix[32];
+    std::snprintf(Prefix, sizeof Prefix, "%016llx-",
+                  static_cast<unsigned long long>(Salt));
+    return Prefix;
+  }
+
   SmallString<256> entryPath(const Module &M) {
     SmallVector<char, 0> Bitcode;
     raw_svector_ostream Out(Bitcode);
@@ -138,6 +172,26 @@ extern "C" void *clorus_object_cache_attach(LLVMExecutionEngineRef Engine,
 // its object is cached, so optimizing it can be skipped.
 extern "C" bool clorus_object_cache_prepare(void *Cache, LLVMModuleRef Module) {
   return static_cast<DiskObjectCache *>(Cache)->prepare(unwrap(Module));
+}
+
+// Key `Module` by `Name`, a key `clorus_object_cache_key` gave for a
+// module with the same IR, without hashing it; whether its object is cached.
+extern "C" bool clorus_object_cache_prepare_named(void *Cache, LLVMModuleRef Module,
+                                                  const char *Name) {
+  return static_cast<DiskObjectCache *>(Cache)->prepareNamed(unwrap(Module), Name);
+}
+
+// The key `Module` was prepared with, copied into `Out` (`Size` bytes,
+// NUL-terminated); its length, 0 when it was not prepared or `Out` is too
+// small.
+extern "C" size_t clorus_object_cache_key(void *Cache, LLVMModuleRef Module, char *Out,
+                                          size_t Size) {
+  StringRef Name = static_cast<DiskObjectCache *>(Cache)->nameOf(unwrap(Module));
+  if (Name.empty() || Name.size() >= Size)
+    return 0;
+  std::memcpy(Out, Name.data(), Name.size());
+  Out[Name.size()] = '\0';
+  return Name.size();
 }
 
 extern "C" void clorus_object_cache_free(void *Cache) {

@@ -1,0 +1,5 @@
+;; Shows whether the standard library in use defines a var the test adds.
+(ns marker)
+
+(defn -main [& _]
+  (println "marker:" (some-> (resolve 'clorus.compat.jvm/startup-cache-marker) deref)))
