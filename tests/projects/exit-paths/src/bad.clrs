@@ -1,0 +1,5 @@
+;; A compile error: the symbol is not defined.
+(ns bad)
+
+(defn -main [& _]
+  (println (undefined-thing 1)))

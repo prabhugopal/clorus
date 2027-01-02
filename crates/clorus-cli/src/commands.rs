@@ -1,5 +1,6 @@
 //! Commands for the Clorus CLI tool
 
+use crate::session::UntilExit;
 use crate::status::{note, status};
 use std::time::Instant;
 use std::fs;
@@ -181,13 +182,15 @@ pub fn check() -> Result<(), String> {
     // form is analyzed and compiled.
     let mut manifest = manifest;
     let dependency_dirs = crate::deps::resolve(&mut manifest)?;
-    let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, false)?;
+    let context = UntilExit::new(inkwell::context::Context::create());
+    let session = UntilExit::new(crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, false)?);
     session.program.load_file(entry_path)?;
     session.program.flush()?;
 
     print_finished(&format!("checking {}", manifest.package.name), started);
 
+    session.leave_to_exit();
+    context.leave_to_exit();
     Ok(())
 }
 
@@ -223,8 +226,8 @@ pub fn test(namespaces: Vec<String>) -> Result<(), String> {
     let mut source_dirs: Vec<String> =
         test_dirs.iter().filter(|dir| dir.is_dir()).map(|dir| dir.to_string_lossy().into_owned()).collect();
     source_dirs.extend(crate::deps::resolve(&mut manifest)?);
-    let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &source_dirs, false)?;
+    let context = UntilExit::new(inkwell::context::Context::create());
+    let session = UntilExit::new(crate::session::Session::start(&context, Some(&manifest), &source_dirs, false)?);
 
     let quoted: Vec<String> = namespaces.iter().map(|ns| format!("'{ns}")).collect();
     let quoted = quoted.join(" ");
@@ -246,6 +249,8 @@ pub fn test(namespaces: Vec<String>) -> Result<(), String> {
     if failures + errors > 0 {
         return Err(format!("tests failed: {failures} failures, {errors} errors"));
     }
+    session.leave_to_exit();
+    context.leave_to_exit();
     Ok(())
 }
 
@@ -366,8 +371,8 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
 
     // Load the program as Clojure compiles a namespace: in a JIT session, so
     // its macros run and its top-level forms take effect.
-    let session_context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&session_context, Some(&manifest), &dependency_dirs, verbose)?;
+    let session_context = UntilExit::new(inkwell::context::Context::create());
+    let session = UntilExit::new(crate::session::Session::start(&session_context, Some(&manifest), &dependency_dirs, verbose)?);
     let entry_namespace = session.program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
     session.program.flush()?;
@@ -386,8 +391,8 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     use inkwell::OptimizationLevel;
     use clorus::CodeGen;
 
-    let context = Context::create();
-    let mut codegen = CodeGen::new(&context, &manifest.package.name);
+    let context = UntilExit::new(Context::create());
+    let mut codegen = UntilExit::new(CodeGen::new(&context, &manifest.package.name));
     // Loading them printed their warnings.
     codegen.without_warnings();
     // Recording the program's Rust calls as the session's compiler did.
@@ -737,6 +742,10 @@ fn build_internal(verbose: bool, explicit_entry: Option<String>) -> Result<(), S
     print_finished("build", started);
     status("Executable", exe_path.display());
 
+    codegen.leave_to_exit();
+    context.leave_to_exit();
+    session.leave_to_exit();
+    session_context.leave_to_exit();
     Ok(())
 }
 
@@ -852,8 +861,8 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
     print_finished("parsing", started);
     status("Running", format!("`{}`", entry));
 
-    let context = inkwell::context::Context::create();
-    let session = crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, verbose)?;
+    let context = UntilExit::new(inkwell::context::Context::create());
+    let session = UntilExit::new(crate::session::Session::start(&context, Some(&manifest), &dependency_dirs, verbose)?);
     let program = &session.program;
     let entry_namespace = program.load_file(entry_path)?;
     warn_if_namespace_differs_from_path(entry_path, &entry_namespace, &manifest.source_dirs());
@@ -917,6 +926,8 @@ fn run_jit_internal(verbose: bool, explicit_entry: Option<String>, extra_args: V
 
     // As clojure.main, the result of -main (or of the last form) is not printed.
     drop(result);
+    session.leave_to_exit();
+    context.leave_to_exit();
     Ok(())
 }
 

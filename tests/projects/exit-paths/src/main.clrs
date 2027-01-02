@@ -1,0 +1,5 @@
+;; Output with no newline at the end: *out* is flushed as the program ends.
+(ns main)
+
+(defn -main [& args]
+  (print "no newline," (count args) "args"))

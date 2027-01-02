@@ -1,0 +1,6 @@
+;; -main raises after printing.
+(ns throws)
+
+(defn -main [& _]
+  (println "before the throw")
+  (throw (ex-info "boom" {:code 7})))

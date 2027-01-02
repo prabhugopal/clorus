@@ -169,6 +169,9 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     clorus_cli::status::set_quiet(cli.quiet);
+    // The process ends once the command returns: a command that succeeded
+    // leaves its compiler and JIT to that (see `session::UntilExit`).
+    clorus_cli::session::end_process_after_command();
 
     let command = match cli.command {
         Some(command) => command,
