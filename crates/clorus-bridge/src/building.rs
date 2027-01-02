@@ -130,6 +130,16 @@ fn check_halving(spec: &BridgeSpec, probes: &[(&String, &String)], target: &Path
     }
 }
 
+/// The parts of a check of the bridge crate at its directory, removed
+/// when the check is done with them.
+struct Parts<'a>(&'a Path);
+
+impl Drop for Parts<'_> {
+    fn drop(&mut self) {
+        crate::parallel::remove_parts(self.0);
+    }
+}
+
 /// What one `cargo check` of a batch came to.
 enum Checked {
     /// `rustc` ran to its end: the probes it rejected.
@@ -173,7 +183,9 @@ fn check_once(spec: &BridgeSpec, probes: &[(&String, &String)], target: &Path) -
         },
         None => (cargo_in(&spec.dependencies, &dir, &["check", "--release", "--lib", "--message-format=json"], &[]), false),
     };
-    crate::parallel::remove_parts(&dir);
+    // The parts are removed once what they said is read: a type too long
+    // for `rustc` to print is in a file in a part's output directory.
+    let _parts = Parts(&dir);
     // What a run without Cargo said of no probe (a dependency gone from
     // the build directory, say) is asked of Cargo, which builds again
     // what it must.

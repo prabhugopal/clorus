@@ -1054,10 +1054,15 @@ impl BridgeHost {
                 let said = rejected.get(&format!("{}_t{k}_exists", call.symbol));
                 let absent = said.is_some_and(|r| !r.codes.is_empty() && r.codes.iter().all(|c| ABSENT.contains(&c.as_str())));
                 // A method of a trait not in scope: probed again, the trait
-                // `rustc` names imported.
+                // `rustc` names imported. However `rustc` says it: as no
+                // such method (E0599), or as a private one of the type's
+                // own the trait's shadows (chrono's `NaiveDate::year`).
+                // The first it names: those it names are each implemented,
+                // and two imported make the call ambiguous (sha2's
+                // `update`, of `Digest` and of `Update`).
                 let imports = said.map(|r| r.imports.clone()).unwrap_or_default();
-                if absent && !imports.is_empty() && self.methods.traits_of(&call.symbol, k).is_empty() {
-                    self.methods.traits.entry(call.symbol.clone()).or_default().insert(k, imports);
+                if !imports.is_empty() && self.methods.traits_of(&call.symbol, k).is_empty() {
+                    self.methods.traits.entry(call.symbol.clone()).or_default().insert(k, imports[..1].to_vec());
                 } else if absent {
                     self.methods.settled.entry(call.symbol.clone()).or_default().insert(k, Settled::Absent);
                 } else {

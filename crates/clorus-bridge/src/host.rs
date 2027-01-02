@@ -557,6 +557,16 @@ impl BridgeHost {
                     self.calls.get_mut(symbol).expect("just found").in_call = true;
                     continue;
                 }
+                // A function of a type from a trait not in scope (rand's
+                // `StdRng::seed_from_u64`, of `SeedableRng`): called
+                // through the trait `rustc` names, once.
+                if call.via.is_none() && call.method.is_none() && call.of_a_type() {
+                    if let Some(via) = rejected.imports.first() {
+                        self.calls.get_mut(symbol).expect("just found").via = Some(via.clone());
+                        self.resolved.remove(symbol);
+                        continue;
+                    }
+                }
                 // Generic arguments `rustc` rejects on a type go on its
                 // function instead (`Point::convert::<f64>`), once.
                 if !call.types.is_empty() && call.of_a_type() && !call.generics_on_function {

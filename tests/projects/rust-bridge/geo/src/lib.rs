@@ -726,3 +726,97 @@ pub fn show_pair<A: std::fmt::Display, B: std::fmt::Debug>(a: A, b: B) -> String
 pub fn tag_shape<S: Shape, L: std::fmt::Display>(shape: S, label: L) -> String {
     format!("{label}: {}", shape.area())
 }
+
+/// Items a program calls that Rust code would have to import: a trait's
+/// function and method (as rand's `SeedableRng` and chrono's `Datelike`),
+/// a generic `AsRef<[u8]>` (sha2's `digest`), a closure whose value the
+/// call leaves to it (egui's `CentralPanel::show`), and a type whose name
+/// is longer than `rustc` prints (sha2's `Sha256`).
+pub mod kits {
+    /// Made from a seed, as rand's `SeedableRng` makes a generator.
+    pub trait Seeded {
+        fn seeded(seed: u64) -> Self;
+    }
+
+    /// A date's parts, as chrono's `Datelike`.
+    pub trait Dated {
+        fn year(&self) -> i32;
+    }
+
+    pub struct Day {
+        year: i32,
+    }
+
+    impl Day {
+        pub fn new(year: i32) -> Self {
+            Day { year }
+        }
+
+        /// Private, as chrono's `NaiveDate::year` is: the trait's is the
+        /// one a program calls.
+        #[allow(dead_code)]
+        fn year(&self) -> i32 {
+            -1
+        }
+    }
+
+    impl Dated for Day {
+        fn year(&self) -> i32 {
+            self.year
+        }
+    }
+
+    impl Seeded for Day {
+        fn seeded(seed: u64) -> Self {
+            Day { year: seed as i32 }
+        }
+    }
+
+    /// The sum of the bytes of a string or a byte array.
+    pub fn checksum(data: impl AsRef<[u8]>) -> u64 {
+        data.as_ref().iter().map(|b| u64::from(*b)).sum()
+    }
+
+    /// Lines added by a panel's closure.
+    pub struct Sheet {
+        lines: Vec<String>,
+    }
+
+    impl Sheet {
+        pub fn line(&mut self, text: &str) -> usize {
+            self.lines.push(text.to_string());
+            self.lines.len()
+        }
+    }
+
+    pub struct Panel;
+
+    impl Panel {
+        pub fn new() -> Self {
+            Panel
+        }
+
+        /// The lines `add` adds; what it returns is its own.
+        pub fn show<R>(&self, add: impl FnOnce(&mut Sheet) -> R) -> Vec<String> {
+            let mut sheet = Sheet { lines: Vec::new() };
+            let _ = add(&mut sheet);
+            sheet.lines
+        }
+    }
+
+    /// Nested to a type longer than `rustc` prints whole.
+    pub struct Layered<A, B>(A, B);
+
+    pub type Deep = Layered<Layered<Layered<Layered<Layered<Layered<u8, u16>, Layered<u32, u64>>, Layered<i8, i16>>, Layered<i32, i64>>, Layered<f32, f64>>, Layered<usize, isize>>;
+
+    pub fn deep() -> Deep {
+        Layered(Layered(Layered(Layered(Layered(Layered(1, 2), Layered(3, 4)), Layered(5, 6)), Layered(7, 8)), Layered(9.0, 10.0)), Layered(11, 12))
+    }
+
+    impl<A, B> Layered<A, B> {
+        /// How many layers deep its first side goes.
+        pub fn layers(&self) -> usize {
+            std::mem::size_of::<A>().min(1) + 5
+        }
+    }
+}

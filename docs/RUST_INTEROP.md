@@ -406,9 +406,14 @@ handle's. The adapter it then generates passes each value as the first of
 its kind's types the function accepts, and refuses any other kind of value
 with an error saying which kinds the argument takes. A call none of these
 settles is probed once more with a collection also as a `Vec` of each other
-type its items are passed as (`Vec<usize>`, `Vec<u32>`, `Vec<f32>`, ...):
-candle's `Into<Shape>` takes `[2 3]` as a `Vec<usize>`. Only such calls pay
-for those probes.
+type its items are passed as (`Vec<u8>`, `Vec<usize>`, `Vec<u32>`, `Vec<f32>`,
+...): candle's `Into<Shape>` takes `[2 3]` as a `Vec<usize>`, and sha2's
+`AsRef<[u8]>` a byte array as a `Vec<u8>`. Only such calls pay for those
+probes. An array the compiler can see is one (`(byte-array [1 2])`, a local
+hinted `^doubles`) is passed as a collection of its items. The value of
+one of Clorus's own methods (`(.getBytes s)`) is not yet: given to a
+generic parameter, it is passed as the first way that settles, so pass a
+string or a `byte-array` there.
 
 With two generic arguments, each candidate of one argument is first checked
 on its own, the other left for `rustc` to infer, and only the pairs where
@@ -564,10 +569,16 @@ settled:
   that cannot be copied is taken by `.build`, and using it again says what
   took it: "the geo::PathBuilder was taken by PathBuilder.build, which
   takes self by value: this handle holds nothing now".
-- **A trait's methods need no import.** `(.bg div color)` calls gpui's
-  `Styled::bg` though the program never names `Styled`: when `rustc` says
-  a method is a trait's that is not in scope, the bridge brings that trait
-  into scope for the call, as `rustc` suggests.
+- **A trait's methods and functions need no import.** `(.bg div color)`
+  calls gpui's `Styled::bg` though the program never names `Styled`: when
+  `rustc` says a method is a trait's that is not in scope, the bridge
+  brings that trait into scope for the call, as `rustc` suggests. So does
+  `(.year date)`, chrono's `Datelike::year`, over the private `year` of
+  `NaiveDate`'s own. A trait's function is called through the trait:
+  `(StdRng/seed-from-u64 7)` is rand's
+  `<StdRng as SeedableRng>::seed_from_u64(7)`. When `rustc` names several
+  traits that provide it (sha2's `update`, of `Digest` and of `Update`),
+  the first is used, since bringing in two would make the call ambiguous.
 - **A value that borrows what the call was given or called on** cannot
   outlive the call, so no handle can hold it, and it is used during the
   call. A future (an `async fn` method on `&self`) is awaited, the call
