@@ -506,6 +506,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "serde",
+ "smallvec",
 ]
 
 [[package]]

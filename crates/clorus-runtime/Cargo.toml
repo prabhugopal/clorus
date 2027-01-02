@@ -25,6 +25,8 @@ libm = "0.2"
 # The reader, for read-string and clojure.edn: the one the compiler uses.
 clorus-syntax = { path = "../clorus-syntax" }
 fancy-regex = "0.22.0"
+# A small map's entries, kept in the map itself (see crate::map).
+smallvec = "1.15"
 # The table a Rust bridge library converts values through (see crate::bridge).
 clorus-interop = { path = "../clorus-interop" }
 
