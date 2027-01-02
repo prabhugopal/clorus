@@ -150,7 +150,7 @@ impl<'ctx> CodeGen<'ctx> {
             .insert(mangled_name.clone(), call_frame);
 
         self.compile_defined_arity(&mangled_name, function, arity)?;
-        let owned = self.compile_owned_entry(function, arity, |_, _| Ok(Vec::new()))?;
+        let owned = self.compile_owned_entry(function, Some(&mangled_name), arity, |_, _| Ok(Vec::new()))?;
 
         // Create a function Value and store it in a Var-backed global so
         // #'name and (meta #'name) work for defn as well.
@@ -295,7 +295,7 @@ impl<'ctx> CodeGen<'ctx> {
         let mut owned = Vec::with_capacity(arities.len());
         for (arity, (arity_name, function)) in arities.iter().zip(&arity_functions) {
             self.compile_defined_arity(arity_name, *function, Arity::of(arity))?;
-            owned.push(self.compile_owned_entry(*function, Arity::of(arity), |_, _| Ok(Vec::new()))?);
+            owned.push(self.compile_owned_entry(*function, Some(arity_name), Arity::of(arity), |_, _| Ok(Vec::new()))?);
         }
 
         // Build a multi-arity function value and store it in Var-backed global.

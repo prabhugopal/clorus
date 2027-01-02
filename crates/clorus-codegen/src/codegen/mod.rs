@@ -99,6 +99,9 @@ pub struct CodeGen<'ctx> {
     globals: Symbols<GlobalValue<'ctx>>,
     /// Function table mapping function names to their LLVM functions
     functions: Symbols<FunctionValue<'ctx>>,
+    /// The owned entry of each defined arity that has one, by the arity's
+    /// registered name (see `compile_owned_entry`).
+    owned_entries: Symbols<FunctionValue<'ctx>>,
     /// Function signature metadata for direct-call argument shaping
     /// Maps function name -> (fixed_param_count, has_rest_param)
     function_signatures: HashMap<String, (usize, bool)>,
@@ -283,6 +286,7 @@ impl<'ctx> CodeGen<'ctx> {
             variables: HashMap::new(),
             globals: Symbols::default(),
             functions: Symbols::default(),
+            owned_entries: Symbols::default(),
             function_signatures: HashMap::new(),
             raw_signatures: HashMap::new(),
             constants: HashMap::new(),
@@ -503,7 +507,9 @@ impl<'ctx> CodeGen<'ctx> {
     /// function gets its extra arguments as one rest seq, and every
     /// function a null environment. Once the var's root has been replaced
     /// the call goes through the var instead (see `track_direct_calls`).
-    /// The arguments are released once the call returns.
+    /// The arguments are released once the call returns. With `owned`,
+    /// the arity's owned entry, the first argument is owned and the call
+    /// takes it, through the var as well.
     fn compile_static_call(
         &mut self,
         mark: usize,
@@ -511,7 +517,9 @@ impl<'ctx> CodeGen<'ctx> {
         resolved_name: &str,
         function: FunctionValue<'ctx>,
         mut arg_values: Vec<PointerValue<'ctx>>,
+        owned: Option<FunctionValue<'ctx>>,
     ) -> Result<PointerValue<'ctx>, String> {
+        let function = owned.unwrap_or(function);
         let given = arg_values.clone();
         // The signature is keyed by the registered name, never by
         // `function.get_name()`: LLVM renames a global that collides with
@@ -559,7 +567,8 @@ impl<'ctx> CodeGen<'ctx> {
 
         self.builder.position_at_end(through_var_bb);
         let var_value = self.builder.build_load(ptr, var.as_pointer_value(), "var").map_err(|e| e.to_string())?;
-        let call_through = self.call_value(var_value.into_pointer_value(), &given, "call_var")?;
+        let caller = if owned.is_some() { "clorus_function_call_owning_first" } else { "clorus_function_call" };
+        let call_through = self.call_value_with(caller, var_value.into_pointer_value(), &given, "call_var")?;
         let through_end = self.builder.get_insert_block().ok_or("no block")?;
         self.builder.build_unconditional_branch(merge_bb).map_err(|e| e.to_string())?;
 
@@ -568,6 +577,29 @@ impl<'ctx> CodeGen<'ctx> {
         result.add_incoming(&[(&direct, direct_end), (&call_through, through_end)]);
         self.release_arguments(mark)?;
         Ok(result.as_basic_value().into_pointer_value())
+    }
+
+    /// `(func args)` at a last read of its first argument (see `last_use`),
+    /// calling a defined arity with an owned entry: the reference moves to
+    /// the call, which may change the value in place. The other arguments
+    /// do not read the local, so they are computed first: a raise among
+    /// them leaves the reference in the local, which releases it. None for
+    /// any other call, which the caller compiles as usual.
+    fn compile_owned_static_call(&mut self, func: &str, args: &[Expr]) -> Result<Option<PointerValue<'ctx>>, String> {
+        let Some(first) = args.first() else { return Ok(None) };
+        if !self.can_take_last_use(first) {
+            return Ok(None);
+        }
+        let Some((var_name, resolved, owned)) = self.owned_static_callee(func, args.len()) else { return Ok(None) };
+        let Some(function) = self.functions.get(&resolved, &self.module) else { return Ok(None) };
+        let mark = self.temporaries.len();
+        let rest = self.compile_arguments(&args[1..])?;
+        let (first, owned) = match self.take_last_use(first) {
+            Some(moved) => (moved, Some(owned)),
+            None => (self.compile_argument(first)?, None),
+        };
+        let arg_values = std::iter::once(first).chain(rest).collect();
+        self.compile_static_call(mark, &var_name, &resolved, function, arg_values, owned).map(Some)
     }
 
     /// `function` called with `call_args`, its result.
@@ -3103,11 +3135,14 @@ impl<'ctx> CodeGen<'ctx> {
                             if let Some(value) = self.compile_call_raw(func, args)? {
                                 return self.boxed_call_result(func, args, value);
                             }
+                            if let Some(result) = self.compile_owned_static_call(func, args)? {
+                                return Ok(result);
+                            }
                             let mark = self.temporaries.len();
                             let arg_values = self.compile_arguments(args)?;
                             return match self.resolve_static_function(&mangled_name, arg_values.len())? {
                                 StaticTarget::Found(resolved_name, function) => {
-                                    self.compile_static_call(mark, &mangled_name, &resolved_name, function, arg_values)
+                                    self.compile_static_call(mark, &mangled_name, &resolved_name, function, arg_values, None)
                                 }
                                 StaticTarget::WrongArity | StaticTarget::Missing => {
                                     self.compile_arity_error(mark, &mangled_name, func, arg_values.len())
@@ -3222,6 +3257,9 @@ impl<'ctx> CodeGen<'ctx> {
                 if let Some(value) = self.compile_call_raw(func, args)? {
                     return self.boxed_call_result(func, args, value);
                 }
+                if let Some(result) = self.compile_owned_static_call(func, args)? {
+                    return Ok(result);
+                }
                 let mark = self.temporaries.len();
                 let function = {
                     // Compile arguments first to know the count
@@ -3254,7 +3292,7 @@ impl<'ctx> CodeGen<'ctx> {
                 let (var_name, target, arg_values) = function;
                 match target {
                     StaticTarget::Found(resolved_name, function) => {
-                        self.compile_static_call(mark, &var_name, &resolved_name, function, arg_values)
+                        self.compile_static_call(mark, &var_name, &resolved_name, function, arg_values, None)
                     }
                     _ => self.compile_arity_error(mark, &var_name, func, arg_values.len()),
                 }

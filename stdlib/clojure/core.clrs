@@ -2155,26 +2155,28 @@
 (defn update
   "The map m with the value of key k replaced by (f old-value args...);
   old-value is nil when it has none."
+  ;; m is read last by assoc, so a caller giving up m (reduce, a loop's
+  ;; last read) lets assoc change it in place.
   ([m k f]
-   (let [m (ensure-map "update" m)
+   (let [old (get (ensure-map "update" m) k)
          f (ensure-fn "update" f)]
-     (assoc m k (f (get m k)))))
+     (assoc m k (f old))))
   ([m k f x]
-   (let [m (ensure-map "update" m)
+   (let [old (get (ensure-map "update" m) k)
          f (ensure-fn "update" f)]
-     (assoc m k (f (get m k) x))))
+     (assoc m k (f old x))))
   ([m k f x y]
-   (let [m (ensure-map "update" m)
+   (let [old (get (ensure-map "update" m) k)
          f (ensure-fn "update" f)]
-     (assoc m k (f (get m k) x y))))
+     (assoc m k (f old x y))))
   ([m k f x y z]
-   (let [m (ensure-map "update" m)
+   (let [old (get (ensure-map "update" m) k)
          f (ensure-fn "update" f)]
-     (assoc m k (f (get m k) x y z))))
+     (assoc m k (f old x y z))))
   ([m k f x y z & more]
-   (let [m (ensure-map "update" m)
+   (let [old (get (ensure-map "update" m) k)
          f (ensure-fn "update" f)]
-     (assoc m k (apply f (get m k) x y z more)))))
+     (assoc m k (apply f old x y z more)))))
 
 ;; merge-with - Merge maps, combining collisions with function
 ;; Example: (merge-with + {:a 1 :b 2} {:a 10 :c 3}) ; => {:a 11 :b 2 :c 3}

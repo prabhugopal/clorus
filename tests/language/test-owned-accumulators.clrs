@@ -1,7 +1,8 @@
 ;; reduce gives its accumulator's reference to a reducing function whose
 ;; first parameter's last read is conj or assoc (its owned entry), so the
 ;; collection changes in place when nothing else refers to it; so does a
-;; call through a function value at a local's last read, (f acc x). Each case
+;; call through a function value at a local's last read, (f acc x), and a
+;; call of a defined function that has an owned entry, (update acc ...). Each case
 ;; keeps another way to reach an accumulator (the initial value, an atom, a
 ;; closure, a snapshot, an ordinary call) and checks what it reaches is the
 ;; value from before: the results must be exactly Clojure's.
@@ -19,6 +20,13 @@
   ([m i] (assoc m i (inc i))))
 
 (defn push [v x & more] (conj v (into [x] more)))
+
+(defn add-x [m] (assoc m :x 1))
+(defn bump [m k] (update m k (fnil inc 0)))
+(defn redefined [m] (assoc m :old true))
+(defn call-redefined [m] (redefined m))
+(defn pick [m] (assoc m :pick true))
+(defn pick__owned [m] (assoc m :pick-owned true))
 
 (def base {:base true})
 (def base-v [:start])
@@ -117,4 +125,38 @@
     (assert-eq "update-vals" (update-vals m inc) {:a 2 :b 3})
     (assert-eq "update-keys" (update-keys m name) {"a" 1 "b" 2})
     (assert-eq "source kept" m {:a 1 :b 2}))
+  ;; Calls of defined functions with an owned entry: update, helpers.
+  (assert-eq "update via reduce" (:x (reduce (fn [m _] (update m :x inc)) {:x 0 :y "y"} (range 1000))) 1000)
+  (assert-eq "update arities"
+             (reduce (fn [m i] (-> m (update :a + i) (update :b + i 1) (update :c + i 1 2) (update :d + i 1 2 3) (update :e + i 1 2 3 4)))
+                     {:a 0 :b 0 :c 0 :d 0 :e 0} (range 3))
+             {:a 3 :b 6 :c 12 :d 21 :e 33})
+  (assert-eq "update missing key" (reduce (fn [m i] (update m i (fnil inc 0))) {} [1 1 2]) {1 2 2 1})
+  (assert-eq "helper chain" (reduce (fn [m k] (bump m k)) {} [:a :b :a]) {:a 2 :b 1})
+  (assert-eq "helper in a loop" (loop [acc {} i 0] (if (< i 3) (recur (add-x acc) (inc i)) acc)) {:x 1})
+  (let [start {:x 0}
+        log (atom [])
+        out (reduce (fn [m _] (swap! log conj m) (update m :x inc)) start (range 3))]
+    (assert-eq "update snapshots" @log [{:x 0} {:x 1} {:x 2}])
+    (assert-eq "update result" out {:x 3})
+    (assert-eq "update start kept" start {:x 0}))
+  (assert-eq "update on a non-map"
+             (try (reduce (fn [m _] (update m :x (constantly 1))) 5 (range 1)) (catch ClassCastException _ :cast))
+             :cast)
+  (assert-eq "update f raises"
+             (try (reduce (fn [m _] (update m :x (fn [_] (throw (ex-info "f" {}))))) {:x 0} (range 1))
+                  (catch clojure.lang.ExceptionInfo e (ex-message e)))
+             "f")
+  (assert-eq "a name like an owned entry's"
+             [(reduce (fn [m _] (pick m)) {} (range 1)) (reduce (fn [m _] (pick__owned m)) {} (range 1))]
+             [{:pick true} {:pick-owned true}])
+  ;; A redefined function is called through its var: the new one, with its
+  ;; own way of keeping the argument.
+  (let [held (atom nil)]
+    (assert-eq "before redefinition" (call-redefined {:a 1}) {:a 1 :old true})
+    (alter-var-root #'redefined (constantly (fn [m] (reset! held m) (assoc m :new true))))
+    (let [m {:a 1}]
+      (assert-eq "after redefinition" (call-redefined m) {:a 1 :new true})
+      (assert-eq "redefined kept its argument" @held {:a 1})
+      (assert-eq "argument kept" m {:a 1})))
   (println "owned accumulators passed"))
