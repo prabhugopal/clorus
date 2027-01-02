@@ -462,7 +462,7 @@ impl<'ctx> CodeGen<'ctx> {
 
 /// Whether `expr` holds a `recur` to the loop it is in: not one in a
 /// function (a `letfn`'s functions included), whose recurs are its own.
-fn has_recur(expr: &Expr) -> bool {
+pub(super) fn has_recur(expr: &Expr) -> bool {
     match expr {
         Expr::Recur { .. } => true,
         Expr::Fn { .. } | Expr::FnMulti { .. } | Expr::Defn { .. } | Expr::DefnMulti { .. } => false,

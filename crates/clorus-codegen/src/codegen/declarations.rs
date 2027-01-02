@@ -234,6 +234,12 @@ impl<'ctx> CodeGen<'ctx> {
             function_new_type,
             None,
         );
+        // clorus_function_set_owned_entry(f: *mut Value, index: u32, entry: *const u8)
+        let set_owned_type = self.context.void_type().fn_type(
+            &[i8_ptr_type.into(), self.context.i32_type().into(), i8_ptr_type.into()],
+            false,
+        );
+        self.module.add_function("clorus_function_set_owned_entry", set_owned_type, None);
 
         // clorus_function_call(func: *mut Value, args: *const *mut Value, arg_count: i32) -> *mut Value
         let function_call_type = i8_ptr_type.fn_type(

@@ -162,9 +162,7 @@ pub(crate) unsafe fn release(val: *mut Value) {
 /// takes them: stops at a reduced value.
 unsafe fn fold(items: &[*mut Value], f: *mut Value, mut acc: *mut Value, reduced: &dyn Fn(*mut Value) -> bool) -> Raises<*mut Value> {
     for &item in items {
-        let next = unsafe { crate::function::call(f, &[acc, item]) };
-        unsafe { clorus_release(acc) };
-        acc = next?;
+        acc = unsafe { crate::function::call_owning_first(f, &[acc, item]) }?;
         if reduced(acc) {
             break;
         }

@@ -1,0 +1,83 @@
+;; reduce gives its accumulator's reference to a reducing function whose
+;; first parameter's last read is conj or assoc (its owned entry), so the
+;; collection changes in place when nothing else refers to it. Each case
+;; keeps another way to reach an accumulator (the initial value, an atom, a
+;; closure, a snapshot, an ordinary call) and checks what it reaches is the
+;; value from before: the results must be exactly Clojure's.
+(ns tests.language.test-owned-accumulators)
+
+(defn assert-eq [label actual expected]
+  (when-not (= actual expected)
+    (throw (ex-info (str label ": expected " (pr-str expected) ", got " (pr-str actual)) {}))))
+
+(defn add-square [m i] (assoc m i (* i i)))
+
+(defn add-pair
+  ([] {})
+  ([m] m)
+  ([m i] (assoc m i (inc i))))
+
+(defn push [v x & more] (conj v (into [x] more)))
+
+(def base {:base true})
+(def base-v [:start])
+
+(defn -main [& _]
+  ;; Reducing functions over every kind of collection reduce walks.
+  (assert-eq "range" (reduce add-square {} (range 300)) (zipmap (range 300) (map #(* % %) (range 300))))
+  (assert-eq "vector" (reduce add-square {} (vec (range 40))) (zipmap (range 40) (map #(* % %) (range 40))))
+  (assert-eq "list" (reduce add-square {} (list 1 2 3)) {1 1 2 4 3 9})
+  (assert-eq "lazy seq" (reduce add-square {} (map inc (range 20))) (zipmap (range 1 21) (map #(* % %) (range 1 21))))
+  (assert-eq "chunked seq" (reduce add-square {} (seq (vec (range 70)))) (zipmap (range 70) (map #(* % %) (range 70))))
+  (assert-eq "repeat" (reduce (fn [v x] (conj v x)) [] (repeat 5 :x)) [:x :x :x :x :x])
+  (assert-eq "iterate" (reduce (fn [v x] (if (> x 20) (reduced v) (conj v x))) [] (iterate #(* 2 %) 1)) [1 2 4 8 16])
+  (assert-eq "cycle" (reduce (fn [v x] (if (= (count v) 7) (reduced v) (conj v x))) [] (cycle [1 2 3])) [1 2 3 1 2 3 1])
+  (assert-eq "set" (reduce (fn [s x] (conj s (mod x 4))) #{} (range 50)) #{0 1 2 3})
+  (assert-eq "map entries" (reduce (fn [m [k v]] (assoc m v k)) {} {:a 1 :b 2}) {1 :a 2 :b})
+  (assert-eq "vector conj 2000" (reduce (fn [v x] (conj v x)) [] (range 2000)) (vec (range 2000)))
+
+  ;; The initial value is held by its var: it must keep its value.
+  (assert-eq "from a def" (reduce (fn [m i] (assoc m i i)) base (range 3)) {:base true 0 0 1 1 2 2})
+  (assert-eq "def kept" base {:base true})
+  (assert-eq "from a def vector" (reduce (fn [v i] (conj v i)) base-v (range 3)) [:start 0 1 2])
+  (assert-eq "def vector kept" base-v [:start])
+  (let [start {:local 1}
+        out (reduce (fn [m i] (assoc m i i)) start (range 2))]
+    (assert-eq "local kept" start {:local 1})
+    (assert-eq "from a local" out {:local 1 0 0 1 1}))
+
+  ;; The accumulator held elsewhere while it is changed.
+  (let [log (atom [])
+        out (reduce (fn [m i] (swap! log conj m) (assoc m i i)) {} (range 4))]
+    (assert-eq "atom snapshots" @log [{} {0 0} {0 0 1 1} {0 0 1 1 2 2}])
+    (assert-eq "atom result" out {0 0 1 1 2 2 3 3}))
+  (let [fs (reduce (fn [acc i] (conj acc (let [now acc] (fn [] (count now))))) [] (range 3))]
+    (assert-eq "closures keep their values" (mapv #(%) fs) [0 1 2]))
+  (assert-eq "accumulator into itself" (reduce (fn [m i] (assoc m i m)) {} (range 2)) {0 {} 1 {0 {}}})
+
+  ;; Multi-arity, variadic and closures.
+  (assert-eq "multi-arity" (reduce add-pair {} (range 3)) {0 1 1 2 2 3})
+  (assert-eq "multi-arity no init" (reduce add-pair (range 1)) 0)
+  (assert-eq "variadic" (reduce push [] (range 3)) [[0] [1] [2]])
+  (let [k :hits]
+    (assert-eq "closure" (reduce (fn [m i] (assoc m k i)) {} (range 5)) {:hits 4}))
+  (assert-eq "transduce" (transduce (map inc) (completing (fn [m x] (assoc m x x))) {} (range 3)) {1 1 2 2 3 3})
+  (assert-eq "reduced" (reduce (fn [m i] (if (> i 2) (reduced m) (assoc m i i))) {} (range 10)) {0 0 1 1 2 2})
+
+  ;; Called as usual, the function borrows: the argument keeps its value.
+  (let [m {:a 1}
+        out (add-square m 3)]
+    (assert-eq "ordinary call kept" m {:a 1})
+    (assert-eq "ordinary call result" out {:a 1 3 9}))
+  (let [m {:a 1}]
+    (assert-eq "apply kept" [(apply add-square m [2]) m] [{:a 1 2 4} {:a 1}]))
+
+  ;; A raise in the reducing function: the accumulator is released, and
+  ;; what it was built from keeps its value.
+  (let [start {:s 0}]
+    (assert-eq "raise"
+               (try (reduce (fn [m i] (if (= i 3) (throw (ex-info "boom" {:at i})) (assoc m i i))) start (range 10))
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))
+               {:at 3})
+    (assert-eq "raise kept" start {:s 0}))
+  (println "owned accumulators passed"))

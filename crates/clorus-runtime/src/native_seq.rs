@@ -204,9 +204,7 @@ impl IReduceInit for RepeatType {
         let mut acc = unsafe { retained(init) };
         let mut i = 0_u64;
         while r.count.is_none_or(|count| i < count) {
-            let next = unsafe { call(f, &[acc, r.val]) };
-            unsafe { clorus_release(acc) };
-            acc = next?;
+            acc = unsafe { crate::function::call_owning_first(f, &[acc, r.val]) }?;
             if reduced(acc) {
                 break;
             }
@@ -384,8 +382,7 @@ impl IReduceInit for IterateType {
                     return Err(e);
                 }
             };
-            let next = unsafe { call(rf, &[acc, v]) };
-            unsafe { clorus_release(acc) };
+            let next = unsafe { crate::function::call_owning_first(rf, &[acc, v]) };
             acc = match next {
                 Ok(acc) => acc,
                 Err(e) => {
@@ -555,12 +552,18 @@ impl IReduceInit for CycleType {
         let mut s = unsafe { retained(c.current()?) };
         let mut acc = unsafe { retained(init) };
         loop {
-            let step = unsafe { crate::interfaces::first(s) }.and_then(|item| {
-                let out = unsafe { call(rf, &[acc, item]) };
-                unsafe { clorus_release(item) };
-                out
-            });
-            unsafe { clorus_release(acc) };
+            // The call takes the accumulator's reference.
+            let step = match unsafe { crate::interfaces::first(s) } {
+                Ok(item) => {
+                    let out = unsafe { crate::function::call_owning_first(rf, &[acc, item]) };
+                    unsafe { clorus_release(item) };
+                    out
+                }
+                Err(e) => {
+                    unsafe { clorus_release(acc) };
+                    Err(e)
+                }
+            };
             acc = match step {
                 Ok(acc) => acc,
                 Err(e) => {

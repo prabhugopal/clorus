@@ -40,6 +40,21 @@ pub(super) fn takes_collection(func: &str) -> bool {
 }
 
 impl<'ctx> CodeGen<'ctx> {
+    /// Whether `arity` gets an owned entry, taking its first argument's
+    /// reference, as `reduce` gives up its accumulator: its first parameter
+    /// is a symbol with a last read in the body, and nothing in the arity
+    /// makes the parameter other than one object local (a hint, a raw
+    /// entry, a `recur` to the function, which rebinds it).
+    pub(super) fn owned_first_param(&self, arity: super::bodies::Arity<'_>) -> bool {
+        let Some(Pattern::Symbol(name)) = arity.params.first() else { return false };
+        if arity.hints.param(0).is_some() || Self::raw_signature(arity).is_some() || super::bounds::has_recur(arity.body) {
+            return false;
+        }
+        let mut found = Vec::new();
+        self.tail(name, arity.body, &mut found);
+        !found.is_empty()
+    }
+
     /// Record the last reads of the `let` local `name` (in `slot`) in what
     /// its scope evaluates after binding it: the `later` bindings, then
     /// `body`. Returns the reads recorded, for `forget_last_uses`.

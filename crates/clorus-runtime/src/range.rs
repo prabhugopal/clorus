@@ -72,9 +72,8 @@ unsafe fn reduce_from(
     let mut acc = unsafe { crate::interfaces::retained(init) };
     for index in from..r.count {
         let item = Value::long(r.item(index));
-        let next = unsafe { crate::function::call(f, &[acc, item]) };
+        let next = unsafe { crate::function::call_owning_first(f, &[acc, item]) };
         unsafe { crate::value::clorus_release(item) };
-        unsafe { crate::value::clorus_release(acc) };
         acc = next?;
         if reduced(acc) {
             break;
