@@ -592,9 +592,11 @@ settled:
   one. What it holds that borrows nothing is an ordinary value, with its
   own methods: `pest_meta::parse_and_optimize` borrows the grammar, yet
   `(let [[builtins rules] (meta/parse-and-optimize grammar)] ...)` gives a
-  vector of names and the rules as a Rust `Vec` to pass on. Clojure's own
-  functions on Rust values keep their ways (`seq` of an iterator that
-  cannot be copied moves it into a lazy seq).
+  vector of names and the rules as a Rust `Vec` to pass on. A value that
+  is none of these but shows (`Display`) is its text: chrono's
+  `(.format date "%d/%m/%Y")` borrows the format string, and is
+  `"28/02/2024"`. Clojure's own functions on Rust values keep their ways
+  (`seq` of an iterator that cannot be copied moves it into a lazy seq).
 - **What cannot be called** is said when it is called: a type without the
   method (or not taking that many arguments) is the runtime's "no method"
   error naming the type, and a method that is there but returns a value

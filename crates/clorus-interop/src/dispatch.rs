@@ -444,6 +444,46 @@ impl<T> DescribeName for Describe<'_, T> {
 /// A value that borrows, returned by [`crate::returned_in_call!`]: what Rust
 /// can iterate as its items ([`ItemsYes`]), anything else as a value
 /// ([`ItemsNo`]). Each gives the other arm a type that is never made.
+/// A value used in its call: data, kept for [`crate::value_of!`]
+/// ([`ShownData`]); else its text, of a type that shows ([`ShownText`]);
+/// else kept ([`ShownOther`]). See [`crate::shown_or_value!`].
+pub trait ShownData {
+    type Kept;
+    fn stage_shown(&self) -> Result<Result<Owned, Error>, Self::Kept>;
+}
+
+impl<T: IntoClorus> ShownData for &&Stage<T> {
+    type Kept = T;
+    fn stage_shown(&self) -> Result<Result<Owned, Error>, T> {
+        Err(self.take())
+    }
+}
+
+pub trait ShownText {
+    type Kept;
+    fn stage_shown(&self) -> Result<Result<Owned, Error>, Self::Kept>;
+}
+
+// `Kept` is never made: `()`, which `value_of!` takes, as `!` it does not.
+impl<T: std::fmt::Display> ShownText for &Stage<T> {
+    type Kept = ();
+    fn stage_shown(&self) -> Result<Result<Owned, Error>, ()> {
+        Ok(self.take().to_string().into_clorus())
+    }
+}
+
+pub trait ShownOther {
+    type Kept;
+    fn stage_shown(&self) -> Result<Result<Owned, Error>, Self::Kept>;
+}
+
+impl<T> ShownOther for Stage<T> {
+    type Kept = T;
+    fn stage_shown(&self) -> Result<Result<Owned, Error>, T> {
+        Err(self.take())
+    }
+}
+
 pub trait ItemsYes {
     type Value;
     type Items: Iterator;
