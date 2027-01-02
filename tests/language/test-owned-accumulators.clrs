@@ -26,6 +26,7 @@
 (defn redefined [m] (assoc m :old true))
 (defn call-redefined [m] (redefined m))
 (defn pick [m] (assoc m :pick true))
+(defn put [m k & more] (assoc m k (count more)))
 (defn pick__owned [m] (assoc m :pick-owned true))
 
 (def base {:base true})
@@ -147,6 +148,28 @@
              (try (reduce (fn [m _] (update m :x (fn [_] (throw (ex-info "f" {}))))) {:x 0} (range 1))
                   (catch clojure.lang.ExceptionInfo e (ex-message e)))
              "f")
+  ;; assoc-in and update-in, and a variadic helper.
+  (let [inner {:n 0}
+        start {:a inner}
+        out (reduce (fn [m i] (assoc-in m [:a :n] i)) start (range 5))]
+    (assert-eq "assoc-in via reduce" out {:a {:n 4}})
+    (assert-eq "assoc-in start kept" start {:a {:n 0}})
+    (assert-eq "assoc-in inner kept" inner {:n 0}))
+  (assert-eq "assoc-in missing levels" (reduce (fn [m i] (assoc-in m [i :x :y] i)) {} (range 2)) {0 {:x {:y 0}} 1 {:x {:y 1}}})
+  (let [start {:a {:n 0}}
+        out (reduce (fn [m i] (update-in m [:a :n] + i)) start (range 5))]
+    (assert-eq "update-in via reduce" out {:a {:n 10}})
+    (assert-eq "update-in start kept" start {:a {:n 0}}))
+  (assert-eq "update-in args" (reduce (fn [m _] (update-in m [:a] (fnil conj []) 1 2)) {} (range 2)) {:a [1 2 1 2]})
+  (assert-eq "update-in missing levels" (reduce (fn [m i] (update-in m [i :c] (fnil inc 0))) {} [0 0 1]) {0 {:c 2} 1 {:c 1}})
+  (assert-eq "update-in f raises"
+             (try (reduce (fn [m _] (update-in m [:a :b] (fn [_] (throw (ex-info "in" {}))))) {:a {:b 1}} (range 1))
+                  (catch clojure.lang.ExceptionInfo e (ex-message e)))
+             "in")
+  (let [start {:s 1}]
+    (assert-eq "variadic helper" (reduce (fn [m i] (put m i :x :y)) start (range 3)) {:s 1 0 2 1 2 2 2})
+    (assert-eq "variadic helper no rest" (reduce (fn [m i] (put m i)) start (range 2)) {:s 1 0 0 1 0})
+    (assert-eq "variadic helper start kept" start {:s 1}))
   (assert-eq "a name like an owned entry's"
              [(reduce (fn [m _] (pick m)) {} (range 1)) (reduce (fn [m _] (pick__owned m)) {} (range 1))]
              [{:pick true} {:pick-owned true}])

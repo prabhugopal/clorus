@@ -3496,18 +3496,23 @@
 (defn assoc-in
   "m with the value at the path ks of nested associative structures set
   to v, creating maps where levels are missing."
+  ;; The inner value is read before assoc, so m's last read is assoc, which
+  ;; may change m in place when the caller gave it up.
   [m [k & ks] v]
   (if ks
-    (assoc m k (assoc-in (get m k) ks v))
+    (let [inner (get m k)]
+      (assoc m k (assoc-in inner ks v)))
     (assoc m k v)))
 (defn update-in
   "m with the value at the path ks of nested associative structures set
   to (apply f old args), creating maps where levels are missing."
+  ;; As assoc-in, m's last read is assoc.
   [m ks f & args]
-  (let [[k & ks] ks]
+  (let [[k & ks] ks
+        inner (get m k)]
     (if ks
-      (assoc m k (apply update-in (get m k) ks f args))
-      (assoc m k (apply f (get m k) args)))))
+      (assoc m k (apply update-in inner ks f args))
+      (assoc m k (apply f inner args)))))
 (defn meta
   "The metadata of obj, a map, or nil when it has none."
   [x] (meta x))
