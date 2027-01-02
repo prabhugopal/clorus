@@ -107,6 +107,15 @@ impl<'ctx> CodeGen<'ctx> {
             self.module.add_function("clorus_record_cast_error", ptr.fn_type(&[ptr.into(), ptr.into()], false), None);
             // (var) -> the record type its prototype is, or null
             self.module.add_function("clorus_record_info", ptr.fn_type(&[ptr.into()], false), None);
+            // () -> whether a bridge registered a chain of method calls
+            self.module.add_function("clorus_method_chains", self.context.i8_type().fn_type(&[], false), None);
+            // (target, names, chains, lists, count) -> a chain's value
+            let count = self.context.i64_type();
+            self.module.add_function(
+                "clorus_method_chain",
+                ptr.fn_type(&[ptr.into(), ptr.into(), ptr.into(), ptr.into(), count.into()], false),
+                None,
+            );
             // (record type, slots, count) -> a record of raw slots (see records)
             self.module.add_function(
                 "clorus_record_from_slots",

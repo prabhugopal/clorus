@@ -110,6 +110,57 @@ pub struct RustCall {
     /// made in more places.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sites: usize,
+    /// For `(.outer (.inner target ...) ...)`, a chain of two method
+    /// calls: the inner call's adapter. The chain is the outer call with
+    /// the inner one's arguments first, settled only on the types whose
+    /// inner method returns a value borrowing what it was called on or
+    /// given, which the two then use in one call (regex's
+    /// `(.as-str (.find re text))`): the runtime calls the two one after
+    /// the other on any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chained: Option<Chained>,
+}
+
+/// The inner call of a chain of method calls (see `RustCall::chained`): a
+/// method call, or a chain itself.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Chained {
+    /// Its adapter.
+    pub symbol: String,
+    /// The Rust name of its method (its last one, of a chain).
+    pub path: String,
+    /// The name the program calls that method by.
+    pub name: String,
+    /// How many arguments that method takes.
+    pub arity: usize,
+    /// For a chain, its own inner call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner: Option<Box<Chained>>,
+}
+
+impl Chained {
+    /// How many arguments it takes in all: the chain's first ones.
+    pub fn arity_in_all(&self) -> usize {
+        self.arity + self.inner.as_ref().map_or(0, |inner| inner.arity_in_all())
+    }
+
+    /// It called on `receiver` with `args`, as Rust code: a chain's
+    /// `Result` unwrapped, in code returning one.
+    fn applied_on(&self, receiver: &str, args: &[String]) -> String {
+        match &self.inner {
+            None => format!("{receiver}.{}({})", self.path, args.join(", ")),
+            Some(inner) => {
+                let (first, rest) = args.split_at(inner.arity_in_all().min(args.len()));
+                format!(
+                    "clorus_interop::chained!({}, {:?}, |value| value.{}({}))?",
+                    inner.applied_on(receiver, first),
+                    self.name,
+                    self.path,
+                    rest.join(", ")
+                )
+            }
+        }
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -478,6 +529,7 @@ impl RustCall {
             value: false,
             returns: Vec::new(),
             sites: 0,
+            chained: None,
         }
     }
 
@@ -562,7 +614,49 @@ impl RustCall {
             value: false,
             returns: Vec::new(),
             sites: 0,
+            chained: None,
         }
+    }
+
+    /// The chain of `outer` called on the value of `inner`, two method
+    /// calls (see `chained`): one call of both one's arguments, the inner
+    /// one's first, by a name of its own the runtime finds it by.
+    pub fn chain(inner: &RustCall, outer: &RustCall) -> Self {
+        let id = fnv1a(&format!("chain {} {}", inner.symbol, outer.symbol));
+        let name = |call: &RustCall| call.method_name().unwrap_or(&call.path).to_string();
+        let mut call = Self::method(outer.method_name().unwrap_or(&outer.path), inner.arity + outer.arity);
+        call.symbol = format!("clorus_rm_{id:016x}");
+        call.path = outer.path.clone();
+        call.method = Some(format!("{}{RETURNING_MARK}c{:08x}", outer.method_name().unwrap_or(&outer.path), id as u32));
+        call.known = inner.known.iter().cloned().chain(outer.known.iter().map(|(at, kind)| (at + inner.arity, kind.clone()))).collect();
+        let own = inner.chained.as_ref().map_or(inner.arity, |deeper| inner.arity - deeper.arity_in_all());
+        call.chained = Some(Chained { symbol: inner.symbol.clone(), path: inner.path.clone(), name: name(inner), arity: own, inner: inner.chained.clone().map(Box::new) });
+        call
+    }
+
+    /// The method called on `receiver` with `args`, as Rust code: for a
+    /// chain (see `chained`), the inner call's `Result` and `Option`
+    /// unwrapped before the outer one is called on its value, the whole a
+    /// `Result` (see `clorus_interop::chained!`), in code returning one.
+    pub fn applied_on(&self, receiver: &str, args: &[String], generics: bool) -> String {
+        let path = if generics { self.method_path() } else { self.path.clone() };
+        match &self.chained {
+            Some(inner) => {
+                let (first, rest) = args.split_at(inner.arity_in_all().min(args.len()));
+                format!(
+                    "clorus_interop::chained!({}, {:?}, |value| value.{path}({}))",
+                    inner.applied_on(receiver, first),
+                    self.method_name().unwrap_or(&self.path),
+                    rest.join(", ")
+                )
+            }
+            None => self.applied(&format!("{receiver}.{path}"), &args.join(", ")),
+        }
+    }
+
+    /// Whether this is a chain of two method calls (see `chained`).
+    pub fn is_chain(&self) -> bool {
+        self.chained.is_some()
     }
 
     /// A `reify` of the Rust trait at `path` defining `methods` (each one's
@@ -601,6 +695,7 @@ impl RustCall {
             value: false,
             returns: Vec::new(),
             sites: 0,
+            chained: None,
         }
     }
 
@@ -643,6 +738,7 @@ impl RustCall {
                 value: false,
                 returns: Vec::new(),
                 sites: 0,
+                chained: None,
             })
             .collect()
     }
@@ -893,6 +989,10 @@ impl<'ctx> CodeGen<'ctx> {
         list: &Expr,
         arguments: &[Expr],
     ) -> Result<PointerValue<'ctx>, String> {
+        let links = self.chain_links(target, name, arguments)?;
+        if !links.is_empty() {
+            return self.compile_method_chain(node, links, name, list);
+        }
         let (runtime_name, _) = Self::runtime_primitive("__clorus_method_call").ok_or("__clorus_method_call is no runtime primitive")?;
         let function = self.module.get_function(runtime_name).ok_or_else(|| format!("{runtime_name} not declared"))?;
         let pos = self.call_position();
@@ -914,6 +1014,144 @@ impl<'ctx> CodeGen<'ctx> {
             .left()
             .ok_or_else(|| format!("{runtime_name} returns no value"))?
             .into_pointer_value();
+        self.release_arguments(mark)?;
+        Ok(result)
+    }
+
+    /// For `(.name target arguments...)` whose `target` is a method call
+    /// itself: the chain's links (see `RustCall::chained`), innermost
+    /// first, each its form's arguments (`[target, name, [args]]`), the
+    /// first's target the chain's. No link has generic arguments, hints,
+    /// closures or a field; and every link's arguments but the first's
+    /// are literals or locals, so evaluating them all before the first
+    /// call, as the chain does, is as evaluating each before its own.
+    fn chain_links<'e>(&self, target: &'e Expr, name: &str, arguments: &[Expr]) -> Result<Vec<&'e [Expr]>, String> {
+        let plain = |name: &str, args: &[Expr]| -> Result<bool, String> {
+            let (_, types) = self.rust_generic_arguments(name, args)?;
+            Ok(types.is_empty()
+                && !name.starts_with(FIELD_MARK)
+                && args.iter().all(|arg| !matches!(arg, Expr::Fn { .. }) && !matches!(arg, Expr::Hinted { tag, .. } if clorus_syntax::ast::rust_type_hint(tag))))
+        };
+        let settled = |args: &[Expr]| {
+            args.iter().all(|arg| {
+                matches!(arg, Expr::Long(_) | Expr::Double(_) | Expr::String(_) | Expr::Bool(_) | Expr::Nil | Expr::Keyword(_))
+                    || matches!(arg, Expr::Symbol(s) if self.variables.contains_key(s))
+            })
+        };
+        if !settled(arguments) || !plain(name, arguments)? {
+            return Ok(Vec::new());
+        }
+        let mut links = Vec::new();
+        let mut at = target;
+        while let Expr::Call { func, args: link, .. } = at {
+            let [inner, Expr::String(inner_name), Expr::Vector(inner_arguments)] = link.as_slice() else { break };
+            if func != "__clorus_method_call" || !plain(inner_name, inner_arguments)? {
+                break;
+            }
+            links.push(link.as_slice());
+            if !settled(inner_arguments) {
+                break;
+            }
+            at = inner;
+        }
+        links.reverse();
+        Ok(links)
+    }
+
+    /// `(.name ...)` on the value of a chain of method calls (`links`, see
+    /// `chain_links`): each call recorded, and the chains of its first
+    /// links. The target and every link's arguments are evaluated once, in
+    /// order; then, where a bridge registered a chain (see the runtime's
+    /// `clorus_method_chains`), the runtime's `clorus_method_chain` calls
+    /// the longest the target has and the links after it in turn; else the
+    /// links are called in turn here, as nested calls are.
+    fn compile_method_chain(&mut self, node: Option<usize>, links: Vec<&[Expr]>, name: &str, list: &Expr) -> Result<PointerValue<'ctx>, String> {
+        let method_call = {
+            let (runtime_name, _) = Self::runtime_primitive("__clorus_method_call").ok_or("__clorus_method_call is no runtime primitive")?;
+            self.module.get_function(runtime_name).ok_or_else(|| format!("{runtime_name} not declared"))?
+        };
+        let declared = |name: &str| self.module.get_function(name).ok_or_else(|| format!("{name} not declared"));
+        let (chains_registered, method_chain) = (declared("clorus_method_chains")?, declared("clorus_method_chain")?);
+        let pos = self.call_position();
+        let mark = self.temporaries.len();
+        let target = self.compile_argument(&links[0][0])?;
+        // The outer call, a link like the others (its target unread).
+        let outer = [Expr::Nil, Expr::String(name.to_string()), list.clone()];
+        let mut names = Vec::new();
+        let mut lists = Vec::new();
+        let mut chains = Vec::new();
+        let mut chain: Option<RustCall> = None;
+        for (at, link) in links.iter().copied().chain(std::iter::once(&outer[..])).enumerate() {
+            let [_, Expr::String(link_name), link_list @ Expr::Vector(link_arguments)] = link else {
+                return Err("internal compiler error: a link of a method chain is no method call".to_string());
+            };
+            lists.push(self.compile_argument(link_list)?);
+            let known = self.known_kinds(link_arguments, false)?;
+            let call = finished(RustCall::method(link_name, link_arguments.len()), link_arguments, Vec::new(), known);
+            let link_node = if at == links.len() { node } else { call_node(link) };
+            self.record_rust_call(&call, pos, link_node);
+            names.push(call.method.clone().unwrap_or_else(|| link_name.clone()));
+            chain = Some(match chain {
+                None => call,
+                Some(inner) => {
+                    let fused = RustCall::chain(&inner, &call);
+                    self.record_rust_call(&fused, pos, None);
+                    chains.push(fused.method.clone().unwrap_or_default());
+                    fused
+                }
+            });
+        }
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or("a method chain outside a function")?;
+        let (fused_block, links_block, done) = (
+            self.context.append_basic_block(function, "chain_fused"),
+            self.context.append_basic_block(function, "chain_links"),
+            self.context.append_basic_block(function, "chain_done"),
+        );
+        let registered = self.builder.build_call(chains_registered, &[], "chains").unwrap().try_as_basic_value().left().ok_or("clorus_method_chains returns no value")?;
+        let registered = self.builder.build_int_compare(IntPredicate::NE, registered.into_int_value(), self.context.i8_type().const_zero(), "chains_registered").unwrap();
+        self.builder.build_conditional_branch(registered, fused_block, links_block).unwrap();
+        let strings = |names: &[String]| Expr::Vector(names.iter().map(|n| Expr::String(n.clone())).collect());
+        let value_of = |call: inkwell::values::CallSiteValue<'ctx>| call.try_as_basic_value().left().map(|v| v.into_pointer_value()).ok_or("a method call returns no value");
+
+        // The runtime calls the longest chain the target has.
+        self.builder.position_at_end(fused_block);
+        let branch = self.temporaries.len();
+        let (names_value, chains_value) = (self.compile_argument(&strings(&names))?, self.compile_argument(&strings(&chains))?);
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        // In the entry block, so a chain in a loop takes no more stack.
+        let array_type = ptr.array_type(lists.len() as u32);
+        let array = self.entry_alloca(array_type, "chain_lists");
+        for (i, list) in lists.iter().enumerate() {
+            let slot = unsafe { self.builder.build_gep(ptr, array, &[self.context.i64_type().const_int(i as u64, false)], "chain_list") }.unwrap();
+            self.builder.build_store(slot, *list).unwrap();
+        }
+        let count = self.context.i64_type().const_int(lists.len() as u64, false);
+        let fused = value_of(self.builder.build_call(method_chain, &[target.into(), names_value.into(), chains_value.into(), array.into(), count.into()], "chain").unwrap())?;
+        self.release_arguments(branch)?;
+        let fused_end = self.builder.get_insert_block().ok_or("no block")?;
+        self.builder.build_unconditional_branch(done).unwrap();
+
+        // No chain registered: the links in turn, each value raised when it
+        // is an exception, as nested calls' are.
+        self.builder.position_at_end(links_block);
+        let branch = self.temporaries.len();
+        let mut value = target;
+        for (at, (link_name, list)) in names.iter().zip(&lists).enumerate() {
+            let own = self.compile_argument(&Expr::String(link_name.clone()))?;
+            value = value_of(self.builder.build_call(method_call, &[value.into(), own.into(), (*list).into()], "chain_link").unwrap())?;
+            if at + 1 < names.len() {
+                self.raise_if_exception(value);
+                self.temporaries.push(value);
+            }
+        }
+        self.release_arguments(branch)?;
+        let links_end = self.builder.get_insert_block().ok_or("no block")?;
+        self.builder.build_unconditional_branch(done).unwrap();
+
+        self.builder.position_at_end(done);
+        let result = self.builder.build_phi(ptr, "chain_value").unwrap();
+        result.add_incoming(&[(&fused, fused_end), (&value, links_end)]);
+        let result = result.as_basic_value().into_pointer_value();
         self.release_arguments(mark)?;
         Ok(result)
     }
@@ -1252,6 +1490,38 @@ mod tests {
         assert!(methods.contains(&("to-string", "to_string", 0)));
         assert!(methods.contains(&("dist", "dist", 1)));
         assert!(!codegen.calls_rust(), "methods alone link no bridge");
+    }
+
+    /// Nested method calls are a chain, each of its first links too, whose
+    /// Rust code calls them in one expression: `(.as-str (.get (.captures
+    /// re s) 1))`, regex's, where `captures` and `get` return values that
+    /// borrow. An argument that is neither a literal nor a local (which
+    /// the chain would evaluate before the inner call) ends it.
+    #[test]
+    fn nested_method_calls_are_a_chain_called_in_one_rust_expression() {
+        let context = inkwell::context::Context::create();
+        let mut codegen = CodeGen::new(&context, "test");
+        codegen.set_rust_bridge(Box::new(|_| Ok(())));
+        compile(
+            &mut codegen,
+            "(defn f [re s] [(__clorus_method_call (__clorus_method_call (__clorus_method_call re \"captures\" [s]) \"get\" [1]) \"as-str\" [])
+                            (__clorus_method_call (__clorus_method_call re \"find\" [s]) \"start\" [(inc 1)])])",
+        )
+        .unwrap();
+        let calls = codegen.rust_calls();
+        let chains: Vec<&RustCall> = calls.iter().filter(|c| c.is_chain()).collect();
+        assert_eq!(chains.len(), 2, "captures>get and captures>get>as-str, not find>start: {chains:?}");
+        let whole = chains.iter().find(|c| c.method_name() == Some("as-str")).expect("the three links' chain");
+        assert_eq!(whole.arity, 2, "the links' arguments, in all");
+        assert!(whole.method.as_deref().unwrap().starts_with("as-str#c"), "{whole:?}");
+        assert_eq!(
+            whole.applied_on("r", &["s".to_string(), "i".to_string()], false),
+            "clorus_interop::chained!(clorus_interop::chained!(r.captures(s), \"get\", |value| value.get(i))?, \"as-str\", |value| value.as_str())"
+        );
+        // Each link is a call of its own, as any method call is.
+        for name in ["captures", "get", "as-str", "find", "start"] {
+            assert!(calls.iter().any(|c| !c.is_chain() && c.method_name() == Some(name)), "{name}");
+        }
     }
 
     /// A closure whose last form says what it returns makes its call one of

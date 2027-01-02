@@ -32,19 +32,26 @@ impl Returning {
     }
 }
 
-/// Why a call whose value borrows what it was given cannot be returned:
-/// `who` names the call, `walked` says whether it was tried used during
-/// the call.
 /// Why the field `who` (`Route.path`) cannot be read: its value is borrowed
 /// from the value it is a field of, and cannot be copied out.
 pub(crate) fn field_refusal(who: &str) -> String {
     format!("the field {who} cannot be read: its value cannot be copied out (its type is not Clone), and Clorus cannot hold a reference into the value it is a field of")
 }
 
-pub(crate) fn borrowing_refusal(who: &str, walked: bool) -> String {
+/// Why a call whose value borrows what it was given cannot be returned:
+/// `who` names the call, `walked` says whether it was tried used during
+/// the call, `method` whether it is a method's, whose value a method
+/// called on it where it is made uses in one call (see
+/// `clorus::RustCall::chained`).
+pub(crate) fn borrowing_refusal(who: &str, walked: bool, method: bool) -> String {
     let not_items =
         if walked { ", and it is neither a future Clorus could await during the call nor an iterator whose items it could copy out" } else { "" };
-    format!("{who} returns a value that borrows what it is called on or given, which Clorus cannot hold{not_items}")
+    let chain = if method {
+        "; a method called on it where it is made, as in (.as-str (.find re text)), uses it during the one call"
+    } else {
+        ""
+    };
+    format!("{who} returns a value that borrows what it is called on or given, which Clorus cannot hold{not_items}{chain}")
 }
 
 /// What `rustc` said of an adapter it rejected.
@@ -483,11 +490,12 @@ mod tests {
         let other = Rejected { codes: ["E0308".to_string()].into(), ..Rejected::default() };
         assert!(borrowing.borrows() && !other.borrows());
         assert_eq!(
-            borrowing_refusal("Point.view", true),
+            borrowing_refusal("Point.view", true, false),
             "Point.view returns a value that borrows what it is called on or given, which Clorus cannot hold, \
              and it is neither a future Clorus could await during the call nor an iterator whose items it could copy out"
         );
-        assert!(!borrowing_refusal("Point.view", false).contains("iterator"));
+        assert!(!borrowing_refusal("Point.view", false, false).contains("iterator"));
+        assert!(borrowing_refusal("Point.view", false, true).ends_with("uses it during the one call"));
     }
 
     #[test]

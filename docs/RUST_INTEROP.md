@@ -595,14 +595,25 @@ settled:
   vector of names and the rules as a Rust `Vec` to pass on. A value that
   is none of these but shows (`Display`) is its text: chrono's
   `(.format date "%d/%m/%Y")` borrows the format string, and is
-  `"28/02/2024"`. Clojure's own functions on Rust values keep their ways
+  `"28/02/2024"`. A value that borrows and does none of these is used
+  where it is made: a method called on it there is one Rust call with the
+  call making it, so `(.as-str (.find re text))` is regex's `re.find(text)
+  .map(|m| m.as_str())`, and `(.as-str (.get (.captures re text) 1))`
+  three calls in one. A link's `Err` raises, and its `None` raises as
+  calling a method on nil does ("can't call .as-str on nil"). The links'
+  arguments are literals or locals (a `let` names any other), and the
+  value is never held: `(let [m (.find re text)] ...)` is refused, as is
+  an iterator whose items borrow (regex's `.find-iter`). Nested calls of
+  values that borrow nothing are made as before, one by one. Clojure's own
+  functions on Rust values keep their ways
   (`seq` of an iterator that cannot be copied moves it into a lazy seq).
 - **What cannot be called** is said when it is called: a type without the
   method (or not taking that many arguments) is the runtime's "no method"
   error naming the type, and a method that is there but returns a value
   borrowing what it was called on that is neither raises why ("…which
   Clorus cannot hold, and it is neither a future Clorus could await during
-  the call nor an iterator whose items it could copy out").
+  the call nor an iterator whose items it could copy out"), and that a
+  method called on it where it is made uses it in one call.
 
 Generic method arguments are settled as a function's are. An error at one
 argument may hide another's (gpui's `open_window`, whose options must be

@@ -28,6 +28,84 @@ pub unsafe extern "C" fn clorus_method_call(target: *mut Value, name: *mut Value
     }
 }
 
+/// What follows a method's name in the name of a chain of method calls a
+/// Rust value registers (`as_str#c…`): one the links of
+/// `(.as-str (.find re text))` are called as, in one call.
+pub const CHAIN_MARK: &str = "#c";
+
+/// Whether a bridge registered a chain of method calls (see
+/// [`CHAIN_MARK`]): until one does, compiled code calls a chain's links in
+/// turn without asking the runtime for one.
+pub(crate) static CHAINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`CHAINS`], for compiled code: 1 when a bridge registered a chain.
+#[no_mangle]
+pub extern "C" fn clorus_method_chains() -> u8 {
+    CHAINS.load(std::sync::atomic::Ordering::Relaxed) as u8
+}
+
+/// A chain of method calls, `(.c (.b (.a target a-args…) b-args…) c-args…)`,
+/// where a bridge registered one (see [`clorus_method_chains`]): `names`
+/// the links' names, innermost first, `lists` (`count` of them) their
+/// argument vectors; `chains` the names of the methods a Rust value
+/// registers for the first two links, the first three, and so on, each
+/// calling those links as one, where a link's value borrows what it was
+/// called on or given (regex's `find`, whose `Match` borrows the text).
+/// The longest `target` has is called, then the links after it one by
+/// one, as their forms are. All borrowed, the result owned.
+///
+/// # Safety
+///
+/// `target`, `names`, `chains` and the `count` values at `lists` are live
+/// values, borrowed: `names` and `chains` vectors of strings, each of
+/// `lists` a vector, as the compiler makes them; see the [calling
+/// convention](crate#calling-convention).
+#[no_mangle]
+pub unsafe extern "C" fn clorus_method_chain(
+    target: *mut Value,
+    names: *mut Value,
+    chains: *mut Value,
+    lists: *const *mut Value,
+    count: usize,
+) -> *mut Value {
+    unsafe {
+        let items = |list: *mut Value| -> Vec<*mut Value> {
+            (0..crate::collections::clorus_count(list)).map(|i| crate::collections::clorus_nth(list, i)).collect()
+        };
+        let (names, chains) = (items(names), items(chains));
+        let args: Vec<Vec<*mut Value>> = std::slice::from_raw_parts(lists, count).iter().map(|list| items(*list)).collect();
+        // The longest chain of the first links the value has.
+        let mut fused = None;
+        if let Some(object) = crate::host::host_of(target).filter(|_| !target.is_null()) {
+            for (j, chain) in chains.iter().enumerate().rev() {
+                let all: Vec<*mut Value> = args[..j + 2].iter().flatten().copied().collect();
+                if let Some(value) = object.method(target, (**chain).as_string(), &all) {
+                    fused = Some((value, j + 2));
+                    break;
+                }
+            }
+        }
+        let (mut value, done) = match fused {
+            Some(fused) => fused,
+            None => (call(target, (*names[0]).as_string(), &args[0]), 1),
+        };
+        for (name, args) in names.iter().zip(&args).skip(done) {
+            if crate::error::is_exception(value) {
+                break;
+            }
+            let next = call(value, (**name).as_string(), args);
+            clorus_release(value);
+            value = next;
+        }
+        for list in args {
+            crate::value::release_all(list);
+        }
+        crate::value::release_all(names);
+        crate::value::release_all(chains);
+        value
+    }
+}
+
 /// What follows a method's name in a Rust method call of its own (`new#…`,
 /// whose closures' values the bridge gives Rust types): the call's own
 /// adapter on a Rust value, the method `new` on any other.

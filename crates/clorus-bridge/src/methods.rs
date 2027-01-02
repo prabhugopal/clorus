@@ -499,7 +499,8 @@ impl Methods {
         let giving_data = |call: &clorus::RustCall| {
             call.method.as_deref().is_some_and(|name| clorus_interop::clojure::GIVING_DATA.contains(&name))
         };
-        for call in methods.iter().filter(|call| !giving_data(call)) {
+        // A chain's value is used in its call (see `clorus::RustCall::chained`).
+        for call in methods.iter().filter(|call| !giving_data(call) && !call.is_chain()) {
             for way in self.settled_ways(call).into_iter().filter(|way| self.reaches(call, way.receiver)) {
                 let from = Some((way.receiver, call.symbol.clone()));
                 exprs.push((way.scoped(way.value()), Some(call.symbol.clone()), from.clone()));
@@ -667,7 +668,10 @@ fn entry_source(
     };
     let invoke = |types: &[String]| {
         let args = with_hints(call, open, arguments(&label, call.arity, open, types), false);
-        returning.returned(&settled_call(open, types, call.applied(&format!("{}.{}", receiver.on_slot(call, &label), call.method_path()), &args.join(", "))), call.tuple)
+        let applied = call.applied_on(&receiver.on_slot(call, &label), &args, true);
+        // A chain is a `Result` of the two calls (see `clorus_interop::chained!`).
+        let applied = if call.is_chain() { format!("{applied}?") } else { applied };
+        returning.returned(&settled_call(open, types, applied), call.tuple)
     };
     let body = if open.is_empty() {
         invoke(&[] as &[String])
@@ -799,12 +803,19 @@ fn exists_source(name: &str, call: &clorus::RustCall, expr: &str, traits: &[Stri
     // there, and is probed as its ways of taking the value are. One of
     // Clojure's functions is the value's own, called on it.
     let of = if call.is_clojure_function() { returned_of(expr) } else { through(call, format!("&mut {}", returned_of(expr))) };
-    format!(
-        "#[allow(unreachable_code, unused)]\nfn {name}() {{\n    \
-         {in_scope}let _ = {called};\n}}\n",
-        in_scope = in_scope(traits),
-        called = call.applied(&format!("{of}.{}", call.path), &args.join(", ")),
-    )
+    let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+    probe_fn(name, call, &format!("{}let _ = {};", in_scope(traits), call.applied_on(&of, &args, false)))
+}
+
+/// A probe, `body` the statements of a function named `name`: one
+/// returning a `Result` for a chain, whose calls raise (see
+/// `clorus_interop::chained!`).
+fn probe_fn(name: &str, call: &clorus::RustCall, body: &str) -> String {
+    if call.is_chain() {
+        format!("#[allow(unreachable_code, unused)]\nfn {name}() -> Result<(), clorus_interop::Error> {{\n    {body}\n    Ok(())\n}}\n")
+    } else {
+        format!("#[allow(unreachable_code, unused)]\nfn {name}() {{\n    {body}\n}}\n")
+    }
 }
 
 /// A witness: `rustc` rejects it, saying what type `expr` returns.
@@ -876,7 +887,7 @@ fn refusal(call: &clorus::RustCall, type_name: &str, said: &[&Rejected], walked:
         return field_refusal(&format!("{type_name}.{}", call.path));
     }
     if walked || said.iter().any(|r| r.borrows()) {
-        return borrowing_refusal(&format!("{type_name}.{}", call.path), walked);
+        return borrowing_refusal(&format!("{type_name}.{}", call.path), walked, true);
     }
     if let Some(open) = said.iter().map(|r| r.open.len()).max().filter(|&n| n > MOST_PROBED) {
         return too_generic(&format!("{type_name}.{}", call.path), open);
@@ -950,10 +961,35 @@ impl BridgeHost {
                     !stale
                 });
             }
+            // A chain (see `clorus::RustCall::chained`) on a type its inner
+            // call is settled on: probed, its value used in the call, where
+            // the inner call's value borrows, so it was refused; else none,
+            // the runtime calling the two in turn.
+            for call in methods.iter() {
+                let Some(inner) = &call.chained else { continue };
+                for k in 0..self.methods.candidates.len() {
+                    if self.methods.settled.get(&call.symbol).is_some_and(|s| s.contains_key(&k)) {
+                        continue;
+                    }
+                    match self.methods.settled.get(&inner.symbol).and_then(|s| s.get(&k)) {
+                        None => {}
+                        Some(Settled::Refused { .. }) if walking.contains(&(inner.symbol.clone(), k)) => {
+                            walking.insert((call.symbol.clone(), k));
+                        }
+                        Some(_) => {
+                            self.methods.settled.entry(call.symbol.clone()).or_default().insert(k, Settled::Absent);
+                        }
+                    }
+                }
+            }
             let unnamed: Vec<usize> = (0..self.methods.candidates.len()).filter(|k| self.methods.candidates[*k].name.is_none()).collect();
+            let settled_inner = |call: &clorus::RustCall, k: usize| {
+                call.chained.as_ref().is_none_or(|inner| self.methods.settled.get(&inner.symbol).is_some_and(|s| s.contains_key(&k)))
+            };
             let unsettled: Vec<(&clorus::RustCall, usize)> = methods
                 .iter()
                 .flat_map(|call| (0..self.methods.candidates.len()).map(move |k| (call, k)))
+                .filter(|(call, k)| settled_inner(call, *k))
                 // Only a type a witness named a handle's has methods
                 // settled: most of the values calls return convert to
                 // Clorus's own (numbers, strings), and probing their
@@ -1209,8 +1245,8 @@ impl BridgeHost {
                     for (j, (_, ty)) in ways_at(*i, passing).into_iter().enumerate() {
                         let name = way_alone(&call.symbol, *k, *receiver, *i, j);
                         let args = with_hints(call, &[*i], typed_arguments(call.arity, &[*i], &[ty.as_str()]), true);
-                        let target = call.applied(&format!("{}.{}", receiver.typed(call, &of), call.method_path()), &args.join(", "));
-                        alone.insert(name.clone(), format!("#[allow(dead_code, unused)]\nfn {name}() {{\n        {uses}let _ = {target};\n}}\n"));
+                        let target = call.applied_on(&receiver.typed(call, &of), &args, true);
+                        alone.insert(name.clone(), probe_fn(&name, call, &format!("{uses}let _ = {target};")));
                     }
                 }
             }
@@ -1330,7 +1366,7 @@ impl BridgeHost {
                 let message = if call.is_field() && (walked || borrowed) {
                     field_refusal(&format!("{type_name}.{}", call.path))
                 } else if walked || borrowed {
-                    borrowing_refusal(&format!("{type_name}.{}", call.path), walked)
+                    borrowing_refusal(&format!("{type_name}.{}", call.path), walked, true)
                 } else {
                     format!(
                         "{type_name}.{} cannot be called with {} argument{}: no kind of value Clorus passes is one it takes",

@@ -577,6 +577,9 @@ fn methods() -> &'static std::sync::RwLock<HashMap<MethodKey, MethodFn>> {
 
 unsafe extern "C" fn add_method(type_key: u64, name: *const u8, len: usize, arity: usize, f: MethodFn) {
     let name = unsafe { text(name, len) };
+    if name.contains(crate::method::CHAIN_MARK) {
+        crate::method::CHAINS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     methods().write().unwrap_or_else(|e| e.into_inner()).insert((type_key, name, arity), f);
 }
 
