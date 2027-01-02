@@ -133,14 +133,23 @@ impl<'ctx> CodeGen<'ctx> {
     pub(super) fn compile_owned_entry(
         &mut self,
         function: FunctionValue<'ctx>,
+        registered: Option<&str>,
         arity: Arity<'_>,
         prologue: impl FnOnce(&mut Self, PointerValue<'ctx>) -> Result<Vec<PointerValue<'ctx>>, String>,
     ) -> Result<Option<FunctionValue<'ctx>>, String> {
+        if let Some(name) = registered {
+            self.owned_entries.remove(name);
+        }
         if !self.owned_first_param(arity) {
             return Ok(None);
         }
         let name = format!("{}__owned", function.get_name().to_str().map_err(|_| "a function name is UTF-8")?);
         let owned = self.add_defined_function(&name, function.get_type());
+        // A defined function's owned entry, for direct calls at a last read
+        // of the first argument (see `compile_owned_static_call`).
+        if let Some(name) = registered {
+            self.owned_entries.insert(name.to_string(), owned);
+        }
         let scope = self.enter_function_scope();
         let compiled = self.compile_function_body_in_scope(owned, arity, Entry::OwnedFirst, prologue);
         self.leave_function_scope(scope);
@@ -609,7 +618,7 @@ impl<'ctx> CodeGen<'ctx> {
                 this.bind_captures(env, &captured, &known);
                 Ok(Vec::new())
             })?;
-            owned.push(self.compile_owned_entry(compiled.function, *arity, |this, env| {
+            owned.push(self.compile_owned_entry(compiled.function, None, *arity, |this, env| {
                 this.bind_captures(env, &captured, &known);
                 Ok(Vec::new())
             })?);

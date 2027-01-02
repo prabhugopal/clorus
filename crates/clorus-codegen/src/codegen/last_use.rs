@@ -44,8 +44,10 @@ pub(super) fn takes_collection(func: &str) -> bool {
     matches!(func, "conj" | "__clorus_conj" | "assoc")
 }
 
-/// A last read found: the read, and whether it is the collection of a
-/// `takes_collection` call (else the first argument of another call).
+/// A last read found: the read, and whether a call takes it to change in
+/// place: a `takes_collection` call's collection, or the first argument of
+/// a defined function's arity with an owned entry (else the first argument
+/// of another call).
 struct Read {
     expr: *const Expr,
     collection: bool,
@@ -105,6 +107,27 @@ impl<'ctx> CodeGen<'ctx> {
         for read in reads {
             self.last_uses.remove(read);
         }
+    }
+
+    /// The var, registered arity and owned entry a call `(func args)` of
+    /// `argc` arguments reaches statically, when that arity has an owned
+    /// entry and takes exactly `argc` (no rest seq to build).
+    pub(super) fn owned_static_callee(&self, func: &str, argc: usize) -> Option<(String, String, inkwell::values::FunctionValue<'ctx>)> {
+        let (var_name, resolved) = self.static_callee(func, argc)?;
+        let (fixed, has_rest) = self.function_signatures.get(&resolved).copied()?;
+        if has_rest || fixed != argc {
+            return None;
+        }
+        let owned = self.owned_entries.get(&resolved, &self.module)?;
+        Some((var_name, resolved, owned))
+    }
+
+    /// Whether `expr` is a recorded last read that `take_last_use` would
+    /// move, checked before anything is compiled.
+    pub(super) fn can_take_last_use(&self, expr: &Expr) -> bool {
+        let Expr::Symbol(name) = expr else { return false };
+        let Some(slot) = self.last_uses.get(&(expr as *const Expr)) else { return false };
+        self.variables.get(name).is_some_and(|local| local.slot == *slot && local.prim.is_none())
     }
 
     /// The local `expr` reads, owned, when `expr` is a recorded last read of
@@ -186,7 +209,8 @@ impl<'ctx> CodeGen<'ctx> {
             }
             match arg {
                 Expr::Symbol(read) if read == name && k == 0 && func.is_some() => {
-                    found.push(Read { expr: arg as *const Expr, collection: func.is_some_and(takes_collection) });
+                    let collection = func.is_some_and(|func| takes_collection(func) || self.owned_static_callee(func, args.len()).is_some());
+                    found.push(Read { expr: arg as *const Expr, collection });
                 }
                 _ => self.tail(name, arg, found),
             }
