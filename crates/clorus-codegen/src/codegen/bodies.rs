@@ -43,6 +43,9 @@ enum Entry {
     Boxed,
     /// A hinted arity's raw entry (see `RawSignature`).
     Raw,
+    /// The owned entry (see `last_use`): the first argument's reference is
+    /// the function's, released when it returns unless a last read moved it.
+    OwnedFirst,
 }
 
 /// One arity of a function, as `compile_function_body` compiles it.
@@ -121,6 +124,44 @@ impl<'ctx> CodeGen<'ctx> {
         let compiled = self.compile_function_body_in_scope(function, arity, Entry::Boxed, prologue);
         self.leave_function_scope(scope);
         compiled
+    }
+
+    /// The owned entry of `arity`, whose ordinary entry is `function`, when
+    /// it has one (see `CodeGen::owned_first_param`): the same body, taking
+    /// the first argument's reference. `prologue` is as for
+    /// `compile_function_body`. Returns the entry's call frame.
+    pub(super) fn compile_owned_entry(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        arity: Arity<'_>,
+        prologue: impl FnOnce(&mut Self, PointerValue<'ctx>) -> Result<Vec<PointerValue<'ctx>>, String>,
+    ) -> Result<Option<FunctionValue<'ctx>>, String> {
+        if !self.owned_first_param(arity) {
+            return Ok(None);
+        }
+        let name = format!("{}__owned", function.get_name().to_str().map_err(|_| "a function name is UTF-8")?);
+        let owned = self.add_defined_function(&name, function.get_type());
+        let scope = self.enter_function_scope();
+        let compiled = self.compile_function_body_in_scope(owned, arity, Entry::OwnedFirst, prologue);
+        self.leave_function_scope(scope);
+        compiled?;
+        Ok(Some(self.create_call_frame_adapter(owned, arity.params.len(), arity.rest_param.is_some())?))
+    }
+
+    /// Give the function value `function`, just made, the owned entries in
+    /// `entries`, by arity index (see `compile_owned_entry`).
+    pub(super) fn set_owned_entries(&self, function: PointerValue<'ctx>, entries: &[Option<FunctionValue<'ctx>>]) -> Result<(), String> {
+        let set = self.module.get_function("clorus_function_set_owned_entry").ok_or("clorus_function_set_owned_entry not declared")?;
+        let i32_type = self.context.i32_type();
+        for (index, entry) in entries.iter().enumerate() {
+            if let Some(entry) = entry {
+                let pointer = entry.as_global_value().as_pointer_value();
+                self.builder
+                    .build_call(set, &[function.into(), i32_type.const_int(index as u64, false).into(), pointer.into()], "owned_entry")
+                    .unwrap();
+            }
+        }
+        Ok(())
     }
 
     /// Compile `arity` as the body of its raw entry `function` (see
@@ -285,7 +326,7 @@ impl<'ctx> CodeGen<'ctx> {
         let mut initial: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(bound);
         for (argument, prim) in arguments.iter().zip(&prims) {
             initial.push(match (prim, entry_kind) {
-                (Some(prim), Entry::Boxed) => self.coerce_object(argument.into_pointer_value(), *prim)?,
+                (Some(prim), Entry::Boxed | Entry::OwnedFirst) => self.coerce_object(argument.into_pointer_value(), *prim)?,
                 _ => *argument,
             });
         }
@@ -324,6 +365,17 @@ impl<'ctx> CodeGen<'ctx> {
                 }
             }
         }
+        // The owned entry's first parameter is a local the function owns: its
+        // last reads move it (see `last_use`), and what is left in its slot
+        // is released when the function returns.
+        let owned_first = match (entry_kind, patterns.first()) {
+            (Entry::OwnedFirst, Some(Pattern::Symbol(name))) => {
+                let slot = self.variables.get(name).ok_or("an owned parameter is bound")?.slot;
+                Some((slot, self.record_loop_last_uses(name, slot, arity.body)))
+            }
+            (Entry::OwnedFirst, _) => return Err("an owned entry's first parameter is a symbol".to_string()),
+            _ => None,
+        };
         let current = Self::object_values(&phi_nodes, &prims);
 
         // As Clojure: a return hint converts an object body; a primitive
@@ -363,9 +415,16 @@ impl<'ctx> CodeGen<'ctx> {
         };
         self.exception_handlers.pop();
         self.loop_context = None;
+        if let Some((_, reads)) = &owned_first {
+            self.forget_last_uses(reads);
+        }
         let result = body?;
 
         let recurred = recurred.get();
+        if recurred && owned_first.is_some() {
+            return Err("an owned entry recurs to its function".to_string());
+        }
+        let owned_slot = owned_first.map(|(slot, _)| slot);
         let owned: Vec<PointerValue<'ctx>> = created
             .iter()
             .copied()
@@ -373,12 +432,14 @@ impl<'ctx> CodeGen<'ctx> {
             .collect();
         if self.builder.get_insert_block().unwrap().get_terminator().is_none() {
             self.release_all(&owned)?;
+            self.release_slot(owned_slot)?;
             self.builder.build_return(Some(&result)).unwrap();
         }
 
         self.builder.position_at_end(unwind.block);
         let exception = self.builder.build_load(ptr, unwind.slot, "unwinding").unwrap();
         self.release_all(&owned)?;
+        self.release_slot(owned_slot)?;
         let exit = self
             .current_exception_target()
             .ok_or("a function returning a value has an exception exit")?;
@@ -542,15 +603,21 @@ impl<'ctx> CodeGen<'ctx> {
         let compiled = self.declare_arities("lambda", arities)?;
         let captured = self.closure_captures(arities, &[]);
         let known = self.captured_kinds(&captured);
+        let mut owned = Vec::with_capacity(arities.len());
         for (arity, compiled) in arities.iter().zip(&compiled) {
             self.compile_function_body(compiled.function, *arity, |this, env| {
                 this.bind_captures(env, &captured, &known);
                 Ok(Vec::new())
             })?;
+            owned.push(self.compile_owned_entry(compiled.function, *arity, |this, env| {
+                this.bind_captures(env, &captured, &known);
+                Ok(Vec::new())
+            })?);
         }
         let mark = self.temporaries.len();
         let env = self.capture_environment(&captured)?;
         let function = self.make_function_value(&compiled, env, captured.len(), "fn")?;
+        self.set_owned_entries(function, &owned)?;
         self.release_arguments(mark)?;
         Ok(function)
     }
@@ -573,15 +640,16 @@ impl<'ctx> CodeGen<'ctx> {
                 [single.call_frame.as_global_value().as_pointer_value().into(), i32_type.const_int(single.arity as u64, true).into()],
             ),
             _ => {
-                // An array of { arity: i32, function: ptr }, as the runtime's
-                // ArityVariant.
-                let variant = self.context.struct_type(&[i32_type.into(), ptr.into()], false);
+                // An array of { arity: i32, function: ptr, owned: ptr }, as
+                // the runtime's ArityVariant; owned entries are set after.
+                let variant = self.context.struct_type(&[i32_type.into(), ptr.into(), ptr.into()], false);
                 let array_type = variant.array_type(arities.len() as u32);
                 let array = self.entry_alloca(array_type, "arity_variants");
                 for (i, compiled) in arities.iter().enumerate() {
                     let fields = [
                         i32_type.const_int(compiled.arity as u64, true).into(),
                         compiled.call_frame.as_global_value().as_pointer_value().into(),
+                        ptr.const_null().into(),
                     ];
                     let element = unsafe {
                         self.builder.build_gep(array_type, array, &[i32_type.const_zero(), i32_type.const_int(i as u64, false)], "variant")
@@ -1232,6 +1300,15 @@ impl<'ctx> CodeGen<'ctx> {
             }
         }
         Ok(())
+    }
+
+    /// Release what is left in `slot`, when there is one: null once a last
+    /// read has moved it out.
+    fn release_slot(&self, slot: Option<PointerValue<'ctx>>) -> Result<(), String> {
+        let Some(slot) = slot else { return Ok(()) };
+        let ptr = self.context.ptr_type(AddressSpace::default());
+        let value = self.builder.build_load(ptr, slot, "owned_param").unwrap().into_pointer_value();
+        self.release_value(value)
     }
 
     pub(super) fn release_all(&self, values: &[PointerValue<'ctx>]) -> Result<(), String> {

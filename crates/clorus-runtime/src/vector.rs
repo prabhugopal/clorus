@@ -494,9 +494,9 @@ impl PersistentVector {
     ) -> crate::interfaces::Raises<*mut Value> {
         let mut acc = unsafe { crate::interfaces::retained(init) };
         let mut failed = None;
-        let step = |item: *mut Value| match unsafe { crate::function::call(f, &[acc, item]) } {
+        // Each call takes the accumulator's reference.
+        let step = |item: *mut Value| match unsafe { crate::function::call_owning_first(f, &[acc, item]) } {
             Ok(next) => {
-                unsafe { crate::value::clorus_release(acc) };
                 acc = next;
                 !reduced(acc)
             }
@@ -507,10 +507,7 @@ impl PersistentVector {
         };
         unsafe { Self::for_each(vec, from, step) };
         match failed {
-            Some(e) => {
-                unsafe { crate::value::clorus_release(acc) };
-                Err(e)
-            }
+            Some(e) => Err(e),
             None => Ok(acc),
         }
     }

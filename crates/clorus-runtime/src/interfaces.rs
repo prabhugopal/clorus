@@ -706,12 +706,18 @@ pub(crate) unsafe fn reduce(f: *mut Value, init: *mut Value, coll: *mut Value, r
             };
             continue;
         }
-        let next = unsafe { seq_first(s) }.and_then(|item| {
-            let next = unsafe { crate::function::call(f, &[acc, item]) };
-            unsafe { clorus_release(item) };
-            next
-        });
-        unsafe { clorus_release(acc) };
+        // The call takes the accumulator's reference.
+        let next = match unsafe { seq_first(s) } {
+            Ok(item) => {
+                let next = unsafe { crate::function::call_owning_first(f, &[acc, item]) };
+                unsafe { clorus_release(item) };
+                next
+            }
+            Err(e) => {
+                unsafe { clorus_release(acc) };
+                Err(e)
+            }
+        };
         acc = match next {
             Ok(acc) => acc,
             Err(e) => {

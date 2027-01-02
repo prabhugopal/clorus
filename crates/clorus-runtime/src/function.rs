@@ -225,6 +225,9 @@ pub struct FunctionData {
     _padding: [u8; 3],
     /// Number of captured environment values
     env_size: u32,
+    /// The arity's owned entry, or null: a call frame taking its first
+    /// argument's reference (see `call_owning_first`).
+    owned_ptr: *const u8,
     // Following this struct in memory is an array of *mut Value (captured environment)
     // Array is allocated inline after the struct: [*mut Value; env_size]
 }
@@ -236,6 +239,8 @@ pub struct ArityVariant {
     pub arity: i32,
     /// Function pointer for this arity
     pub func_ptr: *const u8,
+    /// Its owned entry, or null (see `FunctionData::owned_ptr`).
+    pub owned_ptr: *const u8,
 }
 
 /// Multi-arity function data structure
@@ -329,6 +334,7 @@ fn function_new_with_convention(
         unsafe { (*ptr).call_convention = call_convention };
         unsafe { (*ptr)._padding = [0; 3] };
         unsafe { (*ptr).env_size = env_size };
+        unsafe { (*ptr).owned_ptr = std::ptr::null() };
 
         // Copy environment pointers (after the FunctionData struct)
         if env_size > 0 {
@@ -796,7 +802,9 @@ impl crate::interfaces::IObj for FunctionType {
         if unsafe { crate::value::tag_of(this) } == crate::value::ValueTag::Function {
             let data = unsafe { &*(*this).as_function() };
             let env = unsafe { (data as *const FunctionData).offset(1) } as *const *mut Value;
-            Ok(function_new_with_convention(data.func_ptr, data.arity, env, data.env_size, data.call_convention))
+            let shared = function_new_with_convention(data.func_ptr, data.arity, env, data.env_size, data.call_convention);
+            unsafe { (*(*shared).as_function()).owned_ptr = data.owned_ptr };
+            Ok(shared)
         } else {
             let data = unsafe { &*(*this).as_multi_arity_function() };
             let variants = unsafe { (data as *const MultiArityFunctionData).offset(1) } as *const ArityVariant;
@@ -855,6 +863,82 @@ fn multi_arity_function_new_with_convention(
     }
 }
 
+/// The variant of the multi-arity function `data` for `arg_count`
+/// arguments: the exact arity, else a variadic one; null for none.
+unsafe fn matching_variant(data: *const MultiArityFunctionData, arg_count: i32) -> *const ArityVariant {
+    let variants = unsafe { data.offset(1) } as *const ArityVariant;
+    let all = unsafe { std::slice::from_raw_parts(variants, (*data).arity_count as usize) };
+    all.iter()
+        .find(|v| v.arity >= 0 && v.arity == arg_count)
+        .or_else(|| all.iter().find(|v| v.arity < 0 && arg_count >= -v.arity - 1))
+        .map_or(std::ptr::null(), |v| v as *const ArityVariant)
+}
+
+/// Give the arity at `index` of the compiled function `f` (borrowed) its
+/// owned entry, a call frame taking its first argument's reference. Set
+/// once, as the compiler makes the function value, before it is shared.
+///
+/// # Safety
+///
+/// `f` is a function value the caller has just made, held nowhere else;
+/// `index` is one of its arities; `entry` is a call-frame function with the
+/// arity's parameters, owning the first.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_function_set_owned_entry(f: *mut Value, index: u32, entry: *const u8) {
+    match unsafe { crate::value::tag_of(f) } {
+        crate::value::ValueTag::Function => unsafe { (*(*f).as_function()).owned_ptr = entry },
+        crate::value::ValueTag::MultiArityFunction => {
+            let data = unsafe { (*f).as_multi_arity_function() };
+            debug_assert!(index < unsafe { (*data).arity_count });
+            let variants = unsafe { data.offset(1) } as *mut ArityVariant;
+            unsafe { (*variants.offset(index as isize)).owned_ptr = entry };
+        }
+        tag => debug_assert!(false, "not a function: {tag:?}"),
+    }
+}
+
+/// Call `f` (borrowed) with `args`, taking the reference to `args[0]`, as
+/// `reduce` gives up its accumulator: a compiled arity with an owned entry
+/// gets it, and may change it in place when nothing else refers to it (see
+/// the compiler's `last_use`); anything else is called as usual, and the
+/// reference is released after.
+pub(crate) unsafe fn call_owning_first(f: *mut Value, args: &[*mut Value]) -> crate::interfaces::Raises<*mut Value> {
+    let arg_count = args.len() as i32;
+    let owned = match unsafe { crate::value::tag_of(f) } {
+        crate::value::ValueTag::Function => {
+            let data = unsafe { (*f).as_function() };
+            let env = if unsafe { (*data).env_size } > 0 { (unsafe { data.offset(1) }) as *mut i8 } else { std::ptr::null_mut() };
+            let fits = unsafe { (*data).call_convention } == CALL_CONVENTION_FRAME && arity_takes(unsafe { (*data).arity }, arg_count);
+            (fits && !unsafe { (*data).owned_ptr }.is_null()).then(|| (unsafe { (*data).owned_ptr }, env))
+        }
+        crate::value::ValueTag::MultiArityFunction => {
+            let data = unsafe { (*f).as_multi_arity_function() };
+            let variant = unsafe { matching_variant(data, arg_count) };
+            let env = if unsafe { (*data).env_size } > 0 {
+                unsafe { (data.offset(1) as *const ArityVariant).offset((*data).arity_count as isize) as *mut i8 }
+            } else {
+                std::ptr::null_mut()
+            };
+            let fits = !variant.is_null() && unsafe { (*data).call_convention } == CALL_CONVENTION_FRAME;
+            (fits && !unsafe { (*variant).owned_ptr }.is_null()).then(|| (unsafe { (*variant).owned_ptr }, env))
+        }
+        _ => None,
+    };
+    let result = match owned {
+        Some((entry, env)) => unsafe { call_frame_function(entry, args.as_ptr(), arg_count, env) },
+        None => {
+            let result = unsafe { clorus_function_call(f, args.as_ptr(), arg_count) };
+            unsafe { crate::value::clorus_release(args[0]) };
+            result
+        }
+    };
+    if !result.is_null() && unsafe { crate::value::tag_of(result) } == crate::value::ValueTag::Exception {
+        Err(result)
+    } else {
+        Ok(result)
+    }
+}
+
 /// Call a multi-arity function with runtime dispatch
 ///
 /// # Safety
@@ -876,27 +960,7 @@ pub unsafe extern "C" fn clorus_multi_arity_function_call(
     // Get arity variants array
     let variants = unsafe { multi_func_data.offset(1) } as *const ArityVariant;
 
-    // Find matching arity variant (prefer exact arity over variadic)
-    let mut matched_variant: *const ArityVariant = std::ptr::null();
-    for i in 0..unsafe { (*multi_func_data).arity_count } {
-        let variant = unsafe { variants.offset(i as isize) };
-        if unsafe { (*variant).arity } >= 0 && unsafe { (*variant).arity } == arg_count {
-            matched_variant = variant;
-            break;
-        }
-    }
-    if matched_variant.is_null() {
-        for i in 0..unsafe { (*multi_func_data).arity_count } {
-            let variant = unsafe { variants.offset(i as isize) };
-            if unsafe { (*variant).arity } < 0 {
-                let fixed_count = -unsafe { (*variant).arity } - 1;
-                if arg_count >= fixed_count {
-                    matched_variant = variant;
-                    break;
-                }
-            }
-        }
-    }
+    let matched_variant = unsafe { matching_variant(multi_func_data, arg_count) };
 
     if matched_variant.is_null() {
         return wrong_arg_count(arg_count);

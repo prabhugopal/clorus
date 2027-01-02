@@ -150,6 +150,7 @@ impl<'ctx> CodeGen<'ctx> {
             .insert(mangled_name.clone(), call_frame);
 
         self.compile_defined_arity(&mangled_name, function, arity)?;
+        let owned = self.compile_owned_entry(function, arity, |_, _| Ok(Vec::new()))?;
 
         // Create a function Value and store it in a Var-backed global so
         // #'name and (meta #'name) work for defn as well.
@@ -188,6 +189,8 @@ impl<'ctx> CodeGen<'ctx> {
                 .unwrap()
                 .into_pointer_value()
         };
+
+        self.set_owned_entries(fn_value, &[owned])?;
 
         // defn is def of a function: the var, which it evaluates to.
         let var = self.define_var(name, fn_value, metadata)?;
@@ -289,8 +292,10 @@ impl<'ctx> CodeGen<'ctx> {
         }
 
         // Now compile all function bodies (they can call any arity, including themselves)
+        let mut owned = Vec::with_capacity(arities.len());
         for (arity, (arity_name, function)) in arities.iter().zip(&arity_functions) {
             self.compile_defined_arity(arity_name, *function, Arity::of(arity))?;
+            owned.push(self.compile_owned_entry(*function, Arity::of(arity), |_, _| Ok(Vec::new()))?);
         }
 
         // Build a multi-arity function value and store it in Var-backed global.
@@ -298,7 +303,7 @@ impl<'ctx> CodeGen<'ctx> {
             let i32_type = self.context.i32_type();
             let arity_variant_type = self
                 .context
-                .struct_type(&[i32_type.into(), value_ptr_type.into()], false);
+                .struct_type(&[i32_type.into(), value_ptr_type.into(), value_ptr_type.into()], false);
             let arity_variants_array_type =
                 arity_variant_type.array_type(arity_functions.len() as u32);
             let arity_variants_array = self.entry_alloca(arity_variants_array_type, "defn_multi_arity_variants");
@@ -348,6 +353,18 @@ impl<'ctx> CodeGen<'ctx> {
                 self.builder
                     .build_store(func_ptr_field_ptr, fn_ptr)
                     .unwrap();
+                // The owned entry, set once the value is made.
+                let owned_field_ptr = unsafe {
+                    self.builder
+                        .build_gep(
+                            arity_variant_type,
+                            variant_ptr,
+                            &[i32_type.const_zero(), i32_type.const_int(2, false)],
+                            "defn_multi_owned_field",
+                        )
+                        .unwrap()
+                };
+                self.builder.build_store(owned_field_ptr, value_ptr_type.const_null()).unwrap();
             }
 
             let arities_ptr = self
@@ -383,6 +400,8 @@ impl<'ctx> CodeGen<'ctx> {
                 .unwrap()
                 .into_pointer_value()
         };
+
+        self.set_owned_entries(multi_fn_value, &owned)?;
 
         // defn is def of a function: the var, which it evaluates to.
         let var = self.define_var(name, multi_fn_value, metadata)?;
