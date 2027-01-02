@@ -102,7 +102,7 @@
 ;; bytes where Rust takes `AsRef<[u8]>`, a closure whose value is its own,
 ;; and a value whose type is longer than rustc prints.
 (defn kits []
-  (println "kits" (.year (Day/seeded 1999)) (.year (Day/new 2024))
+  (println "kits" (.year (Day/seeded 1999)) (.year (Day/new 2024)) (.shown (Day/new 2024) "year ")
            (rust/geo::kits::checksum "ab") (rust/geo::kits::checksum (bytes (byte-array [97 98])))
            (rust/geo::kits::checksum (byte-array [1 2 3]))
            (.show (Panel/new) (fn [sheet] (.line sheet "first") (.line sheet "second")))

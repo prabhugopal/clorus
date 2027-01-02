@@ -766,6 +766,25 @@ pub mod kits {
         }
     }
 
+    /// A day shown after a prefix it borrows, as chrono's `DelayedFormat`
+    /// borrows its format string.
+    pub struct Shown<'a> {
+        prefix: &'a str,
+        year: i32,
+    }
+
+    impl std::fmt::Display for Shown<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}{}", self.prefix, self.year)
+        }
+    }
+
+    impl Day {
+        pub fn shown<'a>(&self, prefix: &'a str) -> Shown<'a> {
+            Shown { prefix, year: self.year }
+        }
+    }
+
     impl Seeded for Day {
         fn seeded(seed: u64) -> Self {
             Day { year: seed as i32 }

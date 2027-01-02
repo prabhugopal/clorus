@@ -100,7 +100,7 @@ macro_rules! returned_in_call {
                         };
                         let value = $crate::tuple_stage!($shape, value);
                         let items = match (&$crate::dispatch::Stage::new(value)).stage_items() {
-                            Ok(value) => return $crate::value_of!(value),
+                            Ok(value) => return $crate::shown_or_value!(value),
                             Err(items) => items,
                         };
                         let mut list: ::std::vec::Vec<$crate::RawValue> = ::std::vec::Vec::new();
@@ -125,6 +125,27 @@ macro_rules! returned_in_call {
     };
     ($value:expr) => {
         $crate::returned_in_call!(@ tuple, $value)
+    };
+}
+
+/// A value used in its call that is neither a future nor items: data as
+/// data, else one whose type shows (`Display`) as its text (chrono's
+/// `DelayedFormat`, which borrows its format string, is the date it
+/// formats), else as [`value_of!`] makes it.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! shown_or_value {
+    ($value:expr) => {
+        match $value {
+            value => {
+                #[allow(unused_imports)]
+                use $crate::dispatch::{ShownData as _, ShownOther as _, ShownText as _};
+                match (&&&$crate::dispatch::Stage::new(value)).stage_shown() {
+                    Ok(shown) => shown,
+                    Err(value) => $crate::value_of!(value),
+                }
+            }
+        }
     };
 }
 
