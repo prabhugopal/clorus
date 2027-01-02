@@ -252,6 +252,9 @@ impl<'ctx> CodeGen<'ctx> {
         );
         self.module
             .add_function("clorus_function_call", function_call_type, None);
+        // clorus_function_call_owning_first: the same, taking args[0]'s reference.
+        self.module
+            .add_function("clorus_function_call_owning_first", function_call_type, None);
 
         // clorus_multi_arity_function_new(arities: *const ArityVariant, arity_count: u32, env: *const *mut Value, env_size: u32) -> *mut Value
         let multi_arity_function_new_type = i8_ptr_type.fn_type(
