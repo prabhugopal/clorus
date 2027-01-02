@@ -774,7 +774,9 @@ successive form, returning the result of the last form.</pre>
 ```
 
 <pre class="docstring">Sets the element at idx of array (each idx in turn for nested arrays) to
-val, and returns val.</pre>
+val, and returns val. val must be of the array's kind: a double array,
+or a float array, takes a double (aset-double converts an integer), an
+integral array an integer.</pre>
 
 ## `aset-boolean`
 

@@ -308,5 +308,21 @@
   {"name": "jvm-new-string-builder", "expr": "(String. (StringBuilder. \"sb\"))"},
   {"name": "jvm-new-string-no-bytes", "expr": "(count (String. (byte-array 0)))"},
   {"name": "jvm-new-string-out-of-range", "expr": "(try (String. (.getBytes \"hello\") 3 9) (catch Exception _ :threw))"},
-  {"name": "jvm-new-string-unknown-charset", "expr": "(try (String. (.getBytes \"hi\") \"NOPE\") (catch Exception _ :threw))"}
+  {"name": "jvm-new-string-unknown-charset", "expr": "(try (String. (.getBytes \"hi\") \"NOPE\") (catch Exception _ :threw))"},
+  {"name": "aset-doubles-hinted-integer-refused", "expr": "(let [^doubles d (double-array 2)] (try (aset d 0 3) (catch IllegalArgumentException _ :refused)))"},
+  {"name": "aset-doubles-hinted-local-integer-refused", "expr": "(let [^doubles d (double-array 2) x 3] (try (aset d 0 x) (catch IllegalArgumentException _ :refused)))"},
+  {"name": "aset-doubles-unhinted-integer-refused", "expr": "(let [d (double-array 2)] (try (aset d 0 3) (catch IllegalArgumentException _ :refused)))"},
+  {"name": "aset-doubles-boxed-integer-refused", "expr": "(let [d (double-array 2)] (try (aset d 0 (identity 3)) (catch IllegalArgumentException _ :refused)))"},
+  {"name": "aset-doubles-refused-stores-nothing", "expr": "(let [^doubles d (double-array 2)] (try (aset d 0 3) (catch IllegalArgumentException _ :refused)) (vec d))"},
+  {"name": "aset-doubles-hinted-double", "expr": "(let [^doubles d (double-array 2)] [(aset d 0 3.0) (vec d)])"},
+  {"name": "aset-doubles-hinted-double-cast", "expr": "(let [^doubles d (double-array 2)] [(aset d 0 (double 3)) (vec d)])"},
+  {"name": "aset-doubles-unhinted-double", "expr": "(let [d (double-array 2)] [(aset d 0 3.0) (vec d)])"},
+  {"name": "aset-double-converts-integer", "expr": "(let [d (double-array 2)] [(aset-double d 0 3) (vec d)])"},
+  {"name": "aset-floats-hinted-integer-refused", "expr": "(let [^floats f (float-array 2)] (try (aset f 0 3) (catch IllegalArgumentException _ :refused)))"},
+  {"name": "aset-floats-unhinted-integer-refused", "expr": "(let [f (float-array 2)] (try (aset f 0 3) (catch IllegalArgumentException _ :refused)))"},
+  {"name": "aset-floats-hinted-double", "expr": "(let [^floats f (float-array 2)] [(aset f 0 1.5) (vec f)])"},
+  {"name": "aset-longs-hinted-double-refused", "expr": "(let [^longs l (long-array 2)] (try (aset l 0 3.5) (catch IllegalArgumentException _ :refused)))"},
+  {"name": "aset-longs-unhinted-double-refused", "expr": "(let [l (long-array 2)] (try (aset l 0 3.5) (catch IllegalArgumentException _ :refused)))"},
+  {"name": "aset-ints-hinted-integer", "expr": "(let [^ints i (int-array 2)] [(aset i 0 3) (vec i)])"},
+  {"name": "aset-long-truncates-double", "expr": "(let [l (long-array 2)] [(aset-long l 0 3.5) (vec l)])"}
 ]
