@@ -18,6 +18,8 @@ works in the directory of a project's `Clorus.toml`.
 | `clorus add CRATE [OPTIONS]` | Add a Rust crate to `[rust-dependencies]`, as `cargo add` does |
 | `clorus remove CRATE...` | Remove Rust crates from `[rust-dependencies]` |
 | `clorus interface CRATE` | Write a Rust crate's contract, `interfaces/CRATE.clri`, from what the program calls of it |
+| `clorus cache stats` | Show what Clorus's cache holds, and the limit each part keeps to |
+| `clorus cache prune` | Remove now what those limits would remove (`--dry-run` lists it) |
 | `clorus version` | Print the version |
 
 What a command is doing (`Compiling`, `Finished`, `Running`, ...) goes to
@@ -236,6 +238,31 @@ contract (see `docs/RUST_INTEROP.md`), from what the program called of it
 when it last ran: each function, typed as `rustc` says, and the methods
 called on each of its types. It sets `interface = true` on the dependency,
 and leaves an existing contract alone.
+
+## `clorus cache`
+
+Clorus caches what it compiles, in the directory `CLORUS_CACHE_DIR` names
+(see Environment). Each part keeps itself to a limit as it is used, so
+the cache never needs cleaning:
+
+| Part | Holds | Limit |
+|---|---|---|
+| `stdlib-*.bin` | The standard library as the compiler loaded it, one entry for each compiler build | The least recently used removed past 64 MiB, to 32 MiB |
+| `objects/` | The machine code the JIT compiled | The least recently used removed past 512 MiB, to 256 MiB |
+| `aot/` | The object files `build` and `run --aot` compiled | The least recently used removed past 1 GiB, to 512 MiB |
+| `rust-build/` | The Rust crates projects depend on, compiled by Cargo once for every project | A new generation past 8 GiB; an older one removed 24 hours after a build last used it |
+
+`clorus cache stats` shows what each part holds, and each `rust-build`
+generation with its size and when a build last used it. `clorus cache
+prune` removes now what those limits would remove the next time a part is
+used, and nothing else; `--dry-run` lists it and removes nothing. A Rust
+generation it removes is compiled again when a project next needs its
+crates.
+
+```bash
+clorus cache stats
+clorus cache prune --dry-run
+```
 
 ## Environment
 
