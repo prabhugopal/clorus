@@ -4,6 +4,8 @@ mod bodies;
 mod bounds;
 mod calls;
 mod checkpoint;
+mod snapshot;
+pub use snapshot::Snapshot;
 pub use checkpoint::Checkpoint;
 /// LLVM Code Generation for Clorus
 mod closures;
@@ -225,6 +227,10 @@ pub struct CodeGen<'ctx> {
     /// with the earlier definition, which code compiled before it keeps
     /// calling (as LLVM renames a duplicate within one module).
     finished_symbols: HashSet<String>,
+    /// Declarations restored from a snapshot (see `Snapshot`): what the
+    /// tables' functions and globals point to, as an earlier module that
+    /// defined them would be. Never given to the JIT.
+    interfaces: Vec<Module<'ctx>>,
 }
 
 
@@ -339,6 +345,7 @@ impl<'ctx> CodeGen<'ctx> {
             global_init_fn: None,
             global_init_block: None,
             finished_symbols: HashSet::new(),
+            interfaces: Vec::new(),
         };
 
         // Declare runtime functions

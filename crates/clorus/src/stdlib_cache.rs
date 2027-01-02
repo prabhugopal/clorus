@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bump when what is stored changes meaning without the compiler binary
 /// changing (it always changes with the compiler otherwise).
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 /// The loaded standard library.
 #[derive(Serialize, Deserialize)]
@@ -52,6 +52,20 @@ pub(crate) struct LoadedStdlib {
     /// Loading from this cache reads and expands nothing, so it restores
     /// them, and code loaded after it gets the names it got then.
     pub next_gensym_ids: (u64, u64),
+    /// The compiler as it was after the last of its modules, with the
+    /// forms each of them runs; none when its modules were not all keyed.
+    pub snapshot: Option<StdlibSnapshot>,
+}
+
+/// What the compiler knew once the standard library's `modules` modules
+/// were compiled, whose machine code is cached: a load restores it and
+/// runs their forms instead of compiling them again.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StdlibSnapshot {
+    pub modules: usize,
+    /// The forms each of those modules runs, in order.
+    pub forms: Vec<Vec<String>>,
+    pub compiler: clorus_codegen::Snapshot,
 }
 
 /// A hash of `text`, as entries record the files they were loaded from.

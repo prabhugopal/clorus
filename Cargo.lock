@@ -467,6 +467,7 @@ dependencies = [
 name = "clorus-codegen"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "clorus-interop",
  "clorus-runtime",
  "clorus-syntax",

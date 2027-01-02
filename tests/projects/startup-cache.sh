@@ -29,15 +29,27 @@ first=$(objects objects)
 $CLORUS -q run; echo "exit $?"
 echo "and the next run added $(( $(objects objects) - first ))"
 # Every recorded key is the one the module's IR gives: checked, nothing
-# is reported.
+# is reported but the snapshot's restore.
+CLORUS_CHECK_OBJECT_KEYS=1 $CLORUS -q run; echo "exit $?"
+# With its modules' objects evicted, the standard library is compiled,
+# not restored; then restored again.
+rm -rf "$CLORUS_CACHE_DIR/objects"
+CLORUS_CHECK_OBJECT_KEYS=1 $CLORUS -q run; echo "exit $?"
 CLORUS_CHECK_OBJECT_KEYS=1 $CLORUS -q run; echo "exit $?"
 
 # An edited standard library file is loaded from source again, and its
 # modules keyed afresh: the edit is seen, from source and from the cache.
-cp -R "$CLORUS_HOME/stdlib" stdlib-copy
+# The standard library of this repository, whatever CLORUS_HOME names.
+cp -R "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/stdlib" stdlib-copy
 export CLORUS_STDLIB="$PWD/stdlib-copy"
 $CLORUS -q run src/marker.clrs; echo "exit $?"
 echo '(def startup-cache-marker "edited")' >> "$CLORUS_STDLIB/clorus/compat/jvm.clrs"
+# The standard library's forms run once each, in order, loaded from source
+# or restored from its snapshot: one in its first module, one ending
+# clojure.core, one ending a later file.
+perl -0pi -e 's/(\n  \[x\] \(- x 1\)\)\n)/$1(__clorus_write_out "first module\\n")\n/' "$CLORUS_STDLIB/clojure/core.clrs"
+echo '(__clorus_write_out "core ends\n")' >> "$CLORUS_STDLIB/clojure/core.clrs"
+echo '(__clorus_write_out "jvm ends\n")' >> "$CLORUS_STDLIB/clorus/compat/jvm.clrs"
 CLORUS_CHECK_OBJECT_KEYS=1 $CLORUS -q run src/marker.clrs; echo "exit $?"
 CLORUS_CHECK_OBJECT_KEYS=1 $CLORUS -q run src/marker.clrs; echo "exit $?"
 unset CLORUS_STDLIB

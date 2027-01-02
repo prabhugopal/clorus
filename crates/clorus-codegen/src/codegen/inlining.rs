@@ -36,7 +36,7 @@ const DEPTH: usize = 2;
 const BODY_BUDGET: usize = 48;
 
 /// A parameter of a function that builds a record.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Param {
     /// `^long` or `^double`: passed unboxed.
     Prim(Prim),
@@ -51,7 +51,7 @@ pub(super) enum Param {
 /// whose fields are all primitive, each field arithmetic on its parameters
 /// (numbers, `^long`/`^double` parameters, `(.-field p)` of an `^R` one,
 /// and the operators the compiler inlines).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct RecordFn {
     /// The namespace it was defined in, whose names its body uses.
     pub namespace: String,
