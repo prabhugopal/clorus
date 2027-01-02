@@ -528,9 +528,10 @@ unsafe fn converted(kind: Kind, val: *mut Value) -> Raises<Stored> {
 }
 
 /// `val` converted to `kind` as `aset` stores it: integral values into the
-/// integral kinds, checked to fit (as Clojure's `int` is); numbers into the
+/// integral kinds, checked to fit (as Clojure's `int` is); doubles into the
 /// floating kinds; a char or boolean into its own; anything into an object
-/// array.
+/// array. As in Clojure, an integer is not stored into a float or double
+/// array (`(aset d 0 3.0)`, or `aset-double`, which converts it).
 unsafe fn stored(kind: Kind, val: *mut Value) -> Raises<Stored> {
     let range = |n: i64, min: i64, max: i64, name: &str| -> Raises<Stored> {
         if (min..=max).contains(&n) {
@@ -556,7 +557,6 @@ unsafe fn stored(kind: Kind, val: *mut Value) -> Raises<Stored> {
         }
         (Kind::Short, Some(Kind::Long)) => range(unsafe { crate::value::long_of(val) }, i16::MIN as i64, i16::MAX as i64, "short"),
         (Kind::Byte, Some(Kind::Long)) => range(unsafe { crate::value::long_of(val) }, i8::MIN as i64, i8::MAX as i64, "byte"),
-        (Kind::Float | Kind::Double, Some(Kind::Long)) => Ok(Stored::Double(unsafe { crate::value::long_of(val) } as f64)),
         (Kind::Float | Kind::Double, Some(Kind::Double)) => Ok(Stored::Double(unsafe { (*val).as_double() })),
         _ => Err(type_mismatch()),
     }

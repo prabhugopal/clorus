@@ -98,8 +98,12 @@ Arrays of `int`s and `float`s (`int-array`, `float-array`, `^ints`,
 are, and their elements are 32 bits: an `int` read is a long, a `float`
 read is the double it widens to exactly, as Java's arithmetic widens it.
 A long stored into an `int` array must fit (Clojure's "integer overflow"
-otherwise), and a number stored into a `float` array is rounded to the
-nearest float, which `aset` returns. `(float x)` and `(unchecked-float x)`
+otherwise), and a double stored into a `float` array is rounded to the
+nearest float, which `aset` returns. As in Clojure, `aset` stores only a
+double into a `double` or `float` array and only an integer into an
+integral one; anything else throws an `IllegalArgumentException`, hinted
+or not. `aset-double`, `aset-float` and `(double x)` convert an integer
+first. `(float x)` and `(unchecked-float x)`
 round the same way, so a float is the same value however it was made,
 and the same value a Rust `f32` is.
 

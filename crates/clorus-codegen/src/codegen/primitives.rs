@@ -431,9 +431,13 @@ impl<'ctx> CodeGen<'ctx> {
             ("aget", _) if args.len() == 2 => self.array_local(&args[0], scope).map_or(Ty::Object, |e| Ty::Prim(e.prim())),
             ("aset", _) if args.len() == 3 => {
                 match (self.array_local(&args[0], scope), self.infer(&args[2], scope).number()) {
-                    // A double into an integral array is Java's store
-                    // error, which the runtime's aset raises.
-                    (Some(Elem::Long | Elem::Int), Some(Prim::Double)) | (None, _) | (_, None) => Ty::Object,
+                    // A double into an integral array, or a long into a
+                    // floating one, is Java's store error, which the
+                    // runtime's aset raises.
+                    (Some(Elem::Long | Elem::Int), Some(Prim::Double))
+                    | (Some(Elem::Double | Elem::Float), Some(Prim::Long))
+                    | (None, _)
+                    | (_, None) => Ty::Object,
                     // What is stored: a float the double rounds to.
                     (Some(Elem::Float), Some(_)) => Ty::Prim(Prim::Double),
                     (Some(_), Some(value)) => Ty::Prim(value),
@@ -1510,8 +1514,9 @@ impl<'ctx> CodeGen<'ctx> {
     /// written in place after a bounds check. An int or float read is
     /// widened to a long or double (a float exactly); a long stored into
     /// an int array must fit (Clojure's "integer overflow" otherwise), and
-    /// a number stored into a float array is rounded to a float, which
-    /// `aset` returns. A long stored into a double array is widened.
+    /// a double stored into a float array is rounded to a float, which
+    /// `aset` returns. A long is not stored into a double or float array
+    /// here: the runtime's `aset` refuses it, as Clojure does.
     fn compile_array_access(&mut self, op: &str, args: &[Expr]) -> Result<BasicValueEnum<'ctx>, String> {
         let element = self.array_local(&args[0], &Scope::new()).ok_or("not a known array")?;
         let Expr::Symbol(name) = &args[0] else { return Err("not a known array".to_string()) };
@@ -1604,10 +1609,10 @@ impl<'ctx> CodeGen<'ctx> {
     }
 
     /// `raw`, a `prim`, as an `element` to store, and what `aset` returns:
-    /// a long into a double array widened; into an int array, checked to
-    /// fit ("integer overflow", as Clojure's `aset` raises); a number into
-    /// a float array rounded to the nearest float (a long directly, not
-    /// through a double), and the float, widened, returned.
+    /// into an int array, checked to fit ("integer overflow", as Clojure's
+    /// `aset` raises); a double into a float array rounded to the nearest
+    /// float, and the float, widened, returned. The kinds that reach here
+    /// are those `infer` types `aset` for: no long into a floating array.
     fn narrow_element(&mut self, raw: BasicValueEnum<'ctx>, prim: Prim, element: Elem) -> Result<(BasicValueEnum<'ctx>, BasicValueEnum<'ctx>), String> {
         Ok(match (element, prim) {
             (Elem::Int, Prim::Long) => {
@@ -1618,15 +1623,12 @@ impl<'ctx> CodeGen<'ctx> {
                 self.raise_when(outside, "clorus_int_overflow")?;
                 (int.into(), raw)
             }
-            (Elem::Float, _) => {
-                let f32_type = self.context.f32_type();
-                let float = match prim {
-                    Prim::Long => self.builder.build_signed_int_to_float(raw.into_int_value(), f32_type, "float_stored").unwrap(),
-                    _ => self.builder.build_float_trunc(raw.into_float_value(), f32_type, "float_stored").unwrap(),
-                };
+            (Elem::Float, Prim::Double) => {
+                let float = self.builder.build_float_trunc(raw.into_float_value(), self.context.f32_type(), "float_stored").unwrap();
                 (float.into(), self.widen_element(float.into(), Elem::Float))
             }
-            (element, prim) => (self.widen(raw, prim, element.prim()), raw),
+            (Elem::Long, Prim::Long) | (Elem::Double, Prim::Double) => (raw, raw),
+            (element, prim) => return Err(format!("aset of a {prim:?} into an array of {element:?}")),
         })
     }
 
