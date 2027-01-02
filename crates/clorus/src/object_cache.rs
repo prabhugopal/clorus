@@ -37,6 +37,11 @@ const TRIM_ABOVE: u64 = 512 << 20;
 /// ...down to this.
 const TRIM_TO: u64 = 256 << 20;
 
+/// The objects in `cache`, as `clorus cache` reports them.
+pub(crate) fn area(cache: &std::path::Path) -> crate::toolchain::CacheArea {
+    crate::toolchain::file_area("objects", cache.join("objects"), "objects", |_| true, TRIM_ABOVE, TRIM_TO)
+}
+
 /// An engine's object cache. Must outlive the engine.
 pub(crate) struct ObjectCache(*mut c_void);
 

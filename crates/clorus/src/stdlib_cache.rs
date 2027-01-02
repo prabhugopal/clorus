@@ -160,12 +160,19 @@ pub(crate) fn write(dir: &Path, key: &Key, stdlib: &LoadedStdlib) -> Result<(), 
     }
     // Entries of other compiler builds stay, for each to start fast, but
     // only so many: the least recently used go first.
-    let is_entry = |path: &Path| {
-        path.file_name().is_some_and(|name| {
-            let name = name.to_string_lossy();
-            name.starts_with("stdlib-") && name.ends_with(".bin")
-        })
-    };
     crate::toolchain::trim_cache(dir, is_entry, TRIM_ABOVE, TRIM_TO);
     Ok(())
+}
+
+/// Whether `path` is an entry (not a file being written).
+fn is_entry(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name.starts_with("stdlib-") && name.ends_with(".bin")
+    })
+}
+
+/// The entries in `cache`, as `clorus cache` reports them.
+pub(crate) fn area(cache: &Path) -> crate::toolchain::CacheArea {
+    crate::toolchain::file_area("stdlib", cache.to_path_buf(), "entries", is_entry, TRIM_ABOVE, TRIM_TO)
 }

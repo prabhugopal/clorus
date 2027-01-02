@@ -23,6 +23,16 @@ const TRIM_ABOVE: u64 = 1 << 30;
 /// ...down to this.
 const TRIM_TO: u64 = 512 << 20;
 
+/// Whether `path` is a cached object (not one being written).
+fn is_object(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e == "o")
+}
+
+/// The objects in `cache`, as `clorus cache` reports them.
+pub(crate) fn area(cache: &std::path::Path) -> crate::toolchain::CacheArea {
+    crate::toolchain::file_area("aot", cache.join("aot"), "objects", is_object, TRIM_ABOVE, TRIM_TO)
+}
+
 /// Generates the object files of a build's modules, reusing cached ones.
 pub struct ObjectCompiler<'a> {
     target: &'a TargetMachine,
@@ -37,7 +47,7 @@ impl<'a> ObjectCompiler<'a> {
     pub fn new(target: &'a TargetMachine, passes: &'a str) -> Self {
         let cache = crate::toolchain::cache_dir().map(|dir| dir.join("aot")).zip(compiler_key(target, passes));
         if let Some((dir, _)) = &cache {
-            crate::toolchain::trim_cache(dir, |path| path.extension().is_some_and(|e| e == "o"), TRIM_ABOVE, TRIM_TO);
+            crate::toolchain::trim_cache(dir, is_object, TRIM_ABOVE, TRIM_TO);
         }
         ObjectCompiler { target, passes, cache }
     }

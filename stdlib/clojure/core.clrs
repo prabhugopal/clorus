@@ -5666,7 +5666,9 @@
 
 (defn aset
   "Sets the element at idx of array (each idx in turn for nested arrays) to
-  val, and returns val."
+  val, and returns val. val must be of the array's kind: a double array,
+  or a float array, takes a double (aset-double converts an integer), an
+  integral array an integer."
   ([array idx val] (__clorus_aset array idx val))
   ([array idx idx2 & idxv] (apply aset (aget array idx) idx2 idxv)))
 
