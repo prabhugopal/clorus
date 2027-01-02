@@ -32,6 +32,10 @@ const MAX_LEVELS: u32 = 7;
 /// The most entries an array map holds, as Clojure's `PersistentArrayMap`.
 pub(crate) const ARRAY_MAP_LIMIT: usize = 8;
 
+/// An array map's entries. A record's or a type's map may hold more than
+/// `ARRAY_MAP_LIMIT`, in field order; those move to the heap.
+pub(crate) type Entries = smallvec::SmallVec<[(*mut Value, *mut Value); ARRAY_MAP_LIMIT]>;
+
 #[inline]
 fn level_index(hash: u64, level: u32) -> usize {
     let shift = level * BITS;
@@ -610,7 +614,7 @@ unsafe fn remove(node: *mut MapNode, level: u32, hash: u64, key: *mut Value) -> 
 
 /// A copy of `entries` with every key and value retained: the entries of a
 /// new array map, which owns its references.
-unsafe fn retained(entries: impl Iterator<Item = (*mut Value, *mut Value)>) -> Vec<(*mut Value, *mut Value)> {
+unsafe fn retained<C: FromIterator<(*mut Value, *mut Value)>>(entries: impl Iterator<Item = (*mut Value, *mut Value)>) -> C {
     entries
         .map(|(k, v)| {
             unsafe { crate::value::clorus_retain(k) };
@@ -630,8 +634,10 @@ pub struct ClorusHashMap {
     /// The trie, or null while the map is an array map.
     root: *mut MapNode,
     /// An array map's entries, in the order their keys were added; empty
-    /// once the map is in the trie. Each key and value is retained.
-    array: Vec<(*mut Value, *mut Value)>,
+    /// once the map is in the trie. Each key and value is retained. Up to
+    /// `ARRAY_MAP_LIMIT` of them are stored in the map itself, so a small
+    /// map is one allocation.
+    array: Entries,
     /// Always in the trie, never an array map: a set's map, as Clojure's
     /// sets are hashed at every size.
     hashed: bool,
@@ -757,7 +763,7 @@ impl ClorusHashMap {
 
     /// An empty map of the given type (`None`: a plain map).
     pub fn empty_typed(type_info: Option<Arc<TypeInfo>>) -> *mut Self {
-        Self::array_map(Vec::new(), type_info)
+        Self::array_map(Entries::new(), type_info)
     }
 
     /// An array map of the key and value pairs in `items` (borrowed), in
@@ -766,13 +772,17 @@ impl ClorusHashMap {
     /// `ARRAY_MAP_LIMIT` pairs.
     pub(crate) unsafe fn array_map_of(items: &[*mut Value]) -> Result<*mut Self, *mut Value> {
         debug_assert!(items.len() / 2 <= ARRAY_MAP_LIMIT);
-        let pairs: Vec<(*mut Value, *mut Value)> = items.as_chunks::<2>().0.iter().map(|&[key, val]| (key, val)).collect();
+        let pairs: Entries = items.as_chunks::<2>().0.iter().map(|&[key, val]| (key, val)).collect();
         for (i, (key, _)) in pairs.iter().enumerate() {
             if pairs[..i].iter().any(|(k, _)| *k == *key || unsafe { crate::value::clorus_equals(*k, *key) }) {
                 return Err(*key);
             }
         }
-        Ok(Self::array_map(unsafe { retained(pairs.into_iter()) }, None))
+        for &(key, val) in &pairs {
+            unsafe { crate::value::clorus_retain(key) };
+            unsafe { crate::value::clorus_retain(val) };
+        }
+        Ok(Self::array_map(pairs, None))
     }
 
     /// An empty map that is always hashed: the map under a set.
@@ -780,7 +790,7 @@ impl ClorusHashMap {
         Self::trie_map(null_mut(), 0, None, true)
     }
 
-    pub(crate) fn array_map(array: Vec<(*mut Value, *mut Value)>, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
+    pub(crate) fn array_map(array: Entries, type_info: Option<Arc<TypeInfo>>) -> *mut Self {
         Box::into_raw(Box::new(ClorusHashMap {
             refcount: AtomicU64::new(1),
             count: array.len() as u64,
@@ -797,7 +807,7 @@ impl ClorusHashMap {
             refcount: AtomicU64::new(1),
             count,
             root: null_mut(),
-            array: Vec::new(),
+            array: Entries::new(),
             hashed: false,
             type_info: None,
             sorted: Some(Sorted { root, order }),
@@ -855,7 +865,7 @@ impl ClorusHashMap {
             refcount: AtomicU64::new(1),
             count,
             root,
-            array: Vec::new(),
+            array: Entries::new(),
             hashed,
             type_info,
             sorted: None,
@@ -946,7 +956,7 @@ impl ClorusHashMap {
         if map_ref.is_array_map() {
             let at = map_ref.array_position(key);
             if at.is_some() || map_ref.array.len() < ARRAY_MAP_LIMIT {
-                let mut array = unsafe { retained(map_ref.array.iter().copied()) };
+                let mut array: Entries = unsafe { retained(map_ref.array.iter().copied()) };
                 unsafe { crate::value::clorus_retain(val) };
                 match at {
                     // The key keeps its place, and stays the key, as in
@@ -1011,14 +1021,14 @@ impl ClorusHashMap {
             }
             Some(Child::Node(root)) => Self::trie_map(root, map_ref.count - 1, type_info, hashed),
             Some(Child::Empty) if hashed => Self::trie_map(null_mut(), 0, type_info, true),
-            Some(Child::Empty) => Self::array_map(Vec::new(), type_info),
+            Some(Child::Empty) => Self::array_map(Entries::new(), type_info),
             // One entry left: it is the whole map. A hashed map keeps it in
             // a root node, at its slot.
             Some(Child::Entry(k, v)) if hashed => {
                 let root = MapNode::single(level_index(unsafe { crate::hash::clorus_hash(k) }, 0), Child::Entry(k, v));
                 Self::trie_map(root, 1, type_info, true)
             }
-            Some(Child::Entry(k, v)) => Self::array_map(vec![(k, v)], type_info),
+            Some(Child::Entry(k, v)) => Self::array_map(smallvec::smallvec![(k, v)], type_info),
             Some(Child::Collision(bucket)) => {
                 // A bucket never reaches the root: it lives at the last
                 // level, under nodes that keep it there.
@@ -1082,7 +1092,7 @@ impl ClorusHashMap {
             return out;
         }
         if self.is_array_map() {
-            return self.array.clone();
+            return self.array.to_vec();
         }
         let mut out = Vec::with_capacity(self.count as usize);
         unsafe {
