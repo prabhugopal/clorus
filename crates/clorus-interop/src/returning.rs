@@ -128,6 +128,36 @@ macro_rules! returned_in_call {
     };
 }
 
+/// A chain of two method calls (`(.as-str (.find re text))`): the inner
+/// call's `Err` raised and its `Option` unwrapped, as Clorus code does
+/// with a call's value, nil raising what calling a method on nil raises;
+/// then `$value`, its value, bound in the outer call. In code returning a
+/// `Result` of an [`crate::Error`].
+#[macro_export]
+#[doc(hidden)]
+macro_rules! chained {
+    ($inner:expr, $name:expr, |$value:ident| $outer:expr) => {
+        match $inner {
+            inner => {
+                #[allow(unused_imports)]
+                use $crate::dispatch::{OptionNo as _, OptionYes as _, ResultNo as _, ResultYes as _};
+                let inner = match (&$crate::dispatch::Stage::new(inner)).stage_result() {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let message = $crate::error_message!(&error);
+                        return Err($crate::Error::returned(message, $crate::value_of!(error)?));
+                    }
+                };
+                let $value = match (&$crate::dispatch::Stage::new(inner)).stage_option() {
+                    Some(value) => value,
+                    None => return Err($crate::Error::new($crate::ErrorKind::Nil, ::std::format!("can't call .{} on nil", $name))),
+                };
+                ::std::result::Result::<_, $crate::Error>::Ok($outer)
+            }
+        }
+    };
+}
+
 /// A value used in its call that is neither a future nor items: data as
 /// data, else one whose type shows (`Display`) as its text (chrono's
 /// `DelayedFormat`, which borrows its format string, is the date it

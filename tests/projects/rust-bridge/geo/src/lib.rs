@@ -785,6 +785,42 @@ pub mod kits {
         }
     }
 
+    /// A word of a text it borrows, as regex's `Match` borrows the text
+    /// searched: no `Display`, so used where it is made, by a chain.
+    pub struct Word<'t> {
+        text: &'t str,
+        start: usize,
+        end: usize,
+    }
+
+    impl<'t> Word<'t> {
+        fn at(text: &'t str, from: usize) -> Option<Word<'t>> {
+            let start = from + text[from..].find(|c: char| !c.is_whitespace())?;
+            let end = text[start..].find(char::is_whitespace).map_or(text.len(), |n| start + n);
+            Some(Word { text, start, end })
+        }
+
+        pub fn as_str(&self) -> &'t str {
+            &self.text[self.start..self.end]
+        }
+
+        pub fn start(&self) -> usize {
+            self.start
+        }
+
+        /// The next word, if there is one.
+        pub fn rest(&self) -> Option<Word<'t>> {
+            Word::at(self.text, self.end)
+        }
+    }
+
+    impl Day {
+        /// The first word of `text`, if it has one.
+        pub fn first_word<'t>(&self, text: &'t str) -> Option<Word<'t>> {
+            Word::at(text, 0)
+        }
+    }
+
     impl Seeded for Day {
         fn seeded(seed: u64) -> Self {
             Day { year: seed as i32 }

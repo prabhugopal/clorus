@@ -4,15 +4,15 @@
    Compiling Rust bridge (11 adapters)
     Checking Rust calls generic in their arguments (8)
    Compiling Rust bridge (11 adapters)
-    Checking Rust methods (22 on 10 types)
-    Checking Rust methods (22 on 12 types)
-    Checking Rust methods (22 on 21 types)
-    Checking Rust methods (22 on 33 types)
-    Checking Rust methods (22 on 52 types)
+    Checking Rust methods (23 on 10 types)
+    Checking Rust methods (23 on 12 types)
+    Checking Rust methods (23 on 21 types)
+    Checking Rust methods (23 on 33 types)
+    Checking Rust methods (23 on 52 types)
    Compiling Rust bridge (35 adapters)
     Checking Rust calls generic in their arguments (1)
    Compiling Rust bridge (35 adapters)
-    Checking Rust methods (22 on 54 types)
+    Checking Rust methods (23 on 54 types)
 three timers at once: true
 timed out: :still-waiting
 read back: written by smol

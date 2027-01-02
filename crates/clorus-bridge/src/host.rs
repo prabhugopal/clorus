@@ -592,7 +592,7 @@ impl BridgeHost {
                             item.at,
                             rejected.said
                         ),
-                        (None, None) if call.in_call => borrowing_refusal(&call.path, true),
+                        (None, None) if call.in_call => borrowing_refusal(&call.path, true, false),
                         (None, None) => cannot_call(&call, &rejected.said, &self.calls),
                     };
                     ours.push(clorus::RustCallError { symbol: Some(call.symbol.clone()), message });

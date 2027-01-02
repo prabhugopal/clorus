@@ -106,7 +106,7 @@
            (rust/geo::kits::checksum "ab") (rust/geo::kits::checksum (bytes (byte-array [97 98])))
            (rust/geo::kits::checksum (byte-array [1 2 3]))
            (.show (Panel/new) (fn [sheet] (.line sheet "first") (.line sheet "second")))
-           (.layers (rust/geo::kits::deep))))
+           (.layers (rust/geo::kits::deep)) (.as-str (.rest (.first-word (Day/new 1) "ab cd"))) (.start (.first-word (Day/new 1) "  ab")) (try (.as-str (.first-word (Day/new 1) " ")) (catch Exception e (ex-message e)))))
 
 (defn -main [& _]
   (kits)
