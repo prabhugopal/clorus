@@ -111,11 +111,13 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// The var, registered arity and owned entry a call `(func args)` of
     /// `argc` arguments reaches statically, when that arity has an owned
-    /// entry and takes exactly `argc` (no rest seq to build).
+    /// entry and the first argument is one of its fixed parameters (a
+    /// variadic arity gets the rest as a seq, as any call builds it).
     pub(super) fn owned_static_callee(&self, func: &str, argc: usize) -> Option<(String, String, inkwell::values::FunctionValue<'ctx>)> {
         let (var_name, resolved) = self.static_callee(func, argc)?;
         let (fixed, has_rest) = self.function_signatures.get(&resolved).copied()?;
-        if has_rest || fixed != argc {
+        let fits = if has_rest { argc >= fixed } else { argc == fixed };
+        if fixed == 0 || !fits {
             return None;
         }
         let owned = self.owned_entries.get(&resolved, &self.module)?;
