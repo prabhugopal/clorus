@@ -1114,6 +1114,24 @@ impl<'ctx> CodeGen<'ctx> {
         args: &[Expr],
         label: &str,
     ) -> Result<PointerValue<'ctx>, String> {
+        // At a last read of a local (see `last_use`) the first argument's
+        // reference moves to the call. The other arguments do not read the
+        // local, so they are computed first: a raise among them leaves the
+        // reference in the local, which releases it.
+        if args.first().is_some_and(|first| self.last_uses.contains_key(&(first as *const Expr))) {
+            let rest = self.compile_arguments(&args[1..])?;
+            if let Some(first) = self.take_last_use(&args[0]) {
+                let arg_values: Vec<PointerValue<'ctx>> = std::iter::once(first).chain(rest).collect();
+                let result = self.call_value_with("clorus_function_call_owning_first", function_value, &arg_values, label)?;
+                self.release_arguments(mark)?;
+                return Ok(result);
+            }
+            let first = self.compile_argument(&args[0])?;
+            let arg_values: Vec<PointerValue<'ctx>> = std::iter::once(first).chain(rest).collect();
+            let result = self.call_value(function_value, &arg_values, label)?;
+            self.release_arguments(mark)?;
+            return Ok(result);
+        }
         let arg_values = self.compile_arguments(args)?;
         let result = self.call_value(function_value, &arg_values, label)?;
         self.release_arguments(mark)?;
@@ -1124,6 +1142,19 @@ impl<'ctx> CodeGen<'ctx> {
     /// runtime: an array of them and its length.
     fn call_value(
         &mut self,
+        function_value: PointerValue<'ctx>,
+        arg_values: &[PointerValue<'ctx>],
+        label: &str,
+    ) -> Result<PointerValue<'ctx>, String> {
+        self.call_value_with("clorus_function_call", function_value, arg_values, label)
+    }
+
+    /// `function_value` called with `arg_values` through the runtime's
+    /// `caller`, taking the function value, an array of the arguments and
+    /// its length.
+    fn call_value_with(
+        &mut self,
+        caller: &str,
         function_value: PointerValue<'ctx>,
         arg_values: &[PointerValue<'ctx>],
         label: &str,
@@ -1161,10 +1192,7 @@ impl<'ctx> CodeGen<'ctx> {
                 .unwrap()
         };
 
-        let function_call_fn = self
-            .module
-            .get_function("clorus_function_call")
-            .ok_or("clorus_function_call not declared")?;
+        let function_call_fn = self.module.get_function(caller).ok_or_else(|| format!("{caller} not declared"))?;
         let arg_count = self.context.i32_type().const_int(arg_values.len() as u64, false);
         let call_result = self
             .builder
@@ -1177,7 +1205,7 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(call_result
             .try_as_basic_value()
             .left()
-            .ok_or("clorus_function_call returns no value")?
+            .ok_or_else(|| format!("{caller} returns no value"))?
             .into_pointer_value())
     }
 

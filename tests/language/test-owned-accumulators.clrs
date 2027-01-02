@@ -1,6 +1,7 @@
 ;; reduce gives its accumulator's reference to a reducing function whose
 ;; first parameter's last read is conj or assoc (its owned entry), so the
-;; collection changes in place when nothing else refers to it. Each case
+;; collection changes in place when nothing else refers to it; so does a
+;; call through a function value at a local's last read, (f acc x). Each case
 ;; keeps another way to reach an accumulator (the initial value, an atom, a
 ;; closure, a snapshot, an ordinary call) and checks what it reaches is the
 ;; value from before: the results must be exactly Clojure's.
@@ -80,4 +81,40 @@
                     (catch clojure.lang.ExceptionInfo e (ex-data e)))
                {:at 3})
     (assert-eq "raise kept" start {:s 0}))
+;; Calls through a function value at a local's last read.
+  (let [add (fn [m i] (assoc m i i))
+        step (fn [f n] (loop [acc {} i 0] (if (< i n) (recur (f acc i) (inc i)) acc)))]
+    (assert-eq "loop through f" (step add 300) (zipmap (range 300) (range 300)))
+    (assert-eq "loop through merge" (step (fn [m i] (merge m {i i})) 3) {0 0 1 1 2 2})
+    (assert-eq "loop through a var" (step add-square 3) {0 0 1 1 2 4}))
+  (let [log (atom [])
+        f (fn [m i] (swap! log conj m) (assoc m i i))
+        out (loop [acc {} i 0] (if (< i 3) (recur (f acc i) (inc i)) acc))]
+    (assert-eq "through f snapshots" @log [{} {0 0} {0 0 1 1}])
+    (assert-eq "through f result" out {0 0 1 1 2 2}))
+  (let [k :a
+        m {:a {:b 1}}]
+    (assert-eq "keyword as the function" (let [acc m] (k acc)) {:b 1})
+    (assert-eq "keyword kept" m {:a {:b 1}}))
+  (let [start {:s 1}
+        f (fn [m i] (if (= i 2) (throw (ex-info "boom" {:i i})) (assoc m i i)))]
+    (assert-eq "through f raise"
+               (try (loop [acc start i 0] (if (< i 5) (recur (f acc i) (inc i)) acc))
+                    (catch clojure.lang.ExceptionInfo e (ex-data e)))
+               {:i 2})
+    (assert-eq "through f raise kept" start {:s 1}))
+  (let [f (fn [m] m)]
+    (assert-eq "arity error"
+               (try (let [acc {:a 1}] (f acc 1)) (catch clojure.lang.ArityException _ :arity))
+               :arity))
+
+  ;; reduce-kv and what uses it.
+  (let [start {:from :start}
+        m {:a 1 :b 2}]
+    (assert-eq "reduce-kv" (reduce-kv (fn [acc k v] (assoc acc v k)) start m) {:from :start 1 :a 2 :b})
+    (assert-eq "reduce-kv kept" start {:from :start})
+    (assert-eq "reduce-kv vector" (reduce-kv (fn [acc i x] (assoc acc x i)) {} [:x :y]) {:x 0 :y 1})
+    (assert-eq "update-vals" (update-vals m inc) {:a 2 :b 3})
+    (assert-eq "update-keys" (update-keys m name) {"a" 1 "b" 2})
+    (assert-eq "source kept" m {:a 1 :b 2}))
   (println "owned accumulators passed"))

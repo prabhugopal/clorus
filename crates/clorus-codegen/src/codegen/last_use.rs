@@ -3,6 +3,11 @@
 //! and `(let [m2 (assoc m :k 1)] ...)` give `conj` and `assoc` the local's
 //! only reference, and the runtime changes the collection in place when no
 //! other value refers to it (see the runtime's `collections::in_place`).
+//! A call through a function value, `(f acc x)`, gives the function its
+//! first argument's reference the same way: a compiled arity with an owned
+//! entry takes it (see `owned_first_param`), anything else is called as
+//! usual and the reference released after (the runtime's
+//! `call_owning_first`).
 //! Whether anything else refers to it is the runtime's to see, from the
 //! reference count; what the compiler guarantees is that the local itself
 //! is not read again, and that no value read from it is still borrowed.
@@ -39,6 +44,13 @@ pub(super) fn takes_collection(func: &str) -> bool {
     matches!(func, "conj" | "__clorus_conj" | "assoc")
 }
 
+/// A last read found: the read, and whether it is the collection of a
+/// `takes_collection` call (else the first argument of another call).
+struct Read {
+    expr: *const Expr,
+    collection: bool,
+}
+
 impl<'ctx> CodeGen<'ctx> {
     /// Whether `arity` gets an owned entry, taking its first argument's
     /// reference, as `reduce` gives up its accumulator: its first parameter
@@ -52,7 +64,7 @@ impl<'ctx> CodeGen<'ctx> {
         }
         let mut found = Vec::new();
         self.tail(name, arity.body, &mut found);
-        !found.is_empty()
+        found.iter().any(|read| read.collection)
     }
 
     /// Record the last reads of the `let` local `name` (in `slot`) in what
@@ -78,11 +90,14 @@ impl<'ctx> CodeGen<'ctx> {
         self.record(found, slot)
     }
 
-    fn record(&mut self, found: Vec<*const Expr>, slot: PointerValue<'ctx>) -> Vec<*const Expr> {
-        for read in &found {
-            self.last_uses.insert(*read, slot);
-        }
+    fn record(&mut self, found: Vec<Read>, slot: PointerValue<'ctx>) -> Vec<*const Expr> {
         found
+            .into_iter()
+            .map(|read| {
+                self.last_uses.insert(read.expr, slot);
+                read.expr
+            })
+            .collect()
     }
 
     /// Forget `reads`, once the scope that recorded them is compiled.
@@ -121,7 +136,7 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// The last reads in `expr`, given that nothing evaluated after it reads
     /// `name` and nothing read from `name` before it is still borrowed.
-    fn tail(&self, name: &str, expr: &Expr, found: &mut Vec<*const Expr>) {
+    fn tail(&self, name: &str, expr: &Expr, found: &mut Vec<Read>) {
         match expr {
             // The test's value is used up before a branch runs.
             Expr::If { then_branch, else_branch, .. } => {
@@ -161,16 +176,17 @@ impl<'ctx> CodeGen<'ctx> {
 
     /// The last reads among `args`, evaluated left to right: an argument is
     /// a tail when no other argument reads `name`. The first argument of a
-    /// call in `takes_collection` that is `name` itself is one.
-    fn argument_tails(&self, name: &str, func: Option<&str>, args: &[Expr], found: &mut Vec<*const Expr>) {
+    /// call that is `name` itself is one: a `takes_collection` call's, or
+    /// any other's, which moves it when it calls a function value.
+    fn argument_tails(&self, name: &str, func: Option<&str>, args: &[Expr], found: &mut Vec<Read>) {
         for (k, arg) in args.iter().enumerate() {
             let others = args.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, other)| other);
             if self.mentions_any(name, others) {
                 continue;
             }
             match arg {
-                Expr::Symbol(read) if read == name && k == 0 && func.is_some_and(takes_collection) => {
-                    found.push(arg as *const Expr);
+                Expr::Symbol(read) if read == name && k == 0 && func.is_some() => {
+                    found.push(Read { expr: arg as *const Expr, collection: func.is_some_and(takes_collection) });
                 }
                 _ => self.tail(name, arg, found),
             }
@@ -180,7 +196,7 @@ impl<'ctx> CodeGen<'ctx> {
     /// The last reads in a `let`'s `bindings` and `body`, evaluated in that
     /// order. Each binding's value is owned by its local, so nothing read
     /// earlier is still borrowed.
-    fn let_tail(&self, name: &str, bindings: &[(Pattern, Box<Expr>)], body: &Expr, found: &mut Vec<*const Expr>) {
+    fn let_tail(&self, name: &str, bindings: &[(Pattern, Box<Expr>)], body: &Expr, found: &mut Vec<Read>) {
         for (k, (pattern, init)) in bindings.iter().enumerate() {
             if !self.read_after(name, &bindings[k + 1..], Some(body)) {
                 self.tail(name, init, found);

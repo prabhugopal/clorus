@@ -939,6 +939,26 @@ pub(crate) unsafe fn call_owning_first(f: *mut Value, args: &[*mut Value]) -> cr
     }
 }
 
+/// `clorus_function_call`, taking the reference to `args[0]` (see
+/// `call_owning_first`): the result, or the exception raised.
+///
+/// # Safety
+///
+/// `func_val` and `args` are live values; `args` holds `arg_count` of them,
+/// at least one, the first owned, the rest borrowed.
+#[no_mangle]
+pub unsafe extern "C" fn clorus_function_call_owning_first(
+    func_val: *mut Value,
+    args: *const *mut Value,
+    arg_count: i32,
+) -> *mut Value {
+    debug_assert!(arg_count > 0);
+    let args = unsafe { std::slice::from_raw_parts(args, arg_count as usize) };
+    match unsafe { call_owning_first(func_val, args) } {
+        Ok(result) | Err(result) => result,
+    }
+}
+
 /// Call a multi-arity function with runtime dispatch
 ///
 /// # Safety
