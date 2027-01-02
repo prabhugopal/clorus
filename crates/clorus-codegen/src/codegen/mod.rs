@@ -266,6 +266,14 @@ impl<'ctx> CodeGen<'ctx> {
         name.contains('/') && name != "/"
     }
 
+    /// Name what is generated from here on (closures, go blocks) with
+    /// `prefix` instead; returns the prefix it replaces. A session names
+    /// what the standard library generates the same in every project, so
+    /// its machine code is cached once for all of them.
+    pub fn set_generated_symbol_prefix(&mut self, prefix: &str) -> String {
+        std::mem::replace(&mut self.generated_symbol_prefix, Self::sanitize_symbol_fragment(prefix))
+    }
+
     fn next_generated_name(&mut self, kind: &str) -> String {
         let name = format!(
             "__clorus_{}_{}_{}",

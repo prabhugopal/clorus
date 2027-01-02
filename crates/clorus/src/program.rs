@@ -54,6 +54,14 @@ impl LoadStart {
         }
         loader.module_ends()[self.modules..].iter().map(|end| end - self.forms).collect()
     }
+
+    /// The object cache keys of the modules the loader added since, or
+    /// none when any was not keyed. Only those modules, each made of the
+    /// standard library's forms alone: forms still pending at its end go
+    /// into a module with the program's, keyed by its IR as usual.
+    fn module_keys(self, loader: &crate::load::Loader) -> Vec<crate::load::ModuleKey> {
+        loader.module_keys()[self.modules..].iter().cloned().collect::<Option<Vec<_>>>().unwrap_or_default()
+    }
 }
 
 /// Whether the file at `path`, of namespace `namespace`, defines `name`
@@ -621,6 +629,17 @@ impl<'ctx> Program<'ctx> {
     /// sources and the same compiler compiles the forms it recorded instead
     /// of reading and expanding the sources again.
     pub fn load_stdlib(&self) -> Result<(), String> {
+        // Named the same in every project (see `set_generated_symbol_prefix`).
+        let project = self.codegen.borrow_mut().set_generated_symbol_prefix(Self::STDLIB_SYMBOL_PREFIX);
+        let loaded = self.load_stdlib_sources();
+        self.codegen.borrow_mut().set_generated_symbol_prefix(&project);
+        loaded
+    }
+
+    /// What the standard library's generated symbols are named with.
+    const STDLIB_SYMBOL_PREFIX: &'static str = "stdlib";
+
+    fn load_stdlib_sources(&self) -> Result<(), String> {
         let mut sources = Vec::new();
         for relative in crate::toolchain::STARTUP_STDLIB {
             let path = crate::toolchain::stdlib_file(relative)?;
@@ -654,6 +673,12 @@ impl<'ctx> Program<'ctx> {
     fn loaded_stdlib(&self, first: usize, start: LoadStart) -> stdlib_cache::LoadedStdlib {
         let forms = &self.forms.borrow_mut()[first..];
         let module_ends = start.module_ends(&self.loader.borrow(), forms.len());
+        // Only for modules whose ends were recorded: a load whose ends
+        // could not be is repeated without them, into other modules.
+        let module_keys = match module_ends.is_empty() {
+            true => Vec::new(),
+            false => start.module_keys(&self.loader.borrow()),
+        };
         let mut files: Vec<(PathBuf, String)> = Vec::new();
         for form in forms {
             if files.iter().all(|(path, _)| *path != form.origin) {
@@ -679,6 +704,7 @@ impl<'ctx> Program<'ctx> {
             runtime_namespace: self.runtime_namespace.borrow().clone(),
             files,
             module_ends,
+            module_keys,
             next_gensym_ids: (clorus_syntax::reader::next_gensym_id(), clorus_runtime::value::next_gensym_id()),
         }
     }
@@ -686,10 +712,37 @@ impl<'ctx> Program<'ctx> {
     /// Load the standard library from what a run before recorded: each
     /// form compiled in the namespace it was compiled in then.
     fn load_cached_stdlib(&self, stdlib: stdlib_cache::LoadedStdlib) -> Result<(), String> {
+        let recorded = stdlib.module_keys.len();
+        self.loader.borrow_mut().expect_keys(stdlib.module_keys);
+        let loaded = self.load_cached_stdlib_forms(stdlib.forms, &stdlib.module_ends);
+        let unused = self.loader.borrow_mut().expect_keys(Vec::new());
+        loaded?;
+        // Checking keys checks that there were keys to check, all used.
+        if self.loader.borrow().checks_keys() && (recorded == 0 || unused > 0) {
+            eprintln!("clorus: the standard library's cache recorded {recorded} object keys, {unused} not used");
+        }
+        self.macros.borrow_mut().extend(stdlib.macros);
+        let mut vars = self.vars.borrow_mut();
+        for (namespace, names) in stdlib.vars {
+            vars.by_namespace.entry(namespace).or_default().extend(names);
+        }
+        vars.private.extend(stdlib.private);
+        drop(vars);
+        self.loaded.borrow_mut().extend(stdlib.loaded);
+        *self.runtime_namespace.borrow_mut() = stdlib.runtime_namespace;
+        let (read, called) = stdlib.next_gensym_ids;
+        clorus_syntax::reader::skip_gensym_ids_to(read);
+        clorus_runtime::value::skip_gensym_ids_to(called);
+        Ok(())
+    }
+
+    /// The cached standard library's forms loaded, its modules ending after
+    /// `module_ends` of them.
+    fn load_cached_stdlib_forms(&self, forms: Vec<stdlib_cache::CachedForm>, module_ends: &[usize]) -> Result<(), String> {
         let saved = self.codegen.borrow().get_namespace().clone();
         let start = self.loader.borrow().forms_loaded();
-        let mut ends = stdlib.module_ends.iter().peekable();
-        for form in stdlib.forms {
+        let mut ends = module_ends.iter().peekable();
+        for form in forms {
             self.codegen.borrow_mut().set_namespace(form.namespace.clone());
             self.codegen.borrow_mut().set_source_file(crate::diagnostic::file_of(&form.location));
             let loaded = self.loader.borrow_mut().load(&mut self.codegen.borrow_mut(), &form.expr);
@@ -715,18 +768,6 @@ impl<'ctx> Program<'ctx> {
             }
         }
         self.codegen.borrow_mut().set_namespace(saved);
-        self.macros.borrow_mut().extend(stdlib.macros);
-        let mut vars = self.vars.borrow_mut();
-        for (namespace, names) in stdlib.vars {
-            vars.by_namespace.entry(namespace).or_default().extend(names);
-        }
-        vars.private.extend(stdlib.private);
-        drop(vars);
-        self.loaded.borrow_mut().extend(stdlib.loaded);
-        *self.runtime_namespace.borrow_mut() = stdlib.runtime_namespace;
-        let (read, called) = stdlib.next_gensym_ids;
-        clorus_syntax::reader::skip_gensym_ids_to(read);
-        clorus_runtime::value::skip_gensym_ids_to(called);
         Ok(())
     }
 

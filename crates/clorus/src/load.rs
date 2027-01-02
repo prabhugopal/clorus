@@ -42,6 +42,38 @@ const OPTIMIZATIONS: &str = "function(sroa,early-cse,instcombine<no-verify-fixpo
 /// How hard the JIT works at generating machine code.
 const CODE_GENERATION: OptimizationLevel = OptimizationLevel::Less;
 
+/// Set (to anything but `0`) to check every object key recorded for a
+/// standard library module against the one its IR gives, reporting any
+/// that differ and using its IR's: what CI runs, so a recorded key is
+/// never wrong unnoticed.
+pub const CHECK_KEYS_ENV: &str = "CLORUS_CHECK_OBJECT_KEYS";
+
+/// The object cache key a module was given, and its fingerprint: a hash of
+/// the names it defines, in order. A repeated load gives each module the
+/// same IR, so the same key; the fingerprint catches a module that is not
+/// the one recorded, such as after the load split its modules elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModuleKey {
+    pub object: String,
+    pub fingerprint: String,
+}
+
+impl ModuleKey {
+    fn fingerprint_of(module: &Module) -> String {
+        let mut hasher = blake3::Hasher::new();
+        for function in module.get_functions().filter(|f| f.count_basic_blocks() > 0) {
+            hasher.update(function.get_name().to_bytes());
+            hasher.update(&[0]);
+        }
+        hasher.update(&[1]);
+        for global in module.get_globals().filter(|g| g.get_initializer().is_some()) {
+            hasher.update(global.get_name().to_bytes());
+            hasher.update(&[0]);
+        }
+        hasher.finalize().to_hex()[..32].to_string()
+    }
+}
+
 /// A JIT session that compiles and runs top-level forms in order.
 pub struct Loader<'ctx> {
     engine: ExecutionEngine<'ctx>,
@@ -58,6 +90,14 @@ pub struct Loader<'ctx> {
     module_ends: Vec<usize>,
     /// This machine, which the optimizations are for.
     target: TargetMachine,
+    /// The object cache key of each module added, with its fingerprint
+    /// (see `ModuleKey`), in order; None for one not keyed.
+    module_keys: Vec<Option<ModuleKey>>,
+    /// Keys recorded for the next modules to be added (see `expect_keys`).
+    expected_keys: std::collections::VecDeque<ModuleKey>,
+    /// Whether a recorded key is checked against the one its module's IR
+    /// gives, as `CLORUS_CHECK_OBJECT_KEYS` asks (see `expect_keys`).
+    check_keys: bool,
     /// Declared last: dropped after the engine, which uses it.
     object_cache: Option<crate::object_cache::ObjectCache>,
 }
@@ -79,6 +119,9 @@ impl<'ctx> Loader<'ctx> {
             resolved: Default::default(),
             forms_loaded: 0,
             module_ends: Vec::new(),
+            module_keys: Vec::new(),
+            expected_keys: Default::default(),
+            check_keys: std::env::var_os(CHECK_KEYS_ENV).is_some_and(|v| !v.is_empty() && v != "0"),
             target,
             object_cache,
         };
@@ -106,6 +149,27 @@ impl<'ctx> Loader<'ctx> {
     /// reuses it only when its modules end where they ended before.
     pub fn module_ends(&self) -> &[usize] {
         &self.module_ends
+    }
+
+    /// The object cache key of each module added, in order (see
+    /// `expect_keys`).
+    pub fn module_keys(&self) -> &[Option<ModuleKey>] {
+        &self.module_keys
+    }
+
+    /// The keys `module_keys` gave for the modules a load added, for the
+    /// next modules to be added when the same load is repeated: a module
+    /// whose fingerprint matches its recorded one is keyed by it without
+    /// hashing its IR, and one whose does not, as usual. An empty list
+    /// stops using recorded keys. Returns how many of those expected before
+    /// were not used.
+    pub fn expect_keys(&mut self, keys: Vec<ModuleKey>) -> usize {
+        std::mem::replace(&mut self.expected_keys, keys.into()).len()
+    }
+
+    /// Whether recorded keys are checked (see `CHECK_KEYS_ENV`).
+    pub fn checks_keys(&self) -> bool {
+        self.check_keys
     }
 
     /// Forget the forms compiled since the last flush without running them
@@ -184,8 +248,37 @@ impl<'ctx> Loader<'ctx> {
                 let _ = file.write_all(module.print_to_string().to_bytes());
             }
         }
-        verify(&module)?;
-        let cached = self.object_cache.as_ref().is_some_and(|cache| cache.prepare(&module));
+        // A module a recorded key finds the object of is the one verified
+        // and compiled when the key was made: its IR is not used again.
+        let expected = self.expected_keys.pop_front();
+        let fingerprint = ModuleKey::fingerprint_of(&module);
+        let cached = match (&self.object_cache, expected) {
+            (Some(cache), Some(key)) if self.check_keys && key.fingerprint == fingerprint => {
+                verify(&module)?;
+                let cached = cache.prepare(&module);
+                let hashed = cache.key(&module);
+                if hashed.as_deref() != Some(key.object.as_str()) {
+                    eprintln!(
+                        "clorus: the object key recorded for module {} ({}) is not the one its IR gives ({}); using its IR's",
+                        self.modules.len(),
+                        key.object,
+                        hashed.as_deref().unwrap_or("none"),
+                    );
+                }
+                cached
+            }
+            (Some(cache), Some(key)) if key.fingerprint == fingerprint && cache.prepare_named(&module, &key.object) => true,
+            (Some(cache), _) => {
+                verify(&module)?;
+                cache.prepare(&module)
+            }
+            (None, _) => {
+                verify(&module)?;
+                false
+            }
+        };
+        let key = self.object_cache.as_ref().and_then(|cache| cache.key(&module));
+        self.module_keys.push(key.map(|object| ModuleKey { object, fingerprint }));
         if !cached {
             module
                 .run_passes(OPTIMIZATIONS, &self.target, inkwell::passes::PassBuilderOptions::create())

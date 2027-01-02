@@ -8,6 +8,27 @@ second run added 0 JIT objects
 twice 21 = 42
 sum = 55
 exit 0
+another project added 0 JIT objects
+twice 21 = 42
+sum = 55
+exit 0
+after one object was evicted, a run stored 1
+twice 21 = 42
+sum = 55
+exit 0
+and the next run added 0
+twice 21 = 42
+sum = 55
+exit 0
+marker: nil
+exit 0
+marker: edited
+exit 0
+marker: edited
+exit 0
+twice 21 = 42
+sum = 55
+exit 0
 twice 21 = 42
 sum = 55
 exit 0
