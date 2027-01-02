@@ -16,7 +16,7 @@
          [geo::Seal]
          [geo::Scene]
          [geo::Ui]
-         [geo::Screen]))
+         [geo::Screen] [geo::kits::Day] [geo::kits::Panel]))
 
 ;; Rust traits implemented with reify: passed as `impl Shape`, `&T`, `&dyn
 ;; Shape` and `Box<dyn Shape>`, to functions and to a method; the trait's
@@ -97,7 +97,19 @@
              (apply g/checked-div [7 2]) ((comp count g/words) "x y z") (div 9 3) (fn? div)
              (try (div 1) (catch Exception e (ex-message e))))))
 
+;; Items Rust code would import first, called as any other: a trait's
+;; function and a trait's method (over a private one of the type's own),
+;; bytes where Rust takes `AsRef<[u8]>`, a closure whose value is its own,
+;; and a value whose type is longer than rustc prints.
+(defn kits []
+  (println "kits" (.year (Day/seeded 1999)) (.year (Day/new 2024))
+           (rust/geo::kits::checksum "ab") (rust/geo::kits::checksum (bytes (byte-array [97 98])))
+           (rust/geo::kits::checksum (byte-array [1 2 3]))
+           (.show (Panel/new) (fn [sheet] (.line sheet "first") (.line sheet "second")))
+           (.layers (rust/geo::kits::deep))))
+
 (defn -main [& _]
+  (kits)
   (traits)
   (typed-traits)
   (views)

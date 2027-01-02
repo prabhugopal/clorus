@@ -302,6 +302,12 @@ pub(crate) fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, 
             Some(short) if uninferred(&short) => noted_found(diagnostic).filter(|whole| !uninferred(whole)).or(Some(short)),
             found => found,
         };
+        // A type too long even for the note (`Handle<CoreWrapper<_>>`,
+        // sha2's `Sha256`) is whole in the file `rustc` wrote it to.
+        let found = match found {
+            Some(short) if short.contains("...") || uninferred(&short) => written_type(diagnostic, &short).or(Some(short)),
+            found => found,
+        };
         // The argument the error is about, when it points at one: its
         // `arg_at(&Arg::new(aN, ...))`. (The span may cover the call, or
         // only its path.)
@@ -398,6 +404,44 @@ pub(crate) fn rejected(json: &str, stderr: &str, lib_rs: &str, lines: &[(usize, 
 
 /// The type a mismatch's note says was found, whole: its "found struct
 /// `...`" line.
+/// The whole type `short` shortens with `...` or `_`, from the file `rustc`
+/// says it wrote long types to ("the full name for the type has been written
+/// to '...'"): the one that starts as `short` does, its paths as `short`
+/// names them (the boundary crate's `Handle`, unqualified).
+fn written_type(diagnostic: &serde_json::Value, short: &str) -> Option<String> {
+    const WRITTEN: &str = "the full name for the type has been written to '";
+    let path = diagnostic["children"].as_array()?.iter().find_map(|child| {
+        let message = child["message"].as_str()?;
+        let (_, rest) = message.split_once(WRITTEN)?;
+        Some(rest.split_once('\'').map_or(rest, |(path, _)| path).to_string())
+    })?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let start = unqualified(&short[..short.find("...").or_else(|| short.find("<_").map(|at| at + 1))?]);
+    // The file names a type's paths as it likes (`geo::kits::Layered`
+    // where the note says `Layered`): they are compared without them.
+    text.lines()
+        .map(|line| line.trim().replace("clorus_interop::dispatch::", "").replace("clorus_interop::", ""))
+        .find(|whole| unqualified(whole).starts_with(&start) && !whole.contains("..."))
+}
+
+/// `ty` with the paths of the names in it left out: `Handle<Layered<u8>>`
+/// of `Handle<geo::kits::Layered<u8>>`.
+fn unqualified(ty: &str) -> String {
+    let mut out = String::new();
+    let mut name = String::new();
+    for c in ty.chars() {
+        if c.is_alphanumeric() || c == '_' || c == ':' {
+            name.push(c);
+        } else {
+            out.push_str(name.rsplit("::").next().unwrap_or(&name));
+            name.clear();
+            out.push(c);
+        }
+    }
+    out.push_str(name.rsplit("::").next().unwrap_or(&name));
+    out
+}
+
 fn noted_found(diagnostic: &serde_json::Value) -> Option<String> {
     diagnostic["children"].as_array()?.iter().filter(|child| child["level"] == "note").find_map(|child| {
         let line = child["message"].as_str()?.lines().map(str::trim).find(|line| line.starts_with("found "))?;
@@ -410,6 +454,24 @@ fn noted_found(diagnostic: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_type_too_long_to_print_is_read_whole_from_the_file_rustc_wrote() {
+        assert_eq!(unqualified("Handle<geo::kits::Layered<u8, std::vec::Vec<i64>>>"), "Handle<Layered<u8, Vec<i64>>>");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("long-type.txt");
+        std::fs::write(&file, "clorus_interop::dispatch::Handle<geo::kits::Layered<geo::kits::Layered<u8, u16>, u32>>\n").unwrap();
+        let diagnostic = serde_json::json!({ "children": [
+            { "level": "note", "message": "expected unit type `()`\n   found struct `Handle<Layered<Layered<_, _>, _>>`" },
+            { "level": "note", "message": format!("the full name for the type has been written to '{}'", file.display()) },
+        ]});
+        assert_eq!(
+            written_type(&diagnostic, "Handle<Layered<_, _>>").as_deref(),
+            Some("Handle<geo::kits::Layered<geo::kits::Layered<u8, u16>, u32>>")
+        );
+        // Another type in the file is not this one.
+        assert_eq!(written_type(&diagnostic, "Handle<Other<_>>"), None);
+    }
 
     #[test]
     fn a_borrowing_value_is_used_in_its_call_or_refused_saying_why() {

@@ -477,6 +477,24 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
+    /// The kind of the items of the array `expr` is or makes, where the
+    /// compiler can tell: as `array_type` says, or integers, of what
+    /// `byte-array`, `short-array` and their casts return.
+    pub(super) fn array_items(&self, expr: &Expr) -> Option<Prim> {
+        if let Some(elem) = self.array_type(expr, &Scope::new()) {
+            return Some(elem.prim());
+        }
+        match expr {
+            Expr::Call { func, args, .. } if !args.is_empty() && !self.variables.contains_key(func.as_str()) => {
+                match self.inlined(func, &Scope::new())? {
+                    "byte-array" | "bytes" | "short-array" | "shorts" => Some(Prim::Long),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Whether `expr` makes a new array of one of those types: one nothing
     /// else holds yet.
     pub(super) fn makes_array(&self, expr: &Expr) -> bool {

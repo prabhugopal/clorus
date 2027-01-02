@@ -70,6 +70,12 @@ pub struct RustCall {
     /// when it names the value's type.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tuple: bool,
+    /// For a function of a type that comes from a trait not in scope
+    /// (`StdRng::seed_from_u64`, of rand's `SeedableRng`), the trait:
+    /// called as `<StdRng as rand::SeedableRng>::seed_from_u64`. What the
+    /// bridge settles when `rustc` names the trait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// For a function written in Rust in the program (`rust/defn`), its
     /// item: the bridge holds it in the module `path` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,9 +234,14 @@ impl<'ctx> CodeGen<'ctx> {
             }
             Expr::Symbol(name) => {
                 let local = self.variables.get(name)?;
-                local.known.or_else(|| local.prim.map(|prim| Known::Scalar(prim.into())))
+                local
+                    .known
+                    .or_else(|| local.prim.map(|prim| Known::Scalar(prim.into())))
+                    .or_else(|| local.array.map(|elem| Known::Collected(Some(elem.prim().into()))))
             }
             Expr::Fn { .. } => Some(Known::Callable),
+            // An array, as a vector of its items is (`(byte-array [1 2])`).
+            Expr::Call { .. } if let Some(items) = self.array_items(expr) => Some(Known::Collected(Some(items.into()))),
             _ => self.known_scalar(expr).map(Known::Scalar),
         }
     }
@@ -460,6 +471,7 @@ impl RustCall {
             generics_on_function: false,
             in_call: false,
             tuple: false,
+            via: None,
             source: None,
             reified: Vec::new(),
             hints: Vec::new(),
@@ -505,6 +517,18 @@ impl RustCall {
     /// (`HashMap::<String, i64>::new`) or on the function
     /// (`std::mem::size_of::<u64>`).
     pub fn target(&self) -> String {
+        if let (Some(via), Some((ty, function))) = (&self.via, self.path.rsplit_once("::")) {
+            if self.of_a_type() {
+                // In `<Ty as Trait>::f`, a type's generic arguments follow
+                // it without `::`.
+                let generics = self.types.join(", ");
+                return match (self.types.is_empty(), self.generics_on_function) {
+                    (true, _) => format!("<{ty} as {via}>::{function}"),
+                    (false, false) => format!("<{ty}<{generics}> as {via}>::{function}"),
+                    (false, true) => format!("<{ty} as {via}>::{function}::<{generics}>"),
+                };
+            }
+        }
         if self.types.is_empty() {
             return self.path.clone();
         }
@@ -531,6 +555,7 @@ impl RustCall {
             generics_on_function: false,
             in_call: false,
             tuple: false,
+            via: None,
             source: None,
             reified: Vec::new(),
             hints: Vec::new(),
@@ -569,6 +594,7 @@ impl RustCall {
             generics_on_function: false,
             in_call: false,
             tuple: false,
+            via: None,
             source: None,
             reified: methods,
             hints,
@@ -610,6 +636,7 @@ impl RustCall {
                 generics_on_function: false,
                 in_call: false,
             tuple: false,
+            via: None,
                 source: None,
                 reified: Vec::new(),
             hints: Vec::new(),

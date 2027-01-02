@@ -64,10 +64,12 @@ pub(crate) const COLLECTED_AS: &[(&str, &str, &str)] = &[
 ];
 
 /// The other types a collection is passed as, a `Vec` of each other type
-/// an item alone is (candle's `Into<Shape>` takes a `Vec<usize>`): tried
-/// only for a call no way of `COLLECTED_AS` settles, so the calls they
-/// settle pay for their probes and no other call does.
+/// an item alone is (candle's `Into<Shape>` takes a `Vec<usize>`, sha2's
+/// `AsRef<[u8]>` a `Vec<u8>`, which a byte array is): tried only for a
+/// call no way of `COLLECTED_AS` settles, so the calls they settle pay for
+/// their probes and no other call does.
 pub(crate) const COLLECTED_ALSO: &[(&str, &str, &str)] = &[
+    ("Long", "integers", "Vec<u8>"),
     ("Long", "integers", "Vec<u64>"),
     ("Long", "integers", "Vec<i32>"),
     ("Long", "integers", "Vec<u32>"),
@@ -673,8 +675,11 @@ pub(crate) fn lent_exprs<S: AsRef<str>>(target: &str, arity: usize, open: &[usiz
         let Ok(n) = rest.strip_suffix(RETURNING_VALUE).unwrap_or(rest).parse::<usize>() else { continue };
         for j in 1..=n {
             let params: Vec<String> = (1..=n).map(|i| format!("x{i}")).collect();
+            // It diverges, so it returns whatever the closure must: a type
+            // the call names, or one it leaves to the closure (egui's
+            // `CentralPanel::show`), which then falls back to `()`.
             let recording = format!(
-                "move |{}| {{ clorus_interop::record_type!(lent, x{j}); clorus_interop::never() }}",
+                "move |{}| {{ clorus_interop::record_type!(lent, x{j}); unreachable!() }}",
                 params.join(", ")
             );
             let recording = match wrapper {
@@ -751,10 +756,10 @@ mod narrowing_tests {
         let longs = kinds_at("Collected:Long");
         assert_eq!(longs.iter().filter(|(kind, _)| *kind == COLLECTED).cloned().collect::<Vec<_>>(), vec![(COLLECTED, "Vec<i64>".to_string())]);
         // With more collections, as a `Vec` of each type an integer is
-        // passed as.
+        // passed as, and of bytes, as a byte array is.
         let more = Passing { known: BTreeMap::from([(1, "Collected:Long".to_string())]), more_collections: true, ..Passing::default() };
         let integers: BTreeSet<(&str, String)> =
-            ["Vec<i64>", "Vec<u64>", "Vec<i32>", "Vec<u32>", "Vec<usize>"].iter().map(|ty| (COLLECTED, ty.to_string())).collect();
+            ["Vec<i64>", "Vec<u8>", "Vec<u64>", "Vec<i32>", "Vec<u32>", "Vec<usize>"].iter().map(|ty| (COLLECTED, ty.to_string())).collect();
         assert_eq!(ways_at(1, &more).into_iter().filter(|(kind, _)| *kind == COLLECTED).collect::<BTreeSet<_>>(), integers);
         assert!(longs.iter().all(|(kind, _)| *kind == COLLECTED || *kind == ANY_KIND), "{longs:?}");
         let empty = kinds_at("Collected:");

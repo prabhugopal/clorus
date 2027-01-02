@@ -2,18 +2,18 @@
     Finished parsing in Ns
      Running `src/main.clrs`
     Checking Rust functions used as values (2)
-   Compiling Rust bridge (25 adapters)
+   Compiling Rust bridge (26 adapters)
     Checking Rust calls generic in their arguments (1)
-   Compiling Rust bridge (25 adapters)
+   Compiling Rust bridge (26 adapters)
     Checking Rust methods (21 on 25 types)
     Checking Rust methods (21 on 33 types)
     Checking Rust methods (21 on 36 types)
     Checking Rust methods (21 on 49 types)
     Checking Rust methods (21 on 53 types)
     Checking Rust methods (21 on 54 types)
-   Compiling Rust bridge (34 adapters)
+   Compiling Rust bridge (35 adapters)
     Checking Rust calls generic in their arguments (1)
-   Compiling Rust bridge (34 adapters)
+   Compiling Rust bridge (35 adapters)
     Checking Rust methods (21 on 55 types)
 tuple 3 4 3,4
 mixed 5 50
