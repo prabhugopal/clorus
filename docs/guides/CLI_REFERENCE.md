@@ -248,7 +248,7 @@ and leaves an existing contract alone.
 | `CLORUS_TARGET_DIR` | Where `build` writes (default `target/`). |
 | `CLORUS_ENTRY_FILE` | Run or build this file instead of the manifest's entry. |
 | `CLORUS_TIMING` | Print how long each phase of a build took. |
-| `CLORUS_CHECK_OBJECT_KEYS` | Check every cache key recorded for the standard library's machine code against the one its IR gives, and report any that differ. Slower; for testing the compiler. |
+| `CLORUS_CHECK_OBJECT_KEYS` | Check every cache key recorded for the standard library's machine code against the one its IR gives, and report any that differ; and report whether the standard library was restored from its snapshot. Slower; for testing the compiler. |
 
 ## Installing
 

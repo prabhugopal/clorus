@@ -660,6 +660,9 @@ impl<'ctx> Program<'ctx> {
             self.load_path(path, Some(&namespace)).map_err(LoadError::message)?;
             self.loaded.borrow_mut().insert(namespace);
         }
+        // Its last forms in a module of their own, not the program's, so its
+        // modules end where it does and a snapshot of them can be taken.
+        self.flush()?;
         if let Some((dir, key)) = &cache {
             // A cache that cannot be written leaves every run to load the
             // sources, as without one.
@@ -686,6 +689,18 @@ impl<'ctx> Program<'ctx> {
                 files.push((form.origin.clone(), stdlib_cache::content_hash(&text)));
             }
         }
+        // What the compiler knows now, after its last module: only when
+        // every module was keyed, with none of its forms pending, and the
+        // compiler is between forms (see `CodeGen::snapshot`).
+        let ended = module_ends.last() == Some(&forms.len());
+        let snapshot = (ended && module_keys.len() == module_ends.len())
+            .then(|| self.codegen.borrow().snapshot().ok())
+            .flatten()
+            .map(|compiler| stdlib_cache::StdlibSnapshot {
+                modules: module_keys.len(),
+                forms: self.loader.borrow().module_forms()[start.modules..start.modules + module_keys.len()].to_vec(),
+                compiler,
+            });
         let vars = self.vars.borrow();
         stdlib_cache::LoadedStdlib {
             forms: forms
@@ -706,15 +721,64 @@ impl<'ctx> Program<'ctx> {
             module_ends,
             module_keys,
             next_gensym_ids: (clorus_syntax::reader::next_gensym_id(), clorus_runtime::value::next_gensym_id()),
+            snapshot,
         }
     }
 
     /// Load the standard library from what a run before recorded: each
     /// form compiled in the namespace it was compiled in then.
-    fn load_cached_stdlib(&self, stdlib: stdlib_cache::LoadedStdlib) -> Result<(), String> {
+    fn load_cached_stdlib(&self, mut stdlib: stdlib_cache::LoadedStdlib) -> Result<(), String> {
         let recorded = stdlib.module_keys.len();
-        self.loader.borrow_mut().expect_keys(stdlib.module_keys);
-        let loaded = self.load_cached_stdlib_forms(stdlib.forms, &stdlib.module_ends);
+        // The modules a snapshot covers, when all their machine code is
+        // still cached, are added from it and their forms run; the rest are
+        // compiled as usual.
+        let checks = self.loader.borrow().checks_keys();
+        // One that does not match its entry is not used.
+        let snapshot = stdlib.snapshot.take().filter(|snapshot| {
+            snapshot.modules > 0 && snapshot.modules <= stdlib.module_keys.len() && snapshot.forms.len() == snapshot.modules
+        });
+        let restored = match snapshot {
+            Some(snapshot) => {
+                // All of its machine code read before anything is restored,
+                // so a load that cannot have it compiles instead.
+                let objects = self.loader.borrow().read_objects(&stdlib.module_keys[..snapshot.modules]);
+                match objects {
+                    Some(objects) => {
+                        if checks {
+                            eprintln!("clorus: the standard library restored from its snapshot");
+                        }
+                        self.restore_stdlib_snapshot(snapshot, &stdlib.module_keys, objects)?
+                    }
+                    None => {
+                        if checks {
+                            eprintln!("clorus: the standard library's machine code is not all cached; compiling it");
+                        }
+                        0
+                    }
+                }
+            }
+            None => 0,
+        };
+        let (forms, module_keys, module_ends) = match restored {
+            0 => (stdlib.forms, stdlib.module_keys, stdlib.module_ends),
+            modules => {
+                let covered = stdlib.module_ends[modules - 1];
+                let mut forms = stdlib.forms;
+                let rest = forms.split_off(covered);
+                for form in forms {
+                    self.forms.borrow_mut().push(LoadedForm {
+                        origin: form.origin,
+                        location: form.location,
+                        namespace: form.namespace,
+                        expr: form.expr,
+                    });
+                }
+                let ends = stdlib.module_ends[modules..].iter().map(|end| end - covered).collect();
+                (rest, stdlib.module_keys[modules..].to_vec(), ends)
+            }
+        };
+        self.loader.borrow_mut().expect_keys(module_keys);
+        let loaded = self.load_cached_stdlib_forms(forms, &module_ends);
         let unused = self.loader.borrow_mut().expect_keys(Vec::new());
         loaded?;
         // Checking keys checks that there were keys to check, all used.
@@ -734,6 +798,28 @@ impl<'ctx> Program<'ctx> {
         clorus_syntax::reader::skip_gensym_ids_to(read);
         clorus_runtime::value::skip_gensym_ids_to(called);
         Ok(())
+    }
+
+    /// Restore the compiler from `snapshot` and add the modules it covers
+    /// from their cached machine code, running their forms in order, as
+    /// loading them did. How many modules it covered.
+    fn restore_stdlib_snapshot(
+        &self,
+        snapshot: stdlib_cache::StdlibSnapshot,
+        keys: &[crate::load::ModuleKey],
+        objects: Vec<crate::load::CachedObject>,
+    ) -> Result<usize, String> {
+        {
+            let mut codegen = self.codegen.borrow_mut();
+            let namespace = codegen.get_namespace().clone();
+            codegen.restore(snapshot.compiler)?;
+            codegen.set_namespace(namespace);
+        }
+        for ((key, object), names) in keys.iter().zip(objects).zip(&snapshot.forms) {
+            let forms = self.loader.borrow_mut().add_cached_module(key, object, names)?;
+            self.running(|| crate::load::run_forms(&forms))?;
+        }
+        Ok(snapshot.modules)
     }
 
     /// The cached standard library's forms loaded, its modules ending after

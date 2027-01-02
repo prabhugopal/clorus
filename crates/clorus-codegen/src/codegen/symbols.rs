@@ -109,6 +109,11 @@ impl<'ctx, V: Linkable<'ctx>> Symbols<V> {
         self.entries.get(name).map(|value| value.symbol())
     }
 
+    /// Every name, with its value.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
+        self.entries.iter()
+    }
+
     pub(super) fn insert(&mut self, name: String, value: V) {
         self.entries.insert(name, value);
     }

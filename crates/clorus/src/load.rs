@@ -75,6 +75,8 @@ impl ModuleKey {
 }
 
 /// A JIT session that compiles and runs top-level forms in order.
+pub(crate) use crate::object_cache::CachedObject;
+
 pub struct Loader<'ctx> {
     engine: ExecutionEngine<'ctx>,
     /// Every module added so far. The engine owns their code, but later
@@ -98,6 +100,11 @@ pub struct Loader<'ctx> {
     /// Whether a recorded key is checked against the one its module's IR
     /// gives, as `CLORUS_CHECK_OBJECT_KEYS` asks (see `expect_keys`).
     check_keys: bool,
+    /// How many modules have been added, the first included: each is
+    /// named by its number, which is part of its IR and so of its key.
+    modules_added: usize,
+    /// The forms each module added after the first runs, in order.
+    module_forms: Vec<Vec<String>>,
     /// Declared last: dropped after the engine, which uses it.
     object_cache: Option<crate::object_cache::ObjectCache>,
 }
@@ -123,6 +130,8 @@ impl<'ctx> Loader<'ctx> {
             expected_keys: Default::default(),
             check_keys: std::env::var_os(CHECK_KEYS_ENV).is_some_and(|v| !v.is_empty() && v != "0"),
             target,
+            modules_added: 1,
+            module_forms: Vec::new(),
             object_cache,
         };
         // The engine has made this process's symbols searchable.
@@ -236,7 +245,7 @@ impl<'ctx> Loader<'ctx> {
         if binding == Binding::Now {
             codegen.prepare_rust_calls()?;
         }
-        let module = codegen.take_module(&format!("clorus_load_{}", self.modules.len()));
+        let module = codegen.take_module(&format!("clorus_load_{}", self.modules_added));
         if binding == Binding::AtFirstCall && !bind_at_first_call(&module, codegen) {
             codegen.prepare_rust_calls()?;
         }
@@ -260,7 +269,7 @@ impl<'ctx> Loader<'ctx> {
                 if hashed.as_deref() != Some(key.object.as_str()) {
                     eprintln!(
                         "clorus: the object key recorded for module {} ({}) is not the one its IR gives ({}); using its IR's",
-                        self.modules.len(),
+                        self.modules_added,
                         key.object,
                         hashed.as_deref().unwrap_or("none"),
                     );
@@ -287,8 +296,38 @@ impl<'ctx> Loader<'ctx> {
         self.check_externals_resolve(&module, codegen)?;
         self.engine.add_module(&module).map_err(|()| "JIT: module added twice".to_string())?;
         self.modules.push(module);
-        self.module_ends.push(self.forms_loaded);
+        self.added(self.pending.clone());
         Ok(())
+    }
+
+    /// Note a module added, whose forms are `forms`.
+    fn added(&mut self, forms: Vec<String>) {
+        self.modules_added += 1;
+        self.module_ends.push(self.forms_loaded);
+        self.module_forms.push(forms);
+    }
+
+    /// The forms each module added after the first runs, in order.
+    pub fn module_forms(&self) -> &[Vec<String>] {
+        &self.module_forms
+    }
+
+    /// The cached machine code of every module `keys` names, read; none
+    /// unless all of it is cached (see `add_cached_module`).
+    pub(crate) fn read_objects(&self, keys: &[ModuleKey]) -> Option<Vec<CachedObject>> {
+        let cache = self.object_cache.as_ref()?;
+        keys.iter().map(|key| cache.read(&key.object)).collect()
+    }
+
+    /// Add the module `key` names from `object`, its machine code, with no
+    /// IR: one whose compiler state was restored (`CodeGen::restore`).
+    /// Its forms, `forms`, are returned to run in order, as a flush's are.
+    pub(crate) fn add_cached_module(&mut self, key: &ModuleKey, object: CachedObject, forms: &[String]) -> Result<Vec<Form>, String> {
+        object.add_to(&self.engine);
+        self.forms_loaded += forms.len();
+        self.module_keys.push(Some(key.clone()));
+        self.added(forms.to_vec());
+        forms.iter().map(|symbol| self.function::<Form>(symbol)).collect()
     }
 
     /// Every function `module` only declares must be defined by a module

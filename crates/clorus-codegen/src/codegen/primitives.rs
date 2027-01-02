@@ -21,7 +21,7 @@ use inkwell::values::{BasicValue, BasicValueEnum, FloatValue, IntValue};
 use inkwell::FloatPredicate;
 
 /// A native type a value can have unboxed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Prim {
     Long,
     Double,
@@ -1990,7 +1990,7 @@ impl<'ctx> CodeGen<'ctx> {
 /// `^long` and `^double` parameters arrive unboxed, and with a primitive
 /// return hint it returns the raw value with the exception it raised,
 /// `{value, exception}`, the exception null when none was.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct RawSignature {
     /// One per fixed parameter.
     pub params: Vec<Option<Prim>>,

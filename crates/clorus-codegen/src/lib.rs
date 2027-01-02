@@ -9,5 +9,5 @@ pub mod codegen;
 pub mod namespace_context;
 
 // Re-export main types
-pub use codegen::{CodeGen, ErrorPlace, ErrorSubject};
+pub use codegen::{CodeGen, ErrorPlace, ErrorSubject, Snapshot};
 pub use namespace_context::NamespaceContext;
