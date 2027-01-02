@@ -17,6 +17,7 @@
 #include "llvm/ExecutionEngine/ExecutionEngine.h"
 #include "llvm/ExecutionEngine/ObjectCache.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Object/ObjectFile.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -103,11 +104,29 @@ public:
     if (Found == Keys.end())
       Found = Keys.try_emplace(M, entryPath(*M)).first;
     SmallString<256> Path = Found->second;
+    auto Object = read(Path);
+    if (Object)
+      Keys.erase(Found);
+    return Object;
+  }
+
+  /// The object `Name` names (see `nameOf`), with no module: null when it
+  /// is not this cache's or not cached.
+  std::unique_ptr<MemoryBuffer> objectNamed(StringRef Name) {
+    if (!Name.starts_with(saltPrefix()))
+      return nullptr;
+    SmallString<256> Path(Dir);
+    sys::path::append(Path, Name);
+    return read(Path);
+  }
+
+private:
+  /// The entry at `Path`, null if there is none.
+  static std::unique_ptr<MemoryBuffer> read(const SmallString<256> &Path) {
     auto Buffer = MemoryBuffer::getFile(Path, /*IsText=*/false,
                                         /*RequiresNullTerminator=*/false);
     if (!Buffer)
       return nullptr;
-    Keys.erase(Found);
     // Its time is when it was last used, so trimming the cache keeps the
     // entries in use.
     if (auto FD = sys::fs::openNativeFileForWrite(Path, sys::fs::CD_OpenExisting, sys::fs::OF_None)) {
@@ -120,7 +139,6 @@ public:
                                           (*Buffer)->getBufferIdentifier());
   }
 
-private:
   /// How this cache's entry names begin: its key's hash and a dash.
   std::string saltPrefix() const {
     uint64_t Salt = xxh3_64bits(ArrayRef<uint8_t>(
@@ -192,6 +210,33 @@ extern "C" size_t clorus_object_cache_key(void *Cache, LLVMModuleRef Module, cha
   std::memcpy(Out, Name.data(), Name.size());
   Out[Name.size()] = '\0';
   return Name.size();
+}
+
+// The cached object `Name` names (a key `clorus_object_cache_key` gave),
+// read: null when it is not this cache's, not cached, or not an object
+// file. Free it with `clorus_object_free`.
+extern "C" void *clorus_object_cache_read(void *Cache, const char *Name) {
+  auto Buffer = static_cast<DiskObjectCache *>(Cache)->objectNamed(Name);
+  if (!Buffer)
+    return nullptr;
+  auto Object = object::ObjectFile::createObjectFile(Buffer->getMemBufferRef());
+  if (!Object) {
+    consumeError(Object.takeError());
+    return nullptr;
+  }
+  return new object::OwningBinary<object::ObjectFile>(std::move(*Object), std::move(Buffer));
+}
+
+// Add an object `clorus_object_cache_read` read to `Engine`, which takes
+// it: its symbols resolve as a module's do.
+extern "C" void clorus_engine_add_object(LLVMExecutionEngineRef Engine, void *Object) {
+  auto *Binary = static_cast<object::OwningBinary<object::ObjectFile> *>(Object);
+  unwrap(Engine)->addObjectFile(std::move(*Binary));
+  delete Binary;
+}
+
+extern "C" void clorus_object_free(void *Object) {
+  delete static_cast<object::OwningBinary<object::ObjectFile> *>(Object);
 }
 
 extern "C" void clorus_object_cache_free(void *Cache) {

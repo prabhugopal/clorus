@@ -12,7 +12,7 @@ use super::primitives::{Local, Scope, Ty};
 use super::{CodeGen, Prim};
 
 /// A `defrecord` or `deftype` compiled in this session.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct RecordType {
     /// The var holding its prototype, qualified (`ns/name`).
     pub prototype: String,

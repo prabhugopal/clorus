@@ -17,13 +17,29 @@ twice 21 = 42
 sum = 55
 exit 0
 and the next run added 0
+clorus: the standard library restored from its snapshot
+twice 21 = 42
+sum = 55
+exit 0
+clorus: the standard library's machine code is not all cached; compiling it
+twice 21 = 42
+sum = 55
+exit 0
+clorus: the standard library restored from its snapshot
 twice 21 = 42
 sum = 55
 exit 0
 marker: nil
 exit 0
+first module
+core ends
+jvm ends
 marker: edited
 exit 0
+clorus: the standard library restored from its snapshot
+first module
+core ends
+jvm ends
 marker: edited
 exit 0
 twice 21 = 42
