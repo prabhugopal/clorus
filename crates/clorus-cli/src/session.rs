@@ -3,13 +3,76 @@
 //! a namespace by loading it, so macros run and top-level forms take effect
 //! before the program is compiled ahead of time.
 
+use std::cell::Cell;
+use std::mem::ManuallyDrop;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clorus::program::Program;
 use clorus_codegen::CodeGen;
 use inkwell::context::Context;
 
 use crate::manifest::Manifest;
+
+/// Whether the process ends as soon as its command returns, as the clorus
+/// binary's does (see `UntilExit`).
+static PROCESS_ENDS_AFTER_COMMAND: AtomicBool = AtomicBool::new(false);
+
+/// Declare that the process ends as soon as its command returns: what a
+/// command that succeeded leaves to it (see `UntilExit`) is then freed by
+/// the process's end. Called by the clorus binary before it runs a command.
+pub fn end_process_after_command() {
+    PROCESS_ENDS_AFTER_COMMAND.store(true, Ordering::Relaxed);
+}
+
+/// A value a command frees when it is dropped, as any other, unless the
+/// command succeeded and left it to the process's end (`leave_to_exit`)
+/// and the process ends as soon as the command returns (see
+/// `end_process_after_command`). Freeing a session's compiler and JIT,
+/// every module, its machine code and the LLVM context, is a tenth or more
+/// of a short run, and ending the process gives the memory back anyway.
+/// Nothing is written as they are freed: the object cache stores each
+/// module's code as it is generated, and `*out*` is flushed by its own
+/// guard. A command that fails, the REPL, and commands run in a
+/// longer-lived process, such as a test's, free it as usual.
+pub struct UntilExit<T> {
+    value: ManuallyDrop<T>,
+    left: Cell<bool>,
+}
+
+impl<T> UntilExit<T> {
+    pub fn new(value: T) -> Self {
+        UntilExit { value: ManuallyDrop::new(value), left: Cell::new(false) }
+    }
+
+    /// The command succeeded: leave this to the process's end to free.
+    pub fn leave_to_exit(&self) {
+        self.left.set(true);
+    }
+}
+
+impl<T> Deref for UntilExit<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> DerefMut for UntilExit<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
+impl<T> Drop for UntilExit<T> {
+    fn drop(&mut self) {
+        if !(self.left.get() && PROCESS_ENDS_AFTER_COMMAND.load(Ordering::Relaxed)) {
+            // SAFETY: dropped once, here; never used after.
+            unsafe { ManuallyDrop::drop(&mut self.value) }
+        }
+    }
+}
 
 /// A project's program in a JIT session.
 pub struct Session<'ctx> {

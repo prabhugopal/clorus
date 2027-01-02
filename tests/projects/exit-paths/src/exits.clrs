@@ -1,0 +1,6 @@
+;; System/exit with a status, after output with no newline at the end.
+(ns exits)
+
+(defn -main [& _]
+  (print "exiting with 3")
+  (System/exit 3))
