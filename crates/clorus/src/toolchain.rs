@@ -126,8 +126,17 @@ pub fn cache_dir() -> Option<PathBuf> {
 /// accepts, once together they take more than `above` bytes, until they
 /// take `to` at most. A cache refreshes an entry's time when it uses it.
 pub(crate) fn trim_cache(dir: &Path, wanted: impl Fn(&Path) -> bool, above: u64, to: u64) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+    for (path, _) in trim_plan(&cache_files(dir, wanted), above, to) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The files in `dir` that `wanted` picks: when each was last used (its
+/// modification time, which a cache sets when it reads an entry), its
+/// size, and its path.
+fn cache_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<(std::time::SystemTime, u64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
         .flatten()
         .filter(|entry| wanted(&entry.path()))
         .filter_map(|entry| {
@@ -135,19 +144,101 @@ pub(crate) fn trim_cache(dir: &Path, wanted: impl Fn(&Path) -> bool, above: u64,
             meta.is_file()
                 .then(|| (meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), meta.len(), entry.path()))
         })
-        .collect();
+        .collect()
+}
+
+/// What `trim_cache` removes from `files`: nothing while they take at
+/// most `above` bytes, else the least recently used until they take at
+/// most `to`.
+fn trim_plan(files: &[(std::time::SystemTime, u64, PathBuf)], above: u64, to: u64) -> Vec<(PathBuf, u64)> {
     let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
     if total <= above {
-        return;
+        return Vec::new();
     }
-    files.sort();
-    for (_, len, path) in files {
+    let mut oldest_first: Vec<_> = files.iter().collect();
+    oldest_first.sort();
+    let mut removed = Vec::new();
+    for (_, len, path) in oldest_first {
         if total <= to {
             break;
         }
-        if std::fs::remove_file(path).is_ok() {
-            total -= len;
-        }
+        total -= len;
+        removed.push((path.clone(), *len));
+    }
+    removed
+}
+
+/// One part of Clorus's cache, as `clorus cache` reports it: what it
+/// holds, the limit it keeps itself to, and what its own trimming would
+/// remove from it now.
+pub struct CacheArea {
+    /// Its name, the directory or file prefix it is kept under.
+    pub name: &'static str,
+    pub dir: PathBuf,
+    pub bytes: u64,
+    /// How many entries it holds, and what they are (`objects`).
+    pub entries: usize,
+    pub entry_kind: &'static str,
+    /// Its limit, in words.
+    pub policy: String,
+    /// Its parts, each described on a line of its own (a Rust build
+    /// directory's generations).
+    pub parts: Vec<String>,
+    /// What its trimming would remove now: each path and its size.
+    pub stale: Vec<(PathBuf, u64)>,
+    /// What removing those costs, when more than time: said with them.
+    pub stale_note: Option<String>,
+}
+
+/// A part of the cache whose entries are the files in `dir` `wanted`
+/// picks, trimmed as `trim_cache` trims them.
+pub(crate) fn file_area(
+    name: &'static str, dir: PathBuf, entry_kind: &'static str, wanted: impl Fn(&Path) -> bool, above: u64, to: u64,
+) -> CacheArea {
+    let files = cache_files(&dir, wanted);
+    CacheArea {
+        name,
+        bytes: files.iter().map(|(_, len, _)| len).sum(),
+        entries: files.len(),
+        entry_kind,
+        policy: format!("least recently used trimmed past {}, to {}", size(above), size(to)),
+        parts: Vec::new(),
+        stale: trim_plan(&files, above, to),
+        stale_note: None,
+        dir,
+    }
+}
+
+/// The parts of Clorus's cache the compiler keeps (the standard library,
+/// JIT objects, AOT objects), in `cache`.
+pub fn cache_areas(cache: &Path) -> Vec<CacheArea> {
+    vec![crate::stdlib_cache::area(cache), crate::object_cache::area(cache), crate::aot::area(cache)]
+}
+
+/// `age` as a person reads it: `3 min ago`, `5 h ago`, `2 days ago`.
+pub fn age(age: std::time::Duration) -> String {
+    let minutes = age.as_secs() / 60;
+    match minutes {
+        0 => "just now".to_string(),
+        1..=59 => format!("{minutes} min ago"),
+        60..=2879 => format!("{} h ago", minutes / 60),
+        _ => format!("{} days ago", minutes / 1440),
+    }
+}
+
+/// `bytes` as a person reads a size: `8.1 GiB`, `330 MiB`, `12 KiB`.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 || value >= 100.0 || value.fract() == 0.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 
@@ -320,6 +411,28 @@ pub fn resolve_namespace(namespace: &str, project_root: &Path, source_dirs: &[St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_is_trimmed_only_past_its_limit_least_recently_used_first() {
+        let t = |secs| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        let files = vec![(t(30), 40, PathBuf::from("new")), (t(10), 40, PathBuf::from("old")), (t(20), 40, PathBuf::from("mid"))];
+        assert!(trim_plan(&files, 120, 60).is_empty());
+        assert_eq!(trim_plan(&files, 100, 60), vec![(PathBuf::from("old"), 40), (PathBuf::from("mid"), 40)]);
+        assert_eq!(trim_plan(&files, 100, 80), vec![(PathBuf::from("old"), 40)]);
+    }
+
+    #[test]
+    fn sizes_and_ages_read_as_a_person_reads_them() {
+        assert_eq!(size(512), "512 B");
+        assert_eq!(size(64 << 20), "64 MiB");
+        assert_eq!(size(330 << 20), "330 MiB");
+        assert_eq!(size((81 << 30) / 10), "8.1 GiB");
+        let minutes = |m: u64| std::time::Duration::from_secs(m * 60);
+        assert_eq!(age(minutes(0)), "just now");
+        assert_eq!(age(minutes(5)), "5 min ago");
+        assert_eq!(age(minutes(185)), "3 h ago");
+        assert_eq!(age(minutes(3 * 1440)), "3 days ago");
+    }
 
     #[test]
     fn stdlib_prefers_override_then_install_then_build_tree() {

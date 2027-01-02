@@ -50,6 +50,18 @@ enum TemplateArg {
 }
 
 #[derive(Subcommand)]
+enum CacheCommand {
+    /// Show what each part of the cache holds, and the limit it keeps to
+    Stats,
+    /// Remove now what each part's limit would remove the next time it is used
+    Prune {
+        /// List what would be removed, and remove nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Create a new Clorus project
     #[command(after_help = "EXAMPLES:\n    clorus new my-project\n    clorus new my-app --rust-interop\n    clorus new my-app --template rust-interop")]
@@ -107,6 +119,9 @@ enum Command {
         #[arg(long)]
         workspace: bool,
     },
+    /// Show Clorus's cache, or trim it now
+    #[command(subcommand, after_help = "EXAMPLES:\n    clorus cache stats            What each part holds, and its limit\n    clorus cache prune --dry-run  What each part's limit would remove now\n    clorus cache prune            Remove it")]
+    Cache(CacheCommand),
     /// Start an interactive REPL
     Repl {
         /// Run the platform's event loop on the main thread, so code can open
@@ -213,6 +228,8 @@ fn main() -> ExitCode {
                 commands::clean()
             }
         }
+        Command::Cache(CacheCommand::Stats) => clorus_cli::cache::stats(),
+        Command::Cache(CacheCommand::Prune { dry_run }) => clorus_cli::cache::prune(dry_run),
         Command::Repl { gui } => commands::repl(gui),
         Command::Pack { workspace, output } => {
             if workspace {

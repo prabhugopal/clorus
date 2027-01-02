@@ -345,16 +345,7 @@ pub(crate) fn shared_build_dir() -> Option<PathBuf> {
 /// a new one once the newest takes more than `above` bytes, and those no
 /// build used in `kept` gone.
 fn build_generation(root: &Path, above: u64, kept: std::time::Duration) -> Option<PathBuf> {
-    let generations = || -> Vec<(u64, PathBuf)> {
-        let mut found: Vec<(u64, PathBuf)> = fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| Some((entry.file_name().to_str()?.parse().ok()?, entry.path())))
-            .collect();
-        found.sort();
-        found
-    };
+    let generations = || generations(root);
     let mut newest = generations().last().map_or(0, |(n, _)| *n);
     if generations().last().is_some_and(|(_, dir)| tree_size(dir) > above) {
         newest += 1;
@@ -363,12 +354,69 @@ fn build_generation(root: &Path, above: u64, kept: std::time::Duration) -> Optio
     fs::create_dir_all(&dir).ok()?;
     fs::write(dir.join(USED), b"").ok()?;
     for (n, old) in generations() {
-        let used = fs::metadata(old.join(USED)).and_then(|m| m.modified()).ok();
-        if n != newest && used.is_none_or(|t| t.elapsed().is_ok_and(|age| age > kept)) {
+        if n != newest && stale(&old, kept) {
             let _ = fs::remove_dir_all(old);
         }
     }
     Some(dir)
+}
+
+/// The generations of the shared build directory at `root`, oldest first.
+fn generations(root: &Path) -> Vec<(u64, PathBuf)> {
+    let mut found: Vec<(u64, PathBuf)> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| Some((entry.file_name().to_str()?.parse().ok()?, entry.path())))
+        .collect();
+    found.sort();
+    found
+}
+
+/// When a build last used the generation `dir`.
+fn last_used(dir: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(dir.join(USED)).and_then(|m| m.modified()).ok()
+}
+
+/// Whether the generation `dir`, not the newest, is removed: no build has
+/// used it in `kept`.
+fn stale(dir: &Path, kept: std::time::Duration) -> bool {
+    last_used(dir).is_none_or(|t| t.elapsed().is_ok_and(|age| age > kept))
+}
+
+/// The shared build directory in `cache` (see `shared_build_dir`), as
+/// `clorus cache` reports it: each generation, and the older ones its
+/// trimming would remove now.
+pub fn rust_build_area(cache: &Path) -> clorus::toolchain::CacheArea {
+    let root = cache.join("rust-build");
+    let found = generations(&root);
+    let newest = found.last().map(|(n, _)| *n);
+    let mut area = clorus::toolchain::CacheArea {
+        name: "rust-build",
+        bytes: 0,
+        entries: found.len(),
+        entry_kind: "generations",
+        policy: format!(
+            "a new generation past {}; an older one removed {} h after a build last used it",
+            clorus::toolchain::size(BUILD_GENERATION_ABOVE),
+            BUILD_GENERATION_KEPT.as_secs() / 3600
+        ),
+        parts: Vec::new(),
+        stale: Vec::new(),
+        stale_note: Some("the Rust crates in it are compiled again when a project next needs them".to_string()),
+        dir: root,
+    };
+    for (n, dir) in found {
+        let bytes = tree_size(&dir);
+        area.bytes += bytes;
+        let used = last_used(&dir).and_then(|t| t.elapsed().ok()).map_or("never used".to_string(), |age| format!("last used {}", clorus::toolchain::age(age)));
+        let newest = Some(n) == newest;
+        area.parts.push(format!("generation {n}  {}  {used}{}", clorus::toolchain::size(bytes), if newest { " (newest, in use)" } else { "" }));
+        if !newest && stale(&dir, BUILD_GENERATION_KEPT) {
+            area.stale.push((dir, bytes));
+        }
+    }
+    area
 }
 
 /// The file whose time says when a build last used its generation.
@@ -573,6 +621,27 @@ mod tests {
         assert_eq!(build_generation(root.path(), 100, day).unwrap(), second);
         assert!(!first.exists());
         assert!(second.exists());
+    }
+
+    #[test]
+    fn the_shared_build_directory_reports_what_its_trimming_would_remove() {
+        let cache = tempfile::tempdir().unwrap();
+        let root = cache.path().join("rust-build");
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        for (n, bytes, used) in [(0, 300, 2 * day), (1, 200, day / 2), (2, 100, 3 * day)] {
+            let dir = root.join(n.to_string());
+            fs::create_dir_all(dir.join("release")).unwrap();
+            fs::write(dir.join("release/crate.rlib"), vec![0u8; bytes]).unwrap();
+            fs::write(dir.join(USED), b"").unwrap();
+            fs::File::options().write(true).open(dir.join(USED)).unwrap().set_modified(std::time::SystemTime::now() - used).unwrap();
+        }
+        let area = rust_build_area(cache.path());
+        assert_eq!((area.entries, area.bytes), (3, 600));
+        // The old unused one only: not one used within the day, and never
+        // the newest, however long unused.
+        assert_eq!(area.stale, vec![(root.join("0"), 300)]);
+        assert_eq!(area.parts.len(), 3);
+        assert!(area.parts[2].ends_with("(newest, in use)"), "{:?}", area.parts);
     }
 
     /// Waiting for a command with something to do meanwhile gives what
